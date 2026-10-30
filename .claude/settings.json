@@ -1,0 +1,23 @@
+{
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/tools/hooks/guard_branch_switch.sh\"",
+            "timeout": 30,
+            "onFailure": "block",
+            "statusMessage": "Checking for uncommitted work before a branch switch"
+          }
+        ]
+      }
+    ]
+  }
+}
