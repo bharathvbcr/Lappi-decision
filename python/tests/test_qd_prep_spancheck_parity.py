@@ -329,6 +329,23 @@ def test_a_named_case_is_answered_as_the_reference_answers_it(
     _assert_agrees(item, reply, list(offsets), ids)
 
 
+def test_char_zero_is_a_line_start_and_char_one_is_not(qd_prep_bin: Path) -> None:
+    """The line grid at its edge, through the binary: char 0 is a line start of "ab\\ncd", char 1
+    is not, char 3 is. ``on_grid`` in ``spancheck.rs`` (``c == 0 || newline[c - 1]``) is what this
+    pins: a grid with no start at 0, or with no grid at all, changes one of the two flags."""
+    text = "ab\ncd"
+    offsets = byte_offsets(text)
+    flags = {}
+    for lines in ((0, 3), (0, 1)):
+        item = pipeline.spancheck_item(
+            _spec(text, lines, None), policy=ANY, n_ids=len(offsets), offsets=offsets
+        )
+        (reply,) = pipeline._prep_spancheck(qd_prep_bin, [item])
+        assert reply.status_name == "ok", (lines, reply)
+        flags[lines] = bool(reply.flags & pipeline._SC_OFF_GRID)
+    assert flags == {(0, 3): False, (0, 1): True}
+
+
 def test_the_blank_pair_keeps_its_collapse_under_refuse_gold(qd_prep_bin: Path) -> None:
     """``test_shards``' pinned answer, through the binary."""
     spec = _spec(_BLANK_PAIR_TEXT, _BLANK_PAIR_LINES, (11, 11))
@@ -781,18 +798,24 @@ def test_the_native_and_the_reference_builds_write_identical_shard_sets_on_real_
     characterizes the span check, not the data rules.
 
     What this proves, and what it cannot. It proves that on real rows and the real BPE the native
-    build writes the reference's bytes, and that every slot's line starts (the context's own
-    lines, ``shards._context_line_chars``, which lie on the text's grid) are answered from the
-    reply: no ``line_start_off_grid`` hand-back is asserted. So a grid that wrongly refuses a
-    line start on the grid (char 0 included) turns it red, through that count. It cannot see a grid that
-    wrongly accepts a line start off the grid: the pipeline never sends one, and the reference
-    would answer an off-grid slot in the same bytes anyway. That, and the zero-length-span check
-    (``start >= end`` in the owner loop of ``spancheck.rs``, which is a shortcut: with
-    ``start == end`` the ``while at < end`` loop that follows does not run, so ``>`` computes the
-    same table), are held where they can be seen: the reply-level
-    ``test_every_reply_is_the_references_answer_on_adversarial_offsets`` (the ``OFF_GRID`` flag
-    against ``line_start_indices``, offsets with empty and reversed spans), the named case
-    ``line_start_off_the_grid``, and the real-BPE ``test_real_bpe_offsets_are_answered_as_the_
+    build writes the reference's bytes, and that no slot is handed back to the reference for
+    ``line_start_off_grid``: the line starts the pipeline sends are ``base + s`` over the context
+    region of the prompt (``shards._context_line_chars``; ``base`` is past the prompt's opening
+    delimiter, so char 0 is never sent), all on the text's grid. That count turns red for a grid
+    that wrongly refuses an ordinary line start, and for nothing the pipeline cannot send. It
+    cannot see:
+
+    * a grid that wrongly accepts a line start off the grid (no grid): the pipeline never sends
+      one, and the reference would answer an off-grid slot in the same bytes anyway;
+    * a grid that wrongly refuses char 0: char 0 is never sent here;
+    * the zero-length-span check (``start >= end`` in the owner loop of ``spancheck.rs``), a
+      shortcut: with ``start == end`` the ``while at < end`` loop that follows does not run, so
+      ``>`` computes the same table (an equivalent mutant, argued from the code).
+
+    The first two are pinned at reply level by ``test_char_zero_is_a_line_start_and_char_one_is_
+    not`` (char 0 on the grid, char 1 off it), the ``OFF_GRID`` flag of
+    ``test_every_reply_is_the_references_answer_on_adversarial_offsets`` and the named case
+    ``line_start_off_the_grid``; with the real BPE, ``test_real_bpe_offsets_are_answered_as_the_
     reference_answers_them``.
 
     Blank-line runs are passages joined by two blank lines, which Qwen3.5's BPE merges into one

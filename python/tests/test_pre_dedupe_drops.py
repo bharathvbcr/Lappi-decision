@@ -381,10 +381,15 @@ def test_v6_dedupe_drops_the_same_plain_train_duplicates_in_the_pipeline_and_the
     ``b0``) are held to three things: the dropped rows are the ones the rule says (computed here
     from the rule, not from ``dedupe``), the pipeline's own dedupe report names them, and the
     trainer's rebuild keeps exactly the rows the pipeline wrote, split by split. Parity is
-    asserted as sets of row ids, because the trainer's rebuild exposes the rows it kept and not
-    an ordered list; the order that does exist, inside one cluster of the pipeline's report
-    (byte-sorted unit keys, ``_exact_content_clusters`` iterates ``sorted(exact_keys)``), is
-    asserted on the report itself.
+    asserted in order for what each split holds: the trainer's ``ft_splits`` list and the
+    pipeline's manifest entries (as written, not sorted) are both ``split(dedupe(rows))``'s
+    ``rows_by_split`` order, which follows the order of the kept rows, so a reordering is a
+    difference. The dropped rows are compared as sets across the report, the manifests and the
+    rule: the report is grouped by text digest, a hash with no meaning to order by; the order
+    inside one cluster (byte-sorted unit keys, ``_exact_content_clusters`` iterates
+    ``sorted(exact_keys)``) is asserted on the report itself. Out of scope: a MinHash-searched
+    unit and ``searched_owner`` (this pipeline run has no commitpackft and no general record, so
+    every row of the pool is exact-content)
 
     A text differing in one inner space, and one with its JSON keys in another order, are not
     duplicates: the digest is the blake2b of the text's bytes (``qd_data.dedupe.text_digest``).
@@ -396,7 +401,6 @@ def test_v6_dedupe_drops_the_same_plain_train_duplicates_in_the_pipeline_and_the
     from test_decisions_pool import _write_pool
     from test_real_ft_general_record import (
         PINNED,
-        _manifest_ids,
         _ManifestsWritten,
         _StubTokenizer,
     )
@@ -447,7 +451,12 @@ def test_v6_dedupe_drops_the_same_plain_train_duplicates_in_the_pipeline_and_the
             "train": "data/pool/train.json", "val": "data/pool/val.json",
             "heldout": "data/heldout/heldout.json",
         }
-        written = {s: _manifest_ids(tmp_path / name / rel) for s, rel in manifests.items()}
+        # The manifest's entries in the order the pipeline wrote them (``_manifest_ids`` sorts).
+        written = {
+            s: [e["row_id"] for e in json.loads(
+                (tmp_path / name / rel).read_text(encoding="utf-8"))["entries"]]
+            for s, rel in manifests.items()
+        }
         written_all = {i for ids in written.values() for i in ids}
         gone = {r.identity_key for r in built.values()} - {
             built[by_id[i]].identity_key for i in written_all
@@ -457,8 +466,8 @@ def test_v6_dedupe_drops_the_same_plain_train_duplicates_in_the_pipeline_and_the
         splits = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config,
                                decisions_pool=pool, pre_dedupe_drops=drops)
         for split_name in manifests:
-            assert sorted(r.row_id for r in splits[split_name]) == written[split_name], (
-                name, split_name, "the trainer's rebuild is not the pipeline's split"
+            assert [r.row_id for r in splits[split_name]] == written[split_name], (
+                name, split_name, "the trainer's rebuild is not the pipeline's split, in order"
             )
         # The distinguishing rows: the inner-space and key-order variants survive, and so does
         # the val row whose train twin v5 would have kept.
