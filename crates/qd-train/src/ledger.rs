@@ -44,7 +44,7 @@ use sha2::{Digest, Sha256};
 
 use crate::pyjson::{CANONICAL, CANONICAL_ASCII, PyJsonError, dumps, float, obj};
 use ojas_train::lappi::recipe::{LoraHostNames, lora_adapter_layout, lora_param_groups};
-use ojas_train::lappi::run_control::hex;
+use ojas_io::sha256::to_hex as hex;
 use ojas_train::lappi::step::ParamSpec;
 use ojas_train::lappi::trainer::{EtaRule, TrainResult};
 use crate::tristate::{TriState, TriStateError};

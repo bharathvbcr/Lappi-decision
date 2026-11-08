@@ -27,7 +27,8 @@ use qd_export::safetensors::{Dtype, SafeTensorsFile};
 
 use crate::objective::{self, FtBatch, LetterTarget};
 use crate::run_control::ConsumedPrefix;
-use crate::run_control::{hex, sidecar_digest, tensor_ref_digest};
+use crate::run_control::{sidecar_digest, tensor_ref_digest};
+use ojas_io::sha256::to_hex as hex;
 use crate::shards::Batch;
 use crate::span_head::{self, PARAMETER_NAMES, SpanGold, SpanRowInput, SpanRowPlan};
 use crate::step::ParamSpec;
