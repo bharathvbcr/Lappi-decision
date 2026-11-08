@@ -1,0 +1,51 @@
+{
+  "id": "wsp-span-head-2026-11-08",
+  "title": "Weight-space repair of the v0.1 averaged span head, gradient-free",
+  "written_at": "2026-11-08T06:14:00Z",
+  "written_before_any_result": "Yes. When this file was written, no span verdict of any arm on the v6 sets below existed. The only numbers in hand were the weights-only diagnosis (AUDIT/wsp-span-head-2026-11-08/diag_span_weights.json), which reads no data.",
+  "requested_by": "the owner, 2026-11-08: apply https://rikiyat.github.io/blog/weight-space-programming/ to Lappi's weights to improve accuracy and performance",
+  "status": "report_only; quick (rule 8). The v6 sets are report-only until the byte-identity rebuild (BUILD_REPORT 2026-10-23, X6). There is one deterministic edit per arm and no seeds. Nothing here promotes, and nothing here changes a release.",
+  "method": {
+    "what_weight_space_programming_means_here": "Edit weights by reasoning about what they compute. No gradient, no optimizer, no training loop. Following the post's Experiment 8 discipline: diagnose from weights, localise, edit, dose-response, and a norm-matched random-direction control.",
+    "diagnosis_from_weights": "The span head scores candidate c as (W q).h_c and the abstention as (W q).a = q.(W^T a). The abstention is a linear readout of q through u = W^T a. v0.1 averages W and a separately over five seeds, so W_bar^T a_bar = (1/25) sum_{j,k} W_j^T a_k. Its matched part (j = k) is 1/5 of the ensemble readout mean_k(W_k^T a_k); the 20 cross terms pair one seed's projection with another seed's abstain vector. Predicted: |u_bar| / |u_seed| near 0.2. Measured without data: 0.196 (start) and 0.199 (end). cos(u_bar, u_1) is 0.34. The candidate scorer W is dominated by random initialisation: its singular spectrum is flat, and 0.3% of seed 1's energy lies in W_bar's top-8 singular subspace. Averaging therefore ensembles the candidate scorer, a reduction of the init noise, while shrinking and blending the abstention readout.",
+    "hypothesis": "v0.1's span loss (val span top-1 0.773 against 0.907-0.915 for single seeds, row 6af73bef on the retired v5r val) is mainly the abstention readout: it is shrunk about 5x and mixed with cross terms. Restoring the readout repairs most of the loss, and does it without touching the tower."
+  },
+  "inputs": {
+    "averaged_tower": {"path": "/Users/bharath/qd-campaign/preview-2026-10-05/v5-avg/v5-avg-s0-4.safetensors", "sha256": "0a19a1f6d33347d3ef0e4fd4b6d240535735c8f6bc507c5d29ca8467ddf7cdfd", "note": "the tower and span head of release lappi-v0.1-preview. The release's span_head.safetensors is tensor-equal to this file's span_head.* (checked in the diagnosis)."},
+    "seed1_checkpoint": {"path": "/Users/bharath/qd-campaign/weights-2026-10-05/v5-seed1/epoch-seed1-cuda-step12176.json", "sidecar": "epoch-seed1-cuda-step12176.259933b9cac3ad67.safetensors", "use": "span_head only; its tower is never loaded"},
+    "val_shard": {"path": "/Users/bharath/Code/research/Lappi-decision/build/shards-v6-lora2b-6bf4abfc/val", "shard_hash": "58bd753fc93391f191f9f7ff2bf8a5ea3d1e990f83c33752c7399a951a62435b", "span_rows": 7243},
+    "train_shard_for_dose": {"path": "/Users/bharath/Code/research/Lappi-decision/build/shards-v6-lora2b-6bf4abfc/train", "shard_hash": "94bef49aa2c13ed675d64d1d93b75ce201c2b47932596908e927c7172e01a0ac"},
+    "backbone_snapshot": "b1485b2fa6dfa1287294f269f5fb618e03d52d7c"
+  },
+  "features": "One forward pass of the averaged tower in fp32 on MPS over each population. Each row caches the post-final-norm hidden state at the query index and at every candidate line start, in fp32: exactly what SpanPointerHead.forward gathers. The tower is untouched by every arm, so every arm is a function of these features alone and is scored offline, exactly.",
+  "validity_gate": "Offline recomputation of arm A0 (the shipped head) and arm A1 (seed 1's head) from the cache must reproduce the live (top_start, top_end) that the extraction decoded on device with the same heads, on at least 99.9% of val rows. Below that, every result is void.",
+  "populations": {
+    "val": "every span row of the val shard (slot_kind SLOT_SPAN): 7,243 rows. Cells: qa.answer_span pointing/abstain, code.defect_class pointing/abstain.",
+    "dose_set": "1,500 span rows of the v6 train shard: length <= 2,084 tokens, drawn per family (qa.answer_span 1,065, code.defect_class 435) with numpy default_rng(20261108), without replacement. Used ONLY to choose A4's alpha. Never used to score."
+  },
+  "arms": {
+    "A0_shipped": "W_bar, a_bar: the v0.1 head as released. The baseline.",
+    "A1_transplant": "W_1, a_1: seed 1's whole head on the averaged tower (the v6 plan's proposal, HANDOFF/v6-plan-proposal-2026-10-06.md).",
+    "A2_theory": "W_bar, 5 * a_bar. Zero data: the factor n = 5 restores the matched part of the readout. The cross terms are scaled too; that is the cost the arm measures.",
+    "A3_readout_restore": "W_bar, a' solving W_bar^T a' = W_1^T a_1 (float64 solve, stored float32). This keeps the ensembled candidate scorer and installs seed 1's abstention readout exactly.",
+    "A4_dose": "W_bar, alpha * a_bar, with alpha taken from {1, 2, 3, 4, 5, 6, 8, 10} as the dose set's span top-1 argmax (ties go to the smaller alpha). Secondary.",
+    "C1_random_control": "W_bar, a_bar + 4 |a_bar| r, with r a fixed random unit vector per side (torch.Generator seed 20261108, normal draws then normalised). Norm-matched to A2's change. If C1 matches A2, A2's gain is magnitude, not direction."
+  },
+  "metrics": {
+    "primary": "val span top-1 over all 7,243 rows, by _decode's rule (tools/real_ft_run.py): abstained iff top_start or top_end is the noul column; correct iff abstained == expected and (expected or both pointers exact).",
+    "secondary": ["top-1 per cell", "on pointing rows: the false-abstain rate and exact-span rate", "on abstain rows: abstain recall"]
+  },
+  "decision_rules": {
+    "improves_on_shipped": "Arm X improves on A0 iff the paired difference in val span top-1 (X minus A0) has a 95% paired-bootstrap interval (10,000 resamples of rows, seed 20261108) whose lower bound is above 0, and no cell's top-1 drops by more than 0.02.",
+    "beats_transplant": "The same rule against A1.",
+    "theory_refuted_if": "A2 does not improve on A0 by the rule above, or C1's top-1 lies inside A2's 95% interval against A0.",
+    "no_edit_clears": "A reportable outcome. It is reported as such, not tuned around."
+  },
+  "budget": "At most two extraction runs (val, then the dose set), each under tools/mac_heavy.sh with its wall-clock cap. No arm is re-run on val after its result is read; arms are not added after reading val.",
+  "not_measured_here": [
+    "needle_hunk_recall: the needle suite reads the span head too, and a head change can move it. It is NOT RUN here, and no head from this campaign may enter a release before it runs.",
+    "the choice/decision path (the served product): untouched by construction, because only span_head.* changes",
+    "whether v6 val rows were in the v5r train set the towers trained on (GAP-X5-SPAN-REFIT-V6-POPULATION-GATE-AND-OVERLAP-PENDING-2026-10-22). The comparison is paired on identical rows, so the deltas stand; absolute levels carry that caveat."
+  ],
+  "relation_to_span_refit_mac": "campaign/span-refit-mac-preregistered.json fits a new span head by optimisation and is held by pending owner rulings. This campaign is separate: no gradient, no fit beyond A4's one scalar. It does not use, amend or unblock that pre-registration, and it does not touch its files."
+}
