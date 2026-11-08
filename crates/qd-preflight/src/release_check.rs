@@ -22,6 +22,12 @@
 //! * (d) `ledger_binding`: the release manifest's `train_manifest.ledger_binding.verified` is true
 //!   and names the train manifest sha256 it verified against the ft rows. A release exported
 //!   without `--ft-ledger`, or before the block existed, was not checked and fails here.
+//! * (e) `train_manifest_file`: the train manifest FILE on disk still hashes to the sha256 the
+//!   release recorded, and the hash-chained ft ledger rows named in the release's `ft_row_ids`
+//!   record the same sha ([`train_manifest_check`], one call to
+//!   `qd_export::verify_release_train_manifest`). (d) reads the release's own text, which an
+//!   attacker can rewrite together with the manifest; (e) is anchored in the ledger. With no
+//!   `--ft-ledger` it fails with its own reason, and it never reads as a pass or a skip.
 //!
 //! Exit codes (see the binary): 0 PASS, 1 FAIL, 3 NOT_RUN (an input is missing or unreadable). A
 //! check that could not run is never a pass.
@@ -88,6 +94,30 @@ impl Check {
             verdict: Verdict::NotRun,
             detail: detail.into(),
         }
+    }
+}
+
+/// Check (e): the train manifest file against the release's record and the ft ledger.
+///
+/// Calls `qd_export::verify_release_train_manifest(release, ft_ledger, manifest_override)` and
+/// nothing else decides the verdict: `Ok(sha)` is a pass naming the sha it verified; every `Err`
+/// is a fail carrying the refusal's own words. There is no not-run branch on purpose. A missing
+/// ledger (`None`) is refused by the verifier ("no ft ledger given"), an unreadable ledger, a
+/// release with no `train_manifest` block, a non-regular or growing file and an edited file are
+/// all refusals, so none of them can read as a pass and none is silently skipped.
+pub fn train_manifest_check(
+    release: &Path,
+    ft_ledger: Option<&Path>,
+    manifest_override: Option<&Path>,
+) -> Check {
+    match qd_export::verify_release_train_manifest(release, ft_ledger, manifest_override) {
+        Ok(sha) => Check::pass(
+            "train_manifest_file",
+            format!(
+                "the train manifest file hashes to {sha}, the sha256 the release and the ft ledger rows recorded"
+            ),
+        ),
+        Err(e) => Check::fail("train_manifest_file", e.to_string()),
     }
 }
 

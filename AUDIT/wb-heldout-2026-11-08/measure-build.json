@@ -1,0 +1,22 @@
+[
+ {
+  "root": "/Users/bharath/Code/research/Lappi-decision/build/heldout",
+  "exists": true,
+  "regular_files": 0,
+  "symlinks": 0,
+  "nlink_gt1": 0,
+  "nlink_examples": [],
+  "errors": [],
+  "error_count": 0
+ },
+ {
+  "root": "/Users/bharath/Code/research/Lappi-decision/build",
+  "exists": true,
+  "regular_files": 12025,
+  "symlinks": 4,
+  "nlink_gt1": 0,
+  "nlink_examples": [],
+  "errors": [],
+  "error_count": 0
+ }
+]

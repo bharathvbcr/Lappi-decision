@@ -110,6 +110,12 @@ pub enum HeldOutLayer {
     /// Layer 5: the content guard could not scan the whole file within its budget. A check
     /// that could not finish is a refusal, not a pass.
     GuardIncomplete,
+    /// A training member with more than one hard link (`st_nlink > 1`): a second name for
+    /// held-out data, which no path layer can see. Refused, never relinked.
+    MultiplyLinked,
+    /// A shard member is not the file the rule-3 sweep checked: it was replaced between the
+    /// check and the open.
+    MemberReplaced,
 }
 
 /// A held-out refusal. Raised, never returned as data.
@@ -289,14 +295,15 @@ impl Default for DataConfig {
 /// The `"record"` value every caller-record line carries (`qd_runtime::caller_record::RECORD`,
 /// `docs/caller-contract.md`). The guard matches the prefix, so a later version is refused too.
 pub const CALLER_RECORD_PREFIX: &str = "lappi.caller_record";
-/// A line longer than this is skipped unparsed. The contract writes no record over 64 KiB, so
-/// an over-long line is not one; 1 MiB leaves a wide margin.
+/// A line whose content is longer than this many BYTES is refused as unscannable
+/// ([`HeldOutLayer::GuardIncomplete`]), never skipped: the contract writes no record over 64 KiB,
+/// and a skipped line is a place to hide one. 1 MiB leaves a wide margin.
 pub const MAX_GUARD_LINE_BYTES: usize = 1 << 20;
 
 /// The content guard's budget: bytes per line parsed, and bytes per file scanned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuardLimits {
-    /// A longer line is not parsed (see [`MAX_GUARD_LINE_BYTES`]).
+    /// A longer line is refused (see [`MAX_GUARD_LINE_BYTES`]).
     pub line_bytes: usize,
     /// A file longer than this is refused as unscanned ([`HeldOutLayer::GuardIncomplete`]).
     pub total_bytes: u64,
@@ -431,13 +438,10 @@ fn damaged_record_line(line: &[u8]) -> bool {
 /// One line (terminator already removed) is a caller record when it is JSONL whose top-level
 /// `"record"` key (any copy of a duplicated key) starts with the prefix, or a JSON array holding
 /// such an object; a line that parses and is not that is clean, however much text it quotes. A
-/// line that does not parse is read by [`damaged_record_line`]. The budget is on the content, so
-/// a record of exactly `line_bytes` is read.
-fn is_caller_record_line(line: &[u8], line_bytes: usize) -> bool {
+/// line that does not parse is read by [`damaged_record_line`]. The line bound is not applied
+/// here: [`assert_no_caller_records`] refuses a line over it before this is asked.
+fn is_caller_record_line(line: &[u8]) -> bool {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    if line.len() > line_bytes {
-        return false;
-    }
     match serde_json::from_slice::<serde_json::Value>(line) {
         Ok(_) => top_level_record(line),
         Err(_) => damaged_record_line(line),
@@ -544,7 +548,27 @@ pub fn assert_no_caller_records(
                     .to_owned(),
             });
         }
-        if is_caller_record_line(line, limits.line_bytes) {
+        // The bound is on the content in BYTES (not characters), without its '\n' or '\r\n'.
+        if content.len() > limits.line_bytes {
+            return Err(HeldOutViolation {
+                layer: HeldOutLayer::GuardIncomplete,
+                expected: format!(
+                    "lines of at most {} bytes, so the caller-record guard can scan every one",
+                    limits.line_bytes
+                ),
+                actual: format!(
+                    "{label}: line {} is longer than the {}-byte line bound",
+                    i + 1,
+                    limits.line_bytes
+                ),
+                detail: "the guard refuses a line it did not scan (the contract writes no record \
+                         over 64 KiB, and a skipped line is a place to hide one), not passes it \
+                         as clean (CLAUDE.md rule 3: a check that could not run is not a check \
+                         that passed)."
+                    .to_owned(),
+            });
+        }
+        if is_caller_record_line(content) {
             return Err(HeldOutViolation {
                 layer: HeldOutLayer::CallerRecord,
                 expected: "no line whose \"record\" starts with lappi.caller_record".to_owned(),
@@ -852,7 +876,114 @@ pub fn assert_path_not_held_out(
             }
         }
     }
+    // A hardlink into held-out data is a second name no path layer sees: a regular file this
+    // door admits has one name. `metadata` follows a symlink, so a link to a multiply-linked
+    // file is seen too; a missing path or a directory has no link count to refuse here.
+    if let Ok(meta) = std::fs::metadata(&resolved) {
+        refuse_multiply_linked(&meta, &resolved)?;
+    }
     Ok(())
+}
+
+/// Refuse a regular file whose link count is above one (`st_nlink > 1`): Fable's ruling on the
+/// held-out residual (card ft-c5ea3e71, item 8; mirror of `qd_data.caller_records.
+/// refuse_multiply_linked`). A hardlink into held-out data is an ordinary second name in a
+/// training directory, invisible to every path layer and to the `(dev, ino)` identity, so a
+/// training member with more than one name is refused, never relinked. `meta` should be the
+/// OPENED file's, where there is a handle (a name added after a path check is then seen). A
+/// directory (its link count is above one by construction) and any other non-regular file are
+/// skipped: their refusal is the caller's.
+pub fn refuse_multiply_linked(
+    meta: &std::fs::Metadata,
+    path: &Path,
+) -> Result<(), HeldOutViolation> {
+    let links = link_count(meta);
+    if meta.is_file() && links.is_none_or(|n| n > 1) {
+        return Err(HeldOutViolation {
+            layer: HeldOutLayer::MultiplyLinked,
+            expected: "a training member with one name (st_nlink == 1)".to_owned(),
+            actual: match links {
+                Some(n) => format!("st_nlink = {n}: {}", path.display()),
+                None => format!("st_nlink unreadable on this platform: {}", path.display()),
+            },
+            detail: "CLAUDE.md rule 3: a file with more than one hard link may be a second name \
+                     for held-out data, which no path check can see. It is refused, not \
+                     relinked. Copy the bytes to a file of its own to train on it."
+                .to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn link_count(meta: &std::fs::Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(meta.nlink())
+}
+
+#[cfg(not(unix))]
+fn link_count(_meta: &std::fs::Metadata) -> Option<u64> {
+    None
+}
+
+/// What the rule-3 sweep recorded about one member: `(st_dev, st_ino)` of the file it checked
+/// (Rust form of Python's `MemberIdentities`, `python/qd_train/shards.py`). The sweep and the
+/// open are two steps, so a member swapped between them would be read unchecked; the opener
+/// proves, on the descriptor it holds, that it is the file the sweep saw and that it still has
+/// one name ([`MemberIdentity::assert_opened`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemberIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+impl MemberIdentity {
+    /// The identity of what `path` is now, refusing a regular file with more than one name.
+    /// A symlink is followed (the file a reader would get); a path that cannot be stat-ed is an
+    /// I/O error, not a pass.
+    #[cfg(unix)]
+    pub fn swept(path: &Path) -> Result<Self, DoorError> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(path).map_err(|source| DoorError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        refuse_multiply_linked(&meta, path)?;
+        Ok(Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+        })
+    }
+
+    /// `opened` is the metadata of the handle the caller opened `path` with. Refused unless it
+    /// is a regular file, the very file the sweep checked, with one name.
+    #[cfg(unix)]
+    pub fn assert_opened(
+        &self,
+        opened: &std::fs::Metadata,
+        path: &Path,
+    ) -> Result<(), HeldOutViolation> {
+        use std::os::unix::fs::MetadataExt;
+        if !opened.is_file() || (opened.dev(), opened.ino()) != (self.dev, self.ino) {
+            return Err(HeldOutViolation {
+                layer: HeldOutLayer::MemberReplaced,
+                expected: format!(
+                    "the file the sweep checked, (dev, ino) = ({}, {})",
+                    self.dev, self.ino
+                ),
+                actual: format!(
+                    "(dev, ino) = ({}, {}): {}",
+                    opened.dev(),
+                    opened.ino(),
+                    path.display()
+                ),
+                detail: "CLAUDE.md rule 3: this is not the file the rule-3 sweep checked; it was \
+                         replaced between the check and the open."
+                    .to_owned(),
+            });
+        }
+        refuse_multiply_linked(opened, path)
+    }
 }
 
 /// `os.path.abspath(Path(path).expanduser())`: absolute and `..`-normalised lexically, following

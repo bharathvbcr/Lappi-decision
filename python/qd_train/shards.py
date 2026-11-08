@@ -129,7 +129,12 @@ from .artifacts import (
     line_start_indices,
     padding_waste,
 )
-from .data_access import assert_path_not_held_out, open_training_data
+from .data_access import (
+    assert_path_not_held_out,
+    assert_single_link,
+    open_training_data,
+    refuse_multiply_linked,
+)
 from .tristate import NotRun, Ran, TriState, parse_tristate
 
 __all__ = [
@@ -2027,6 +2032,9 @@ def open_shard_member(path: Path, identities: MemberIdentities) -> IO[bytes]:
                     "was replaced between the check and the open."
                 ),
             )
+        # On the descriptor, not the path: a name added after the sweep is the same
+        # (dev, ino), so the identity check above passes it and only the link count shows it.
+        refuse_multiply_linked(st, path)
     except BaseException:
         os.close(fd)
         raise
@@ -2072,6 +2080,7 @@ def assert_shard_files_trainable(
     identities: MemberIdentities = {}
     for entry in sorted(entries):
         assert_path_not_held_out(entry, config=config, repo_root=repo_root)
+        assert_single_link(entry)
         try:
             st = entry.lstat()
         except OSError as exc:

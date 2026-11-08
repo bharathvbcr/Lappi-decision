@@ -19,6 +19,11 @@ sha2.workspace = true
 # The workspace's own crate, not a third-party dependency: `qd-train-data` runs qd-prep's
 # positive-controlled containment scan rather than a second implementation of it.
 qd-prep = { path = "../qd-prep" }
+# Also the workspace's own crate: `qd-release-check` calls `qd_export::verify_release_train_manifest`
+# (the one verifier of a release's train-manifest file against the ft ledger) instead of a second
+# implementation of it. No cycle: qd-export depends on qd-runtime only (and, for tests, qd-metal
+# and tessl); nothing in its tree depends on qd-preflight.
+qd-export = { path = "../qd-export" }
 
 # NEW DEPENDENCY, flagged deliberately (repo rule: no new dependency without asking).
 #

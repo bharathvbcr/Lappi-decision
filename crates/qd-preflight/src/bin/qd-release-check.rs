@@ -5,7 +5,12 @@
 //! qd-release-check build-requests --release DIR --val-requests VAL.jsonl --per-shape N --out REQUESTS.jsonl
 //! qd-release-check check  --release DIR --results RESULTS.jsonl --min-answered N
 //!                         [--verdicts V.jsonl [--calib-rows R.jsonl] [--calibration-report REPORT.json]]
+//!                         --ft-ledger LEDGER.jsonl [--train-manifest FILE]
 //! ```
+//!
+//! `check` also re-hashes the release's train manifest FILE against the sha256 the release and
+//! the hash-chained ft ledger rows recorded (`train_manifest_file`). `--ft-ledger` is not
+//! optional in effect: without it that check FAILS, it never passes and never skips.
 //!
 //! `replay` is one command: it sends the documented examples and every request in the given JSONL
 //! files through `qd oneshot --socket` (the product path), asks the warm build for its identity
@@ -23,6 +28,7 @@ use clap::{Parser, Subcommand};
 use qd_preflight::release_check::{
     Inputs, ReleaseView, ReplayConfig, Verdict, build_requests, documented_refusals, exit_code,
     load_examples, load_results, metrics, overall, replay, result_line, run_checks,
+    train_manifest_check,
 };
 
 #[derive(Parser, Debug)]
@@ -97,6 +103,15 @@ enum Command {
         calibration_report: Option<PathBuf>,
         #[arg(long)]
         eval_row_id: Option<String>,
+        /// The ft ledger the release was exported with (`qd-export --ft-ledger`). The
+        /// `train_manifest_file` check re-hashes the train manifest against the hash-chained ft
+        /// rows in it; without it that check FAILS (never passes, never skips).
+        #[arg(long)]
+        ft_ledger: Option<PathBuf>,
+        /// Check this file instead of the path the release records for its train manifest (the
+        /// manifest moved since the export). Its bytes must still hash to the recorded sha256.
+        #[arg(long)]
+        train_manifest: Option<PathBuf>,
         /// Also write the full report as JSON.
         #[arg(long)]
         json_out: Option<PathBuf>,
@@ -186,6 +201,8 @@ fn run() -> Result<ExitCode> {
             calib_rows,
             calibration_report,
             eval_row_id,
+            ft_ledger,
+            train_manifest,
             json_out,
         } => {
             let view = ReleaseView::load(&release)?;
@@ -199,7 +216,12 @@ fn run() -> Result<ExitCode> {
                 refusals: &refusals,
                 min_answered,
             };
-            let (checks, cov) = run_checks(&inp);
+            let (mut checks, cov) = run_checks(&inp);
+            checks.push(train_manifest_check(
+                &release,
+                ft_ledger.as_deref(),
+                train_manifest.as_deref(),
+            ));
 
             println!("release: {}", view.dir.display());
             println!(

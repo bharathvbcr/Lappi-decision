@@ -28,9 +28,19 @@ verdicts:
   raw U+2028 inside a string value is legal JSON and legitimate data, so it is passed), or a path
   that is neither a regular file nor a directory (a FIFO, a device has no stable bytes to scan).
   A check that could not run is never the same result as a check that passed.
-* ``clean``: everything else. A line longer than the line budget is skipped unparsed (the contract
-  writes no record over 64 KiB). The budget is on the line's content, without its ``\\n`` or
-  ``\\r\\n``, so a record of exactly the bound is scanned.
+* ``clean``: everything else.
+
+**A line over the line bound is refused, never skipped.** The bound (1 MiB, 16x the contract's
+64 KiB record cap) is on the line's content in BYTES (not characters), without its ``\\n`` or
+``\\r\\n``, so a record of exactly the bound is scanned and one byte more is refused as
+``unscannable``, naming the file and the line (``line N is longer than the B-byte line bound``).
+Skipping it (the rule until 2026-11-08, GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED-PYTHON-AND-RUST)
+left a place to hide a record. A line is read in one piece of at most bound + 2 bytes, so refusing
+one never reads an unbounded line into memory.
+
+**A training member with more than one hard link is refused** (``st_nlink > 1``, checked on the
+opened descriptor by :func:`refuse_multiply_linked`). A hardlink into held-out data is an ordinary
+second name in a training directory, invisible to every path layer (card ft-c5ea3e71, item 8).
 
 **A line is what ends in ``\\n``, with an optional preceding ``\\r`` stripped.** Every reader on
 the way to training splits that way (:func:`jsonl_lines`, :func:`split_jsonl_text`); the
@@ -50,11 +60,14 @@ any other non-regular path is refused as unscannable.
 from __future__ import annotations
 
 import json
+import os
 import re
 import stat
 from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO, Final
+
+from .errors import HeldOutViolation
 
 __all__ = [
     "CALLER_RECORD_PREFIX",
@@ -62,15 +75,18 @@ __all__ = [
     "MAX_GUARD_LINE_BYTES",
     "CallerRecordRefusal",
     "assert_no_caller_records",
+    "assert_single_link",
     "is_caller_record_line",
     "jsonl_lines",
+    "refuse_multiply_linked",
     "scan_stream",
     "split_jsonl_text",
 ]
 
 #: ``qd_runtime::caller_record::RECORD``. A prefix, so a later version is refused too.
 CALLER_RECORD_PREFIX: Final[str] = "lappi.caller_record"
-#: A longer line is skipped unparsed. The contract writes no record over 64 KiB.
+#: A longer line is refused (``unscannable``), not skipped. The contract writes no record over
+#: 64 KiB.
 MAX_GUARD_LINE_BYTES: Final[int] = 1 << 20
 #: A file longer than this is refused as unscanned. Mirrors the Rust guards.
 MAX_GUARD_BYTES: Final[int] = 8 << 30
@@ -110,11 +126,13 @@ def _pairs_record(pairs: _Pairs) -> bool:
     )
 
 
-def is_caller_record_line(line: bytes, line_bytes: int = MAX_GUARD_LINE_BYTES) -> bool:
-    """Whether one line (without its terminator) is a caller record. See the module docstring."""
+def is_caller_record_line(line: bytes) -> bool:
+    """Whether one line (without its terminator) is a caller record. See the module docstring.
+
+    The line bound is not applied here: :func:`scan_stream` refuses a line over it before this
+    is asked, so a line this function reads is never one that was skipped.
+    """
     line = line.removesuffix(b"\n").removesuffix(b"\r")
-    if len(line) > line_bytes:
-        return False
     try:
         obj = json.loads(line.decode("utf-8"), object_pairs_hook=_Pairs)
     except (ValueError, RecursionError):
@@ -128,13 +146,8 @@ def is_caller_record_line(line: bytes, line_bytes: int = MAX_GUARD_LINE_BYTES) -
     return False
 
 
-def _bare_cr(prev_cr: bool, chunk: bytes) -> tuple[bool, bool]:
-    """Whether ``chunk`` holds a ``\\r`` not followed by ``\\n``, and whether it ends in one.
-
-    ``prev_cr`` is a ``\\r`` that ended the previous chunk of the same line.
-    """
-    if prev_cr and chunk[:1] != b"\n":
-        return True, False
+def _bare_cr(chunk: bytes) -> tuple[bool, bool]:
+    """Whether ``chunk`` holds a ``\\r`` not followed by ``\\n``, and whether it ends in one."""
     for i in range(len(chunk) - 1):
         if chunk[i] == 13 and chunk[i + 1] != 10:
             return True, False
@@ -234,6 +247,53 @@ def _refuse_foreign_break(label: str, line_no: int, what: str) -> CallerRecordRe
     )
 
 
+def _refuse_overlong(label: str, line_no: int, line_bytes: int) -> CallerRecordRefusal:
+    """The refusal text is the oracle's: ``line N is longer than the B-byte line bound``."""
+    return CallerRecordRefusal(
+        "unscannable",
+        f"{label}: line {line_no} is longer than the {line_bytes}-byte line bound of the "
+        "caller-record guard, so it was not scanned (the contract writes no record over 64 KiB, "
+        "and a skipped line is a place to hide one). Refused rather than passed as clean "
+        "(CLAUDE.md rule 3)",
+    )
+
+
+def refuse_multiply_linked(st: os.stat_result, path: Path | str) -> None:
+    """Refuse a regular file whose link count is above one (``st_nlink > 1``).
+
+    Fable's ruling on the held-out residual (card ft-c5ea3e71, item 8): a hardlink into held-out
+    data is an ordinary second name in a training directory, so no path-based layer and no
+    ``(st_dev, st_ino)`` identity sees it. A training member with more than one name is refused.
+    Nothing is relinked or removed. ``st`` is the caller's own stat: from an OPENED descriptor
+    where there is one (a name added after a path check is then seen), else from
+    :func:`assert_single_link`. A directory is skipped (its link count is above one by
+    construction), and so is anything that is not a regular file: that refusal is the caller's.
+    """
+    if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+        raise HeldOutViolation(
+            expected="a training member with one name (st_nlink == 1)",
+            actual=f"st_nlink = {st.st_nlink}: {path}",
+            detail=(
+                "CLAUDE.md rule 3: a file with more than one hard link may be a second name for "
+                "held-out data, which no path check can see. It is refused, not relinked. Copy "
+                "the bytes to a file of its own to train on it."
+            ),
+        )
+
+
+def assert_single_link(path: Path | str) -> None:
+    """:func:`refuse_multiply_linked` on ``path``'s target (a symlink is followed to it).
+
+    A path that does not exist or cannot be stat-ed has no link count to read and is left to the
+    read that follows, which names it.
+    """
+    try:
+        st = Path(path).stat()
+    except OSError:
+        return
+    refuse_multiply_linked(st, path)
+
+
 def split_jsonl_text(text: str) -> list[str]:
     """``text`` as the guard splits it: on ``\\n`` alone, a preceding ``\\r`` stripped.
 
@@ -283,7 +343,9 @@ def scan_stream(
             )
     total = 0
     line_no = 0
-    # Room for the content, a '\r' and a '\n': a record of exactly `line_bytes` is scanned.
+    # Room for the content, a '\r' and a '\n': a record of exactly `line_bytes` is scanned. A line
+    # is read in one piece of at most this many bytes, so memory is bounded by the line bound
+    # whatever the file holds; a longer line is refused below, never read on.
     read_cap = line_bytes + 2
     while True:
         line = fh.readline(read_cap)
@@ -291,37 +353,23 @@ def scan_stream(
             return
         line_no += 1
         total += len(line)
-        overlong = not line.endswith(b"\n") and len(line) == read_cap
         # A trailing CRLF's '\r' is not bare; the rest of the line may hold none.
-        bare, carry = _bare_cr(False, line)
+        bare, carry = _bare_cr(line)
         if bare:
             raise _refuse_bare_cr(label, line_no)
-        # A line is walked only when a C-level scan finds a candidate; an over-long one is always
-        # walked, because the string state must carry across the reads that make it up.
-        breaks = _BreakScan() if overlong else None
-        foreign = (
-            breaks.feed(line) if breaks is not None
-            else _BreakScan().feed(line) if _maybe_break(line) else None
-        )
+        # A line is walked only when a C-level scan finds a candidate.
+        foreign = _BreakScan().feed(line) if _maybe_break(line) else None
         if foreign is not None:
             raise _refuse_foreign_break(label, line_no, foreign)
-        if breaks is not None:
-            # Over-long: drain the rest of the line unparsed, still counting it.
-            while True:
-                rest = fh.readline(1 << 20)
-                total += len(rest)
-                bare, carry = _bare_cr(carry, rest)
-                if bare or (not rest and carry):
-                    raise _refuse_bare_cr(label, line_no)
-                foreign = breaks.feed(rest)
-                if foreign is not None:
-                    raise _refuse_foreign_break(label, line_no, foreign)
-                if not rest or rest.endswith(b"\n") or total > max_bytes:
-                    break
-        elif carry:
+        if not line.endswith(b"\n") and len(line) == read_cap:
+            raise _refuse_overlong(label, line_no, line_bytes)
+        if carry:
             # A lone '\r' ended the last line of the stream.
             raise _refuse_bare_cr(label, line_no)
-        elif is_caller_record_line(line, line_bytes):
+        # The bound is on the content in BYTES, without its '\n' or '\r\n'.
+        if len(line.removesuffix(b"\n").removesuffix(b"\r")) > line_bytes:
+            raise _refuse_overlong(label, line_no, line_bytes)
+        if is_caller_record_line(line):
             raise CallerRecordRefusal(
                 "record",
                 f"{label}: line {line_no} is a caller record ({CALLER_RECORD_PREFIX}). Caller "
@@ -357,4 +405,7 @@ def assert_no_caller_records(
             "scan), so it is refused rather than passed as clean (CLAUDE.md rule 3)",
         )
     with p.open("rb") as fh:
+        # On the opened descriptor, not the path: a name added between the stat above and this
+        # open cannot slip past, and a symlink is followed to the file that is really read.
+        refuse_multiply_linked(os.fstat(fh.fileno()), p)
         scan_stream(fh, label=str(p), max_bytes=max_bytes, line_bytes=line_bytes)

@@ -66,7 +66,8 @@ pub fn check_held_out_path(path: &Path) -> Result<(), String> {
 
 /// `crates/qd-train/src/held_out.rs::CALLER_RECORD_PREFIX`.
 pub const CALLER_RECORD_PREFIX: &str = "lappi.caller_record";
-/// A longer line is skipped unparsed: the contract writes no record over 64 KiB.
+/// A line whose content is longer than this many BYTES is refused as unscannable, never skipped:
+/// the contract writes no record over 64 KiB, and a skipped line is a place to hide one.
 pub const MAX_GUARD_LINE_BYTES: usize = 1 << 20;
 /// A file longer than this is refused as unscanned, never passed as clean.
 pub const MAX_GUARD_BYTES: u64 = 8 << 30;
@@ -191,32 +192,24 @@ fn damaged_record_line(line: &[u8]) -> bool {
 /// One line (terminator already removed) is a caller record when it is JSONL whose top-level
 /// `"record"` key (any copy of a duplicated key) starts with the prefix, or a JSON array holding
 /// such an object; a line that parses and is not that is clean, however much text it quotes. A
-/// line that does not parse is read by [`damaged_record_line`]. The budget is on the content, so
-/// a record of exactly `line_bytes` is read.
-fn is_caller_record_line(line: &[u8], line_bytes: usize) -> bool {
+/// line that does not parse is read by [`damaged_record_line`]. The line bound is not applied
+/// here: [`scan_caller_records`] refuses a line over it before this is asked.
+fn is_caller_record_line(line: &[u8]) -> bool {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    if line.len() > line_bytes {
-        return false;
-    }
     match serde_json::from_slice::<serde_json::Value>(line) {
         Ok(_) => top_level_record(line),
         Err(_) => damaged_record_line(line),
     }
 }
 
-/// Whether `chunk` holds a `\r` not followed by `\n`, and whether it ends in one. `prev_cr` is a
-/// `\r` that ended the previous chunk of the same line.
-fn bare_cr(prev_cr: bool, chunk: &[u8]) -> (bool, bool) {
-    if prev_cr && chunk.first() != Some(&b'\n') {
-        return (true, false);
-    }
+/// Whether `chunk` holds a `\r` not followed by `\n`, and whether it ends in one.
+fn bare_cr(chunk: &[u8]) -> (bool, bool) {
     let inner = chunk.windows(2).any(|w| w[0] == b'\r' && w[1] != b'\n');
     (inner, chunk.last() == Some(&b'\r'))
 }
 
-/// Finds a `str.splitlines()` separator the guard does not split on, in one line. Fed the line in
-/// chunks (an over-long line is read in pieces); the JSON string state and the last two bytes
-/// carry across them. A raw control character (`\x0b`, `\x0c`, `\x1c`..`\x1e`) is refused
+/// Finds a `str.splitlines()` separator the guard does not split on, in one line (the JSON string
+/// state and the last two bytes are kept across `feed` calls). A raw control character (`\x0b`, `\x0c`, `\x1c`..`\x1e`) is refused
 /// anywhere: it is not legal inside a JSON string either. U+0085, U+2028 and U+2029 are refused
 /// outside a string only: inside a string value they are legal JSON and legitimate data, and the
 /// readers split on `\n` alone. A backslash escapes the byte after it, in or out of a string.
@@ -288,6 +281,16 @@ enum Verdict {
     Unscannable(String),
 }
 
+/// The oracle's words for an over-long line (`fixtures/caller/guard-cases.json`,
+/// `expect_reason: "overlong"`): every implementation says exactly this.
+fn overlong_verdict(line_no: usize, line_bytes: usize) -> Verdict {
+    Verdict::Unscannable(format!(
+        "line {line_no} is longer than the {line_bytes}-byte line bound of the caller-record \
+         guard, so it was not scanned (the contract writes no record over 64 KiB, and a skipped \
+         line is a place to hide one)"
+    ))
+}
+
 fn bare_cr_verdict(line_no: usize) -> Verdict {
     Verdict::Unscannable(format!(
         "line {line_no} holds a bare carriage return; the readers split lines differently \
@@ -313,7 +316,9 @@ fn scan_caller_records(
             "longer than the {max_bytes}-byte budget, so it was not fully scanned"
         ))
     };
-    // Room for the content, a '\r' and a '\n': a record of exactly `line_bytes` is scanned.
+    // Room for the content, a '\r' and a '\n': a record of exactly `line_bytes` is scanned. A
+    // line is read in one piece of at most this many bytes, so memory is bounded by the line
+    // bound whatever the stream holds; a longer line is refused below, never read on.
     let read_cap = line_bytes as u64 + 2;
     let mut total: u64 = 0;
     let mut line_no = 0usize;
@@ -329,52 +334,27 @@ fn scan_caller_records(
         }
         line_no += 1;
         total += n as u64;
-        let overlong = buf.last() != Some(&b'\n') && buf.len() as u64 == read_cap;
-        let (bare, mut carry) = bare_cr(false, &buf);
+        let (bare, carry) = bare_cr(&buf);
         if bare {
             return Err(bare_cr_verdict(line_no));
         }
-        let mut breaks = BreakScan::default();
-        if let Some(what) = breaks.feed(&buf) {
+        if let Some(what) = BreakScan::default().feed(&buf) {
             return Err(foreign_break_verdict(line_no, what));
         }
-        if overlong {
-            // Over-long: drain the rest of the line unparsed, still counting every byte.
-            loop {
-                let chunk = reader.fill_buf().map_err(io_err)?;
-                if chunk.is_empty() {
-                    if carry {
-                        return Err(bare_cr_verdict(line_no));
-                    }
-                    break;
-                }
-                let (used, done) = match chunk.iter().position(|b| *b == b'\n') {
-                    Some(i) => (i + 1, true),
-                    None => (chunk.len(), false),
-                };
-                total += used as u64;
-                let (bare, c) = bare_cr(carry, &chunk[..used]);
-                carry = c;
-                let foreign = breaks.feed(&chunk[..used]);
-                reader.consume(used);
-                if bare {
-                    return Err(bare_cr_verdict(line_no));
-                }
-                if let Some(what) = foreign {
-                    return Err(foreign_break_verdict(line_no, what));
-                }
-                if total > max_bytes || done {
-                    break;
-                }
-            }
-        } else if carry {
+        if buf.last() != Some(&b'\n') && buf.len() as u64 == read_cap {
+            return Err(overlong_verdict(line_no, line_bytes));
+        }
+        if carry {
             // A lone '\r' ended the last line of the stream.
             return Err(bare_cr_verdict(line_no));
-        } else {
-            let content = buf.strip_suffix(b"\n").unwrap_or(&buf);
-            if is_caller_record_line(content, line_bytes) {
-                return Err(Verdict::Record(line_no));
-            }
+        }
+        // The bound is on the content in BYTES, without its '\n' or '\r\n'.
+        let content = buf.strip_suffix(b"\n").unwrap_or(&buf);
+        if content.strip_suffix(b"\r").unwrap_or(content).len() > line_bytes {
+            return Err(overlong_verdict(line_no, line_bytes));
+        }
+        if is_caller_record_line(content) {
+            return Err(Verdict::Record(line_no));
         }
         if total > max_bytes {
             return Err(over_budget());
@@ -412,7 +392,38 @@ fn scan_path(path: &Path, what: &str, line_bytes: usize, max_bytes: u64) -> Resu
         ));
     }
     let file = File::open(path).map_err(|e| format!("{label}: {e}"))?;
+    // On the opened handle, not the path: a name added between the stat above and this open
+    // cannot slip past, and a symlink is followed to the file that is really read.
+    let opened = file.metadata().map_err(|e| format!("{label}: {e}"))?;
+    refuse_multiply_linked(&opened, &label)?;
     scan_label(BufReader::new(file), &label, line_bytes, max_bytes)
+}
+
+/// Refuse a regular file whose link count is above one (`st_nlink > 1`): Fable's ruling on the
+/// held-out residual (card ft-c5ea3e71, item 8). A hardlink into held-out data is an ordinary
+/// second name in a training directory, which no path check sees, so a training input with more
+/// than one name is refused, never relinked. `meta` is the OPENED file's. A directory or any
+/// non-regular file is skipped here: its refusal is the caller's.
+#[cfg(unix)]
+fn refuse_multiply_linked(meta: &std::fs::Metadata, label: &str) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    if meta.is_file() && meta.nlink() > 1 {
+        return Err(format!(
+            "{label}: st_nlink = {}; a file with more than one hard link may be a second name \
+             for held-out data, which no path check can see. Refused, not relinked: copy the \
+             bytes to a file of its own to train on it (CLAUDE.md rule 3).",
+            meta.nlink()
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn refuse_multiply_linked(_meta: &std::fs::Metadata, label: &str) -> Result<(), String> {
+    Err(format!(
+        "{label}: the hard-link count of a training input cannot be read on this platform, so \
+         it is refused rather than passed (CLAUDE.md rule 3)."
+    ))
 }
 
 fn scan_label(
@@ -519,6 +530,114 @@ mod tests {
         }
         assert!(refuse_training_input(Path::new("/d/heldoutset/x"), "c").is_ok());
         assert!(refuse_training_input(Path::new("/d/missing/x.json"), "c").is_ok());
+    }
+
+    /// A reader that serves an endless line and counts what was taken from it.
+    struct Endless(std::rc::Rc<std::cell::Cell<u64>>);
+
+    impl io::Read for Endless {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            buf.fill(b'x');
+            self.0.set(self.0.get() + buf.len() as u64);
+            Ok(buf.len())
+        }
+    }
+
+    /// GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED: the cases that carry `expect_reason: "overlong"`
+    /// (python/tests/test_caller_records_overlong.py and qd-train's overlong_line_refusal.rs run
+    /// the same ones) are refused naming the file, the line and the byte bound.
+    #[test]
+    fn an_overlong_line_is_refused_naming_the_file_the_line_and_the_bound() {
+        let mut seen = 0;
+        for case in oracle() {
+            if case["expect_reason"].as_str() != Some("overlong") {
+                continue;
+            }
+            seen += 1;
+            let name = case["name"].as_str().unwrap();
+            let line_bytes = case["line_bytes"].as_u64().unwrap() as usize;
+            let got = scan_label(&oracle_bytes(&case)[..], "pool.jsonl", line_bytes, 8 << 30)
+                .expect_err(name);
+            let want = format!(
+                "line {} is longer than the {line_bytes}-byte line bound",
+                case["expect_line"].as_u64().unwrap()
+            );
+            assert!(
+                got.starts_with("pool.jsonl: ") && got.contains(&want),
+                "{name}: {got}"
+            );
+        }
+        assert!(seen >= 8, "the overlong cases shrank to {seen}");
+    }
+
+    #[test]
+    fn refusing_an_endless_line_reads_a_bounded_prefix_only() {
+        let served = std::rc::Rc::new(std::cell::Cell::new(0));
+        let reader = BufReader::with_capacity(1 << 12, Endless(served.clone()));
+        let got = scan_label(reader, "endless", 1000, 1 << 40).unwrap_err();
+        assert!(
+            got.contains("line 1 is longer than the 1000-byte line bound"),
+            "{got}"
+        );
+        assert!(
+            served.get() <= 1 << 16,
+            "read {} bytes of an endless line",
+            served.get()
+        );
+    }
+
+    #[test]
+    fn the_default_bound_is_in_bytes_on_a_file_and_one_byte_less_passes() {
+        let dir = scratch("overlong-default");
+        let line = |n: usize| format!("{{\"a\":1}}\n{{\"pad\":\"{}\"}}\n", "x".repeat(n - 10));
+        let ok = dir.join("at.jsonl");
+        let over = dir.join("over.jsonl");
+        std::fs::write(&ok, line(MAX_GUARD_LINE_BYTES)).unwrap();
+        std::fs::write(&over, line(MAX_GUARD_LINE_BYTES + 1)).unwrap();
+        assert!(refuse_caller_records(&ok, "src").is_ok());
+        let err = refuse_caller_records(&over, "src").unwrap_err();
+        assert!(
+            err.contains(&over.display().to_string())
+                && err.contains(&format!(
+                    "line 2 is longer than the {MAX_GUARD_LINE_BYTES}-byte line bound"
+                )),
+            "{err}"
+        );
+    }
+
+    /// Card ft-c5ea3e71 item 8 (Fable's ruling): a training input with `st_nlink > 1` is refused,
+    /// on the opened file, never relinked. Mirror of `python/tests/test_hardlink_refusal.py`.
+    #[test]
+    fn a_training_input_with_a_second_name_is_refused_and_a_single_name_passes() {
+        let dir = scratch("hardlink");
+        let held = dir.join("heldout-copy.jsonl");
+        std::fs::write(&held, "{\"a\":1}\n").unwrap();
+        let pool = dir.join("pool.jsonl");
+        std::fs::write(&pool, "{\"a\":1}\n").unwrap();
+        assert!(
+            refuse_training_input(&pool, "--config").is_ok(),
+            "control: one name"
+        );
+        let linked = dir.join("linked.jsonl");
+        std::fs::hard_link(&held, &linked).unwrap();
+        for path in [&linked, &held] {
+            let err = refuse_training_input(path, "--config").unwrap_err();
+            assert!(
+                err.contains("st_nlink = 2") && err.contains("--config"),
+                "{err}"
+            );
+        }
+        // a symlink is followed to the file that is really read
+        let sym = dir.join("sym.jsonl");
+        std::os::unix::fs::symlink(&linked, &sym).unwrap();
+        assert!(
+            refuse_caller_records(&sym, "src")
+                .unwrap_err()
+                .contains("st_nlink = 2")
+        );
+        // a directory's link count is above one by construction and is not a member
+        std::fs::create_dir_all(dir.join("d/inner")).unwrap();
+        assert!(refuse_caller_records(&dir.join("d"), "src").is_ok());
     }
 
     const REC: &str = r#"{"record":"lappi.caller_record","record_version":1,"kind":"decision"}"#;

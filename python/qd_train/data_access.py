@@ -47,6 +47,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from qd_data.caller_records import assert_single_link, refuse_multiply_linked
 from qd_data.config import DataConfig
 from qd_data.errors import HeldOutViolation
 from qd_data.manifest import Manifest
@@ -58,8 +59,10 @@ __all__ = [
     "TrainingData",
     "assert_manifest_trainable",
     "assert_path_not_held_out",
+    "assert_single_link",
     "held_out_check_report",
     "open_training_data",
+    "refuse_multiply_linked",
 ]
 
 
@@ -221,8 +224,10 @@ def open_training_data(
     """
     path = Path(path)
     assert_path_not_held_out(path, config=config, repo_root=repo_root)
+    assert_single_link(path)
     file_sha256 = _file_sha256(path)
     manifest = Manifest.read(path)  # re-derives and checks data_snapshot_hash
+    assert_single_link(path)  # a name added while it was read
     if _file_sha256(path) != file_sha256:
         raise HeldOutViolation(
             expected="a manifest file unchanged while it was opened",

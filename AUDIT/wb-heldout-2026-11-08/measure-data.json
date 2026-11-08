@@ -1,0 +1,36 @@
+[
+ {
+  "root": "/Users/bharath/Code/research/Lappi-decision/data",
+  "exists": true,
+  "regular_files": 124,
+  "symlinks": 0,
+  "nlink_gt1": 0,
+  "nlink_examples": [],
+  "errors": [],
+  "error_count": 0,
+  "jsonl_files": 25,
+  "jsonl_over_1MiB_line": [],
+  "jsonl_longest_5": [
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/own-swift-corpus-v2/examples.jsonl",
+    "longest_line_bytes": 1037651
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/own-swift-pool-v1.jsonl",
+    "longest_line_bytes": 517506
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/commitpackft/go.jsonl",
+    "longest_line_bytes": 124071
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/.build-b/plan/candidates.jsonl",
+    "longest_line_bytes": 77453
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/own-swift-composed-v2-prefixed/examples.jsonl",
+    "longest_line_bytes": 70838
+   }
+  ]
+ }
+]
