@@ -46,8 +46,12 @@ finish() {
   exit "$1"
 }
 
+# A value of only whitespace is unset, as the Makefile's $(strip) reads it: it would otherwise pass
+# here and fail steps later, after the val rows were read and the requests built.
+blank() { [ -z "${1//[[:space:]]/}" ]; }
+
 need() {
-  if [ -z "${2:-}" ]; then
+  if blank "${2:-}"; then
     echo "NotRun: release-replay - $1 is not set; this flow has no default for it and did not run."
     finish "$NOT_RUN"
   fi
@@ -125,7 +129,7 @@ if [ "$rc" -ne 0 ]; then step_status "$rc"; finish $?; fi
 
 echo "======== 4/4 check ========"
 set -- check --release "$RELEASE_DIR" --results "$REPLAY_RESULTS" --min-answered "$MIN_ANSWERED" --repo "$REPO" --ft-ledger "$FT_LEDGER"
-[ -n "${TRAIN_MANIFEST:-}" ] && set -- "$@" --train-manifest "$TRAIN_MANIFEST"
+blank "${TRAIN_MANIFEST:-}" || set -- "$@" --train-manifest "$TRAIN_MANIFEST"
 [ -n "${VERDICTS:-}" ] && set -- "$@" --verdicts "$VERDICTS"
 [ -n "${CALIB_ROWS:-}" ] && set -- "$@" --calib-rows "$CALIB_ROWS"
 [ -n "${CALIBRATION_REPORT:-}" ] && set -- "$@" --calibration-report "$CALIBRATION_REPORT"

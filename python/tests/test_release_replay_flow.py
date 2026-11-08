@@ -135,6 +135,7 @@ def _run(
     min_answered: str | None,
     *,
     drop: str | None = None,
+    set_env: dict[str, str] | None = None,
     bound_to: str | None = "ab" * 32,
 ) -> subprocess.CompletedProcess[str]:
     env = {
@@ -154,6 +155,7 @@ def _run(
         env["MIN_ANSWERED"] = min_answered
     if drop is not None:
         env.pop(drop, None)
+    env.update(set_env or {})
     return subprocess.run(
         ["bash", str(SCRIPT)],
         cwd=d, env=env, capture_output=True, text=True, timeout=300, check=False,

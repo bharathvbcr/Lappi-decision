@@ -103,6 +103,22 @@ fit step. Open question for the owner: should the extraction steps be marked too
 - **Merge order: wB then wC.** This branch passes flags only wB's binary accepts: on a binary without them clap
   refuses (exit 2), which is why the flow tests strip them.
 
+### Adversarial-review follow-ups
+- `tools/release_replay.sh`: a whitespace-only value now reads as unset for every `need` (new `blank`
+  helper), and a whitespace-only TRAIN_MANIFEST leaves `--train-manifest` off, as the Makefile's `$(strip)`
+  already did. Test (fails before, run as batch step 16 against the tree at 1d72b62):
+  `test_release_replay_reads_a_whitespace_only_required_value_as_unset` and the TRAIN_MANIFEST case.
+- Make-to-shell quote injection in recipe variables is a pre-existing class, NOT fixed here:
+  GAP-WC-MAKE-TO-SHELL-QUOTE-INJECTION-IN-RECIPE-VARIABLES-2026-11-08 (carried to ft-33e1b940).
+- Gate 4 reads the train manifest at the path the release records, not wB's `--train-manifest` override, so
+  TRAIN_MANIFEST steers the `train_manifest_file` check only: GAP-WC-GATE-4-IGNORES-THE-TRAIN-MANIFEST-OVERRIDE-2026-11-08
+  (qd-preflight is wB's; wave 2).
+- Definition of "the run's declared target" (AC3): `qd-train-data` reads the target from `--run-target`
+  (the Makefile's `RUN_TARGET`) AND from a `run_target` field inside the train manifest
+  (`train_data.rs::tier_mac_only`; either saying `cloud` is cloud, `mac` from either admits). "An unset RUN_TARGET
+  refuses vani-agreed rows" therefore holds for manifests that declare no `run_target`; the Python writer never
+  writes one, so every manifest it produces is in that case.
+
 ### Deferred, with reasons
 - AC5 ledger row (daemon + LoRA-2B step, pressure sampled): needs a LoRA provider (ft-d066187f,
   ft-57fc7484 b5) and a quiet host.

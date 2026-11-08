@@ -119,3 +119,28 @@ def test_release_replay_without_train_manifest_runs_and_leaves_the_flag_off(
     argv = shlex.split(checks[0])
     assert argv[argv.index("--ft-ledger") + 1] == str(tmp_path / "ft-ledger.jsonl")
     assert "--train-manifest" not in argv
+
+
+@pytest.mark.parametrize("name", ["RELEASE_DIR", "VAL_ROWS", "MIN_ANSWERED", "REPLAY_RESULTS",
+                                  "SOCKET", "FT_LEDGER"])
+@pytest.mark.parametrize("blank", [" ", "\t", "  \t "])
+def test_release_replay_reads_a_whitespace_only_required_value_as_unset(
+    tmp_path: Path, name: str, blank: str
+) -> None:
+    # Before the fix a blank FT_LEDGER passed `need` and failed after steps 1-3 had run.
+    env = {**os.environ, "RELEASE_DIR": "/rel", "VAL_ROWS": "/v", "MIN_ANSWERED": "3",
+           "REPLAY_RESULTS": "/r", "SOCKET": "/s", "FT_LEDGER": "/l", name: blank}
+    done = subprocess.run(["bash", str(REPO / "tools" / "release_replay.sh")], env=env,
+                          capture_output=True, text=True, timeout=60, check=False, cwd=tmp_path)
+    assert done.returncode == 3, (done.stdout, done.stderr)
+    assert f"{name} is not set" in done.stdout
+
+
+def test_release_replay_leaves_the_flag_off_for_a_whitespace_only_train_manifest(
+    tmp_path: Path, release_check_bin: Path
+) -> None:
+    done = _run(tmp_path, release_check_bin, _val_rows(4), "3", set_env={"TRAIN_MANIFEST": "  "})
+    checks = [ln for ln in (tmp_path / "check-argv.log").read_text("utf-8").splitlines()
+              if ln.startswith("check ")]
+    assert len(checks) == 1, (done.stdout, done.stderr)
+    assert "--train-manifest" not in shlex.split(checks[0])
