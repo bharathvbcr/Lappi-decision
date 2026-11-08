@@ -42,7 +42,8 @@ def _bytes(case: dict) -> bytes:
 
 def test_the_fixture_carries_the_boundary_cases_the_ruling_names() -> None:
     names = " | ".join(c["name"] for c in ORACLE["cases"])
-    needles = ("exactly the bound", "one byte over", "crlf", "no newline", "multi-byte", "empty file")
+    needles = ("exactly the bound", "one byte over", "crlf", "no newline", "multi-byte")
+    assert "empty file" in names
     for needle in needles:
         assert needle in names, needle
     assert len(OVERLONG) >= 8
