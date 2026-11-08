@@ -106,7 +106,7 @@ from qd_data.loaders import (
     parse_squad,
     read_jsonl,
 )
-from qd_data.manifest import build_manifests
+from qd_data.manifest import ADAPTER_VISIBILITY_DEFAULT, build_manifests
 from qd_data.mixture import build_mixture
 from qd_data.rows import MAX_DEDUPE_TEXT_BYTES, DataRow
 from qd_data.schema import SpanSlot
@@ -3529,6 +3529,7 @@ def run(
     dedupe_report_out: Path | None = None,
     spancheck_in_qd_prep: bool = False,
     v6_data_rules: bool = True,
+    adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT,
 ) -> Measured:
     """Build, measure and write one shard set, and return what was measured.
 
@@ -3942,7 +3943,8 @@ def run(
         )
         print(f"  replay partition: {partition.counts()}")
     manifests = build_manifests(
-        config=config, mixture=mixture, dedupe_report=report, split_report=split_report
+        config=config, mixture=mixture, dedupe_report=report, split_report=split_report,
+        adapter_visibility=adapter_visibility,
     )
     without_train = manifests["train"].val_without_train
     if without_train and without_train["count"]:
@@ -3970,7 +3972,7 @@ def run(
         paths["replay"] = out / "data" / "pool" / "train-replay.json"
         build_manifests(
             config=config, mixture=mixture, dedupe_report=report,
-            split_report=replay_report,
+            split_report=replay_report, adapter_visibility=adapter_visibility,
         )["train"].write(paths["replay"], allow_not_run=not_run_snapshot)
         print(f"  replay manifest: {paths['replay']} ({len(replay_rows)} entries)")
     train_rows = list(split_report.rows_by_split.get("train", ()))
@@ -4764,6 +4766,16 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--adapter-visibility", choices=("public", "private"),
+        default=ADAPTER_VISIBILITY_DEFAULT,
+        help=(
+            "who may receive an adapter trained on this pool, written into every manifest "
+            "(qd-release-check gate 4 reads it from the train manifest). Default public, which "
+            "refuses a BY-SA, research-only or vani-agreed row; private is written only when "
+            "stated here, never inferred from the pool"
+        ),
+    )
+    parser.add_argument(
         "--legacy-v5-data-rules", action="store_true",
         help=(
             "build under v5's data rules, ONLY to reproduce an already-pinned v5 shard set. "
@@ -4833,6 +4845,7 @@ def main(argv: list[str] | None = None) -> int:
         "dedupe_report_out": args.dedupe_report_out,
         "spancheck_in_qd_prep": args.spancheck_in_qd_prep,
         "v6_data_rules": not args.legacy_v5_data_rules,
+        "adapter_visibility": args.adapter_visibility,
     }
     if args.ledger is None:
         run(**run_kwargs)
@@ -4948,6 +4961,10 @@ def main(argv: list[str] | None = None) -> int:
         # Only under v6 (the default): it decides which rows exist and which survive dedupe.
         # A legacy v5 build records no key, so its recipe_hash is what v5's was.
         recipe["v6_data_rules"] = True
+    if args.adapter_visibility != ADAPTER_VISIBILITY_DEFAULT:
+        # Stated only when it is not the default, so every public build keeps the recipe_hash it
+        # had before the flag existed; a private build is a different artifact and says so.
+        recipe["adapter_visibility"] = args.adapter_visibility
     # It decides which rows exist (the contradictory-prompt drop runs only under it).
     recipe["max_consistency_rows"] = PIPELINE_MAX_CONSISTENCY_ROWS
     protocol = Protocol(

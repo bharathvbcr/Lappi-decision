@@ -118,6 +118,7 @@ pub fn tiny_release(tag: &str, edit_source_manifest: impl FnOnce(&mut Value)) ->
         allow_extra: Vec::new(),
         averaged_head_preregistration: None,
         ft_ledger: None,
+        adapter_visibility: qd_export::AdapterVisibility::Public,
         out: out.clone(),
     })
     .expect("the tiny fixture exports");
