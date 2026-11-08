@@ -2,8 +2,9 @@
 and `tools/release_replay.sh`.
 
 Lane wB's `train_manifest_file` check (`qd_export::verify_release_train_manifest`) reads both flags
-of `check`. They are wired here with no default: an unset FT_LEDGER or TRAIN_MANIFEST is NotRun
-(exit 3) before anything runs, never a flag silently left off, and set ones are passed verbatim.
+of `check`. FT_LEDGER is required with no default: unset is NotRun (exit 3) before anything runs,
+never a flag silently left off. TRAIN_MANIFEST is an optional override (the release records the path),
+passed as `--train-manifest` only when set. Set values are passed verbatim.
 
 Observed, not read off the text: make expands the real `RELEASE_CHECK_CMD` and it runs with a
 stand-in `cargo` that records the argv it was given; the script is run end to end behind a wrapper
@@ -58,21 +59,22 @@ def _run_cmd(tmp_path: Path, cmd: str) -> tuple[subprocess.CompletedProcess[str]
     return done, log
 
 
-@pytest.mark.parametrize(
-    ("given", "missing"),
-    [
-        (("TRAIN_MANIFEST=/t.json",), "FT_LEDGER"),
-        (("FT_LEDGER=/l.jsonl",), "TRAIN_MANIFEST"),
-        ((), "FT_LEDGER"),
-    ],
-)
-def test_an_unset_variable_is_notrun_and_cargo_is_never_run(
-    tmp_path: Path, given: tuple[str, ...], missing: str
+@pytest.mark.parametrize("given", [("TRAIN_MANIFEST=/t.json",), ()])
+def test_an_unset_ft_ledger_is_notrun_and_cargo_is_never_run(
+    tmp_path: Path, given: tuple[str, ...]
 ) -> None:
     done, log = _run_cmd(tmp_path, _cmd(tmp_path, *given))
     assert done.returncode == 3, (done.stdout, done.stderr)
-    assert f"{missing} is not set" in done.stdout
+    assert "FT_LEDGER is not set" in done.stdout
     assert not log.exists(), "the check must not run with a flag left off"
+
+
+def test_an_unset_train_manifest_is_not_an_error_and_the_flag_is_left_off(tmp_path: Path) -> None:
+    done, log = _run_cmd(tmp_path, _cmd(tmp_path, "FT_LEDGER=/l.jsonl"))
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    argv = shlex.split(log.read_text("utf-8").strip())
+    assert argv[argv.index("--ft-ledger") + 1] == "/l.jsonl"
+    assert "--train-manifest" not in argv
 
 
 def test_both_set_are_passed_to_check_verbatim(tmp_path: Path) -> None:
@@ -98,11 +100,22 @@ def test_release_replay_passes_both_flags_to_check(
     assert argv[argv.index("--train-manifest") + 1] == str(tmp_path / "rel" / "train-manifest.json")
 
 
-@pytest.mark.parametrize("missing", ["FT_LEDGER", "TRAIN_MANIFEST"])
-def test_release_replay_without_either_is_notrun_and_runs_nothing(
-    tmp_path: Path, release_check_bin: Path, missing: str
+def test_release_replay_without_ft_ledger_is_notrun_and_runs_nothing(
+    tmp_path: Path, release_check_bin: Path
 ) -> None:
-    done = _run(tmp_path, release_check_bin, _val_rows(4), "3", drop=missing)
+    done = _run(tmp_path, release_check_bin, _val_rows(4), "3", drop="FT_LEDGER")
     assert done.returncode == 3, (done.stdout, done.stderr)
-    assert f"{missing} is not set" in done.stdout
+    assert "FT_LEDGER is not set" in done.stdout
     assert not (tmp_path / "check-argv.log").exists()
+
+
+def test_release_replay_without_train_manifest_runs_and_leaves_the_flag_off(
+    tmp_path: Path, release_check_bin: Path
+) -> None:
+    done = _run(tmp_path, release_check_bin, _val_rows(4), "3", drop="TRAIN_MANIFEST")
+    checks = [ln for ln in (tmp_path / "check-argv.log").read_text("utf-8").splitlines()
+              if ln.startswith("check ")]
+    assert len(checks) == 1, (done.stdout, done.stderr)
+    argv = shlex.split(checks[0])
+    assert argv[argv.index("--ft-ledger") + 1] == str(tmp_path / "ft-ledger.jsonl")
+    assert "--train-manifest" not in argv

@@ -82,28 +82,26 @@ fit step. Open question for the owner: should the extraction steps be marked too
 (GAP-WC-SPAN-REFIT-EXTRACTION-STEPS-NOT-MARKED-TRAINING-2026-11-08).
 
 ### Scope addition: `--ft-ledger` / `--train-manifest` wiring for wB's `train_manifest_file` check
-- Spellings read from lane wB's branch (`wB-heldout` HEAD 63fd9d5, `qd-release-check.rs`, committed):
-  `check ... [--ft-ledger LEDGER.jsonl] [--train-manifest FILE]`, both `Option<PathBuf>`.
-- `Makefile`: `FT_LEDGER ?=` and `TRAIN_MANIFEST ?=` (no defaults); `RELEASE_CHECK_CMD` guards each with the
-  `need` macro (unset: `NotRun: ... is not set`, exit 3, cargo never run) and passes
-  `--ft-ledger "$(FT_LEDGER)" --train-manifest "$(TRAIN_MANIFEST)"`; `RELEASE_REPLAY_CMD` exports both.
-  `tools/release_replay.sh`: `need FT_LEDGER`, `need TRAIN_MANIFEST` (exit 3 before anything runs) and both
-  passed to `check`.
-- Two discrepancies with the coordinator's description, for the reviewer: (1) wB's check is not tri-state
-  on a missing ledger: its own code and help say it FAILS ("There is no not-run branch on purpose"); the
-  NotRun here is this wiring's, raised before `check` is called. (2) wB's `--train-manifest` is an optional
-  override (the release records the path); the instruction was to require both, so both are required here, which
-  forces a caller to name the manifest even when the recorded path would do. Relaxing TRAIN_MANIFEST to optional
-  is one `need` removal and an `$(if ...)`.
+- Spellings read from lane wB's branch (`wB-heldout` HEAD 63fd9d5 at my last read, `qd-release-check.rs`,
+  committed): `check ... [--ft-ledger LEDGER.jsonl] [--train-manifest FILE]`, both `Option<PathBuf>`.
+- `Makefile`: `FT_LEDGER ?=` (required, no default) and `TRAIN_MANIFEST ?=` (optional override). `RELEASE_CHECK_CMD`
+  guards FT_LEDGER with the `need` macro (unset: `NotRun: ... FT_LEDGER is not set`, exit 3, cargo never run), passes
+  `--ft-ledger "$(FT_LEDGER)"` always and `--train-manifest "$(TRAIN_MANIFEST)"` only when TRAIN_MANIFEST is set
+  (the release records the path; wB's flag is an override); `RELEASE_REPLAY_CMD` exports both.
+  `tools/release_replay.sh`: `need FT_LEDGER`; `--train-manifest` passed only when the env var is non-empty.
+- wB's missing-ledger behaviour: at 63fd9d5 its check FAILS without `--ft-ledger` (no not-run branch); the
+  coordinator reports wB is converting it to tri-state (NotRun inside the binary too). I re-read wB's branch
+  before writing this and it had no newer commit; re-read it before merging. The NotRun here is this wiring's own,
+  raised before `check` runs, and is correct under either.
 - Tests: `python/tests/test_release_check_flags_wiring.py` (make expands the real `RELEASE_CHECK_CMD`, run with a
-  stand-in cargo that records argv; and the script end to end behind a logging wrapper). To keep the existing flow
-  tests valid on a binary without wB's flags, `test_release_replay_flow.py::_run` now supplies FT_LEDGER and
-  TRAIN_MANIFEST and runs `qd-release-check` through `_check_wrapper`, which logs argv and strips those two flags.
-  Consequence for the merge: with wB's binary the flow tests still do not exercise `train_manifest_file` (the
-  flags are stripped); a fixture with a real hash-chained ft ledger would be needed to. Not built.
-- **Merge order: wB then wC.** This branch passes flags only wB's binary accepts. Run alone on this branch's
-  `qd-release-check` (no wB code), `release_replay.sh` and `make preflight-release` would be refused by clap
-  (exit 2), which is why the flow tests strip the flags.
+  stand-in cargo that records argv; and the script end to end behind a logging wrapper), covering: FT_LEDGER unset
+  -> NotRun and nothing runs; FT_LEDGER set -> passed verbatim; TRAIN_MANIFEST unset -> flag left off and the check
+  runs; TRAIN_MANIFEST set -> passed verbatim. To keep the existing flow tests valid on a binary without wB's flags,
+  `test_release_replay_flow.py::_run` supplies FT_LEDGER and TRAIN_MANIFEST and runs `qd-release-check` through
+  `_check_wrapper`, which logs argv and strips those two flags. With wB's binary the flow tests therefore still do
+  not exercise `train_manifest_file`; that needs a fixture with a real hash-chained ft ledger. Not built.
+- **Merge order: wB then wC.** This branch passes flags only wB's binary accepts: on a binary without them clap
+  refuses (exit 2), which is why the flow tests strip them.
 
 ### Deferred, with reasons
 - AC5 ledger row (daemon + LoRA-2B step, pressure sampled): needs a LoRA provider (ft-d066187f,

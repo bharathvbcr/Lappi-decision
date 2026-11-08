@@ -240,11 +240,11 @@ RELEASE_DIR      ?=
 REPLAY_RESULTS   ?=
 MIN_ANSWERED     ?=
 # qd-release-check's `train_manifest_file` check re-hashes the release's train manifest file against
-# the hash-chained ft ledger rows (`qd_export::verify_release_train_manifest`). Both are required,
-# neither has a default: an unset one is NotRun here, never a flag silently left off. FT_LEDGER is the
-# ledger the release was exported with (`qd-export --ft-ledger`); TRAIN_MANIFEST is the train-split
-# manifest file to check in place of the path the release records (the release check's own flag
-# accepts it as an override; the bytes must still hash to the recorded sha256).
+# the hash-chained ft ledger rows (`qd_export::verify_release_train_manifest`). FT_LEDGER is required
+# and has no default: unset is NotRun here, never a flag silently left off. It is the ledger the release
+# was exported with (`qd-export --ft-ledger`). TRAIN_MANIFEST is an optional override, passed as
+# `--train-manifest` only when set: the file to check in place of the path the release records (its
+# bytes must still hash to the recorded sha256).
 FT_LEDGER        ?=
 TRAIN_MANIFEST   ?=
 
@@ -272,7 +272,7 @@ need  = if [ -z "$(strip $(2))" ]; then printf 'NotRun: $(1) - $(3) is not set; 
 BASE_FRESH_CMD     = $(call qdrun,qd-base-fresh) --repo "$(REPO)" --into "$(BASE_INTO)"
 TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
 PREREG_BIND_CMD    = $(call need,qd-prereg-bind,$(PREREG),PREREG) $(call need,qd-prereg-bind,$(SHARD_DIR),SHARD_DIR) $(call qdrun,qd-prereg-bind) --prereg "$(PREREG)" --shard-dir "$(SHARD_DIR)" --repo "$(REPO)"
-RELEASE_CHECK_CMD  = $(call need,qd-release-check,$(RELEASE_DIR),RELEASE_DIR) $(call need,qd-release-check,$(REPLAY_RESULTS),REPLAY_RESULTS) $(call need,qd-release-check,$(MIN_ANSWERED),MIN_ANSWERED) $(call need,qd-release-check,$(FT_LEDGER),FT_LEDGER) $(call need,qd-release-check,$(TRAIN_MANIFEST),TRAIN_MANIFEST) $(call qdrun,qd-release-check) check --release "$(RELEASE_DIR)" --results "$(REPLAY_RESULTS)" --min-answered "$(MIN_ANSWERED)" --repo "$(REPO)" --ft-ledger "$(FT_LEDGER)" --train-manifest "$(TRAIN_MANIFEST)"
+RELEASE_CHECK_CMD  = $(call need,qd-release-check,$(RELEASE_DIR),RELEASE_DIR) $(call need,qd-release-check,$(REPLAY_RESULTS),REPLAY_RESULTS) $(call need,qd-release-check,$(MIN_ANSWERED),MIN_ANSWERED) $(call need,qd-release-check,$(FT_LEDGER),FT_LEDGER) $(call qdrun,qd-release-check) check --release "$(RELEASE_DIR)" --results "$(REPLAY_RESULTS)" --min-answered "$(MIN_ANSWERED)" --repo "$(REPO)" --ft-ledger "$(FT_LEDGER)" $(if $(strip $(TRAIN_MANIFEST)),--train-manifest "$(TRAIN_MANIFEST)")
 CITE_CMD           = $(call qdrun,qd-cite) --root "$(REPO)"
 
 # `gates` through make: prints its summary, and its 0/1/3 is rebuilt from the RESULT: line.
