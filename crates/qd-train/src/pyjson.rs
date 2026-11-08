@@ -23,27 +23,24 @@ pub use ojas_train::lappi::pyjson::{
 };
 
 /// An object from `(key, value)` pairs, refusing a repeated key rather than letting the later
-/// value win silently.
+/// value win silently. The refusal is ojas's ([`ojas_train::lappi::pyjson::obj`], run over the
+/// keys); this only builds the `serde_json` map once ojas has accepted them.
 pub fn obj<K: Into<String>>(
     pairs: impl IntoIterator<Item = (K, Value)>,
 ) -> Result<Value, PyJsonError> {
-    let mut out = Map::new();
-    for (k, v) in pairs {
-        let k = k.into();
-        if out.contains_key(&k) {
-            return Err(PyJsonError::DuplicateKey(k));
-        }
-        out.insert(k, v);
-    }
-    Ok(Value::Object(out))
+    let pairs: Vec<(String, Value)> = pairs.into_iter().map(|(k, v)| (k.into(), v)).collect();
+    ojas_train::lappi::pyjson::obj(pairs.iter().map(|(k, _)| (k.as_str(), JsonValue::Null)))?;
+    Ok(Value::Object(pairs.into_iter().collect::<Map<String, Value>>()))
 }
 
 /// A float as a JSON number Python reads back as a `float` (serde_json keeps it a float even
-/// when it is integral, so `1.0` is written `1.0`, not `1`). Refused when not finite.
+/// when it is integral, so `1.0` is written `1.0`, not `1`). Refused when not finite, by ojas's
+/// [`ojas_train::lappi::pyjson::float`].
 pub fn float(x: f64) -> Result<Value, PyJsonError> {
-    Number::from_f64(x)
-        .map(Value::Number)
-        .ok_or_else(|| PyJsonError::NonFinite(format!("{x}")))
+    ojas_train::lappi::pyjson::float(x)?;
+    Ok(Value::Number(Number::from_f64(x).ok_or_else(|| {
+        PyJsonError::NonFinite(format!("{x}"))
+    })?))
 }
 
 /// `json.dumps(value, ...)` with the given options.
