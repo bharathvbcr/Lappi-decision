@@ -99,9 +99,24 @@ No `ParamSpec { .. }` struct literal exists outside the definition.
 
 ## Verification status
 
-NOT RUN at the time of writing. See the final section, filled from `build/wA-batch-out/progress.log`.
+**Run 1** (ticket finished 23:04Z, lappi 900ba91; small copy of the logs: `AUDIT/wa-ojas-switch-2026-11-08/batch-run1-summary.txt`). Real exits:
+
+| Step | ojas | exit | Result |
+| --- | --- | --- | --- |
+| B baseline qd-train + qd-train-metal + qd-metal | 4123dfb | 101 | NOT A BASELINE: the live tessl does not compile against ojas 4123dfb (16 errors in `tessl`); no test ran (GAP-WA-BASELINE-4123DFB-NEEDS-MATCHING-TESSL) |
+| A switched qd-train + qd-train-metal + qd-metal | c8e43e7 | 101 | **qd-train did not compile**: E0603 `hex` is `pub(crate)` in ojas, three sites. Real defect found by the run, fixed in 5f293a8d; fails-before for that fix is this compile error |
+| A2 workspace --no-run | c8e43e7 | 101 | same error |
+| E qd-train + qd-train-metal --no-run | dd41efd | 101 | same error (qd-train-metal not reached) |
+| O ojas-train own tests | c8e43e7 | 101 | NOT RUN: the archive's ojas workspace needs `devtools/gusset` beside it (fixed in the run-2 layout) |
+| P pytest after fix | c8e43e7 | 1 | 6 passed, 1 failed: `test_quick_gets_the_quick_cap_and_a_named_cap_needs_no_quick` calls `git rev-parse` of a pinned commit inside a scratch tree that has no `.git` (environment of the archive, not rule 4); the rule-4 tests passed |
+| P0 pytest before fix (commit 8f8442c) | c8e43e7 | 2 | **red as expected**: collection error, `FileNotFoundError`-class failure reading the deleted `crates/qd-train/src/run_control.rs` at test_wall_clock_cap_required.py:26. This is the fails-before for the python fix |
+| V dev verify | n/a | 1 | not run: `{"error": "DevCouncil state is unavailable in this directory.", "ok": false}` (GAP-WA-DEV-VERIFY-NO-DEVCOUNCIL-STATE-2026-11-08) |
+
+`Cargo.lock`: the adversary's own run reports a 6-line diff (ojas-io, ojas-train, ojas-core only, no registry crate); this lane has not yet seen a lock written (run 1 never got past the compile error), so `Cargo.lock` is still uncommitted.
+
+**Run 2** (`build/wA-batch2.sh`, ticket PID 46040, log `build/wA-batch2.log`, output `build/wA-batch-out2/`): one `-p` per step, qd-train baseline (no ojas), qd-metal baseline and switched at dd41efd (the live tessl's partner, labelled), qd-train-metal and the workspace at c8e43e7, ojas-train's own tests with gusset, pytest, dev verify from the worktree. **Not run until it finishes; results below if they landed before this file was committed (none had).**
 
 ## First command for the next lane
 
-`MAC_HEAVY_MAX_LOAD=48 MAC_HEAVY_MAX_WAIT_S=28800 bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/tools/mac_heavy.sh wA-batch bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/build/wA-batch.sh`
-(per-step logs, each naming its ojas commit, in `build/wA-batch-out/`; after it runs, commit `build/Cargo.lock.from-batch` over `Cargo.lock` if it differs).
+`MAC_HEAVY_MAX_LOAD=48 MAC_HEAVY_MAX_WAIT_S=28800 bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/tools/mac_heavy.sh wA-batch2 bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/build/wA-batch2.sh`
+(per-step logs, each naming its ojas commit, in `build/wA-batch-out2/`; after it runs, commit `build/Cargo.lock.from-batch` over `Cargo.lock` if it differs).
