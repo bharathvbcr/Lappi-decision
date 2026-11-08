@@ -67,7 +67,7 @@ def walk(root: str, lines: bool) -> dict[str, object]:
                 multi += 1
                 if len(examples) < 10:
                     examples.append({"path": p, "nlink": st.st_nlink, "ino": st.st_ino})
-            if lines and name.endswith(".jsonl"):
+            if lines and name.endswith((".jsonl", ".json", ".txt", ".csv", ".md", ".yaml", ".toml")):
                 try:
                     jsonl.append({"path": p, "longest_line_bytes": longest_line(p)})
                 except OSError as e:

@@ -8,12 +8,25 @@
   "nlink_examples": [],
   "errors": [],
   "error_count": 0,
-  "jsonl_files": 25,
-  "jsonl_over_1MiB_line": [],
+  "jsonl_files": 107,
+  "jsonl_over_1MiB_line": [
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/defect-noul-v1/allowlist.json",
+    "longest_line_bytes": 4542169
+   }
+  ],
   "jsonl_longest_5": [
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/defect-noul-v1/allowlist.json",
+    "longest_line_bytes": 4542169
+   },
    {
     "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/own-swift-corpus-v2/examples.jsonl",
     "longest_line_bytes": 1037651
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/commitpackft-pool-v2.split-map.json",
+    "longest_line_bytes": 963482
    },
    {
     "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/own-swift-pool-v1.jsonl",
@@ -22,14 +35,74 @@
    {
     "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/commitpackft/go.jsonl",
     "longest_line_bytes": 124071
+   }
+  ]
+ },
+ {
+  "root": "/Users/bharath/Code/research/Lappi-decision/campaign",
+  "exists": true,
+  "regular_files": 57,
+  "symlinks": 0,
+  "nlink_gt1": 0,
+  "nlink_examples": [],
+  "errors": [],
+  "error_count": 0,
+  "jsonl_files": 29,
+  "jsonl_over_1MiB_line": [],
+  "jsonl_longest_5": [
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/campaign/v5-preregistered.json",
+    "longest_line_bytes": 7711
    },
    {
-    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/.build-b/plan/candidates.jsonl",
-    "longest_line_bytes": 77453
+    "path": "/Users/bharath/Code/research/Lappi-decision/campaign/f-j7prime-preregistered.json",
+    "longest_line_bytes": 3544
    },
    {
-    "path": "/Users/bharath/Code/research/Lappi-decision/data/pool/own-swift-composed-v2-prefixed/examples.jsonl",
-    "longest_line_bytes": 70838
+    "path": "/Users/bharath/Code/research/Lappi-decision/campaign/lora-2b-preregistered.json",
+    "longest_line_bytes": 2794
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/campaign/v6-arm-b-mining-preregistered.json",
+    "longest_line_bytes": 2672
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/campaign/j6a-preregistered.json",
+    "longest_line_bytes": 1424
+   }
+  ]
+ },
+ {
+  "root": "/Users/bharath/Code/research/Lappi-decision/fixtures",
+  "exists": true,
+  "regular_files": 66,
+  "symlinks": 0,
+  "nlink_gt1": 0,
+  "nlink_examples": [],
+  "errors": [],
+  "error_count": 0,
+  "jsonl_files": 66,
+  "jsonl_over_1MiB_line": [],
+  "jsonl_longest_5": [
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/fixtures/caller/valid-records.jsonl",
+    "longest_line_bytes": 708
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/fixtures/wire/index.json",
+    "longest_line_bytes": 577
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/fixtures/caller/guard-cases.json",
+    "longest_line_bytes": 566
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/fixtures/caller/career-jd-triage-fixture.json",
+    "longest_line_bytes": 334
+   },
+   {
+    "path": "/Users/bharath/Code/research/Lappi-decision/fixtures/wire/refusal-task_not_trained.json",
+    "longest_line_bytes": 310
    }
   ]
  }

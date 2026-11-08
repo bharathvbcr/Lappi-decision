@@ -68,7 +68,10 @@ pub fn check_held_out_path(path: &Path) -> Result<(), String> {
 pub const CALLER_RECORD_PREFIX: &str = "lappi.caller_record";
 /// A line whose content is longer than this many BYTES is refused as unscannable, never skipped:
 /// the contract writes no record over 64 KiB, and a skipped line is a place to hide one.
-pub const MAX_GUARD_LINE_BYTES: usize = 1 << 20;
+/// 8 MiB is the readers' own per-line bound ([`crate::decisions::MAX_LINE_BYTES`]): the real v6 pool
+/// holds a 7,085,024-byte row (`convert-swe-rebench-filter-v1/rows.jsonl`), so a smaller bound
+/// would refuse real data.
+pub const MAX_GUARD_LINE_BYTES: usize = 8 << 20;
 /// A file longer than this is refused as unscanned, never passed as clean.
 pub const MAX_GUARD_BYTES: u64 = 8 << 30;
 

@@ -297,8 +297,10 @@ impl Default for DataConfig {
 pub const CALLER_RECORD_PREFIX: &str = "lappi.caller_record";
 /// A line whose content is longer than this many BYTES is refused as unscannable
 /// ([`HeldOutLayer::GuardIncomplete`]), never skipped: the contract writes no record over 64 KiB,
-/// and a skipped line is a place to hide one. 1 MiB leaves a wide margin.
-pub const MAX_GUARD_LINE_BYTES: usize = 1 << 20;
+/// and a skipped line is a place to hide one. 8 MiB is the readers' own per-line bound
+/// (`qd_prep::decisions::MAX_LINE_BYTES`): the real v6 pool holds a 7,085,024-byte row
+/// (`convert-swe-rebench-filter-v1/rows.jsonl`), so a smaller bound would refuse real data.
+pub const MAX_GUARD_LINE_BYTES: usize = 8 << 20;
 
 /// The content guard's budget: bytes per line parsed, and bytes per file scanned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

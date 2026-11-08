@@ -30,9 +30,9 @@ verdicts:
   A check that could not run is never the same result as a check that passed.
 * ``clean``: everything else.
 
-**A line over the line bound is refused, never skipped.** The bound (1 MiB, 16x the contract's
-64 KiB record cap) is on the line's content in BYTES (not characters), without its ``\\n`` or
-``\\r\\n``, so a record of exactly the bound is scanned and one byte more is refused as
+**A line over the line bound is refused, never skipped.** The bound (8 MiB, the readers' own
+per-line bound; the contract's record cap is 64 KiB, and the real v6 pool holds a 7,085,024-byte
+row) is on the line's content in BYTES (not characters), without its ``\\n`` or ``\\r\\n``, so a record of exactly the bound is scanned and one byte more is refused as
 ``unscannable``, naming the file and the line (``line N is longer than the B-byte line bound``).
 Skipping it (the rule until 2026-11-08, GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED-PYTHON-AND-RUST)
 left a place to hide a record. A line is read in one piece of at most bound + 2 bytes, so refusing
@@ -87,7 +87,7 @@ __all__ = [
 CALLER_RECORD_PREFIX: Final[str] = "lappi.caller_record"
 #: A longer line is refused (``unscannable``), not skipped. The contract writes no record over
 #: 64 KiB.
-MAX_GUARD_LINE_BYTES: Final[int] = 1 << 20
+MAX_GUARD_LINE_BYTES: Final[int] = 8 << 20
 #: A file longer than this is refused as unscanned. Mirrors the Rust guards.
 MAX_GUARD_BYTES: Final[int] = 8 << 30
 
