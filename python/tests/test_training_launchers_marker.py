@@ -4,9 +4,10 @@ W3b's serving guard (``mac_heavy.sh``: a job with ``MAC_HEAVY_TRAINING=1`` exits
 daemon's socket answers, 78 when that cannot be determined) guards nothing unless a launcher sets
 the marker. Classification of every launcher in ``tools/`` (decided from what each runs):
 
-* ``span_refit_b.sh``  MIXED, per step. ``span-refit-b-fit-c`` / ``-fit-e`` run ``span_refit_fit.py``,
-  an LBFGS fit of a head: TRAINING, marked. The two extraction steps run a tower forward and the
-  gate step scores: not training, left alone (a caller's own exported marker still reaches them).
+* ``span_refit_b.sh``  MIXED, per step. ``span-refit-b-fit-c`` / ``-fit-e`` run
+  ``span_refit_fit.py``, an LBFGS fit of a head: TRAINING, marked. The two extraction steps
+  run a tower forward and the gate step scores: not training, left alone (a caller's own
+  exported marker still reaches them).
 * ``stress_runner.sh``  not training (it runs the stress suite's cargo tests).
 * ``launch_*.sh`` (nine)  not Mac launchers: they start ``rung0_real_run.py --device cuda`` on the
   GH200 box under ``require_driver.sh`` and never invoke ``mac_heavy.sh``, so there is nothing to
@@ -39,7 +40,7 @@ CODE_REPO = "/Users/bharath/qd-campaign/worktrees/span-pin-8a531e8"
 #: Launcher -> classification. A script that invokes mac_heavy.sh and is not here fails the
 #: registry test: a new launcher must be classified before it lands.
 INVOKES_MAC_HEAVY = {
-    "span_refit_b.sh": "mixed: the two fit steps are training, the extractions and the gate are not",
+    "span_refit_b.sh": "mixed: the two fit steps train, the extractions and the gate do not",
     "stress_runner.sh": "not training: the stress suite's cargo tests",
 }
 TRAINING_STEPS = {"span-refit-b-fit-c", "span-refit-b-fit-e"}
@@ -50,10 +51,11 @@ HIDDEN = 2048
 
 
 def test_every_launcher_that_invokes_mac_heavy_is_classified() -> None:
+    invokes = re.compile(r"mac_heavy\.sh|\$MAC_HEAVY\b")
     found = {
         p.name
         for p in TOOLS.glob("*.sh")
-        if p.name != "mac_heavy.sh" and re.search(r"mac_heavy\.sh|\$MAC_HEAVY\b", p.read_text("utf-8"))
+        if p.name != "mac_heavy.sh" and invokes.search(p.read_text("utf-8"))
     }
     assert found == set(INVOKES_MAC_HEAVY), (
         "a launcher now invokes (or no longer invokes) tools/mac_heavy.sh: classify it as "

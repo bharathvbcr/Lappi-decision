@@ -16,7 +16,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use qd_export::{AdapterVisibility, AllowedExtra, ExcludedFamily, ExportRequest, RefusalKind, export};
+use qd_export::{
+    AdapterVisibility, AllowedExtra, ExcludedFamily, ExportRequest, RefusalKind, export,
+};
 
 #[derive(Parser, Debug)]
 #[command(

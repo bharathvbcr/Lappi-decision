@@ -52,7 +52,8 @@ def train_set(tmp_path: Path) -> tuple[Path, Path]:
     targets = tmp_path / "targets.jsonl"
     targets.write_text(json.dumps({
         "id": "t0",
-        "text": "lighthouse keepers counting migrating cranes over a frozen northern estuary at dawn",
+        "text": ("lighthouse keepers counting migrating cranes over a frozen northern "
+                 "estuary at dawn"),
     }) + "\n", encoding="utf-8")
     return examples, targets
 

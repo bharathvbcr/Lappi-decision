@@ -2,13 +2,31 @@
 
 Branch `lane/ft-2257e042-1108` (from main 09bab9f). Not merged; no pin bumped; no launchd install.
 
-## Status of verification: READ THIS FIRST
+## Status of verification (batch `wC-batch` ran, 2026-11-08 23:09Z-23:17Z; logs in AUDIT/wc-writers-2026-11-08/)
 
-The verification batch (`build/wc-batch.sh`, one job, submitted as `wC-batch`) was **queued behind
-other repos' heavy jobs and had not run when this file was written**. Until
-`build/wc-batch/summary.txt` exists and its rows are copied below, nothing in this lane is green:
-every claim below is "written", not "run". The first attempt (`wc-red`, 3600 s wait) exited without
-running ("no cargo slot free"), which is why the batched job was resubmitted with an 8 h wait.
+One batched job (`build/wc-batch.sh`, ticket 31, waited 9520 s) ran every step; per-step exits in
+`AUDIT/wc-writers-2026-11-08/summary.txt`. Real results:
+
+| step | result |
+| --- | --- |
+| 00 build qd-preflight bins | exit 0 |
+| 10 baseline pytest (11 files, unmodified tree = git archive of 09bab9f) | 248 passed, 5 skipped, 2 failed: `test_gaps_ledger::test_every_gap_id_cited_in_a_tracked_file_exists_in_the_ledger` and `test_lint_gate::test_ruff_is_installed_not_merely_declared` (no .venv in the archive: environment, not code) |
+| 11 fails-before, python, 3 new files vs unmodified tree | 24 failed, 6 passed (the 6 are classification/registry tests that describe the existing launchers). Reasons seen: `TypeError: build_manifests() got an unexpected keyword argument 'adapter_visibility'`; span_refit_b exit 0 where 77/78 expected |
+| 15 fails-before, release-check wiring vs unmodified Makefile/script | 25 failed, 1 passed |
+| 16 fails-before, whitespace-only `need`, vs the tree at 1d72b62 | 19 failed (a blank value passes `need` and the flow runs on to a later step) |
+| 12/13/14 Rust baseline and fails-before | **NOT RUN**: the scratchpad copy cannot resolve `../../../tessl`; exit 101, nothing compiled (GAP-WC-RUST-FAILS-BEFORE-NOT-RUN-PRISTINE-PATH-DEPS-2026-11-08). The CLI test file would fail at runtime on old code and the lib test file at compile time; that is argued, not run |
+| 20 green `cargo test -p qd-export` | exit 0; new `adapter_visibility` 5 passed, `adapter_visibility_cli` 4 passed, every other qd-export suite ok |
+| 21 `cargo test -p qd-metal --no-run` | exit 0 (the one-line edit to qd-metal's test helper compiles) |
+| 22 `cargo fmt -p qd-export --check` | exit 1: diffs in my `main.rs` and the two new test files (fixed afterwards with rustfmt, not re-run), and in `calibration_gate.rs`/`ensemble.rs`, which are not mine and untouched |
+| 23 clippy `-D warnings` | exit 101: one error in my code (`needless_borrows_for_generic_args` at export.rs:994), fixed afterwards, not re-run |
+| 30 green pytest (22 files) | 364 passed, 2 skipped, 2 failed: my `test_both_set_are_passed_to_check_verbatim` (its stub logged `$*`, so a value with a space was split; fixed to log one argument per line, not re-run) and `test_the_repository_has_no_ruff_findings` (308 findings in the unmodified tree, e.g. `tools/span_refit_score.py`; mine, 4 E501, fixed, not re-run) |
+| 31 ruff on my files | 4 E501, fixed, not re-run |
+| 40 `qd-release-check check` on the v0.1 preview | see AC2 |
+| 90 `dev verify` | **NOT RUN**: exit 1, `{"error": "DevCouncil state is unavailable in this directory.", "ok": false}` (GAP-WC-DEV-VERIFY-NOT-RUN-2026-11-08) |
+
+**Edits made after the batch, so unverified by any run:** the clippy fix in `export.rs`, rustfmt of three Rust
+files, the verbatim-test stub, three docstring/line wraps. `build/wc-batch2.sh` (copy in the AUDIT directory)
+re-runs exactly these plus the Rust fails-before; it was not submitted (one ticket per lane).
 
 ## What was measured (ledger rows)
 
@@ -48,13 +66,25 @@ None. This lane writes no ledger row (rule 8 does not apply; no run was made).
   runtime against the old code; the library file fails to compile against it, which is its red).
 
 ### AC2 measurement half
-Release on disk: `/Users/bharath/qd-campaign/preview-2026-10-05/release-lappi-v0.1-preview/` (the
-other `release_manifest.json` files found: `lappi-bench-2026-10-03/p4-v4-avg-masters-v1`,
-`preview-2026-10-05/trial-export-cal`, `trial-export-nocal`). The batch step `40-release-check-v01-preview`
-runs `qd-release-check check` against it read-only with an empty replay-results file; its exact output and
-exit code belong here once it has run: **NOT RUN as of this writing.** From the code, it cannot pass
-gate 4: the preview was exported before the field and before `train_manifest.path`/`.sha256` existed.
-Owner question: mark the preview private or not (see GAP-WC-EXISTING-RELEASES-STILL-FAIL-GATE-4-UNTIL-REBUILT-PRIVATE-2026-11-08).
+Release on disk: `/Users/bharath/qd-campaign/preview-2026-10-05/release-lappi-v0.1-preview/` (release_manifest.json
+sha256 `7bf2dcc410e1782e683a7bfcfa369803ab9a04b4feb9628fa9b62168c8efde63`; other `release_manifest.json` files found:
+`lappi-bench-2026-10-03/p4-v4-avg-masters-v1`, `preview-2026-10-05/trial-export-cal`, `trial-export-nocal`).
+`qd-release-check check --release <dir> --results <empty file> --min-answered 1 --repo <wt>` (read-only, no daemon
+asked; the replay-dependent lines fail by construction), **exit 1, `RESULT: FAIL`**:
+```
+Fail c_identity: ... the replay recorded none
+Fail ledger_binding: the release manifest has no ledger_binding block in train_manifest (exported before the binding was recorded) ... re-export with --ft-ledger
+Fail adapter_visibility: adapter_visibility is public (or absent, which reads as public), and the pool holds rows a published adapter may not carry: 123319 share-alike (BY-SA) [...], 0 research-only [], 0 vani-agreed [], of 487407 rows
+Fail replay_path: the results file holds no replayed request
+Fail a_coverage: the release records no trained_slot_shapes ... re-export with the gated qd-export
+Fail b_documented_examples: not replayed: [...]
+NotRun headline metrics: no --verdicts
+RESULT: FAIL
+```
+Full output: `AUDIT/wc-writers-2026-11-08/40-release-check-v01-preview.log`. Owner question, unchanged: mark the preview
+private or not. Note what that would take: 123,319 of its 487,407 rows are BY-SA, so a public record fails gate 4
+and a private one needs the train manifest to say private (rebuilt, not edited), plus the missing ledger_binding and
+trained_slot_shapes (re-export with the gated qd-export). Not decided here.
 
 ### AC3 `--run-target`
 - `Makefile`: `RUN_TARGET ?=` (no default); `TRAIN_DATA_CMD` passes `--run-target "<value>"` only when set,

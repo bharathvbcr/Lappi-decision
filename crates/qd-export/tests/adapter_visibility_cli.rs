@@ -19,7 +19,10 @@ fn run(fx: &common::Fixture, extra: &[&str]) -> Output {
         .args(["--tokenizer-sha256", &req.tokenizer_sha256])
         .args(["--expect-vocab-size", &req.expect_vocab_size.to_string()])
         .args(["--train-manifest", req.train_manifest.to_str().unwrap()])
-        .args(["--uncalibrated-reason", "test fixture: this export is not served"])
+        .args([
+            "--uncalibrated-reason",
+            "test fixture: this export is not served",
+        ])
         .args(["--out", req.out.to_str().unwrap()])
         .args(extra)
         .output()
@@ -34,7 +37,11 @@ fn make_train_private(fx: &common::Fixture) {
     let mut doc: Value =
         serde_json::from_slice(&std::fs::read(&fx.train_manifest).unwrap()).unwrap();
     doc["adapter_visibility"] = json!("private");
-    std::fs::write(&fx.train_manifest, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    std::fs::write(
+        &fx.train_manifest,
+        serde_json::to_string_pretty(&doc).unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -42,7 +49,11 @@ fn leaving_the_flag_off_records_public_never_private() {
     let fx = common::standard();
     make_train_private(&fx); // a private train manifest does not make the release private
     let done = run(&fx, &[]);
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     assert_eq!(recorded(&fx)["adapter_visibility"], json!("public"));
 }
 
@@ -51,7 +62,11 @@ fn the_flag_states_private_and_the_release_records_it() {
     let fx = common::standard();
     make_train_private(&fx);
     let done = run(&fx, &["--adapter-visibility", "private"]);
-    assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
     assert_eq!(recorded(&fx)["adapter_visibility"], json!("private"));
 }
 
@@ -73,6 +88,9 @@ fn private_over_a_train_manifest_that_does_not_say_private_is_refused_by_the_bin
     let done = run(&fx, &["--adapter-visibility", "private"]);
     assert_eq!(done.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&done.stderr);
-    assert!(stderr.contains("refused:") && stderr.contains("adapter_visibility"), "{stderr}");
+    assert!(
+        stderr.contains("refused:") && stderr.contains("adapter_visibility"),
+        "{stderr}"
+    );
     assert!(!fx.out.exists());
 }

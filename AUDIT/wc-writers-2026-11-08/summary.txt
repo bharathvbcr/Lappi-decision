@@ -1,0 +1,18 @@
+00-build-preflight exit 0
+10-base-py exit 1
+11-red-py exit 1
+15-red-wiring-py exit 1
+16-red-whitespace-need-py exit 1
+12-base-rust-qd-export exit 101
+13-red-rust-cli exit 101
+14-red-rust-lib exit 101
+20-green-rust-qd-export exit 0
+21-green-qd-metal-tests-compile exit 0
+22-fmt-qd-export exit 1
+23-clippy-qd-export exit 101
+30-green-py exit 1
+31-ruff exit 1
+40-release-check-v01-preview exit 1
+41-release-check-v01-preview-hashes exit 0
+90-dev-verify exit 1
+batch-done

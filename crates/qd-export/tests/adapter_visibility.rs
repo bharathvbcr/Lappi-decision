@@ -32,7 +32,11 @@ fn set_train_visibility(fx: &common::Fixture, value: Option<Value>) {
             doc.as_object_mut().unwrap().remove("adapter_visibility");
         }
     }
-    std::fs::write(&fx.train_manifest, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    std::fs::write(
+        &fx.train_manifest,
+        serde_json::to_string_pretty(&doc).unwrap(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -41,7 +45,10 @@ fn a_release_states_public_when_the_caller_states_public() {
     let mut req = fx.request();
     req.adapter_visibility = AdapterVisibility::Public;
     export(&req).unwrap();
-    assert_eq!(release_manifest(&fx.out)["adapter_visibility"], json!("public"));
+    assert_eq!(
+        release_manifest(&fx.out)["adapter_visibility"],
+        json!("public")
+    );
 }
 
 #[test]
@@ -51,7 +58,10 @@ fn a_private_release_over_a_private_train_manifest_records_private() {
     let mut req = fx.request();
     req.adapter_visibility = AdapterVisibility::Private;
     export(&req).unwrap();
-    assert_eq!(release_manifest(&fx.out)["adapter_visibility"], json!("private"));
+    assert_eq!(
+        release_manifest(&fx.out)["adapter_visibility"],
+        json!("private")
+    );
 }
 
 #[test]
@@ -63,29 +73,52 @@ fn a_private_release_over_a_train_manifest_that_does_not_say_private_is_refused(
         req.adapter_visibility = AdapterVisibility::Private;
         let err = export(&req).unwrap_err();
         assert_eq!(err.kind, RefusalKind::TrainManifest, "{train:?}: {err}");
-        assert!(err.detail.contains("adapter_visibility"), "{train:?}: {}", err.detail);
+        assert!(
+            err.detail.contains("adapter_visibility"),
+            "{train:?}: {}",
+            err.detail
+        );
         assert!(!fx.out.exists(), "a refused export leaves no release");
     }
 }
 
 #[test]
 fn a_train_manifest_with_an_unknown_visibility_is_refused_even_for_a_public_release() {
-    for bad in [json!("Private"), json!("secret"), json!(true), json!(1), json!("")] {
+    for bad in [
+        json!("Private"),
+        json!("secret"),
+        json!(true),
+        json!(1),
+        json!(""),
+    ] {
         let fx = common::standard();
         set_train_visibility(&fx, Some(bad.clone()));
         let mut req = fx.request();
         req.adapter_visibility = AdapterVisibility::Public;
         let err = export(&req).unwrap_err();
         assert_eq!(err.kind, RefusalKind::TrainManifest, "{bad}: {err}");
-        assert!(err.detail.contains("adapter_visibility"), "{bad}: {}", err.detail);
+        assert!(
+            err.detail.contains("adapter_visibility"),
+            "{bad}: {}",
+            err.detail
+        );
     }
 }
 
 #[test]
 fn only_the_two_spellings_parse() {
-    assert_eq!(AdapterVisibility::parse("public").unwrap(), AdapterVisibility::Public);
-    assert_eq!(AdapterVisibility::parse("private").unwrap(), AdapterVisibility::Private);
+    assert_eq!(
+        AdapterVisibility::parse("public").unwrap(),
+        AdapterVisibility::Public
+    );
+    assert_eq!(
+        AdapterVisibility::parse("private").unwrap(),
+        AdapterVisibility::Private
+    );
     for bad in ["Public", "PRIVATE", " private", "private ", "", "internal"] {
-        assert!(AdapterVisibility::parse(bad).is_err(), "{bad:?} must not parse");
+        assert!(
+            AdapterVisibility::parse(bad).is_err(),
+            "{bad:?} must not parse"
+        );
     }
 }

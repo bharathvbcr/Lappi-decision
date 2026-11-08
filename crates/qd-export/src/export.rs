@@ -991,7 +991,7 @@ fn read_train_manifest(path: &Path) -> Result<TrainManifest> {
     verify_slot_shape_digest(obj.get("slot_shape_digest"), digest_lines, &bad)?;
     let adapter_visibility = match obj.get("adapter_visibility") {
         None | Some(Value::Null) => AdapterVisibility::Public,
-        Some(Value::String(s)) => AdapterVisibility::parse(s).map_err(&bad)?,
+        Some(Value::String(s)) => AdapterVisibility::parse(s).map_err(bad)?,
         Some(other) => {
             return Err(bad(format!(
                 "adapter_visibility must be \"public\" or \"private\" (or absent, read as public), got {}",

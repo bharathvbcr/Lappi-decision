@@ -3,8 +3,8 @@ and `tools/release_replay.sh`.
 
 Lane wB's `train_manifest_file` check (`qd_export::verify_release_train_manifest`) reads both flags
 of `check`. FT_LEDGER is required with no default: unset is NotRun (exit 3) before anything runs,
-never a flag silently left off. TRAIN_MANIFEST is an optional override (the release records the path),
-passed as `--train-manifest` only when set. Set values are passed verbatim.
+never a flag silently left off. TRAIN_MANIFEST is an optional override (the release records the
+path), passed as `--train-manifest` only when set. Set values are passed verbatim.
 
 Observed, not read off the text: make expands the real `RELEASE_CHECK_CMD` and it runs with a
 stand-in `cargo` that records the argv it was given; the script is run end to end behind a wrapper
@@ -51,7 +51,9 @@ def _run_cmd(tmp_path: Path, cmd: str) -> tuple[subprocess.CompletedProcess[str]
     bindir.mkdir(exist_ok=True)
     log = tmp_path / "cargo-argv.log"
     cargo = bindir / "cargo"
-    cargo.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {log}\n', encoding="utf-8")
+    # one argument per line, so a value with a space stays one argument
+    cargo.write_text(f'#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >> {log}; done\n',
+                     encoding="utf-8")
     cargo.chmod(0o755)
     env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
     done = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=60,
@@ -72,7 +74,7 @@ def test_an_unset_ft_ledger_is_notrun_and_cargo_is_never_run(
 def test_an_unset_train_manifest_is_not_an_error_and_the_flag_is_left_off(tmp_path: Path) -> None:
     done, log = _run_cmd(tmp_path, _cmd(tmp_path, "FT_LEDGER=/l.jsonl"))
     assert done.returncode == 0, (done.stdout, done.stderr)
-    argv = shlex.split(log.read_text("utf-8").strip())
+    argv = log.read_text("utf-8").splitlines()
     assert argv[argv.index("--ft-ledger") + 1] == "/l.jsonl"
     assert "--train-manifest" not in argv
 
@@ -82,7 +84,7 @@ def test_both_set_are_passed_to_check_verbatim(tmp_path: Path) -> None:
         tmp_path, _cmd(tmp_path, "FT_LEDGER=/led ger.jsonl", "TRAIN_MANIFEST=/t.json")
     )
     assert done.returncode == 0, (done.stdout, done.stderr)
-    argv = shlex.split(log.read_text("utf-8").strip())
+    argv = log.read_text("utf-8").splitlines()
     assert argv[argv.index("--ft-ledger") + 1] == "/led ger.jsonl"
     assert argv[argv.index("--train-manifest") + 1] == "/t.json"
     assert argv[argv.index("check") - 1] == "--"
