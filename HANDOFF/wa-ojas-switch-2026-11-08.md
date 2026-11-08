@@ -62,6 +62,12 @@ script that does this for four arms is `build/wA-batch.sh` (gitignored; copy of 
   `lib.rs` re-exports `run_control` from `ojas_train::lappi`. `crates/qd-train/tests/wall_clock_cap_boundary.rs` asserts the same rule at Lappi's boundary.
   Fails-before: the old test reads `crates/qd-train/src/run_control.rs` at import, which the switch deleted; the batch runs it on commit 8f8442c (step P0, expected red).
 
+## Adversary follow-ups (lock-free, 2026-11-08)
+
+* **Cap enforcement at Lappi's boundary.** `tests/trainer_loop.rs::the_cap_stops_the_loop_between_groups_only` already runs a cap through `qd_train::trainer::train` with an injected clock and asserts `Termination::WallClockCap` (it was never in a moved module, so it was not deleted). Added to `tests/wall_clock_cap_boundary.rs`: a hand-driven clock shows `expired` is false before the cap, true at and after it, and a backwards clock is refused. No real waiting. Neither has been compiled or run yet (batch step A).
+* **Which ojas the python test reads.** Steps P and P0 run pytest from the scratch trees `<scratch>/a/tree` and `<scratch>/f/tree`, so `<repo>/../ojas` is the c8e43e7 archive; each step's log prints the resolved path before running.
+* **Checkpoint size under `ojas_io::parse_json` (100,000,000-byte input cap, depth 64).** Estimated from the writer's field layout in `ojas-train/src/lappi/trainer.rs` (not measured, [I]): a `loss_log` point is about 73 bytes (`step`, `epoch`, `index`, `loss_hex`), a `steps` record about 155 bytes (five keys, four 20-character hex floats), and `channel_log` adds about 25 bytes per channel per step; call it 250 to 330 bytes per optimizer step. The full recipe is 12,176 steps per seed (campaign/lora-2b-preregistered.json "steps.full_recipe"), so about 3 to 4 MB, roughly 25 to 30 times under the cap; the cap is reached at about 300,000 to 400,000 steps, and `MAX_LOSS_POINTS` (5,000,000 steps) would write about 1.3 to 1.6 GB. Nesting depth of a checkpoint is about 4, far under 64. A real run is nowhere near the limit; only a schedule past roughly 300k steps is written but not resumable. Whether to cap `MAX_LOSS_POINTS` to what the reader accepts is an ojas-side question.
+
 ## Behavioural delta table (Lappi copy vs ojas-train; `diff` of the files at dd41efd, read in full for step/recipe/run_control/mock/pyjson/schedule and by hunk for trainer/adamw)
 
 | Module | Delta | Lappi behaviour lost? |
