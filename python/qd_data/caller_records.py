@@ -33,7 +33,8 @@ verdicts:
 **A line over the line bound is refused, never skipped.** The bound (8 MiB, the readers' own
 per-line bound; the contract's record cap is 64 KiB, and the real v6 pool holds a 7,085,024-byte
 row) is on the line's content in BYTES (not characters), without its ``\\n`` or ``\\r\\n``, so a
-record of exactly the bound is scanned and one byte more is refused as ``unscannable``, naming the file and the line (``line N is longer than the B-byte line bound``).
+record of exactly the bound is scanned and one byte more is refused as ``unscannable``, naming
+the file and the line (``line N is longer than the B-byte line bound``).
 Skipping it (the rule until 2026-11-08, GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED-PYTHON-AND-RUST)
 left a place to hide a record. A line is read in one piece of at most bound + 2 bytes, so refusing
 one never reads an unbounded line into memory.
