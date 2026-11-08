@@ -110,6 +110,16 @@ fit step. Open question for the owner: should the extraction steps be marked too
 - AC2's decision (preview private or not): owner.
 (GAP-WC-BUDGET-ROW-AND-LAUNCHD-INSTALL-DEFERRED-2026-11-08)
 
+## Does any batch step reach ojas? (Fable's verification ruling on qd-train-metal)
+No step builds `qd-train-metal` or `--workspace`; the batch builds `-p qd-preflight --bins`, `-p qd-export`
+(tests, fmt, clippy) and `qd-metal --no-run`, so nothing was repointed and `build/wc-batch.sh` is unchanged.
+Evidence: `cargo tree --manifest-path Cargo.toml -p <crate> --offline -e normal,dev,build` (Cargo.lock restored
+after it): `qd-preflight` has no `ojas*` and no `qd-train-metal` in its closure; `qd-export` and `qd-metal` reach
+only `ojas-core` and `ojas-io` (through the dev-dependency `tessl`, at `.claude/worktrees/ojas/`), never
+`ojas-qwen35` or `qd-train-metal`. Residual, unverified: `ojas-core`/`ojas-io` at the live ojas checkout are
+compiled by the `qd-export` and `qd-metal` steps; if they fail to build there, that step's log will say so and it is
+reported as such, not as a pass or a skip.
+
 ## What is open (gap ids)
 GAP-WC-EXISTING-RELEASES-STILL-FAIL-GATE-4-UNTIL-REBUILT-PRIVATE-2026-11-08,
 GAP-WC-SPAN-REFIT-EXTRACTION-STEPS-NOT-MARKED-TRAINING-2026-11-08,
