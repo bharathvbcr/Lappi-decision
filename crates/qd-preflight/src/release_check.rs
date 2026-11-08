@@ -27,7 +27,8 @@
 //!   record the same sha ([`train_manifest_check`], one call to
 //!   `qd_export::verify_release_train_manifest`). (d) reads the release's own text, which an
 //!   attacker can rewrite together with the manifest; (e) is anchored in the ledger. With no
-//!   `--ft-ledger` it fails with its own reason, and it never reads as a pass or a skip.
+//!   `--ft-ledger` it is NOT_RUN (its own reason), with a verifier refusal it FAILS, and only an
+//!   `Ok` from the verifier is a pass.
 //!
 //! Exit codes (see the binary): 0 PASS, 1 FAIL, 3 NOT_RUN (an input is missing or unreadable). A
 //! check that could not run is never a pass.
@@ -97,19 +98,29 @@ impl Check {
     }
 }
 
-/// Check (e): the train manifest file against the release's record and the ft ledger.
+/// Check (e): the train manifest file against the release's record and the ft ledger. Tri-state:
 ///
-/// Calls `qd_export::verify_release_train_manifest(release, ft_ledger, manifest_override)` and
-/// nothing else decides the verdict: `Ok(sha)` is a pass naming the sha it verified; every `Err`
-/// is a fail carrying the refusal's own words. There is no not-run branch on purpose. A missing
-/// ledger (`None`) is refused by the verifier ("no ft ledger given"), an unreadable ledger, a
-/// release with no `train_manifest` block, a non-regular or growing file and an edited file are
-/// all refusals, so none of them can read as a pass and none is silently skipped.
+/// * no ft ledger given: **NotRun**, with its own reason. The check could not anchor anything
+///   (the release's recorded hashes can be rewritten together with the file), so it did not run;
+///   it is never a pass, and `overall` turns it into NOT_RUN, which `make preflight-release`
+///   counts as a failure of the whole.
+/// * `qd_export::verify_release_train_manifest(release, ft_ledger, manifest_override)` returns
+///   `Err`: **Fail**, with the refusal's own words (an unreadable ledger, a release with no
+///   `train_manifest` block, a recorded path that is missing with no override, a non-regular or
+///   growing file, an edited file). `manifest_override` is optional: without it the verifier reads
+///   the path the release records.
+/// * `Ok(sha)`: **Pass**, naming the sha it verified. Nothing else is a pass.
 pub fn train_manifest_check(
     release: &Path,
     ft_ledger: Option<&Path>,
     manifest_override: Option<&Path>,
 ) -> Check {
+    if ft_ledger.is_none() {
+        return Check::not_run(
+            "train_manifest_file",
+            "no --ft-ledger given: the release's recorded hashes can be rewritten together with the manifest, so only the hash-chained ft ledger rows anchor the file check; pass the ledger the release was exported with",
+        );
+    }
     match qd_export::verify_release_train_manifest(release, ft_ledger, manifest_override) {
         Ok(sha) => Check::pass(
             "train_manifest_file",
@@ -321,7 +332,10 @@ fn request_hash(req: &Value) -> String {
 
 /// Lowercase hex sha256 (sha2 0.11's digest no longer implements `LowerHex`).
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -806,13 +820,30 @@ fn adapter_visibility_check(r: &ReleaseView) -> Check {
     }
     let bytes = match std::fs::metadata(&path) {
         Ok(md) if md.len() > MAX_TRAIN_MANIFEST_BYTES => {
-            return Check::not_run(NAME, format!("{} is {} bytes; the bound is {MAX_TRAIN_MANIFEST_BYTES}", path.display(), md.len()));
+            return Check::not_run(
+                NAME,
+                format!(
+                    "{} is {} bytes; the bound is {MAX_TRAIN_MANIFEST_BYTES}",
+                    path.display(),
+                    md.len()
+                ),
+            );
         }
         Ok(_) => match std::fs::read(&path) {
             Ok(b) => b,
-            Err(e) => return Check::not_run(NAME, format!("cannot read the train manifest {}: {e}", path.display())),
+            Err(e) => {
+                return Check::not_run(
+                    NAME,
+                    format!("cannot read the train manifest {}: {e}", path.display()),
+                );
+            }
         },
-        Err(e) => return Check::not_run(NAME, format!("cannot read the train manifest {}: {e}", path.display())),
+        Err(e) => {
+            return Check::not_run(
+                NAME,
+                format!("cannot read the train manifest {}: {e}", path.display()),
+            );
+        }
     };
     let sha = sha256_hex(&bytes);
     match r.train_manifest_sha256.as_deref() {
@@ -820,11 +851,17 @@ fn adapter_visibility_check(r: &ReleaseView) -> Check {
         Some(recorded) => {
             return Check::fail(
                 NAME,
-                format!("the train manifest at {} has sha256 {sha}, but the release records {recorded}: it is not the manifest these weights came from", path.display()),
+                format!(
+                    "the train manifest at {} has sha256 {sha}, but the release records {recorded}: it is not the manifest these weights came from",
+                    path.display()
+                ),
             );
         }
         None => {
-            return Check::fail(NAME, "the release manifest records no train_manifest.sha256, so the manifest read cannot be bound to these weights");
+            return Check::fail(
+                NAME,
+                "the release manifest records no train_manifest.sha256, so the manifest read cannot be bound to these weights",
+            );
         }
     }
     let doc: Value = match serde_json::from_slice(&bytes) {
@@ -835,7 +872,9 @@ fn adapter_visibility_check(r: &ReleaseView) -> Check {
         pool_policy::parse_visibility(doc.get("adapter_visibility")),
         pool_policy::parse_visibility(r.adapter_visibility.as_ref()),
     ) {
-        (Ok(a), Ok(b)) if a == Visibility::Private && b == Visibility::Private => Visibility::Private,
+        (Ok(a), Ok(b)) if a == Visibility::Private && b == Visibility::Private => {
+            Visibility::Private
+        }
         (Ok(_), Ok(_)) => Visibility::Public,
         (Err(e), _) | (_, Err(e)) => return Check::fail(NAME, e.to_string()),
     };

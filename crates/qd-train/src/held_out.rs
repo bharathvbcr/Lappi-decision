@@ -40,6 +40,13 @@
 //!    `fixtures/caller/guard-cases.json`. A Rust reader of JSONL rows added here must call
 //!    [`assert_jsonl_file_not_caller_records`].
 //!
+//! 6. **Hardlinks** ([`check_training_path`]). A hard link into held-out data is a second name no
+//!    path layer sees, but it is the same inode. A regular file with more than one name is checked
+//!    against the `(st_dev, st_ino)` set of every file under the held-out roots
+//!    ([`held_out_identities`]) and refused if it is in it; a held-out file that itself has more
+//!    than one name, or a walk that cannot finish, is refused. A training twin pair that shares no
+//!    inode with held-out data is admitted and its link count returned for the caller to record.
+//!
 //! The refusal is [`HeldOutViolation`]: a typed error that names its layer, never a value a
 //! caller could mistake for an empty dataset.
 
@@ -110,12 +117,10 @@ pub enum HeldOutLayer {
     /// Layer 5: the content guard could not scan the whole file within its budget. A check
     /// that could not finish is a refusal, not a pass.
     GuardIncomplete,
-    /// A training member with more than one hard link (`st_nlink > 1`): a second name for
-    /// held-out data, which no path layer can see. Refused, never relinked.
-    MultiplyLinked,
-    /// A shard member is not the file the rule-3 sweep checked: it was replaced between the
-    /// check and the open.
-    MemberReplaced,
+    /// Layer 6: a training member that is a hard link to a file under a held-out root (the same
+    /// `(st_dev, st_ino)`), or a held-out file that itself has more than one name, or a held-out
+    /// walk that could not finish. Refused, never relinked.
+    HardlinkedHeldOut,
 }
 
 /// A held-out refusal. Raised, never returned as data.
@@ -812,6 +817,22 @@ pub fn assert_path_not_held_out(
     config: &DataConfig,
     repo_root: &Path,
 ) -> Result<(), DoorError> {
+    check_training_path(path, config, repo_root).map(|_| ())
+}
+
+/// The most files the held-out walk will list. A larger held-out tree is refused (the hardlink
+/// check could not finish), never read as if it had been walked.
+pub const MAX_HELD_OUT_WALK_FILES: usize = 1_000_000;
+
+/// [`assert_path_not_held_out`], returning the member's link count: `1` for anything that is not
+/// a regular file with more than one name. A training member with `st_nlink > 1` that shares no
+/// inode with held-out data (a pool twin pair) is ADMITTED and its count returned so the caller
+/// can record it; one that shares an inode with a held-out file is refused.
+pub fn check_training_path(
+    path: &Path,
+    config: &DataConfig,
+    repo_root: &Path,
+) -> Result<u64, DoorError> {
     let io_err = |p: &Path| {
         let p = p.to_path_buf();
         move |source| DoorError::Io { path: p, source }
@@ -878,114 +899,123 @@ pub fn assert_path_not_held_out(
             }
         }
     }
-    // A hardlink into held-out data is a second name no path layer sees: a regular file this
-    // door admits has one name. `metadata` follows a symlink, so a link to a multiply-linked
-    // file is seen too; a missing path or a directory has no link count to refuse here.
-    if let Ok(meta) = std::fs::metadata(&resolved) {
-        refuse_multiply_linked(&meta, &resolved)?;
+    // Layer 6: a hardlink into held-out data is a second name no path layer sees, but it is the
+    // same inode. The walk runs only for a regular file with more than one name (the common path
+    // costs one stat). `metadata` follows a symlink; a missing path has no link count here.
+    let Ok(meta) = std::fs::metadata(&resolved) else {
+        return Ok(1);
+    };
+    let Some((dev, ino, links)) = file_identity(&meta) else {
+        return Ok(1);
+    };
+    if links <= 1 {
+        return Ok(1);
     }
-    Ok(())
-}
-
-/// Refuse a regular file whose link count is above one (`st_nlink > 1`): Fable's ruling on the
-/// held-out residual (card ft-c5ea3e71, item 8; mirror of `qd_data.caller_records.
-/// refuse_multiply_linked`). A hardlink into held-out data is an ordinary second name in a
-/// training directory, invisible to every path layer and to the `(dev, ino)` identity, so a
-/// training member with more than one name is refused, never relinked. `meta` should be the
-/// OPENED file's, where there is a handle (a name added after a path check is then seen). A
-/// directory (its link count is above one by construction) and any other non-regular file are
-/// skipped: their refusal is the caller's.
-pub fn refuse_multiply_linked(
-    meta: &std::fs::Metadata,
-    path: &Path,
-) -> Result<(), HeldOutViolation> {
-    let links = link_count(meta);
-    if meta.is_file() && links.is_none_or(|n| n > 1) {
+    if held_out_identities(config, &root_abs)?.contains(&(dev, ino)) {
         return Err(HeldOutViolation {
-            layer: HeldOutLayer::MultiplyLinked,
-            expected: "a training member with one name (st_nlink == 1)".to_owned(),
-            actual: match links {
-                Some(n) => format!("st_nlink = {n}: {}", path.display()),
-                None => format!("st_nlink unreadable on this platform: {}", path.display()),
-            },
-            detail: "CLAUDE.md rule 3: a file with more than one hard link may be a second name \
-                     for held-out data, which no path check can see. It is refused, not \
-                     relinked. Copy the bytes to a file of its own to train on it."
+            layer: HeldOutLayer::HardlinkedHeldOut,
+            expected: "a training member that is not another name for a held-out file".to_owned(),
+            actual: format!(
+                "(st_dev, st_ino) = ({dev}, {ino}) is held-out data: {}",
+                path.display()
+            ),
+            detail: "CLAUDE.md rule 3: this file is a hard link to a file under a held-out root, \
+                     so the path check cannot see that it is held-out data. Refused, not \
+                     relinked."
                 .to_owned(),
-        });
+        }
+        .into());
     }
-    Ok(())
+    Ok(links)
 }
 
+/// `(st_dev, st_ino, st_nlink)` of a regular file; `None` for anything else.
 #[cfg(unix)]
-fn link_count(meta: &std::fs::Metadata) -> Option<u64> {
+fn file_identity(meta: &std::fs::Metadata) -> Option<(u64, u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    Some(meta.nlink())
+    meta.is_file()
+        .then(|| (meta.dev(), meta.ino(), meta.nlink()))
 }
 
 #[cfg(not(unix))]
-fn link_count(_meta: &std::fs::Metadata) -> Option<u64> {
+fn file_identity(_meta: &std::fs::Metadata) -> Option<(u64, u64, u64)> {
     None
 }
 
-/// What the rule-3 sweep recorded about one member: `(st_dev, st_ino)` of the file it checked
-/// (Rust form of Python's `MemberIdentities`, `python/qd_train/shards.py`). The sweep and the
-/// open are two steps, so a member swapped between them would be read unchecked; the opener
-/// proves, on the descriptor it holds, that it is the file the sweep saw and that it still has
-/// one name ([`MemberIdentity::assert_opened`]).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct MemberIdentity {
-    dev: u64,
-    ino: u64,
-}
-
-impl MemberIdentity {
-    /// The identity of what `path` is now, refusing a regular file with more than one name.
-    /// A symlink is followed (the file a reader would get); a path that cannot be stat-ed is an
-    /// I/O error, not a pass.
-    #[cfg(unix)]
-    pub fn swept(path: &Path) -> Result<Self, DoorError> {
-        use std::os::unix::fs::MetadataExt;
-        let meta = std::fs::metadata(path).map_err(|source| DoorError::Io {
-            path: path.to_path_buf(),
+/// `(st_dev, st_ino)` of every regular file under every configured held-out root (symlinks are
+/// not followed). Refused, never skipped: a held-out file with `st_nlink > 1` (it has a name this
+/// check cannot know is not a training member), a walk that fails, and a tree of more than
+/// [`MAX_HELD_OUT_WALK_FILES`] files. A root that does not exist holds no file.
+pub fn held_out_identities(
+    config: &DataConfig,
+    root_abs: &Path,
+) -> Result<HashSet<(u64, u64)>, DoorError> {
+    let refuse = |actual: String, detail: &str| -> DoorError {
+        HeldOutViolation {
+            layer: HeldOutLayer::HardlinkedHeldOut,
+            expected: "a held-out tree the hardlink check can list completely, files with one name"
+                .to_owned(),
+            actual,
+            detail: format!("CLAUDE.md rule 3: {detail}"),
+        }
+        .into()
+    };
+    let mut found: HashSet<(u64, u64)> = HashSet::new();
+    for root in config.held_out_roots() {
+        let joined = if root.is_absolute() {
+            root.clone()
+        } else {
+            root_abs.join(root)
+        };
+        let absolute = resolve(&joined).map_err(|source| DoorError::Io {
+            path: joined.clone(),
             source,
         })?;
-        refuse_multiply_linked(&meta, path)?;
-        Ok(Self {
-            dev: meta.dev(),
-            ino: meta.ino(),
-        })
-    }
-
-    /// `opened` is the metadata of the handle the caller opened `path` with. Refused unless it
-    /// is a regular file, the very file the sweep checked, with one name.
-    #[cfg(unix)]
-    pub fn assert_opened(
-        &self,
-        opened: &std::fs::Metadata,
-        path: &Path,
-    ) -> Result<(), HeldOutViolation> {
-        use std::os::unix::fs::MetadataExt;
-        if !opened.is_file() || (opened.dev(), opened.ino()) != (self.dev, self.ino) {
-            return Err(HeldOutViolation {
-                layer: HeldOutLayer::MemberReplaced,
-                expected: format!(
-                    "the file the sweep checked, (dev, ino) = ({}, {})",
-                    self.dev, self.ino
-                ),
-                actual: format!(
-                    "(dev, ino) = ({}, {}): {}",
-                    opened.dev(),
-                    opened.ino(),
-                    path.display()
-                ),
-                detail: "CLAUDE.md rule 3: this is not the file the rule-3 sweep checked; it was \
-                         replaced between the check and the open."
-                    .to_owned(),
-            });
+        let mut stack = vec![absolute.clone()];
+        let mut first = true;
+        while let Some(dir) = stack.pop() {
+            let listing = match std::fs::read_dir(&dir) {
+                Ok(listing) => listing,
+                // a root that is absent (or not a directory) holds no file
+                Err(_) if first && !absolute.is_dir() => break,
+                Err(source) => return Err(DoorError::Io { path: dir, source }),
+            };
+            first = false;
+            for entry in listing {
+                let entry = entry.map_err(|source| DoorError::Io {
+                    path: dir.clone(),
+                    source,
+                })?;
+                let member = entry.path();
+                let meta = std::fs::symlink_metadata(&member).map_err(|source| DoorError::Io {
+                    path: member.clone(),
+                    source,
+                })?;
+                if meta.is_dir() {
+                    stack.push(member);
+                } else if let Some((dev, ino, links)) = file_identity(&meta) {
+                    if links > 1 {
+                        return Err(refuse(
+                            format!("st_nlink = {links}: {}", member.display()),
+                            "a held-out file with another hard link has a name outside the \
+                             held-out tree, which no path check can see. Refused, not relinked.",
+                        ));
+                    }
+                    found.insert((dev, ino));
+                    if found.len() > MAX_HELD_OUT_WALK_FILES {
+                        return Err(refuse(
+                            format!(
+                                "more than {MAX_HELD_OUT_WALK_FILES} files under {}",
+                                absolute.display()
+                            ),
+                            "a walk that could not finish is refused, not passed.",
+                        ));
+                    }
+                }
+            }
         }
-        refuse_multiply_linked(opened, path)
     }
+    Ok(found)
 }
 
 /// `os.path.abspath(Path(path).expanduser())`: absolute and `..`-normalised lexically, following

@@ -104,3 +104,20 @@ def test_a_record_behind_an_overlong_line_is_refused_not_scanned_past() -> None:
     with pytest.raises(CallerRecordRefusal) as err:
         scan_stream(io.BytesIO(data), label="x", line_bytes=100)
     assert err.value.verdict == "unscannable"
+
+
+def test_the_three_guards_and_the_readers_share_one_line_bound() -> None:
+    """Fable's ruling 2: 8 MiB is ONE bound. The real v6 pool's longest row is 7,085,024 bytes."""
+    import re
+
+    def const(path: str, name: str) -> int:
+        text = (REPO / path).read_text(encoding="utf-8")
+        match = re.search(rf"const {name}: usize = (\d+) << (\d+);", text)
+        assert match is not None, f"{path}: no {name}"
+        return int(match.group(1)) << int(match.group(2))
+
+    readers = const("crates/qd-prep/src/decisions.rs", "MAX_LINE_BYTES")
+    assert readers == MAX_GUARD_LINE_BYTES == 8 << 20
+    assert const("crates/qd-prep/src/heldout.rs", "MAX_GUARD_LINE_BYTES") == readers
+    assert const("crates/qd-train/src/held_out.rs", "MAX_GUARD_LINE_BYTES") == readers
+    assert readers > 7_085_024

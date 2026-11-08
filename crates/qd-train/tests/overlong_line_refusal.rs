@@ -93,3 +93,29 @@ fn a_record_behind_an_overlong_line_is_refused_as_unscannable_not_skipped() {
     let err = assert_no_caller_records(data.as_bytes(), "x", limits).unwrap_err();
     assert_eq!(err.layer, HeldOutLayer::GuardIncomplete);
 }
+
+/// Fable's ruling 2: 8 MiB is one bound; a line over it at the PRODUCTION limits is refused (the
+/// pre-fix guard skipped any line over 1 MiB and passed the file), and one at it is scanned.
+#[test]
+fn a_line_over_the_production_bound_is_refused_and_one_at_it_is_scanned() {
+    use qd_train::held_out::MAX_GUARD_LINE_BYTES;
+    assert_eq!(MAX_GUARD_LINE_BYTES, 8 << 20);
+    let line = |content: usize| {
+        let mut v = b"{\"pad\":\"".to_vec();
+        v.extend(std::iter::repeat_n(b'x', content - 10));
+        v.extend_from_slice(b"\"}\n");
+        v
+    };
+    let limits = GuardLimits::default();
+    assert_eq!(limits.line_bytes, MAX_GUARD_LINE_BYTES);
+    assert_no_caller_records(&line(MAX_GUARD_LINE_BYTES), "x", limits).expect("at the bound");
+    let err = assert_no_caller_records(&line(MAX_GUARD_LINE_BYTES + 1), "pool.jsonl", limits)
+        .expect_err("one byte over the bound");
+    assert_eq!(err.layer, HeldOutLayer::GuardIncomplete);
+    assert!(
+        err.actual
+            .contains("line 1 is longer than the 8388608-byte"),
+        "{}",
+        err.actual
+    );
+}

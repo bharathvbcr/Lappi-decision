@@ -39,10 +39,6 @@ Skipping it (the rule until 2026-11-08, GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED-P
 left a place to hide a record. A line is read in one piece of at most bound + 2 bytes, so refusing
 one never reads an unbounded line into memory.
 
-**A training member with more than one hard link is refused** (``st_nlink > 1``, checked on the
-opened descriptor by :func:`refuse_multiply_linked`). A hardlink into held-out data is an ordinary
-second name in a training directory, invisible to every path layer (card ft-c5ea3e71, item 8).
-
 **A line is what ends in ``\\n``, with an optional preceding ``\\r`` stripped.** Every reader on
 the way to training splits that way (:func:`jsonl_lines`, :func:`split_jsonl_text`); the
 separator refusal above is defence in depth for a reader that does not.
@@ -61,14 +57,11 @@ any other non-regular path is refused as unscannable.
 from __future__ import annotations
 
 import json
-import os
 import re
 import stat
 from collections.abc import Iterator
 from pathlib import Path
 from typing import BinaryIO, Final
-
-from .errors import HeldOutViolation
 
 __all__ = [
     "CALLER_RECORD_PREFIX",
@@ -76,10 +69,8 @@ __all__ = [
     "MAX_GUARD_LINE_BYTES",
     "CallerRecordRefusal",
     "assert_no_caller_records",
-    "assert_single_link",
     "is_caller_record_line",
     "jsonl_lines",
-    "refuse_multiply_linked",
     "scan_stream",
     "split_jsonl_text",
 ]
@@ -259,42 +250,6 @@ def _refuse_overlong(label: str, line_no: int, line_bytes: int) -> CallerRecordR
     )
 
 
-def refuse_multiply_linked(st: os.stat_result, path: Path | str) -> None:
-    """Refuse a regular file whose link count is above one (``st_nlink > 1``).
-
-    Fable's ruling on the held-out residual (card ft-c5ea3e71, item 8): a hardlink into held-out
-    data is an ordinary second name in a training directory, so no path-based layer and no
-    ``(st_dev, st_ino)`` identity sees it. A training member with more than one name is refused.
-    Nothing is relinked or removed. ``st`` is the caller's own stat: from an OPENED descriptor
-    where there is one (a name added after a path check is then seen), else from
-    :func:`assert_single_link`. A directory is skipped (its link count is above one by
-    construction), and so is anything that is not a regular file: that refusal is the caller's.
-    """
-    if stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
-        raise HeldOutViolation(
-            expected="a training member with one name (st_nlink == 1)",
-            actual=f"st_nlink = {st.st_nlink}: {path}",
-            detail=(
-                "CLAUDE.md rule 3: a file with more than one hard link may be a second name for "
-                "held-out data, which no path check can see. It is refused, not relinked. Copy "
-                "the bytes to a file of its own to train on it."
-            ),
-        )
-
-
-def assert_single_link(path: Path | str) -> None:
-    """:func:`refuse_multiply_linked` on ``path``'s target (a symlink is followed to it).
-
-    A path that does not exist or cannot be stat-ed has no link count to read and is left to the
-    read that follows, which names it.
-    """
-    try:
-        st = Path(path).stat()
-    except OSError:
-        return
-    refuse_multiply_linked(st, path)
-
-
 def split_jsonl_text(text: str) -> list[str]:
     """``text`` as the guard splits it: on ``\\n`` alone, a preceding ``\\r`` stripped.
 
@@ -406,7 +361,4 @@ def assert_no_caller_records(
             "scan), so it is refused rather than passed as clean (CLAUDE.md rule 3)",
         )
     with p.open("rb") as fh:
-        # On the opened descriptor, not the path: a name added between the stat above and this
-        # open cannot slip past, and a symlink is followed to the file that is really read.
-        refuse_multiply_linked(os.fstat(fh.fileno()), p)
         scan_stream(fh, label=str(p), max_bytes=max_bytes, line_bytes=line_bytes)

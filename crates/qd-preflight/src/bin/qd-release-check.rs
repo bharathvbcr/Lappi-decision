@@ -9,8 +9,9 @@
 //! ```
 //!
 //! `check` also re-hashes the release's train manifest FILE against the sha256 the release and
-//! the hash-chained ft ledger rows recorded (`train_manifest_file`). `--ft-ledger` is not
-//! optional in effect: without it that check FAILS, it never passes and never skips.
+//! the hash-chained ft ledger rows recorded (`train_manifest_file`). Without `--ft-ledger` that
+//! check is NOT_RUN (exit 3, never a pass); a verifier refusal is FAIL; `--train-manifest` is
+//! optional (the path the release records is used without it).
 //!
 //! `replay` is one command: it sends the documented examples and every request in the given JSONL
 //! files through `qd oneshot --socket` (the product path), asks the warm build for its identity
@@ -105,11 +106,12 @@ enum Command {
         eval_row_id: Option<String>,
         /// The ft ledger the release was exported with (`qd-export --ft-ledger`). The
         /// `train_manifest_file` check re-hashes the train manifest against the hash-chained ft
-        /// rows in it; without it that check FAILS (never passes, never skips).
+        /// rows in it; without it that check is NOT_RUN (never a pass).
         #[arg(long)]
         ft_ledger: Option<PathBuf>,
-        /// Check this file instead of the path the release records for its train manifest (the
-        /// manifest moved since the export). Its bytes must still hash to the recorded sha256.
+        /// Optional: check this file instead of the path the release records for its train
+        /// manifest (the manifest moved since the export). Its bytes must still hash to the
+        /// recorded sha256.
         #[arg(long)]
         train_manifest: Option<PathBuf>,
         /// Also write the full report as JSON.

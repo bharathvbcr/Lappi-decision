@@ -1,13 +1,13 @@
 //! `qd-release-check check` has a `train_manifest_file` line: it calls
 //! `qd_export::verify_release_train_manifest`, so a release whose train manifest FILE no longer
 //! matches the sha256 the release (and the ft ledger's hash-chained rows) recorded does not pass,
-//! and a check with no ft ledger does not pass either. Card ft-c5ea3e71, item 6's caller
+//! and a check with no ft ledger does not pass either (it is NotRun: tri-state). Card ft-c5ea3e71, item 6's caller
 //! (GAP-QD-EXPORT-TRAIN-MANIFEST-FILE-SHA-NOT-IN-ANY-TAMPER-EVIDENT-RECORD-2026-10-18).
 //!
 //! Every case asserts on the `train_manifest_file` line itself, so the other checks' verdicts
 //! (the results file here holds only a header) cannot hide or fake it. No input yields `Pass`
-//! unless `verify_release_train_manifest` returned `Ok`: an unreadable ledger, a missing ledger
-//! flag, a legacy release with no `train_manifest` block and a tampered file are all `Fail`.
+//! unless `verify_release_train_manifest` returned `Ok`: a tampered file, an unreadable ledger and a
+//! legacy release with no `train_manifest` block are `Fail`; a missing `--ft-ledger` is `NotRun`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -72,6 +72,14 @@ fn case() -> Case {
 
 /// The `train_manifest_file` line of `check`'s output, and the exit code.
 fn line(c: &Case, ledger: Option<&Path>) -> (Option<i32>, String) {
+    line_with(c, ledger, None)
+}
+
+fn line_with(
+    c: &Case,
+    ledger: Option<&Path>,
+    train_manifest: Option<&Path>,
+) -> (Option<i32>, String) {
     let results = c.dir.join("results.jsonl");
     std::fs::write(
         &results,
@@ -89,6 +97,9 @@ fn line(c: &Case, ledger: Option<&Path>) -> (Option<i32>, String) {
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."));
     if let Some(l) = ledger {
         cmd.arg("--ft-ledger").arg(l);
+    }
+    if let Some(t) = train_manifest {
+        cmd.arg("--train-manifest").arg(t);
     }
     let out = cmd.output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
@@ -122,12 +133,27 @@ fn a_manifest_edited_after_the_export_fails_the_line() {
 }
 
 #[test]
-fn no_ft_ledger_fails_the_line_with_its_own_reason_and_is_never_a_pass_or_a_skip() {
+fn no_ft_ledger_is_notrun_with_its_own_reason_never_a_pass() {
     let c = case();
     let (code, l) = line(&c, None);
-    assert!(l.starts_with("Fail train_manifest_file"), "{l:?}");
-    assert!(l.contains("no ft ledger given"), "{l:?}");
-    assert_eq!(code, Some(1));
+    assert!(l.starts_with("NotRun train_manifest_file"), "{l:?}");
+    assert!(l.contains("no --ft-ledger given"), "{l:?}");
+    assert_ne!(code, Some(0), "a check that could not run is not a pass");
+}
+
+#[test]
+fn a_manifest_moved_since_the_export_passes_with_the_override_and_fails_without_it() {
+    let c = case();
+    let moved = c.dir.join("moved-train.json");
+    std::fs::rename(&c.manifest, &moved).unwrap();
+    let ledger = c.dir.join("ft-ledger.jsonl");
+    let (_, l) = line(&c, Some(&ledger));
+    assert!(
+        l.starts_with("Fail train_manifest_file"),
+        "recorded path is gone: {l:?}"
+    );
+    let (_, l) = line_with(&c, Some(&ledger), Some(&moved));
+    assert!(l.starts_with("Pass train_manifest_file"), "{l:?}");
 }
 
 #[test]

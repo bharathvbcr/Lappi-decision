@@ -395,38 +395,7 @@ fn scan_path(path: &Path, what: &str, line_bytes: usize, max_bytes: u64) -> Resu
         ));
     }
     let file = File::open(path).map_err(|e| format!("{label}: {e}"))?;
-    // On the opened handle, not the path: a name added between the stat above and this open
-    // cannot slip past, and a symlink is followed to the file that is really read.
-    let opened = file.metadata().map_err(|e| format!("{label}: {e}"))?;
-    refuse_multiply_linked(&opened, &label)?;
     scan_label(BufReader::new(file), &label, line_bytes, max_bytes)
-}
-
-/// Refuse a regular file whose link count is above one (`st_nlink > 1`): Fable's ruling on the
-/// held-out residual (card ft-c5ea3e71, item 8). A hardlink into held-out data is an ordinary
-/// second name in a training directory, which no path check sees, so a training input with more
-/// than one name is refused, never relinked. `meta` is the OPENED file's. A directory or any
-/// non-regular file is skipped here: its refusal is the caller's.
-#[cfg(unix)]
-fn refuse_multiply_linked(meta: &std::fs::Metadata, label: &str) -> Result<(), String> {
-    use std::os::unix::fs::MetadataExt;
-    if meta.is_file() && meta.nlink() > 1 {
-        return Err(format!(
-            "{label}: st_nlink = {}; a file with more than one hard link may be a second name \
-             for held-out data, which no path check can see. Refused, not relinked: copy the \
-             bytes to a file of its own to train on it (CLAUDE.md rule 3).",
-            meta.nlink()
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn refuse_multiply_linked(_meta: &std::fs::Metadata, label: &str) -> Result<(), String> {
-    Err(format!(
-        "{label}: the hard-link count of a training input cannot be read on this platform, so \
-         it is refused rather than passed (CLAUDE.md rule 3)."
-    ))
 }
 
 fn scan_label(
@@ -606,41 +575,6 @@ mod tests {
                 )),
             "{err}"
         );
-    }
-
-    /// Card ft-c5ea3e71 item 8 (Fable's ruling): a training input with `st_nlink > 1` is refused,
-    /// on the opened file, never relinked. Mirror of `python/tests/test_hardlink_refusal.py`.
-    #[test]
-    fn a_training_input_with_a_second_name_is_refused_and_a_single_name_passes() {
-        let dir = scratch("hardlink");
-        let held = dir.join("heldout-copy.jsonl");
-        std::fs::write(&held, "{\"a\":1}\n").unwrap();
-        let pool = dir.join("pool.jsonl");
-        std::fs::write(&pool, "{\"a\":1}\n").unwrap();
-        assert!(
-            refuse_training_input(&pool, "--config").is_ok(),
-            "control: one name"
-        );
-        let linked = dir.join("linked.jsonl");
-        std::fs::hard_link(&held, &linked).unwrap();
-        for path in [&linked, &held] {
-            let err = refuse_training_input(path, "--config").unwrap_err();
-            assert!(
-                err.contains("st_nlink = 2") && err.contains("--config"),
-                "{err}"
-            );
-        }
-        // a symlink is followed to the file that is really read
-        let sym = dir.join("sym.jsonl");
-        std::os::unix::fs::symlink(&linked, &sym).unwrap();
-        assert!(
-            refuse_caller_records(&sym, "src")
-                .unwrap_err()
-                .contains("st_nlink = 2")
-        );
-        // a directory's link count is above one by construction and is not a member
-        std::fs::create_dir_all(dir.join("d/inner")).unwrap();
-        assert!(refuse_caller_records(&dir.join("d"), "src").is_ok());
     }
 
     const REC: &str = r#"{"record":"lappi.caller_record","record_version":1,"kind":"decision"}"#;
