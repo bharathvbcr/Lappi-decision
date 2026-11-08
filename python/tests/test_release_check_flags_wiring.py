@@ -1,0 +1,108 @@
+"""`--ft-ledger` and `--train-manifest` reach `qd-release-check check` from `make preflight-release`
+and `tools/release_replay.sh`.
+
+Lane wB's `train_manifest_file` check (`qd_export::verify_release_train_manifest`) reads both flags
+of `check`. They are wired here with no default: an unset FT_LEDGER or TRAIN_MANIFEST is NotRun
+(exit 3) before anything runs, never a flag silently left off, and set ones are passed verbatim.
+
+Observed, not read off the text: make expands the real `RELEASE_CHECK_CMD` and it runs with a
+stand-in `cargo` that records the argv it was given; the script is run end to end behind a wrapper
+that logs the argv of `check` (see ``_check_wrapper`` in test_release_replay_flow).
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import subprocess
+from pathlib import Path
+
+import pytest
+from test_release_replay_flow import _run, _val_rows
+
+REPO = Path(__file__).resolve().parents[2]
+MAKEFILE = REPO / "Makefile"
+
+SHOW = """\
+sq := '
+sqesc := '\\''
+show:
+\t@printf '%s\\n' '$(subst $(sq),$(sqesc),$(RELEASE_CHECK_CMD))'
+"""
+
+BASE = ("RELEASE_DIR=/rel", "REPLAY_RESULTS=/r.jsonl", "MIN_ANSWERED=3")
+
+
+def _cmd(tmp_path: Path, *make_args: str) -> str:
+    show = tmp_path / "show.mk"
+    show.write_text(SHOW, encoding="utf-8")
+    done = subprocess.run(
+        ["make", "-f", str(MAKEFILE), "-f", str(show), "--no-print-directory", "-s",
+         *BASE, *make_args, "show"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip()
+
+
+def _run_cmd(tmp_path: Path, cmd: str) -> tuple[subprocess.CompletedProcess[str], Path]:
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    log = tmp_path / "cargo-argv.log"
+    cargo = bindir / "cargo"
+    cargo.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> {log}\n', encoding="utf-8")
+    cargo.chmod(0o755)
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    done = subprocess.run(["sh", "-c", cmd], capture_output=True, text=True, timeout=60,
+                          check=False, env=env)
+    return done, log
+
+
+@pytest.mark.parametrize(
+    ("given", "missing"),
+    [
+        (("TRAIN_MANIFEST=/t.json",), "FT_LEDGER"),
+        (("FT_LEDGER=/l.jsonl",), "TRAIN_MANIFEST"),
+        ((), "FT_LEDGER"),
+    ],
+)
+def test_an_unset_variable_is_notrun_and_cargo_is_never_run(
+    tmp_path: Path, given: tuple[str, ...], missing: str
+) -> None:
+    done, log = _run_cmd(tmp_path, _cmd(tmp_path, *given))
+    assert done.returncode == 3, (done.stdout, done.stderr)
+    assert f"{missing} is not set" in done.stdout
+    assert not log.exists(), "the check must not run with a flag left off"
+
+
+def test_both_set_are_passed_to_check_verbatim(tmp_path: Path) -> None:
+    done, log = _run_cmd(
+        tmp_path, _cmd(tmp_path, "FT_LEDGER=/led ger.jsonl", "TRAIN_MANIFEST=/t.json")
+    )
+    assert done.returncode == 0, (done.stdout, done.stderr)
+    argv = shlex.split(log.read_text("utf-8").strip())
+    assert argv[argv.index("--ft-ledger") + 1] == "/led ger.jsonl"
+    assert argv[argv.index("--train-manifest") + 1] == "/t.json"
+    assert argv[argv.index("check") - 1] == "--"
+
+
+def test_release_replay_passes_both_flags_to_check(
+    tmp_path: Path, release_check_bin: Path
+) -> None:
+    done = _run(tmp_path, release_check_bin, _val_rows(4), "3")
+    logged = (tmp_path / "check-argv.log").read_text("utf-8").splitlines()
+    checks = [ln for ln in logged if ln.startswith("check ")]
+    assert len(checks) == 1, (logged, done.stdout, done.stderr)
+    argv = shlex.split(checks[0])
+    assert argv[argv.index("--ft-ledger") + 1] == str(tmp_path / "ft-ledger.jsonl")
+    assert argv[argv.index("--train-manifest") + 1] == str(tmp_path / "rel" / "train-manifest.json")
+
+
+@pytest.mark.parametrize("missing", ["FT_LEDGER", "TRAIN_MANIFEST"])
+def test_release_replay_without_either_is_notrun_and_runs_nothing(
+    tmp_path: Path, release_check_bin: Path, missing: str
+) -> None:
+    done = _run(tmp_path, release_check_bin, _val_rows(4), "3", drop=missing)
+    assert done.returncode == 3, (done.stdout, done.stderr)
+    assert f"{missing} is not set" in done.stdout
+    assert not (tmp_path / "check-argv.log").exists()

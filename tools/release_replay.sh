@@ -16,6 +16,9 @@
 #                   is the owner's: this script never picks one.
 #   REPLAY_RESULTS  where the replay results are written
 #   SOCKET          the socket a qd-metal-serve bound to RELEASE_DIR listens on
+#   FT_LEDGER       the ft ledger the release was exported with (`qd-export --ft-ledger`); `check`'s
+#                   `train_manifest_file` re-hashes the train manifest against its hash-chained rows
+#   TRAIN_MANIFEST  the train manifest file that check reads (`check --train-manifest`)
 # Optional:
 #   VERDICTS CALIB_ROWS CALIBRATION_REPORT  passed to `check`; without VERDICTS the release's
 #                   headline figures are not computed, and then the flow is NotRun, never PASS.
@@ -54,6 +57,8 @@ need VAL_ROWS "${VAL_ROWS:-}"
 need MIN_ANSWERED "${MIN_ANSWERED:-}"
 need REPLAY_RESULTS "${REPLAY_RESULTS:-}"
 need SOCKET "${SOCKET:-}"
+need FT_LEDGER "${FT_LEDGER:-}"
+need TRAIN_MANIFEST "${TRAIN_MANIFEST:-}"
 
 case "$MIN_ANSWERED" in
   '' | *[!0-9]* | 0)
@@ -119,7 +124,8 @@ rc=$?
 if [ "$rc" -ne 0 ]; then step_status "$rc"; finish $?; fi
 
 echo "======== 4/4 check ========"
-set -- check --release "$RELEASE_DIR" --results "$REPLAY_RESULTS" --min-answered "$MIN_ANSWERED" --repo "$REPO"
+set -- check --release "$RELEASE_DIR" --results "$REPLAY_RESULTS" --min-answered "$MIN_ANSWERED" --repo "$REPO" \
+  --ft-ledger "$FT_LEDGER" --train-manifest "$TRAIN_MANIFEST"
 [ -n "${VERDICTS:-}" ] && set -- "$@" --verdicts "$VERDICTS"
 [ -n "${CALIB_ROWS:-}" ] && set -- "$@" --calib-rows "$CALIB_ROWS"
 [ -n "${CALIBRATION_REPORT:-}" ] && set -- "$@" --calibration-report "$CALIBRATION_REPORT"
