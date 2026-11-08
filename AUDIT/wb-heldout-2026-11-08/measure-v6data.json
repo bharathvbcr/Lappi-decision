@@ -1,0 +1,62 @@
+[
+ {
+  "root": "/Users/bharath/qd-campaign/v6-data-2026-10-06",
+  "exists": true,
+  "regular_files": 261,
+  "symlinks": 0,
+  "nlink_gt1": 4,
+  "nlink_examples": [
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool-runner6/convert-mnli-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352728
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool-runner6/convert-tools-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352627
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool/convert-mnli-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352728
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool/convert-tools-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352627
+   }
+  ],
+  "errors": [],
+  "error_count": 0,
+  "jsonl_files": 216,
+  "jsonl_over_1MiB_line": [
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool/convert-swe-rebench-filter-v1/rows.jsonl",
+    "longest_line_bytes": 7085024
+   }
+  ],
+  "jsonl_longest_5": [
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool/convert-swe-rebench-filter-v1/rows.jsonl",
+    "longest_line_bytes": 7085024
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/views/targets/czlll__Loc-Bench_V1/c44cf3b74e07ca642cec841b471a9939907c12a7/data/test-00000-of-00001.parquet.jsonl",
+    "longest_line_bytes": 913992
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/views/targets/czlll__Loc-Bench_V1/c44cf3b74e07ca642cec841b471a9939907c12a7/data/test-00000-of-00001.parquet.target-text.jsonl",
+    "longest_line_bytes": 913801
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/views/targets/code-search-net__code_search_net/bd0cf261e357a3eb5c8fba490d23ec1a1cd59555/go/validation-00000-of-00001.parquet.jsonl",
+    "longest_line_bytes": 815218
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/views/targets/code-search-net__code_search_net/bd0cf261e357a3eb5c8fba490d23ec1a1cd59555/go/validation-00000-of-00001.parquet.target-text.jsonl",
+    "longest_line_bytes": 246662
+   }
+  ]
+ }
+]
