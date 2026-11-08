@@ -43,9 +43,10 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::pyjson::{CANONICAL, CANONICAL_ASCII, PyJsonError, dumps, float, obj};
-use crate::run_control::hex;
-use crate::step::ParamSpec;
-use crate::trainer::{EtaRule, TrainResult};
+use ojas_train::lappi::recipe::{LoraHostNames, lora_adapter_layout, lora_param_groups};
+use ojas_train::lappi::run_control::hex;
+use ojas_train::lappi::step::ParamSpec;
+use ojas_train::lappi::trainer::{EtaRule, TrainResult};
 use crate::tristate::{TriState, TriStateError};
 
 /// `ledger.REQUIRED_GATES`, filled `not_run` when a run did not evaluate them.
@@ -209,7 +210,7 @@ impl FtRecipe {
             ));
         }
         if let Some(c) = self.wall_clock_cap_s
-            && c != crate::run_control::DEFAULT_CAP_S
+            && c != ojas_train::lappi::run_control::DEFAULT_CAP_S
         {
             pairs.push(("wall_clock_cap_s".into(), float(c)?));
         }
@@ -220,7 +221,7 @@ impl FtRecipe {
             pairs.push(("no_memorise".into(), Value::Bool(true)));
         }
         if let Some(b2) = self.beta2
-            && b2 != crate::recipe::DEFAULT_BETA2
+            && b2 != ojas_train::lappi::recipe::DEFAULT_BETA2
         {
             pairs.push(("beta2".into(), float(b2)?));
         }
@@ -1422,7 +1423,7 @@ fn check_row_value(v: &Value, require_shape: bool) -> Result<(), LedgerError> {
 /// Turn an assembled `ft` row into a `lora` row: the checks a LoRA run owes, then the digests
 /// in its metrics. `row.recipe.optimizer_recipe` must already be [`LORA_OPTIMIZER_RECIPE`] and
 /// name no lower-layer split; `entries` and `host` are the plan the run trained
-/// ([`crate::recipe::lora_param_groups`] refuses a plan the pre-registration does not allow, so a
+/// ([`ojas_train::lappi::recipe::lora_param_groups`] refuses a plan the pre-registration does not allow, so a
 /// row cannot be written for one); the row's seed is `row.protocol.seed`, the seed
 /// `attach_lora` is recomputed at. Every row is quick, and `reasons` must name why.
 ///
@@ -1470,9 +1471,13 @@ pub fn lora_ft_row(
             return refuse(format!("{what} {v:?} is not a lowercase hex sha256"));
         }
     }
-    let groups = crate::recipe::lora_param_groups(entries, host)
+    let host_names = LoraHostNames {
+        d17_entry: crate::d17::D17_ENTRY,
+        span_head: &crate::span_head::PARAMETER_NAMES,
+    };
+    let groups = lora_param_groups(entries, host, &host_names)
         .map_err(|e| LedgerError::Refused(format!("the lora plan: {e}")))?;
-    let (rank, modules) = crate::recipe::lora_adapter_layout(entries)
+    let (rank, modules) = lora_adapter_layout(entries)
         .map_err(|e| LedgerError::Refused(format!("the lora plan: {e}")))?;
     let a_digest = crate::lora_init::verify_lora_a_digest(
         row.protocol.seed,

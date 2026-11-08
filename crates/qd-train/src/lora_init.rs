@@ -23,8 +23,8 @@
 //! The digest is `run_control._sidecar_digest` over one float32 `TensorRef` per adapter named
 //! `<module>.lora_A.weight`, the construction the span head's content digest already uses.
 
-use crate::recipe::LORA_TARGET_SUFFIXES;
-use crate::run_control::{RunControlError, sidecar_digest, tensor_ref_digest};
+use ojas_train::lappi::recipe::{LORA_TARGET_SUFFIXES, draw_position};
+use ojas_train::lappi::run_control::{RunControlError, sidecar_digest, tensor_ref_digest};
 
 const N: usize = 624;
 const M: usize = 397;
@@ -128,36 +128,20 @@ pub enum LoraInitError {
     },
 }
 
-/// A module's place in the canonical LoRA-A draw order: `(layer index, position in
-/// [`LORA_TARGET_SUFFIXES`])`, read from `<prefix>layers.<n>.<suffix>`. Any other name is refused;
-/// there is no fallback order. Mirrors `lora.lora_draw_order`.
-pub fn draw_position(module: &str) -> Result<(u64, usize), LoraInitError> {
-    for (position, suffix) in LORA_TARGET_SUFFIXES.iter().enumerate() {
-        let Some(head) = module
-            .strip_suffix(suffix)
-            .and_then(|h| h.strip_suffix('.'))
-        else {
-            continue;
-        };
-        let Some((before, index)) = head.rsplit_once('.') else {
-            continue;
-        };
-        let named_layers = before == "layers" || before.ends_with(".layers");
-        if named_layers && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(n) = index.parse::<u64>() {
-                return Ok((n, position));
-            }
-        }
-    }
-    Err(LoraInitError::NoDrawPosition(module.to_owned()))
-}
-
 /// `names` sorted into the canonical draw order (layer index ascending, then the suffix table),
 /// as indices into `names`. Refuses a name with no draw position and two names that share one.
-pub fn canonical_draw_order(names: &[&str]) -> Result<Vec<usize>, LoraInitError> {
+///
+/// The parse of a name's place is ojas's ([`draw_position`]), the one owner of the rule
+/// (`lora.lora_draw_order`'s mirror); this adds the sort and the typed refusals
+/// [`LoraInitError`] carries, which ojas's stringly `StepError` cannot. Both agree with
+/// `ojas_train::lappi::recipe::canonical_draw_order` (`lora_adapter_layout`'s order), held by
+/// the unit test below.
+fn canonical_draw_order(names: &[&str]) -> Result<Vec<usize>, LoraInitError> {
     let mut keyed = Vec::with_capacity(names.len());
     for (i, name) in names.iter().enumerate() {
-        keyed.push((draw_position(name)?, i));
+        let position =
+            draw_position(name).map_err(|_| LoraInitError::NoDrawPosition((*name).to_owned()))?;
+        keyed.push((position, i));
     }
     keyed.sort_unstable();
     for pair in keyed.windows(2) {
@@ -276,4 +260,44 @@ pub fn d17_zero_init_digest(rows: usize, hidden: usize) -> Result<String, LoraIn
         4,
         &vec![0u8; n],
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ojas_train::lappi::recipe::canonical_draw_order as ojas_order;
+
+    /// One definition of the draw order: this crate's typed-error order and the one
+    /// `lora_adapter_layout` sorts by must agree on every listing, and refuse the same ones.
+    #[test]
+    fn the_typed_order_and_ojas_recipes_order_agree() {
+        let listings: [&[&str]; 4] = [
+            &[
+                "m.layers.10.mlp.up_proj",
+                "m.layers.2.mlp.up_proj",
+                "m.layers.2.self_attn.q_proj",
+                "m.layers.0.linear_attn.in_proj_qkv",
+                "m.layers.0.mlp.down_proj",
+            ],
+            &["layers.1.self_attn.v_proj", "layers.0.self_attn.v_proj"],
+            &["layers.3.mlp.gate_proj"],
+            &[],
+        ];
+        for names in listings {
+            assert_eq!(
+                canonical_draw_order(names).unwrap(),
+                ojas_order(names).unwrap(),
+                "{names:?}"
+            );
+        }
+        let refused: [&[&str]; 3] = [
+            &["self_attn.q_proj"],
+            &["layers.x.self_attn.q_proj"],
+            &["a.layers.0.mlp.up_proj", "b.layers.0.mlp.up_proj"],
+        ];
+        for names in refused {
+            assert!(canonical_draw_order(names).is_err(), "{names:?}");
+            assert!(ojas_order(names).is_err(), "{names:?}");
+        }
+    }
 }
