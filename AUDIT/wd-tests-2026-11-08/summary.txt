@@ -1,0 +1,28 @@
+batch start 2026-11-08T23:17:17Z load: 17:17  up 7 days,  4:13, 1 user, load averages: 20.82 18.49 22.67
+STEP build-clean exit 0
+STEP char-before exit 0 (root probe, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP after-pipeline-test exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP after-v6-test exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP after exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-a-under-dot-claude exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-b-outside-dot-claude exit 0 (root probe, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP build-M1-no-line-start-grid exit 0
+STEP mut-M1-no-line-start-grid-pipeline-test exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M1-no-line-start-grid)
+STEP mut-M1-no-line-start-grid-reply-level-char0 exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M1-no-line-start-grid)
+STEP mut-M1-no-line-start-grid-whole-file exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M1-no-line-start-grid)
+STEP build-M2-char0-not-a-line-start exit 0
+STEP mut-M2-char0-not-a-line-start-pipeline-test exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M2-char0-not-a-line-start)
+STEP mut-M2-char0-not-a-line-start-reply-level-char0 exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M2-char0-not-a-line-start)
+STEP mut-M2-char0-not-a-line-start-whole-file exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M2-char0-not-a-line-start)
+STEP build-M3-start-gt-end exit 0
+STEP mut-M3-start-gt-end-pipeline-test exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M3-start-gt-end)
+STEP mut-M3-start-gt-end-reply-level-char0 exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M3-start-gt-end)
+STEP mut-M3-start-gt-end-whole-file exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-M3-start-gt-end)
+STEP mut-a1-shared-dedupe-skips-one-duplicate exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a2-trainer-ignores-the-list exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a3-pipeline-ignores-the-list exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-b-exact-content-dedupe-is-a-no-op exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP gap-append exit 0
+STEP gaps-lint exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP dev-verify exit 1
+batch end 2026-11-08T23:36:30Z

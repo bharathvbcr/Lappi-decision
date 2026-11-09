@@ -1,0 +1,8 @@
+batch2 start 2026-11-09T00:22:06Z load: 18:22  up 7 days,  5:18, 1 user, load averages: 15.47 19.11 17.88
+STEP after2-v6-test exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP after2-dedupe-file exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a1-shared-dedupe-skips-one-duplicate exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a2-trainer-ignores-the-list exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a3-pipeline-ignores-the-list exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-b-exact-content-dedupe-is-a-no-op exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+batch2 end 2026-11-09T00:22:37Z
