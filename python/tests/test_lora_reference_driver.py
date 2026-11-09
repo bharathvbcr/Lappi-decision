@@ -482,6 +482,52 @@ def test_a_prereg_bind_that_passes_is_called_with_the_prereg_and_the_train_shard
     assert argv[argv.index("--repo") + 1] == str(REPO)
 
 
+_REQUIRED_ARGV = [
+    "--out", "o", "--backbone", "b", "--tokenizer-json", "t", "--span-head-init", "s",
+    "--span-head-init-manifest", "m", "--manifest", "j", "--ledger", "l", "--loss-log", "x",
+    "--checkpoint", "c", "--seed", "0", "--device", "cpu", "--dtype", "fp32",
+    "--max-steps", "1", "--wall-clock-cap-s", "1",
+]
+
+
+def test_the_default_prereg_is_still_the_lora_2b_registration():
+    """--prereg is optional and its default is the file every run was bound to before it existed."""
+    lora_2b = REPO / "campaign" / "lora-2b-preregistered.json"
+    assert lora_2b == drv.PREREG_PATH
+    assert drv.parse_args(_REQUIRED_ARGV).prereg == lora_2b
+    assert drv.LoraRunConfig(**{
+        f.name: None for f in dataclasses.fields(drv.LoraRunConfig)
+        if f.default is dataclasses.MISSING
+    }).prereg == lora_2b
+
+
+def test_a_named_prereg_reaches_the_binder_the_recipe_and_the_quick_reason(
+    env, tmp_path, monkeypatch
+):
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered.json"
+    assert drv.parse_args([*_REQUIRED_ARGV, "--prereg", str(parity)]).prereg == parity
+    drv.run(_cfg(env, tmp_path, prereg=parity))
+    argv = (tmp_path / "bind" / "argv.txt").read_text(encoding="utf-8").splitlines()
+    assert argv[argv.index("--prereg") + 1] == str(parity)
+    row = _lines(tmp_path / "ledger.jsonl")[-1]
+    label = "AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json"
+    assert row["recipe"]["preregistration"] == label
+    assert f"bound to {label}, not campaign/lora-2b-preregistered.json" in row["quick_reason"]
+
+
+def test_a_default_run_records_the_lora_2b_registration_and_no_parity_reason(
+    env, tmp_path, monkeypatch
+):
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    drv.run(_cfg(env, tmp_path))
+    row = _lines(tmp_path / "ledger.jsonl")[-1]
+    assert row["recipe"]["preregistration"] == "campaign/lora-2b-preregistered.json"
+    assert "bound to" not in row["quick_reason"]
+
+
 def test_a_prereg_bind_that_hangs_is_refused_at_its_bound(env, tmp_path, monkeypatch):
     _nothing_opened(monkeypatch)
     bind = _fake_bind(tmp_path / "bind", code=0, result="PASS", sleep_s=30)

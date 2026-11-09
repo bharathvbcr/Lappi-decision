@@ -9,6 +9,11 @@ span pointer head from the pinned span-head init, the schedule ``qd_train.lora.l
 reference and oracle for bound (d') of ``campaign/lora-2b-preregistered.json`` and nothing more:
 every row it writes is ``quick`` and cannot promote (rule 8).
 
+``--prereg`` names the pre-registration the run is bound to (``qd-prereg-bind``). The default is
+``campaign/lora-2b-preregistered.json``; another file (a parity record such as
+``AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json``) is recorded in the row's recipe
+and quick reason, so the row never reads as a LoRA-2B registered row.
+
 Two device/dtype pairs only, the two torch legs of the 0.8B smoke:
 
 * ``--device mps --dtype bf16``: the frozen base resident in bf16, LoRA, D17 and span head in f32;
@@ -112,7 +117,7 @@ ATTN_IMPLEMENTATION: Final[str] = "sdpa"
 #: The environment variable naming the ``qd-prereg-bind`` binary: an absolute path, never searched
 #: for (the convention ``QD_PREP_BIN`` sets). ``LoraRunConfig.prereg_bind_bin`` beats it.
 PREREG_BIND_ENV: Final[str] = "QD_PREREG_BIND_BIN"
-#: The pre-registration every run of this driver is bound to.
+#: The pre-registration a run is bound to unless ``--prereg`` names another.
 PREREG_PATH: Final[Path] = REPO / "campaign" / "lora-2b-preregistered.json"
 #: Seconds the binding check may take: it reads two small files and runs a few ``git`` commands.
 PREREG_BIND_TIMEOUT_S: Final[float] = 120.0
@@ -164,6 +169,8 @@ class LoraRunConfig:
     data_config: DataConfig | None = None
     #: The ``qd-prereg-bind`` binary; ``None`` reads :data:`PREREG_BIND_ENV`.
     prereg_bind_bin: Path | None = None
+    #: The pre-registration ``qd-prereg-bind`` binds the run to (default :data:`PREREG_PATH`).
+    prereg: Path = PREREG_PATH
 
 
 @dataclasses.dataclass(frozen=True)
@@ -242,7 +249,21 @@ def quick_reasons(cfg: LoraRunConfig, plan_batches: int) -> list[str]:
     ]
     if cfg.max_steps < plan_batches:
         reasons.append(max_steps_reason(cfg.max_steps))
+    if Path(cfg.prereg).resolve() != PREREG_PATH.resolve():
+        reasons.append(
+            f"bound to {_prereg_label(cfg.prereg)}, not {_prereg_label(PREREG_PATH)}: not a "
+            "LoRA-2B registered row"
+        )
     return reasons
+
+
+def _prereg_label(path: Path) -> str:
+    """``path`` relative to the repository when it is inside it, else as given."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(REPO.resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _stat(text: str, value: str | int, detail: str | int) -> Ran:
@@ -311,7 +332,7 @@ def check_prereg_bound(cfg: LoraRunConfig) -> None:
     command line (2), any other status, a missing binary and a timeout all refuse."""
     binary = _prereg_bind_binary(cfg)
     argv = [
-        str(binary), "--prereg", str(PREREG_PATH),
+        str(binary), "--prereg", str(cfg.prereg),
         "--shard-dir", str(cfg.out / "shards" / "train"), "--repo", str(REPO),
     ]
     try:
@@ -464,6 +485,7 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         "tool": TOOL,
         "tag": cfg.tag,
         "family": "lora-2b",
+        "preregistration": _prereg_label(cfg.prereg),
         "device": cfg.device,
         "dtype": cfg.dtype,
         "optimizer_recipe": "lora",
@@ -607,6 +629,9 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
     p.add_argument("--tag", default="lora-ref")
     p.add_argument("--prereg-bind-bin", type=Path, default=None,
                    help=f"the qd-prereg-bind binary (default: ${PREREG_BIND_ENV})")
+    p.add_argument("--prereg", type=Path, default=PREREG_PATH,
+                   help="the pre-registration qd-prereg-bind binds the run to "
+                        "(default: campaign/lora-2b-preregistered.json)")
     a = p.parse_args(argv)
     return LoraRunConfig(
         out=a.out, backbone=a.backbone, tokenizer_json=a.tokenizer_json,
@@ -616,7 +641,7 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
         device=a.device, dtype=a.dtype, max_steps=a.max_steps,
         wall_clock_cap_s=a.wall_clock_cap_s, batch_tokens=a.batch_tokens,
         expect_rev=a.expect_rev, expect_base_sha256=a.expect_base_sha256, tag=a.tag,
-        prereg_bind_bin=a.prereg_bind_bin,
+        prereg_bind_bin=a.prereg_bind_bin, prereg=a.prereg,
     )
 
 
