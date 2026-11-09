@@ -22,6 +22,7 @@ from __future__ import annotations
 import contextlib
 import io
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "python"))
 
 import real_ft_run as rft  # noqa: E402
+import split_cache  # noqa: E402
 from test_real_ft_family_metrics import _tokenizer_json  # noqa: E402
 from test_real_ft_rungd_flags import (  # noqa: E402, F401 - corpus is a fixture
     REV,
@@ -53,6 +55,23 @@ from test_score_plan_trajectory import (  # noqa: E402
 )
 
 
+def _hermetic_inputs(real: Callable[..., tuple[dict[str, Path], dict[str, object]]], pool: Path):
+    """``rft.split_rebuild_inputs`` with the repository's ``data/pool`` tree replaced by ``pool``.
+
+    The split cache's key hashes every file under the repo pool (``split_cache._Hasher.input``
+    walks it, following symlinks) and rule 3 then checks each one
+    (``split_cache.check_held_out``). On a checkout whose ignored ``data/pool`` holds a
+    ``heldout`` path segment (the main checkout's ``data/pool/.build-b/**/data/heldout``) that
+    raises ``HeldOutViolation``, correctly. The toy test is about the cache's plumbing and must
+    not depend on what a host keeps under ``data/pool``, so it keys a tree of its own."""
+    def inputs(**kw: object) -> tuple[dict[str, Path], dict[str, object]]:
+        found, facts = real(**kw)
+        assert "repo_data_pool" in found, sorted(found)
+        return {**found, "repo_data_pool": pool}, facts
+
+    return inputs
+
+
 def _main(toy, *argv: str, rebuild_refused: bool = False) -> tuple[int, str]:
     """``main`` under the toy harness's patches; with ``rebuild_refused`` the split rebuild
     fails if anything calls it."""
@@ -64,6 +83,10 @@ def _main(toy, *argv: str, rebuild_refused: bool = False) -> tuple[int, str]:
     ):
         _patch_module(mp, rft, toy)
         _tiny_backbone(mp)
+        pool = toy.out / "hermetic-repo-pool"
+        pool.mkdir(exist_ok=True)
+        (pool / "pool.txt").write_text("a tree of the test's own\n", encoding="utf-8")
+        mp.setattr(rft, "split_rebuild_inputs", _hermetic_inputs(rft.split_rebuild_inputs, pool))
         if rebuild_refused:
             def refused(**kw):
                 raise AssertionError("a split-cache hit must not rebuild the split")
@@ -148,3 +171,43 @@ def test_the_split_cache_flag_is_documented_as_off_by_default_and_not_recipe():
     flat = " ".join(help_text.getvalue().split())
     assert "--split-cache DIR" in flat
     assert "Off by default. Not recipe" in flat
+
+
+def test_a_heldout_dir_under_the_repo_pool_trips_the_key_unless_the_test_keys_its_own_tree(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cause of the toy test's red in the main checkout, reproduced in a tmp repo: the
+    unpatched ``split_rebuild_inputs`` names ``REPO/data/pool``; a ``heldout`` directory under it
+    (as main's ignored ``data/pool/.build-b/**/data/heldout``) is walked into the key's covered
+    files and ``check_held_out`` raises ``HeldOutViolation``. The hermetic inputs the toy test now
+    runs under key a tree of their own, so the same planted directory is never read."""
+    from qd_data.config import DataConfig
+    from qd_data.errors import HeldOutViolation
+
+    repo = tmp_path / "repo"
+    planted = repo / "data" / "pool" / ".build-b" / "shards" / "x" / "data" / "heldout"
+    planted.mkdir(parents=True)
+    (planted / "heldout.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(rft, "REPO", repo)
+    config = DataConfig()
+
+    def covered(inputs: dict[str, Path]) -> tuple[str, ...]:
+        hasher = split_cache._Hasher()
+        for path in inputs.values():
+            hasher.input(path)
+        return hasher.covered
+
+    real, _ = rft.split_rebuild_inputs(
+        general_record=None, exclude_identity_keys=None, repo_history=False
+    )
+    assert real["repo_data_pool"] == repo / "data" / "pool"
+    with pytest.raises(HeldOutViolation, match="held-out"):
+        split_cache.check_held_out([], [], covered=covered(real), config=config, repo=repo)
+
+    own = tmp_path / "own-pool"
+    own.mkdir()
+    (own / "pool.txt").write_text("x\n", encoding="utf-8")
+    hermetic, _ = _hermetic_inputs(rft.split_rebuild_inputs, own)(
+        general_record=None, exclude_identity_keys=None, repo_history=False
+    )
+    split_cache.check_held_out([], [], covered=covered(hermetic), config=config, repo=repo)

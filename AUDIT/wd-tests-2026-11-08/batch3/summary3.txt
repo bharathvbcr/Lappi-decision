@@ -1,0 +1,19 @@
+batch3 start 2026-11-09T13:03:49Z load:  7:03  up 7 days, 17:59, 1 user, load averages: 5.62 6.08 7.08
+STEP v6-env-worktree-only exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP v6-env-main-data-root exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP dedupe-file-env-worktree-only exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP dedupe-file-env-main-data-root exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-old-clean exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-old-planted exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-new-planted exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-fails-before-planted exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-new-clean exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP toy-fails-before-clean exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP split-cache-main-file exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a1-shared-dedupe-skips-one-duplicate exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a2-trainer-ignores-the-list exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-a3-pipeline-ignores-the-list exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP mut-b-exact-content-dedupe-is-a-no-op exit 1 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+STEP gap-append3 exit 0
+STEP gaps-lint3 exit 0 (root wt, qd-prep /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wD-tests/build/wD-batch.d/qd-prep-clean)
+batch3 end 2026-11-09T13:05:18Z
