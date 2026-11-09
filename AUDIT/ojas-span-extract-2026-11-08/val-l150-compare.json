@@ -1,0 +1,42 @@
+{
+  "decode_port": {
+    "a0_agreement": 1.0,
+    "a1_agreement": 1.0,
+    "min_agreement": 0.999,
+    "rows": 7243,
+    "verdict": "pass"
+  },
+  "identity": {
+    "disagreeing_seqs": [],
+    "verdict": "pass"
+  },
+  "ours": "build/ojas-span-extract-2026-11-08/val-l150",
+  "parity_prereg": "AUDIT/ojas-span-extract-2026-11-08/parity-preregistered.json",
+  "rows": {
+    "common": 150,
+    "compared": 150,
+    "ours": 150,
+    "theirs": 7243
+  },
+  "theirs": "build/wsp-span-head-2026-11-08/val",
+  "tower_decisions": {
+    "a0_agreement": 1.0,
+    "a0_disagreements_first_50": [],
+    "a1_agreement": 1.0,
+    "a1_disagreements_first_50": [],
+    "min_agreement": 0.995,
+    "verdict": "pass"
+  },
+  "tower_features": {
+    "max_abs_element_diff": 0.00001895427703857422,
+    "max_row_rel_l2": 0.001,
+    "row_rel_l2": {
+      "max": 2.4891524856132113e-6,
+      "median": 1.4587686263073125e-6,
+      "p99": 1.7723994275164081e-6,
+      "worst_seq": 20186
+    },
+    "verdict": "pass"
+  },
+  "verdict": "pass"
+}

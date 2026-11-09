@@ -373,10 +373,28 @@ pub fn load_span_head(
             PARAMETER_NAMES
         ));
     }
+    let names: [&str; 4] = [&want[0], &want[1], &want[2], &want[3]];
+    let head = read_span_head(&file, &at, names, hidden_size)?;
+    Ok((head, sha))
+}
+
+/// The span head's four tensors read by name from `file`, which may hold other tensors too (a
+/// whole-model safetensors, a checkpoint sidecar). `names` are the file's names for
+/// [`PARAMETER_NAMES`], in that order. Each must be f32 at its shape (`[H, H]`, `[H, H]`,
+/// `[H]`, `[H]`) with every value finite; anything else is refused, naming `at`.
+/// [`load_span_head`] is this behind its exactly-four-tensors check.
+pub fn read_span_head(
+    file: &SafeTensorsFile,
+    at: &str,
+    names: [&str; 4],
+    hidden_size: usize,
+) -> Result<span_head::SpanHead, TrainError> {
     let h = hidden_size;
     let mut out: Vec<Vec<f32>> = Vec::with_capacity(4);
-    for (name, shape) in want.iter().zip([vec![h, h], vec![h, h], vec![h], vec![h]]) {
-        let info = &file.tensors()[name];
+    for (name, shape) in names.iter().zip([vec![h, h], vec![h, h], vec![h], vec![h]]) {
+        let Some(info) = file.tensors().get(*name) else {
+            return refuse(format!("{at} holds no tensor {name:?}"));
+        };
         if info.dtype != Dtype::F32 || info.shape != shape {
             return refuse(format!(
                 "{at}: {name} is {:?} {:?}, not f32 {shape:?}",
@@ -404,9 +422,8 @@ pub fn load_span_head(
             "{at}: four tensors were checked but not all were read"
         ));
     };
-    let head = span_head::SpanHead::new(h, s, e, a_s, a_e)
-        .map_err(|e| TrainError::Refused(format!("{at}: {e}")))?;
-    Ok((head, sha))
+    span_head::SpanHead::new(h, s, e, a_s, a_e)
+        .map_err(|e| TrainError::Refused(format!("{at}: {e}")))
 }
 
 /// The span head's content digest: `run_control._sidecar_digest` over its four tensors as

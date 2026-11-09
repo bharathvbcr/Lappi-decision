@@ -317,3 +317,88 @@ fn the_2048_wide_init_loads_under_its_manifest_pins() {
     };
     load_under_manifest(Path::new(&path), &m);
 }
+
+/// A whole-model file (`v5-avg-s0-4.safetensors`, a checkpoint sidecar) holds the head beside
+/// the tower. `read_span_head` reads the four by name and ignores the rest; `load_span_head`,
+/// which is for head-only init files, still refuses the same file.
+#[test]
+fn the_head_reads_by_name_from_a_file_that_holds_more() {
+    use qd_train::ft_data::{load_span_head, read_span_head};
+    let dir = common::scratch("head-by-name");
+    let path = dir.join("whole-model.safetensors");
+    let head = tiny_head();
+    let h = head.hidden_size();
+    let tower = "tower.norm.weight";
+    let mut plan: Vec<PlannedTensor> = head
+        .named()
+        .iter()
+        .map(|(n, _)| PlannedTensor {
+            name: format!("span_head.{n}"),
+            dtype: Dtype::F32,
+            shape: if n.ends_with(".weight") {
+                vec![h, h]
+            } else {
+                vec![h]
+            },
+        })
+        .collect();
+    plan.push(PlannedTensor {
+        name: tower.into(),
+        dtype: Dtype::F32,
+        shape: vec![h],
+    });
+    let mut w = Writer::create(&path, plan).unwrap();
+    for p in w.order() {
+        let bytes: Vec<u8> = match p.name.strip_prefix("span_head.") {
+            Some(short) => {
+                let (_, v) = head.named().into_iter().find(|(n, _)| *n == short).unwrap();
+                v.iter().flat_map(|x| x.to_le_bytes()).collect()
+            }
+            None => vec![0u8; h * 4],
+        };
+        w.begin(&p.name).unwrap();
+        w.write(&bytes).unwrap();
+        w.end().unwrap();
+    }
+    w.finish().unwrap();
+
+    let file = SafeTensorsFile::open(&path).unwrap();
+    let names = [
+        "span_head.start_proj.weight",
+        "span_head.end_proj.weight",
+        "span_head.abstain_start",
+        "span_head.abstain_end",
+    ];
+    let got = read_span_head(&file, "whole-model", names, h).unwrap();
+    assert_eq!(got.named(), head.named());
+
+    match load_span_head(&path, h) {
+        Err(TrainError::Refused(m)) => assert!(m.contains("exactly"), "{m}"),
+        Ok(_) => panic!("a head-only loader read a file that holds a tower tensor"),
+        Err(e) => panic!("unexpected error {e}"),
+    }
+    let missing = [
+        "span_head.start_proj.weight",
+        "span_head.nope",
+        names[2],
+        names[3],
+    ];
+    match read_span_head(&file, "whole-model", missing, h) {
+        Err(TrainError::Refused(m)) => {
+            assert!(m.contains("no tensor") && m.contains("nope"), "{m}")
+        }
+        other => panic!(
+            "expected a refusal, got {:?}",
+            other.map(|x| x.hidden_size())
+        ),
+    }
+    let swapped = [tower, names[1], names[2], names[3]];
+    match read_span_head(&file, "whole-model", swapped, h) {
+        Err(TrainError::Refused(m)) => assert!(m.contains(tower), "{m}"),
+        other => panic!(
+            "a [H] tensor read as [H, H]: {:?}",
+            other.map(|x| x.hidden_size())
+        ),
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

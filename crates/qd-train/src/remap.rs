@@ -1,10 +1,12 @@
-//! The vocabulary remap, which this trainer can only take as the identity.
+//! The vocabulary remap, which an ojas tower can only take as the identity.
 //!
 //! Lappi's PyTorch trainer slices the tower's tied embedding to the shard set's remap before it
 //! trains: `python/qd_train/backbone.py` `remap_text_tower` (through
 //! `qd_train.remap.apply_remap_to_model`) keeps row `new_to_old[j]` of the original as row `j`.
-//! ojas-qwen35 loads a snapshot as it is and has no remap. So this trainer runs only on a shard
-//! set whose remap is the identity over the snapshot's vocabulary. That is the v4 set's: its
+//! ojas loads a snapshot as it is and has no remap. So every ojas consumer of shard ids (the
+//! qd-train-metal trainer, the qd-span-extract forward) runs only on a shard set whose remap
+//! is the identity over the snapshot's vocabulary. (Moved here from qd-train-metal, which
+//! re-exports it, so a crate that does not build that trainer can make the same check.) That is the v4 set's: its
 //! `remap.npz` maps each of the 248,320 ids to itself. Any other remap, and a set with no remap
 //! artifact, is refused by name. Training on renumbered ids against an un-renumbered embedding
 //! would train every token as a different token.
@@ -15,9 +17,9 @@
 
 use std::path::Path;
 
-use qd_train::files::ShardFiles;
-use qd_train::npz::StoredZip;
-use qd_train::shards::{REMAP_NAME, ShardReader};
+use crate::files::ShardFiles;
+use crate::npz::StoredZip;
+use crate::shards::{REMAP_NAME, ShardReader};
 
 /// The reader's check that the remap beside the shards is the one the header pins.
 pub const REMAP_CHECK: &str = "shard_remap_matches_header";

@@ -6,15 +6,15 @@ use std::sync::Arc;
 
 use qd_train::files::OsFiles;
 use qd_train::held_out::DataConfig;
+use qd_train::remap::{REMAP_CHECK, check_identity, require_identity_remap};
 use qd_train::shards::{ShardOpen, ShardReader};
-use qd_train_metal::remap::{REMAP_CHECK, check_identity, require_identity_remap};
 
 fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 fn fixture() -> PathBuf {
-    crate_dir().join("../qd-train/tests/fixtures/shards-tiny")
+    crate_dir().join("tests/fixtures/shards-tiny")
 }
 
 /// qd-train's fixture, through the door, as its own tests open it: its root anchors the

@@ -1,0 +1,36 @@
+{
+  "name": "ojas-span-extract parity against extract.py's torch MPS cache",
+  "written_at": "2026-11-08",
+  "written_before": "any feature or decode produced by the ojas tower (crates/qd-span-extract) has been read: the tool had not yet compiled when this file was written",
+  "kind": "tool acceptance, not a campaign gate: it decides whether the ojas extraction may replace extract.py's torch forward for later caches. It promotes no head and moves no campaign result (rule 8: every run under it is quick).",
+  "reference": {
+    "train": "build/wsp-span-head-2026-11-08/dose-train2 (torch 2.12.1 MPS fp32, extract.py, complete: 1,500 rows)",
+    "val": "build/wsp-span-head-2026-11-08/val (complete: 7,243 rows)",
+    "rows_compared": "the rows both caches hold, matched by shard sequence id; the ojas pass takes its order from the reference layout, evenly strided with --limit when it is a subset, so the subset spans the whole length range (rows up to 2,084 tokens, padded 2,304)"
+  },
+  "checks": {
+    "identity": {
+      "what": "per common row: row_id, length, n_candidates, gold_start, gold_end, abstaining equal",
+      "pass_if": "every common row agrees",
+      "rule": "all"
+    },
+    "decode_port": {
+      "what": "the Rust span head (qd-train SpanHead::scores, f64 dot) and argmax decode run on the TORCH cache's own features, compared with the torch cache's live tops; isolates the head and decode port from the tower",
+      "pass_if": "agreement >= 0.999 for A0 and for A1, separately",
+      "min_agreement": 0.999
+    },
+    "tower_features": {
+      "what": "per common row, relative L2 of the ojas rows against the torch rows, over the query row and every candidate row concatenated: ||ojas - torch|| / ||torch||",
+      "pass_if": "the largest per-row relative L2 is <= 1e-3",
+      "max_row_rel_l2": 0.001,
+      "also_reported": "median and p99 of the per-row relative L2, and the largest absolute element difference"
+    },
+    "tower_decisions": {
+      "what": "live tops of the ojas cache (ojas tower, Rust head) against live tops of the torch cache (torch tower, torch head), (start, end) both equal",
+      "pass_if": "agreement >= 0.995 for A0 and for A1, separately",
+      "min_agreement": 0.995
+    }
+  },
+  "not_run_rule": "a check over zero common rows is not_run, never pass; the verdict is pass only if every check ran and passed",
+  "bounds_rationale": "ojas's own Metal gated-delta rule is held within 2e-4 of its CPU path on small fixtures (ojas-model/tests/qwen35_readout_metal.rs); two fp32 implementations through 24 layers of the 2B are expected to drift further, so the feature bound is 1e-3 relative per row. The decision bound allows near-ties to resolve differently under another summation order (ojas bench/decode_rows.rs makes the same allowance for ids)."
+}

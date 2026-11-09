@@ -638,6 +638,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojas-metal"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-device",
+ "tessl",
+]
+
+[[package]]
 name = "ojas-model"
 version = "0.1.0"
 dependencies = [
@@ -832,6 +841,21 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "qd-span-extract"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "ojas-core",
+ "ojas-io",
+ "ojas-metal",
+ "ojas-model",
+ "ojas-qwen35",
+ "qd-export",
+ "qd-train",
+ "serde_json",
 ]
 
 [[package]]
@@ -1102,6 +1126,8 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "objc2-metal",
+ "ojas-core",
+ "ojas-io",
 ]
 
 [[package]]

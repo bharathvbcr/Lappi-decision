@@ -27,7 +27,8 @@
 
 pub mod args;
 pub mod pin;
-pub mod remap;
+/// The identity-remap check, owned by qd-train (moved there so qd-span-extract shares it).
+pub use qd_train::remap;
 
 #[cfg(target_os = "macos")]
 pub mod provider;

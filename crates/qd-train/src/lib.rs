@@ -30,6 +30,7 @@ pub mod npz;
 pub mod objective;
 pub mod pyjson;
 pub mod recipe;
+pub mod remap;
 pub mod run_control;
 pub mod schedule;
 pub mod shards;

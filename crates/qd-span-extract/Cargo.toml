@@ -1,0 +1,36 @@
+[package]
+name = "qd-span-extract"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Span features of a Lappi tower on ojas's Metal Qwen3.5 forward: the post-final-norm hidden rows a span head reads, cached in extract.py's layout and compared with a torch cache."
+
+# The ojas replacement for AUDIT/wsp-span-head-2026-11-08/extract.py's PyTorch MPS forward.
+# Rows, batches and supervision come from qd-train's shard door (rule 3 holds here as it does in
+# the trainer); the tower is ojas-model's `forward_hidden` over ojas-metal. ojas is reached by
+# path (`../../../ojas`, the live checkout, as qd-train-metal reaches it) and pulls tessl at the
+# canonical `../../tessl` from its own manifests, the path qd-metal names (`links = "tessl"`:
+# one tessl per build). The tower module exists only on macOS, where tessl builds.
+
+[lib]
+name = "qd_span_extract"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qd-span-extract"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+qd-export = { path = "../qd-export" }
+qd-train = { path = "../qd-train" }
+serde_json.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+ojas-core = { path = "../../../ojas/ojas-core" }
+ojas-io = { path = "../../../ojas/ojas-io" }
+ojas-metal = { path = "../../../ojas/ojas-metal" }
+ojas-model = { path = "../../../ojas/ojas-model" }
+ojas-qwen35 = { path = "../../../ojas/ojas-qwen35" }
