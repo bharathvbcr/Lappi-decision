@@ -26,7 +26,8 @@
 #                                                           verification as step 0 above
 #   4. seed1 val extraction, fit c, fit e                   S4, S3
 #
-# Every heavy step runs under tools/mac_heavy.sh, one at a time, logging to
+# Every heavy step runs under tools/mac_heavy.sh, one at a time (the two fit steps, which train a
+# head, with MAC_HEAVY_TRAINING=1: they refuse to start while a qd daemon is up, exit 77/78), logging to
 # $SPAN_REFIT_ROOT/logs/<date>/<step>.log (appended, so a resumed extraction keeps its history).
 # Every step names its cache/head/result paths explicitly (--out/--cache/--val-cache); the four
 # span_refit_*.py scripts keep their C.BUILD defaults untouched. Scoring and the five ledger rows are
@@ -147,15 +148,26 @@ verify_pin() {
   echo "span_refit_b: pin tree $SPAN_CODE_REPO is at $SPAN_CODE_PIN and clean"
 }
 
+# A training step (an optimiser fitting a head) is marked MAC_HEAVY_TRAINING=1 for mac_heavy.sh,
+# which then refuses it (exit 77) while a qd daemon answers on its socket and fails closed (78)
+# when that cannot be determined (docs/mac-serving-windows-2026-10-21.md). Only the fit steps are
+# marked: the extractions run a tower forward and the gate scores, so they are not training jobs.
+# An unmarked step leaves MAC_HEAVY_TRAINING alone, so a caller's own export still reaches it.
 step() { # <label> <log name> <command and args...>
   local label=$1 logname=$2
   shift 2
   if [ "$PRINT" = 1 ]; then
+    [ "${TRAINING_STEP:-0}" = 1 ] && echo "TRAINING $label MAC_HEAVY_TRAINING=1"
     echo "STEP $label >> $LOG_DIR/$logname.log :: bash $MAC_HEAVY $label env SPAN_CODE_REPO=$SPAN_CODE_REPO $PY -u $*"
     return 0
   fi
-  bash "$MAC_HEAVY" "$label" env "SPAN_CODE_REPO=$SPAN_CODE_REPO" "$PY" -u "$@" >> "$LOG_DIR/$logname.log" 2>&1
+  if [ "${TRAINING_STEP:-0}" = 1 ]; then
+    MAC_HEAVY_TRAINING=1 bash "$MAC_HEAVY" "$label" env "SPAN_CODE_REPO=$SPAN_CODE_REPO" "$PY" -u "$@" >> "$LOG_DIR/$logname.log" 2>&1
+  else
+    bash "$MAC_HEAVY" "$label" env "SPAN_CODE_REPO=$SPAN_CODE_REPO" "$PY" -u "$@" >> "$LOG_DIR/$logname.log" 2>&1
+  fi
 }
+train_step() { TRAINING_STEP=1 step "$@"; }
 
 verify_avg_train() {
   local rows bytes want=$((AVG_TRAIN_ROWS * HIDDEN * 4))
@@ -206,5 +218,5 @@ fi
 
 step span-refit-b-extract-seed1-val extract-seed1-val \
   "$EXTRACT" --tower seed1 --split val --device mps --out "$SEED1_VAL"
-step span-refit-b-fit-c fit-c "$FIT" --arm c --cache "$AVG_TRAIN" --out "$HEADS/arm-c"
-step span-refit-b-fit-e fit-e "$FIT" --arm e --cache "$AVG_TRAIN" --out "$HEADS/arm-e"
+train_step span-refit-b-fit-c fit-c "$FIT" --arm c --cache "$AVG_TRAIN" --out "$HEADS/arm-c"
+train_step span-refit-b-fit-e fit-e "$FIT" --arm e --cache "$AVG_TRAIN" --out "$HEADS/arm-e"

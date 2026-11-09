@@ -42,6 +42,7 @@ from qd_train.tristate import NotRun, TriState, aggregate, parse_tristate
 
 from .config import SPLITS, DataConfig
 from .dedupe import DedupeReport
+from .licences import parse_visibility
 from .mixture import MixtureResult
 from .rows import DataRow, row_content_hash
 from .schema import canonical_json, slot_shape_keys
@@ -49,6 +50,7 @@ from .sources import DECISION_FAMILIES, admitted_sources, refusal_report
 from .split import SplitReport
 
 __all__ = [
+    "ADAPTER_VISIBILITY_DEFAULT",
     "MANIFEST_FORMAT_VERSION",
     "Manifest",
     "ManifestEntry",
@@ -60,6 +62,12 @@ __all__ = [
 #: Bumped when the hashed body changes shape. It is *inside* the hashed body, so an
 #: old manifest and a new one never collide even if their corpora are identical.
 MANIFEST_FORMAT_VERSION: Final[int] = 1
+
+#: What a manifest records when its builder states no ``adapter_visibility``. ``public`` is the
+#: reader's own fail-closed reading (``qd_preflight::pool_policy::parse_visibility``): a pool that
+#: never said it is private is held to the rule for a published adapter. ``private`` is only ever
+#: written because the caller said so; nothing here infers it from a pool's rows or a run's host.
+ADAPTER_VISIBILITY_DEFAULT: Final[str] = "public"
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,8 +163,20 @@ class Manifest:
     #: ``None`` is a manifest written before the block existed: it says nothing, and
     #: ``to_json`` writes it as null rather than as "none".
     val_without_train: dict[str, Any] | None = None
+    #: Who may receive an adapter trained on this pool: ``"public"`` or ``"private"``
+    #: (``qd-release-check`` gate 4 reads it from the train manifest a release records). Outside
+    #: :meth:`hashed_body`, like ``provenance``, so recording it moves no ``data_snapshot_hash``;
+    #: the release binds the file by its sha256 instead. A manifest written before the field
+    #: existed reads as ``"public"``.
+    adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT
 
     def __post_init__(self) -> None:
+        if not isinstance(self.adapter_visibility, str):
+            raise ValueError(
+                "adapter_visibility must be the string 'public' or 'private', got "
+                f"{self.adapter_visibility!r}"
+            )
+        parse_visibility(self.adapter_visibility)  # refuses anything but the two spellings
         if self.split not in SPLITS:
             raise ValueError(f"unknown split {self.split!r}; known: {list(SPLITS)}")
         wrong = [e.row_id for e in self.entries if e.split != self.split]
@@ -218,6 +238,7 @@ class Manifest:
         return {
             "manifest_format_version": MANIFEST_FORMAT_VERSION,
             "split": self.split,
+            "adapter_visibility": self.adapter_visibility,
             "data_snapshot_hash": self.snapshot_hash(),
             "n_rows": len(self.entries),
             "config_fingerprint": self.config_fingerprint,
@@ -286,6 +307,11 @@ class Manifest:
             status=parse_tristate(raw.get("status"), field=f"{path}:status"),
             provenance=dict(raw.get("provenance", {})),
             val_without_train=raw.get("val_without_train"),
+            adapter_visibility=(
+                ADAPTER_VISIBILITY_DEFAULT
+                if raw.get("adapter_visibility") is None
+                else raw["adapter_visibility"]
+            ),
         )
         recorded = raw.get("data_snapshot_hash")
         derived = manifest.snapshot_hash()
@@ -341,8 +367,13 @@ def build_manifests(
     dedupe_report: DedupeReport,
     split_report: SplitReport,
     provenance: dict[str, str] | None = None,
+    adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT,
 ) -> dict[str, Manifest]:
     """One manifest per split, sharing one status aggregate.
+
+    ``adapter_visibility`` is the caller's statement of who may receive an adapter trained on this
+    pool, recorded in every manifest. ``"private"`` is written only when passed; the default is
+    ``"public"``, never inferred, and any other value is refused (``ValueError``).
 
     Every split's manifest carries the *whole* pipeline's reports, not just its own
     slice: a reader holding only the training manifest must still be able to see
@@ -400,6 +431,7 @@ def build_manifests(
             status=status,
             provenance=prov,
             val_without_train=without_train,
+            adapter_visibility=adapter_visibility,
         )
     return out
 

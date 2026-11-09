@@ -140,8 +140,47 @@ pub struct ExportRequest {
     /// `recipe.span_head_init` and refuses unless every seed shared one head init
     /// (`tools/ckpt_average.py::ft_row_init` reads the same field).
     pub ft_ledger: Option<PathBuf>,
+    /// Who may receive these weights, as the caller states it (`--adapter-visibility`). Recorded
+    /// as the release manifest's `adapter_visibility`, which `qd-release-check` (gate 4) reads
+    /// beside the train manifest's: a release is public unless both say `private`. `Private` is
+    /// only ever the caller's explicit statement; a caller with no basis to choose passes
+    /// [`AdapterVisibility::Public`], never an inferred `Private`. A `Private` request over a
+    /// train manifest that does not say `private` is refused, because the reader would read the
+    /// release as public and the record would claim a protection it does not have.
+    pub adapter_visibility: AdapterVisibility,
     /// The release directory; must not exist.
     pub out: PathBuf,
+}
+
+/// Who may receive a release's weights. The two spellings are the ones
+/// `qd_preflight::pool_policy::parse_visibility` and `qd_data.licences.parse_visibility` read;
+/// anything else is refused, never coerced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AdapterVisibility {
+    Public,
+    Private,
+}
+
+impl AdapterVisibility {
+    /// The manifest spelling.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Public => "public",
+            Self::Private => "private",
+        }
+    }
+
+    /// Exactly `"public"` or `"private"`: no case folding, no trimming.
+    pub fn parse(raw: &str) -> std::result::Result<Self, String> {
+        match raw {
+            "public" => Ok(Self::Public),
+            "private" => Ok(Self::Private),
+            other => Err(format!(
+                "adapter_visibility must be \"public\" or \"private\", got {}",
+                echo(other)
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -794,6 +833,9 @@ struct TrainManifest {
     /// Per family, the request shapes its entries record (`slot_shape`), bound to their rows by
     /// the manifest's `slot_shape_digest`.
     shapes_by_family: FamilyShapes,
+    /// The manifest's own `adapter_visibility`: absent or null reads as public, the reader's
+    /// fail-closed side.
+    adapter_visibility: AdapterVisibility,
 }
 
 impl TrainManifest {
@@ -947,6 +989,16 @@ fn read_train_manifest(path: &Path) -> Result<TrainManifest> {
             .insert(sorted);
     }
     verify_slot_shape_digest(obj.get("slot_shape_digest"), digest_lines, &bad)?;
+    let adapter_visibility = match obj.get("adapter_visibility") {
+        None | Some(Value::Null) => AdapterVisibility::Public,
+        Some(Value::String(s)) => AdapterVisibility::parse(s).map_err(bad)?,
+        Some(other) => {
+            return Err(bad(format!(
+                "adapter_visibility must be \"public\" or \"private\" (or absent, read as public), got {}",
+                echo(&other.to_string())
+            )));
+        }
+    };
     let train = TrainManifest {
         path: path.to_path_buf(),
         sha256: hex(&sha256(&bytes)),
@@ -954,6 +1006,7 @@ fn read_train_manifest(path: &Path) -> Result<TrainManifest> {
         n_rows: entries.len(),
         rows_by_family,
         shapes_by_family,
+        adapter_visibility,
     };
     validate_trained_families(&train.families()).map_err(|detail| {
         bad(format!(
@@ -1090,6 +1143,8 @@ struct Plan {
     gate: Option<GateRecord>,
     uncalibrated_reason: Option<String>,
     train: TrainManifest,
+    /// The caller's statement, recorded as the release manifest's `adapter_visibility`.
+    adapter_visibility: AdapterVisibility,
     /// `train_manifest.ledger_binding` in the release manifest: verified against the ft rows, or
     /// saying it was not.
     ledger_binding: Value,
@@ -1161,6 +1216,23 @@ fn plan(req: &ExportRequest, src: &SafeTensorsFile) -> Result<Plan> {
 
     // What the tower was trained on, and what of it is admitted.
     let train = read_train_manifest(&req.train_manifest)?;
+    if req.adapter_visibility == AdapterVisibility::Private
+        && train.adapter_visibility != AdapterVisibility::Private
+    {
+        return Err(refuse(
+            RefusalKind::TrainManifest,
+            format!(
+                "--adapter-visibility private, but {} says adapter_visibility {}: \
+                 qd-release-check reads a release as public unless the train manifest and the \
+                 release manifest both say private, so this record would claim a protection the \
+                 check does not give. The train manifest is bound by its sha256 to the ft rows, so \
+                 it is rebuilt private (qd_data.manifest.build_manifests(adapter_visibility=\"private\")), \
+                 not edited",
+                req.train_manifest.display(),
+                train.adapter_visibility.as_str()
+            ),
+        ));
+    }
     let all_families = train.families();
     let mut excluded_names = BTreeSet::new();
     for ex in &req.exclude_families {
@@ -1510,6 +1582,7 @@ fn plan(req: &ExportRequest, src: &SafeTensorsFile) -> Result<Plan> {
         gate,
         uncalibrated_reason: req.uncalibrated_reason.clone(),
         train,
+        adapter_visibility: req.adapter_visibility,
         ledger_binding,
         admitted,
         excluded: req.exclude_families.clone(),
@@ -1770,6 +1843,9 @@ fn write_release(
         "format": MANIFEST_FORMAT,
         "tool": "qd-export",
         "tool_version": env!("CARGO_PKG_VERSION"),
+        // Read by `qd-release-check` (gate 4) beside the train manifest's own field: a release is
+        // public unless both say "private". Only the caller's explicit statement is private.
+        "adapter_visibility": plan.adapter_visibility.as_str(),
         "loader": {
             "crate": "qd-metal",
             "config": CONFIG_FILE,

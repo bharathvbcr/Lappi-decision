@@ -224,6 +224,12 @@ TRAIN_EXAMPLES   ?=
 BENCHMARK_TARGETS ?=
 PREREG           ?=
 SHARD_DIR        ?=
+# Where the run trains: `mac` or `cloud`. NO default, on purpose: qd-train-data refuses
+# `vani-agreed` rows (owner ruling 12, real Vani rows never leave the Mac) unless the run STATES
+# `--run-target mac`, so an unstated target is passed as unstated (the flag is left off) and the
+# binary refuses. Defaulting it to mac here would make this Makefile claim where a run trains.
+# Any other value is passed through and is a usage error in the binary.
+RUN_TARGET       ?=
 
 # preflight-release arguments. All three are required; none has a default. The release-check step
 # runs `qd-release-check check`, whose `ledger_binding` line FAILS a release whose manifest has no
@@ -233,6 +239,14 @@ SHARD_DIR        ?=
 RELEASE_DIR      ?=
 REPLAY_RESULTS   ?=
 MIN_ANSWERED     ?=
+# qd-release-check's `train_manifest_file` check re-hashes the release's train manifest file against
+# the hash-chained ft ledger rows (`qd_export::verify_release_train_manifest`). FT_LEDGER is required
+# and has no default: unset is NotRun here, never a flag silently left off. It is the ledger the release
+# was exported with (`qd-export --ft-ledger`). TRAIN_MANIFEST is an optional override, passed as
+# `--train-manifest` only when set: the file to check in place of the path the release records (its
+# bytes must still hash to the recorded sha256).
+FT_LEDGER        ?=
+TRAIN_MANIFEST   ?=
 
 # release-replay arguments (tools/release_replay.sh): RELEASE_DIR, REPLAY_RESULTS and MIN_ANSWERED
 # above, plus the two below. None has a default except VAL_ROWS, which follows FT_OUT (the
@@ -248,7 +262,7 @@ VERDICTS         ?=
 CALIB_ROWS       ?=
 CALIBRATION_REPORT ?=
 QD               ?= qd
-RELEASE_REPLAY_CMD = RELEASE_DIR="$(RELEASE_DIR)" VAL_ROWS="$(VAL_ROWS)" MIN_ANSWERED="$(MIN_ANSWERED)" REPLAY_RESULTS="$(REPLAY_RESULTS)" SOCKET="$(SOCKET)" VERDICTS="$(VERDICTS)" CALIB_ROWS="$(CALIB_ROWS)" CALIBRATION_REPORT="$(CALIBRATION_REPORT)" QD="$(QD)" QD_PYTHON="$${QD_PYTHON:-$(PY)}" bash "$(REPO)/tools/release_replay.sh"
+RELEASE_REPLAY_CMD = FT_LEDGER="$(FT_LEDGER)" TRAIN_MANIFEST="$(TRAIN_MANIFEST)" RELEASE_DIR="$(RELEASE_DIR)" VAL_ROWS="$(VAL_ROWS)" MIN_ANSWERED="$(MIN_ANSWERED)" REPLAY_RESULTS="$(REPLAY_RESULTS)" SOCKET="$(SOCKET)" VERDICTS="$(VERDICTS)" CALIB_ROWS="$(CALIB_ROWS)" CALIBRATION_REPORT="$(CALIBRATION_REPORT)" QD="$(QD)" QD_PYTHON="$${QD_PYTHON:-$(PY)}" bash "$(REPO)/tools/release_replay.sh"
 
 # `$(call qdrun,<bin>)` runs one qd-preflight binary; `$(call need,<check>,<value>,<what>)` is
 # NotRun when <value> is empty.
@@ -256,9 +270,9 @@ qdrun = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: $(1) - carg
 need  = if [ -z "$(strip $(2))" ]; then printf 'NotRun: $(1) - $(3) is not set; this check has no default and did not run.\n'; exit $(NOT_RUN); fi;
 
 BASE_FRESH_CMD     = $(call qdrun,qd-base-fresh) --repo "$(REPO)" --into "$(BASE_INTO)"
-TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
+TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
 PREREG_BIND_CMD    = $(call need,qd-prereg-bind,$(PREREG),PREREG) $(call need,qd-prereg-bind,$(SHARD_DIR),SHARD_DIR) $(call qdrun,qd-prereg-bind) --prereg "$(PREREG)" --shard-dir "$(SHARD_DIR)" --repo "$(REPO)"
-RELEASE_CHECK_CMD  = $(call need,qd-release-check,$(RELEASE_DIR),RELEASE_DIR) $(call need,qd-release-check,$(REPLAY_RESULTS),REPLAY_RESULTS) $(call need,qd-release-check,$(MIN_ANSWERED),MIN_ANSWERED) $(call qdrun,qd-release-check) check --release "$(RELEASE_DIR)" --results "$(REPLAY_RESULTS)" --min-answered "$(MIN_ANSWERED)" --repo "$(REPO)"
+RELEASE_CHECK_CMD  = $(call need,qd-release-check,$(RELEASE_DIR),RELEASE_DIR) $(call need,qd-release-check,$(REPLAY_RESULTS),REPLAY_RESULTS) $(call need,qd-release-check,$(MIN_ANSWERED),MIN_ANSWERED) $(call need,qd-release-check,$(FT_LEDGER),FT_LEDGER) $(call qdrun,qd-release-check) check --release "$(RELEASE_DIR)" --results "$(REPLAY_RESULTS)" --min-answered "$(MIN_ANSWERED)" --repo "$(REPO)" --ft-ledger "$(FT_LEDGER)" $(if $(strip $(TRAIN_MANIFEST)),--train-manifest "$(TRAIN_MANIFEST)")
 CITE_CMD           = $(call qdrun,qd-cite) --root "$(REPO)"
 
 # `gates` through make: prints its summary, and its 0/1/3 is rebuilt from the RESULT: line.
@@ -340,7 +354,7 @@ help:
 	@echo '  ledger-verify  recompute the ledger hash chain'
 	@echo '  gpu-pins       the #[ignore]d GPU digest-pin tests; NotRun without GPU_WINDOW=1, Metal and the snapshot'
 	@echo '  preflight-train    before a training run: gates, qd-base-fresh, qd-train-data, qd-prereg-bind'
-	@echo '                     needs TRAIN_SHARDS BENCHMARK_TARGETS="NAME=FILE ..." PREREG SHARD_DIR (TRAIN_EXAMPLES, BASE_INTO optional)'
+	@echo '                     needs TRAIN_SHARDS BENCHMARK_TARGETS="NAME=FILE ..." PREREG SHARD_DIR (TRAIN_EXAMPLES, BASE_INTO optional); RUN_TARGET=mac|cloud has no default and vani-agreed rows need mac'
 	@echo '  preflight-release  before a release: gates, qd-base-fresh, qd-release-check, qd-cite, gpu-pins'
 	@echo '                     needs RELEASE_DIR REPLAY_RESULTS MIN_ANSWERED (no defaults; BASE_INTO optional)'
 	@echo '  release-replay     build requests from the release + val rows, replay through the socket, check; writes REPLAY_RESULTS'

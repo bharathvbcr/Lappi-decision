@@ -4,7 +4,8 @@
 //! qd-export --source AVG.safetensors --base-snapshot SNAP --tokenizer-sha256 HEX \
 //!           --expect-vocab-size 248320 --train-manifest TRAIN.json --out RELEASE \
 //!           [--calibration TABLE.json] [--source-manifest AVG.safetensors.manifest.json] \
-//!           [--allow-extra NAME=REASON]... [--averaged-head-preregistration PATH --ft-ledger PATH]
+//!           [--allow-extra NAME=REASON]... [--averaged-head-preregistration PATH --ft-ledger PATH] \
+//!           [--adapter-visibility public|private]
 //! ```
 //!
 //! Exit codes: 0 a release was written; 2 the export was refused (nothing is left behind);
@@ -15,7 +16,9 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use qd_export::{AllowedExtra, ExcludedFamily, ExportRequest, RefusalKind, export};
+use qd_export::{
+    AdapterVisibility, AllowedExtra, ExcludedFamily, ExportRequest, RefusalKind, export,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -94,9 +97,21 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     ft_ledger: Option<PathBuf>,
 
+    /// Who may receive these weights: `public` or `private`, recorded in the release manifest.
+    /// Not stating it records `public`; `private` is only ever what you say here, and is refused
+    /// unless the train manifest says `private` too (qd-release-check reads a release as public
+    /// unless both do). Gate 4 refuses a public release trained on a BY-SA, research-only or
+    /// vani-agreed row.
+    #[arg(long, value_name = "public|private", value_parser = parse_visibility, default_value = "public")]
+    adapter_visibility: AdapterVisibility,
+
     /// The release directory to create. It must not exist.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
+}
+
+fn parse_visibility(raw: &str) -> Result<AdapterVisibility, String> {
+    AdapterVisibility::parse(raw)
 }
 
 fn main() -> ExitCode {
@@ -115,6 +130,7 @@ fn main() -> ExitCode {
         allow_extra: cli.allow_extra,
         averaged_head_preregistration: cli.averaged_head_preregistration,
         ft_ledger: cli.ft_ledger,
+        adapter_visibility: cli.adapter_visibility,
         out: cli.out,
     };
     match export(&req) {

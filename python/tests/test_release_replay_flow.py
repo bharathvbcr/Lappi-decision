@@ -96,6 +96,31 @@ def _fake_qd(d: Path) -> Path:
     return p
 
 
+def _check_wrapper(d: Path, real: Path) -> tuple[Path, Path]:
+    """A stand-in `qd-release-check` that logs every argv, then runs the real one with
+    `--ft-ledger X --train-manifest Y` removed from `check`.
+
+    `release_replay.sh` now passes both flags (lane wB's `train_manifest_file` check reads them);
+    the binary under test may predate that check, so the flow tests run it without them and the
+    wiring test reads the log for what the script passed. Behind wB's binary the stripped flags
+    only mean `train_manifest_file` is not exercised here: that check is wB's, with its own tests.
+    """
+    log = d / "check-argv.log"
+    wrapper = d / "release-check-wrapper.sh"
+    wrapper.write_text(
+        "#!/bin/bash\n"
+        f'printf "%s\\n" "$*" >> {log}\n'
+        'out=()\n'
+        'while [ $# -gt 0 ]; do\n'
+        '  case "$1" in --ft-ledger|--train-manifest) shift 2 ;; *) out+=("$1"); shift ;; esac\n'
+        'done\n'
+        f'exec {real} "${{out[@]}}"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    return wrapper, log
+
+
 def _val_rows(n_b: int, *, extra: list[dict] | None = None) -> list[dict]:
     rows = [_row("code.defect_class", i, (_choice(4), SpanSlot(name="s"))) for i in range(3)]
     rows += [_row("fam.b", i, (_choice(3),)) for i in range(n_b)]
@@ -110,6 +135,7 @@ def _run(
     min_answered: str | None,
     *,
     drop: str | None = None,
+    set_env: dict[str, str] | None = None,
     bound_to: str | None = "ab" * 32,
 ) -> subprocess.CompletedProcess[str]:
     env = {
@@ -120,13 +146,16 @@ def _run(
         "SOCKET": str(d / "q.sock"),
         "QD": str(_fake_qd(d)),
         "QD_PYTHON": sys.executable,
-        "QD_RELEASE_CHECK_BIN": str(release_check_bin),
+        "QD_RELEASE_CHECK_BIN": str(_check_wrapper(d, release_check_bin)[0]),
+        "FT_LEDGER": str(d / "ft-ledger.jsonl"),
+        "TRAIN_MANIFEST": str(d / "rel" / "train-manifest.json"),
         "PYTHONPATH": str(REPO / "python"),
     }
     if min_answered is not None:
         env["MIN_ANSWERED"] = min_answered
     if drop is not None:
         env.pop(drop, None)
+    env.update(set_env or {})
     return subprocess.run(
         ["bash", str(SCRIPT)],
         cwd=d, env=env, capture_output=True, text=True, timeout=300, check=False,

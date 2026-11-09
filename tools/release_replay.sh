@@ -16,7 +16,11 @@
 #                   is the owner's: this script never picks one.
 #   REPLAY_RESULTS  where the replay results are written
 #   SOCKET          the socket a qd-metal-serve bound to RELEASE_DIR listens on
+#   FT_LEDGER       the ft ledger the release was exported with (`qd-export --ft-ledger`); `check`'s
+#                   `train_manifest_file` re-hashes the train manifest against its hash-chained rows
 # Optional:
+#   TRAIN_MANIFEST  the train manifest file `check` reads in place of the path the release records
+#                   (`check --train-manifest`); passed only when non-empty
 #   VERDICTS CALIB_ROWS CALIBRATION_REPORT  passed to `check`; without VERDICTS the release's
 #                   headline figures are not computed, and then the flow is NotRun, never PASS.
 #   QD (default `qd`), QD_PYTHON, QD_RELEASE_CHECK_BIN (default: cargo run -p qd-preflight),
@@ -42,8 +46,12 @@ finish() {
   exit "$1"
 }
 
+# A value of only whitespace is unset, as the Makefile's $(strip) reads it: it would otherwise pass
+# here and fail steps later, after the val rows were read and the requests built.
+blank() { [ -z "${1//[[:space:]]/}" ]; }
+
 need() {
-  if [ -z "${2:-}" ]; then
+  if blank "${2:-}"; then
     echo "NotRun: release-replay - $1 is not set; this flow has no default for it and did not run."
     finish "$NOT_RUN"
   fi
@@ -54,6 +62,7 @@ need VAL_ROWS "${VAL_ROWS:-}"
 need MIN_ANSWERED "${MIN_ANSWERED:-}"
 need REPLAY_RESULTS "${REPLAY_RESULTS:-}"
 need SOCKET "${SOCKET:-}"
+need FT_LEDGER "${FT_LEDGER:-}"
 
 case "$MIN_ANSWERED" in
   '' | *[!0-9]* | 0)
@@ -119,7 +128,8 @@ rc=$?
 if [ "$rc" -ne 0 ]; then step_status "$rc"; finish $?; fi
 
 echo "======== 4/4 check ========"
-set -- check --release "$RELEASE_DIR" --results "$REPLAY_RESULTS" --min-answered "$MIN_ANSWERED" --repo "$REPO"
+set -- check --release "$RELEASE_DIR" --results "$REPLAY_RESULTS" --min-answered "$MIN_ANSWERED" --repo "$REPO" --ft-ledger "$FT_LEDGER"
+blank "${TRAIN_MANIFEST:-}" || set -- "$@" --train-manifest "$TRAIN_MANIFEST"
 [ -n "${VERDICTS:-}" ] && set -- "$@" --verdicts "$VERDICTS"
 [ -n "${CALIB_ROWS:-}" ] && set -- "$@" --calib-rows "$CALIB_ROWS"
 [ -n "${CALIBRATION_REPORT:-}" ] && set -- "$@" --calibration-report "$CALIBRATION_REPORT"

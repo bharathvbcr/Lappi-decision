@@ -413,6 +413,7 @@ impl Fixture {
             allow_extra: Vec::new(),
             averaged_head_preregistration: None,
             ft_ledger: None,
+            adapter_visibility: qd_export::AdapterVisibility::Public,
             out: self.out.clone(),
         }
     }
