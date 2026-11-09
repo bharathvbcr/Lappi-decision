@@ -2795,7 +2795,8 @@ def native_minhash(
     print(
         f"lsh: {banded} candidate-pair searches banded by {named} in {banded_s:.1f} s "
         f"(canaries included), {n_lsh_pairs} pairs, {canaries_said}; {to_reference} handed to "
-        "the reference (a negative bound or a banding wider than the signatures)",
+        "the reference (a negative bound or a banding wider than the signatures); "
+        f"{crossed} cross-split search(es) completed by the crossing request (QDPLSIN3)",
         file=sys.stderr, flush=True,
     )
 
