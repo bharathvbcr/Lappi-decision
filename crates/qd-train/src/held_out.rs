@@ -40,6 +40,14 @@
 //!    `fixtures/caller/guard-cases.json`. A Rust reader of JSONL rows added here must call
 //!    [`assert_jsonl_file_not_caller_records`].
 //!
+//! 6. **Hardlinks** ([`check_training_path`]). A hard link into held-out data is a second name no
+//!    path layer sees, but it is the same inode. A regular file with more than one name
+//!    walks the held-out roots ([`check_held_out_links`]) and is refused if any held-out file has
+//!    more than one name (a training path aliasing a held-out file is exactly that), if a root
+//!    cannot be examined, or if the walk cannot finish. A training twin pair with no held-out link
+//!    is admitted and its link count returned for the caller to record; an absent root is
+//!    admitted and reported.
+//!
 //! The refusal is [`HeldOutViolation`]: a typed error that names its layer, never a value a
 //! caller could mistake for an empty dataset.
 
@@ -110,6 +118,10 @@ pub enum HeldOutLayer {
     /// Layer 5: the content guard could not scan the whole file within its budget. A check
     /// that could not finish is a refusal, not a pass.
     GuardIncomplete,
+    /// Layer 6: a held-out file with more than one name (a training member aliasing held-out data
+    /// is exactly that), a held-out root that cannot be examined, or a held-out walk that could
+    /// not finish. Refused, never relinked.
+    HardlinkedHeldOut,
 }
 
 /// A held-out refusal. Raised, never returned as data.
@@ -289,14 +301,17 @@ impl Default for DataConfig {
 /// The `"record"` value every caller-record line carries (`qd_runtime::caller_record::RECORD`,
 /// `docs/caller-contract.md`). The guard matches the prefix, so a later version is refused too.
 pub const CALLER_RECORD_PREFIX: &str = "lappi.caller_record";
-/// A line longer than this is skipped unparsed. The contract writes no record over 64 KiB, so
-/// an over-long line is not one; 1 MiB leaves a wide margin.
-pub const MAX_GUARD_LINE_BYTES: usize = 1 << 20;
+/// A line whose content is longer than this many BYTES is refused as unscannable
+/// ([`HeldOutLayer::GuardIncomplete`]), never skipped: the contract writes no record over 64 KiB,
+/// and a skipped line is a place to hide one. 8 MiB is the readers' own per-line bound
+/// (`qd_prep::decisions::MAX_LINE_BYTES`): the real v6 pool holds a 7,085,024-byte row
+/// (`convert-swe-rebench-filter-v1/rows.jsonl`), so a smaller bound would refuse real data.
+pub const MAX_GUARD_LINE_BYTES: usize = 8 << 20;
 
 /// The content guard's budget: bytes per line parsed, and bytes per file scanned.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GuardLimits {
-    /// A longer line is not parsed (see [`MAX_GUARD_LINE_BYTES`]).
+    /// A longer line is refused (see [`MAX_GUARD_LINE_BYTES`]).
     pub line_bytes: usize,
     /// A file longer than this is refused as unscanned ([`HeldOutLayer::GuardIncomplete`]).
     pub total_bytes: u64,
@@ -431,13 +446,10 @@ fn damaged_record_line(line: &[u8]) -> bool {
 /// One line (terminator already removed) is a caller record when it is JSONL whose top-level
 /// `"record"` key (any copy of a duplicated key) starts with the prefix, or a JSON array holding
 /// such an object; a line that parses and is not that is clean, however much text it quotes. A
-/// line that does not parse is read by [`damaged_record_line`]. The budget is on the content, so
-/// a record of exactly `line_bytes` is read.
-fn is_caller_record_line(line: &[u8], line_bytes: usize) -> bool {
+/// line that does not parse is read by [`damaged_record_line`]. The line bound is not applied
+/// here: [`assert_no_caller_records`] refuses a line over it before this is asked.
+fn is_caller_record_line(line: &[u8]) -> bool {
     let line = line.strip_suffix(b"\r").unwrap_or(line);
-    if line.len() > line_bytes {
-        return false;
-    }
     match serde_json::from_slice::<serde_json::Value>(line) {
         Ok(_) => top_level_record(line),
         Err(_) => damaged_record_line(line),
@@ -509,42 +521,81 @@ pub fn assert_no_caller_records(
         usize::try_from(limits.total_bytes).map_or(bytes.len(), |n| n.min(bytes.len()));
     let scanned = &bytes[..scanned_len];
     let last = scanned.iter().filter(|b| **b == b'\n').count();
+    // The streaming guards (Python, qd-prep) read a line in ONE piece of at most `line_bytes + 2`
+    // bytes (the content, a '\r' and a '\n') and run their checks on that piece in a fixed
+    // order: bare '\r', foreign separator, over-long, a lone '\r' at the end of the stream, the
+    // line bound, then the record test. This loop sees the same piece (`head`) and runs the same
+    // order, so all three guards give the same REASON for the same line (the shared oracle checks
+    // it), not only the same refuse/admit.
+    let read_cap = limits.line_bytes.saturating_add(2);
+    let violation = |actual: String, expected: &str, detail: &str| HeldOutViolation {
+        layer: HeldOutLayer::GuardIncomplete,
+        expected: expected.to_owned(),
+        actual,
+        detail: detail.to_owned(),
+    };
     for (i, line) in scanned.split(|b| *b == b'\n').enumerate() {
-        // The line without its CRLF's '\r' (a '\r' on the last line has no '\n' after it, so it
-        // is a bare one); any other '\r' is a separator the text-mode readers honour and this
-        // scan does not, so a record could sit behind it.
-        let content = if i == last {
-            line
-        } else {
-            line.strip_suffix(b"\r").unwrap_or(line)
+        // The first read of this line: the line, plus its '\n' when it has one and fits.
+        let full_len = line.len() + usize::from(i < last);
+        let head_has_nl = i < last && full_len <= read_cap;
+        let head = &line[..line.len().min(full_len.min(read_cap))];
+        let separators = "lines the caller-record guard can split exactly as the readers do";
+        // A '\r' followed by anything but the '\n' that ends the head is a separator the
+        // text-mode readers honour and this scan does not, so a record could sit behind it.
+        if head.windows(2).any(|w| w[0] == b'\r') {
+            return Err(violation(
+                format!("{label}: line {} holds a bare carriage return", i + 1),
+                separators,
+                "the readers split on a bare '\\r' (text mode) or do not ('\\n' only), so a \
+                 record could sit behind it; refused, not passed as clean (CLAUDE.md rule 3: a \
+                 check that could not run is not a check that passed).",
+            ));
+        }
+        if let Some(what) = BreakScan::default().feed(head) {
+            return Err(violation(
+                format!("{label}: line {} holds {what}", i + 1),
+                separators,
+                "str.splitlines() splits on it and the guard does not, so a reader that did \
+                 could read a record behind it; refused, not passed as clean (CLAUDE.md rule 3: \
+                 a check that could not run is not a check that passed).",
+            ));
+        }
+        let over_long = |label: &str| {
+            violation(
+                format!(
+                    "{label}: line {} is longer than the {}-byte line bound",
+                    i + 1,
+                    limits.line_bytes
+                ),
+                &format!(
+                    "lines of at most {} bytes, so the caller-record guard can scan every one",
+                    limits.line_bytes
+                ),
+                "the guard refuses a line it did not scan (the contract writes no record over \
+                 64 KiB, and a skipped line is a place to hide one), not passes it as clean \
+                 (CLAUDE.md rule 3: a check that could not run is not a check that passed).",
+            )
         };
-        if content.contains(&b'\r') {
-            return Err(HeldOutViolation {
-                layer: HeldOutLayer::GuardIncomplete,
-                expected: "lines the caller-record guard can split exactly as the readers do"
-                    .to_owned(),
-                actual: format!("{label}: line {} holds a bare carriage return", i + 1),
-                detail:
-                    "the readers split on a bare '\\r' (text mode) or do not ('\\n' only), so a \
-                         record could sit behind it; refused, not passed as clean (CLAUDE.md \
-                         rule 3: a check that could not run is not a check that passed)."
-                        .to_owned(),
-            });
+        if !head_has_nl && full_len.min(read_cap) == read_cap {
+            return Err(over_long(label));
         }
-        if let Some(what) = BreakScan::default().feed(line) {
-            return Err(HeldOutViolation {
-                layer: HeldOutLayer::GuardIncomplete,
-                expected: "lines the caller-record guard can split exactly as the readers do"
-                    .to_owned(),
-                actual: format!("{label}: line {} holds {what}", i + 1),
-                detail: "str.splitlines() splits on it and the guard does not, so a reader that \
-                         did could read a record behind it; refused, not passed as clean \
-                         (CLAUDE.md rule 3: a check that could not run is not a check that \
-                         passed)."
-                    .to_owned(),
-            });
+        // A lone '\r' that ends the stream (no '\n' after it).
+        if !head_has_nl && head.last() == Some(&b'\r') {
+            return Err(violation(
+                format!("{label}: line {} holds a bare carriage return", i + 1),
+                separators,
+                "the readers split on a bare '\\r' (text mode) or do not ('\\n' only), so a \
+                 record could sit behind it; refused, not passed as clean (CLAUDE.md rule 3: a \
+                 check that could not run is not a check that passed).",
+            ));
         }
-        if is_caller_record_line(line, limits.line_bytes) {
+        // The line without its CRLF's '\r'.
+        let content = line.strip_suffix(b"\r").unwrap_or(line);
+        // The bound is on the content in BYTES (not characters), without its '\n' or '\r\n'.
+        if content.len() > limits.line_bytes {
+            return Err(over_long(label));
+        }
+        if is_caller_record_line(content) {
             return Err(HeldOutViolation {
                 layer: HeldOutLayer::CallerRecord,
                 expected: "no line whose \"record\" starts with lappi.caller_record".to_owned(),
@@ -786,6 +837,107 @@ pub fn assert_path_not_held_out(
     config: &DataConfig,
     repo_root: &Path,
 ) -> Result<(), DoorError> {
+    check_training_path(path, config, repo_root).map(|_| ())
+}
+
+/// What the hardlink check found for one training member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberLinks {
+    /// The member's `st_nlink` (`1` for anything that is not a multiply-linked regular file).
+    pub count: u64,
+    /// Configured held-out roots that do not exist, when the walk ran. An absent root holds no
+    /// file to alias, so it is admitted, but it is reported, never silent.
+    pub absent_roots: Vec<PathBuf>,
+}
+
+/// The most files the held-out walk will list. A larger held-out tree is refused (the hardlink
+/// check could not finish), never read as if it had been walked.
+pub const MAX_HELD_OUT_WALK_FILES: usize = 1_000_000;
+
+/// [`assert_path_not_held_out`], returning what the hardlink check found. A training member with
+/// `st_nlink > 1` is ADMITTED when no held-out file has another name (a pool twin pair is
+/// legitimate) and its count is returned so the caller can record it.
+pub fn check_training_path(
+    path: &Path,
+    config: &DataConfig,
+    repo_root: &Path,
+) -> Result<MemberLinks, DoorError> {
+    check_training_path_scanned(
+        path,
+        config,
+        repo_root,
+        &mut HeldOutScan::new(config, repo_root),
+    )
+}
+
+/// One walk of the held-out roots, run at most once and reused for a whole sweep. A multiply-linked
+/// member needs the walk ([`check_held_out_links`]); on 200,000 held-out files it costs ~0.6 s, so
+/// N twins must not pay it N times. A scan lives for ONE sweep (the caller creates it, so it is
+/// never stale across runs): the first member that needs it walks, later ones reuse the result, a
+/// refusal is remembered and returned again.
+pub struct HeldOutScan {
+    config: DataConfig,
+    repo_root: PathBuf,
+    outcome: Option<Result<Vec<PathBuf>, HeldOutViolation>>,
+    walks: usize,
+}
+
+impl HeldOutScan {
+    /// A scan that has not walked yet.
+    pub fn new(config: &DataConfig, repo_root: &Path) -> Self {
+        Self {
+            config: config.clone(),
+            repo_root: repo_root.to_path_buf(),
+            outcome: None,
+            walks: 0,
+        }
+    }
+
+    /// How many times the held-out roots were walked (the test that pins "N twins, one walk").
+    pub fn walks(&self) -> usize {
+        self.walks
+    }
+
+    /// Walk on first use; the roots that do not exist, or the refusal (every time).
+    pub fn absent_roots(&mut self) -> Result<Vec<PathBuf>, HeldOutViolation> {
+        if self.outcome.is_none() {
+            self.walks += 1;
+            let walked = resolve(&self.repo_root)
+                .map_err(|source| DoorError::Io {
+                    path: self.repo_root.clone(),
+                    source,
+                })
+                .and_then(|root_abs| check_held_out_links(&self.config, &root_abs));
+            self.outcome = Some(walked.map_err(|e| {
+                match e {
+                    DoorError::HeldOut(v) => v,
+                    other => HeldOutViolation {
+                        layer: HeldOutLayer::HardlinkedHeldOut,
+                        expected: "a held-out tree the hardlink check can list completely"
+                            .to_owned(),
+                        actual: other.to_string(),
+                        detail: "CLAUDE.md rule 3: a walk that could not finish is refused, not \
+                             passed."
+                            .to_owned(),
+                    },
+                }
+            }));
+        }
+        match &self.outcome {
+            Some(outcome) => outcome.clone(),
+            None => unreachable!("the outcome was just set"),
+        }
+    }
+}
+
+/// [`check_training_path`] with a caller-owned [`HeldOutScan`], so a loop over members (a shard
+/// sweep) walks the held-out roots once.
+pub fn check_training_path_scanned(
+    path: &Path,
+    config: &DataConfig,
+    repo_root: &Path,
+    scan: &mut HeldOutScan,
+) -> Result<MemberLinks, DoorError> {
     let io_err = |p: &Path| {
         let p = p.to_path_buf();
         move |source| DoorError::Io { path: p, source }
@@ -852,7 +1004,148 @@ pub fn assert_path_not_held_out(
             }
         }
     }
-    Ok(())
+    // Layer 6: a hardlink into held-out data. A training path that is another name for a held-out
+    // file raises that file's link count to at least two, so the guard is "no held-out file has
+    // more than one name" (no separate inode test: it could never fire first). The walk runs only
+    // for a regular file with more than one name (the common path costs one stat). `metadata`
+    // follows a symlink; a missing path has no link count here.
+    let single = MemberLinks {
+        count: 1,
+        absent_roots: Vec::new(),
+    };
+    let Ok(meta) = std::fs::metadata(&resolved) else {
+        return Ok(single);
+    };
+    let Some(links) = link_count(&meta) else {
+        return Ok(single);
+    };
+    if links <= 1 {
+        return Ok(single);
+    }
+    Ok(MemberLinks {
+        count: links,
+        absent_roots: scan.absent_roots()?,
+    })
+}
+
+/// `st_nlink` of a regular file; `None` for anything else.
+#[cfg(unix)]
+fn link_count(meta: &std::fs::Metadata) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    meta.is_file().then(|| meta.nlink())
+}
+
+#[cfg(not(unix))]
+fn link_count(_meta: &std::fs::Metadata) -> Option<u64> {
+    None
+}
+
+/// Walk every configured held-out root and refuse any held-out file with `st_nlink > 1`
+/// (symlinks are not followed). Refused, never skipped: such a file (it has a name this check
+/// cannot know is not a training member); a root that cannot be examined (anything but
+/// `NotFound`: EACCES, ELOOP, ENOTDIR, I/O) or that is not a directory; a walk that fails; and a
+/// tree of more than [`MAX_HELD_OUT_WALK_FILES`] files. Returns the roots that do not exist
+/// (`NotFound` only) so the caller can say so.
+pub fn check_held_out_links(
+    config: &DataConfig,
+    root_abs: &Path,
+) -> Result<Vec<PathBuf>, DoorError> {
+    let refuse = |expected: &str, actual: String, detail: &str| -> DoorError {
+        HeldOutViolation {
+            layer: HeldOutLayer::HardlinkedHeldOut,
+            expected: expected.to_owned(),
+            actual,
+            detail: format!("CLAUDE.md rule 3: {detail}"),
+        }
+        .into()
+    };
+    let mut absent: Vec<PathBuf> = Vec::new();
+    let mut seen = 0usize;
+    for root in config.held_out_roots() {
+        let joined = if root.is_absolute() {
+            root.clone()
+        } else {
+            root_abs.join(root)
+        };
+        let absolute = resolve(&joined).map_err(|source| DoorError::Io {
+            path: joined.clone(),
+            source,
+        })?;
+        match std::fs::metadata(&absolute) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => {
+                return Err(refuse(
+                    "a held-out root that is a directory",
+                    format!("{} is not a directory", absolute.display()),
+                    "refused, not passed.",
+                ));
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                absent.push(absolute);
+                continue;
+            }
+            Err(e) => {
+                return Err(refuse(
+                    "a held-out root the hardlink check can examine",
+                    format!("{}: cannot be examined: {e}", absolute.display()),
+                    "a held-out root that cannot be examined is not an absent one; refused, not \
+                     passed.",
+                ));
+            }
+        }
+        let mut stack = vec![absolute.clone()];
+        while let Some(dir) = stack.pop() {
+            let listing = std::fs::read_dir(&dir).map_err(|e| {
+                refuse(
+                    "a held-out tree the hardlink check can list completely",
+                    format!("{}: {e}", dir.display()),
+                    "a walk that could not finish is refused, not passed.",
+                )
+            })?;
+            for entry in listing {
+                let entry = entry.map_err(|e| {
+                    refuse(
+                        "a held-out tree the hardlink check can list completely",
+                        format!("{}: {e}", dir.display()),
+                        "a walk that could not finish is refused, not passed.",
+                    )
+                })?;
+                let member = entry.path();
+                let meta = std::fs::symlink_metadata(&member).map_err(|e| {
+                    refuse(
+                        "a held-out tree the hardlink check can list completely",
+                        format!("{}: {e}", member.display()),
+                        "a walk that could not finish is refused, not passed.",
+                    )
+                })?;
+                if meta.is_dir() {
+                    stack.push(member);
+                } else if let Some(links) = link_count(&meta) {
+                    if links > 1 {
+                        return Err(refuse(
+                            "held-out files with one name (st_nlink == 1)",
+                            format!("st_nlink = {links}: {}", member.display()),
+                            "a held-out file with another hard link has a name outside the \
+                             held-out tree (possibly a training member), which no path check can \
+                             see. Refused, not relinked.",
+                        ));
+                    }
+                    seen += 1;
+                    if seen > MAX_HELD_OUT_WALK_FILES {
+                        return Err(refuse(
+                            &format!("at most {MAX_HELD_OUT_WALK_FILES} held-out files to list"),
+                            format!(
+                                "more than {MAX_HELD_OUT_WALK_FILES} under {}",
+                                absolute.display()
+                            ),
+                            "a walk that could not finish is refused, not passed.",
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(absent)
 }
 
 /// `os.path.abspath(Path(path).expanduser())`: absolute and `..`-normalised lexically, following

@@ -1535,14 +1535,34 @@ fn tools_config_with_catalog(
     (path, t)
 }
 
+/// A file of exactly `size` bytes made of short newline-terminated lines of spaces. The
+/// caller-record guard scans every training input line by line and refuses any line over its
+/// 8 MiB line bound before the file is read, so a one-line (sparse) catalog would be refused
+/// for its line, not its size. Short lines pass the guard clean and leave the size bound as
+/// the only thing that can refuse.
+fn write_short_lines(path: &Path, size: u64) {
+    use std::io::Write;
+    const LINE: u64 = 4096;
+    let mut line = vec![b' '; LINE as usize];
+    line[LINE as usize - 1] = b'\n';
+    let mut w = std::io::BufWriter::new(std::fs::File::create(path).expect("catalog"));
+    let mut left = size;
+    while left >= LINE {
+        w.write_all(&line).expect("catalog line");
+        left -= LINE;
+    }
+    w.write_all(&vec![b' '; left as usize]).expect("catalog tail");
+    w.flush().expect("catalog flush");
+    drop(w);
+    assert_eq!(std::fs::metadata(path).expect("catalog meta").len(), size);
+}
+
 #[test]
 fn s5_a_catalog_past_the_file_bound_is_refused_by_size_and_the_bound_is_read() {
     let dir = scratch("s5-catalog-size");
     for (size, past) in [(TOOLS_FILE_BOUND + 1, true), (TOOLS_FILE_BOUND, false)] {
         let catalog = dir.join(format!("catalog-{size}.json"));
-        let f = std::fs::File::create(&catalog).expect("catalog");
-        f.set_len(size).expect("sparse catalog");
-        drop(f);
+        write_short_lines(&catalog, size);
         let (config, t) = tools_config_with_catalog(&dir, &catalog, &"0".repeat(64));
         let out_dir = dir.join(format!("pool-{size}"));
         let out = cli(&synth_cli_args(&config, &t, &out_dir));

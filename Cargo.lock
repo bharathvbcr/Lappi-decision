@@ -814,6 +814,7 @@ dependencies = [
  "anyhow",
  "clap",
  "libloading",
+ "qd-export",
  "qd-prep",
  "serde",
  "serde_json",

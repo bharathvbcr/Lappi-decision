@@ -28,9 +28,17 @@ verdicts:
   raw U+2028 inside a string value is legal JSON and legitimate data, so it is passed), or a path
   that is neither a regular file nor a directory (a FIFO, a device has no stable bytes to scan).
   A check that could not run is never the same result as a check that passed.
-* ``clean``: everything else. A line longer than the line budget is skipped unparsed (the contract
-  writes no record over 64 KiB). The budget is on the line's content, without its ``\\n`` or
-  ``\\r\\n``, so a record of exactly the bound is scanned.
+* ``clean``: everything else.
+
+**A line over the line bound is refused, never skipped.** The bound (8 MiB, the readers' own
+per-line bound; the contract's record cap is 64 KiB, and the real v6 pool holds a 7,085,024-byte
+row) is on the line's content in BYTES (not characters), without its ``\\n`` or ``\\r\\n``, so a
+record of exactly the bound is scanned and one byte more is refused as ``unscannable``, naming
+the file and the line (``line N is longer than the B-byte line bound``).
+Skipping it (the rule until 2026-11-08, gap id
+GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED-PYTHON-AND-RUST-2026-10-17) left a place to hide a
+record. A line is read in one piece of at most bound + 2 bytes, so refusing one never reads an
+unbounded line into memory.
 
 **A line is what ends in ``\\n``, with an optional preceding ``\\r`` stripped.** Every reader on
 the way to training splits that way (:func:`jsonl_lines`, :func:`split_jsonl_text`); the
@@ -70,8 +78,9 @@ __all__ = [
 
 #: ``qd_runtime::caller_record::RECORD``. A prefix, so a later version is refused too.
 CALLER_RECORD_PREFIX: Final[str] = "lappi.caller_record"
-#: A longer line is skipped unparsed. The contract writes no record over 64 KiB.
-MAX_GUARD_LINE_BYTES: Final[int] = 1 << 20
+#: A longer line is refused (``unscannable``), not skipped. The contract writes no record over
+#: 64 KiB.
+MAX_GUARD_LINE_BYTES: Final[int] = 8 << 20
 #: A file longer than this is refused as unscanned. Mirrors the Rust guards.
 MAX_GUARD_BYTES: Final[int] = 8 << 30
 
@@ -110,11 +119,13 @@ def _pairs_record(pairs: _Pairs) -> bool:
     )
 
 
-def is_caller_record_line(line: bytes, line_bytes: int = MAX_GUARD_LINE_BYTES) -> bool:
-    """Whether one line (without its terminator) is a caller record. See the module docstring."""
+def is_caller_record_line(line: bytes) -> bool:
+    """Whether one line (without its terminator) is a caller record. See the module docstring.
+
+    The line bound is not applied here: :func:`scan_stream` refuses a line over it before this
+    is asked, so a line this function reads is never one that was skipped.
+    """
     line = line.removesuffix(b"\n").removesuffix(b"\r")
-    if len(line) > line_bytes:
-        return False
     try:
         obj = json.loads(line.decode("utf-8"), object_pairs_hook=_Pairs)
     except (ValueError, RecursionError):
@@ -128,13 +139,8 @@ def is_caller_record_line(line: bytes, line_bytes: int = MAX_GUARD_LINE_BYTES) -
     return False
 
 
-def _bare_cr(prev_cr: bool, chunk: bytes) -> tuple[bool, bool]:
-    """Whether ``chunk`` holds a ``\\r`` not followed by ``\\n``, and whether it ends in one.
-
-    ``prev_cr`` is a ``\\r`` that ended the previous chunk of the same line.
-    """
-    if prev_cr and chunk[:1] != b"\n":
-        return True, False
+def _bare_cr(chunk: bytes) -> tuple[bool, bool]:
+    """Whether ``chunk`` holds a ``\\r`` not followed by ``\\n``, and whether it ends in one."""
     for i in range(len(chunk) - 1):
         if chunk[i] == 13 and chunk[i + 1] != 10:
             return True, False
@@ -234,6 +240,17 @@ def _refuse_foreign_break(label: str, line_no: int, what: str) -> CallerRecordRe
     )
 
 
+def _refuse_overlong(label: str, line_no: int, line_bytes: int) -> CallerRecordRefusal:
+    """The refusal text is the oracle's: ``line N is longer than the B-byte line bound``."""
+    return CallerRecordRefusal(
+        "unscannable",
+        f"{label}: line {line_no} is longer than the {line_bytes}-byte line bound of the "
+        "caller-record guard, so it was not scanned (the contract writes no record over 64 KiB, "
+        "and a skipped line is a place to hide one). Refused rather than passed as clean "
+        "(CLAUDE.md rule 3)",
+    )
+
+
 def split_jsonl_text(text: str) -> list[str]:
     """``text`` as the guard splits it: on ``\\n`` alone, a preceding ``\\r`` stripped.
 
@@ -283,7 +300,9 @@ def scan_stream(
             )
     total = 0
     line_no = 0
-    # Room for the content, a '\r' and a '\n': a record of exactly `line_bytes` is scanned.
+    # Room for the content, a '\r' and a '\n': a record of exactly `line_bytes` is scanned. A line
+    # is read in one piece of at most this many bytes, so memory is bounded by the line bound
+    # whatever the file holds; a longer line is refused below, never read on.
     read_cap = line_bytes + 2
     while True:
         line = fh.readline(read_cap)
@@ -291,37 +310,23 @@ def scan_stream(
             return
         line_no += 1
         total += len(line)
-        overlong = not line.endswith(b"\n") and len(line) == read_cap
         # A trailing CRLF's '\r' is not bare; the rest of the line may hold none.
-        bare, carry = _bare_cr(False, line)
+        bare, carry = _bare_cr(line)
         if bare:
             raise _refuse_bare_cr(label, line_no)
-        # A line is walked only when a C-level scan finds a candidate; an over-long one is always
-        # walked, because the string state must carry across the reads that make it up.
-        breaks = _BreakScan() if overlong else None
-        foreign = (
-            breaks.feed(line) if breaks is not None
-            else _BreakScan().feed(line) if _maybe_break(line) else None
-        )
+        # A line is walked only when a C-level scan finds a candidate.
+        foreign = _BreakScan().feed(line) if _maybe_break(line) else None
         if foreign is not None:
             raise _refuse_foreign_break(label, line_no, foreign)
-        if breaks is not None:
-            # Over-long: drain the rest of the line unparsed, still counting it.
-            while True:
-                rest = fh.readline(1 << 20)
-                total += len(rest)
-                bare, carry = _bare_cr(carry, rest)
-                if bare or (not rest and carry):
-                    raise _refuse_bare_cr(label, line_no)
-                foreign = breaks.feed(rest)
-                if foreign is not None:
-                    raise _refuse_foreign_break(label, line_no, foreign)
-                if not rest or rest.endswith(b"\n") or total > max_bytes:
-                    break
-        elif carry:
+        if not line.endswith(b"\n") and len(line) == read_cap:
+            raise _refuse_overlong(label, line_no, line_bytes)
+        if carry:
             # A lone '\r' ended the last line of the stream.
             raise _refuse_bare_cr(label, line_no)
-        elif is_caller_record_line(line, line_bytes):
+        # The bound is on the content in BYTES, without its '\n' or '\r\n'.
+        if len(line.removesuffix(b"\n").removesuffix(b"\r")) > line_bytes:
+            raise _refuse_overlong(label, line_no, line_bytes)
+        if is_caller_record_line(line):
             raise CallerRecordRefusal(
                 "record",
                 f"{label}: line {line_no} is a caller record ({CALLER_RECORD_PREFIX}). Caller "

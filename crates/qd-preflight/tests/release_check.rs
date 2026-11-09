@@ -180,14 +180,25 @@ fn last_line(s: &str) -> &str {
     s.trim_end().lines().last().unwrap_or("")
 }
 
+/// The check now also asks for the ft ledger (`train_manifest_file`); these fixtures pass none, so
+/// that one check is NotRun and nothing else may be: every other line passed, none failed.
+fn only_train_manifest_is_not_run(code: Option<i32>, out: &str) {
+    assert_eq!(code, Some(3), "{out}");
+    assert!(
+        out.contains("NotRun train_manifest_file: no --ft-ledger given"),
+        "{out}"
+    );
+    assert!(!out.lines().any(|l| l.starts_with("Fail ")), "{out}");
+    assert_eq!(last_line(out), "RESULT: NOT_RUN");
+}
+
 #[test]
 fn a_release_whose_every_family_shape_and_example_was_answered_through_the_socket_passes() {
     let d = tmp("pass");
     release(&d.join("rel"), Some(good_shapes()), WEIGHT);
     let r = write_results(&d, &good_results(3));
     let (code, out) = check(&d.join("rel"), &r, 1, &[]);
-    assert_eq!(code, Some(0), "{out}");
-    assert_eq!(last_line(&out), "RESULT: PASS");
+    only_train_manifest_is_not_run(code, &out);
 }
 
 #[test]
@@ -354,7 +365,7 @@ fn headline_figures_are_over_the_admitted_families_with_numerators_and_denominat
             c.to_str().unwrap(),
         ],
     );
-    assert_eq!(code, Some(0), "{out}");
+    only_train_manifest_is_not_run(code, &out);
     assert!(
         out.contains("headline over admitted_population (2 families)"),
         "{out}"
@@ -433,7 +444,7 @@ fn one_replay_command_produces_a_results_file_the_check_accepts() {
         "{out}"
     );
     let (code, out) = check(&d.join("rel"), &results, 1, &[]);
-    assert_eq!(code, Some(0), "{out}");
+    only_train_manifest_is_not_run(code, &out);
 }
 
 #[test]

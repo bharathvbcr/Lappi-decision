@@ -1,0 +1,53 @@
+[
+ {
+  "root": "/Users/bharath/Code/research/Lappi-decision/build/heldout",
+  "exists": true,
+  "regular_files": 0,
+  "symlinks": 0,
+  "nlink_gt1": 0,
+  "nlink_examples": [],
+  "errors": [],
+  "error_count": 0
+ },
+ {
+  "root": "/Users/bharath/qd-campaign",
+  "exists": true,
+  "regular_files": 30402,
+  "symlinks": 1,
+  "nlink_gt1": 6,
+  "nlink_examples": [
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool-runner6/convert-mnli-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352728
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool-runner6/convert-tools-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352627
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool/convert-mnli-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352728
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/v6-data-2026-10-06/pool/convert-tools-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 683352627
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/prep3-2026-10-02/sub-p05/commitpackft-composed-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 659331918
+   },
+   {
+    "path": "/Users/bharath/qd-campaign/prep2-2026-10-02/sub-p05/commitpackft-composed-v1/examples.jsonl",
+    "nlink": 2,
+    "ino": 659331918
+   }
+  ],
+  "errors": [],
+  "error_count": 0
+ }
+]
