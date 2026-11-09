@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "python"))
 import real_ft_run as rft  # noqa: E402
 
 from qd_data.config import DataConfig  # noqa: E402
+from qd_data.errors import HeldOutViolation  # noqa: E402
 from qd_train.run_control import MAX_CAP_S, hard_exit_on_cap  # noqa: E402
 
 HOURS = 3600.0
@@ -276,15 +277,27 @@ def test_a_general_record_set_is_refused_rather_than_mislabelled(tmp_path):
         _facts(tmp_path, repo_history=False)
 
 
-def test_a_not_run_snapshot_is_carried_with_its_reason(tmp_path):
+def test_a_not_run_snapshot_is_refused_unless_asked_for_and_then_carried_with_its_reason(tmp_path):
+    """Fable's ruling 1 (2026-11-09): the Rust door's policy. Refused by default; with
+    --allow-not-run-snapshot the reason reaches the row."""
     _manifest(tmp_path, n_input={"qd-mutate/commitpackft": 50},
               status={"state": "not_run", "reason": "the read of ['x'] hit its row bound"})
-    assert _facts(tmp_path, repo_history=False).snapshot_not_run == (
+    with pytest.raises(HeldOutViolation, match="allow-not-run-snapshot"):
+        _facts(tmp_path, repo_history=False)
+    assert _facts(tmp_path, repo_history=False, allow_not_run_snapshot=True).snapshot_not_run == (
         "the read of ['x'] hit its row bound"
     )
     ran = tmp_path / "ran"
     _manifest(ran, n_input={"qd-mutate/commitpackft": 50})
     assert _facts(ran, repo_history=False).snapshot_not_run is None
+
+
+def test_a_snapshot_that_ran_and_failed_is_refused_whatever_the_flag_says(tmp_path):
+    _manifest(tmp_path, n_input={"qd-mutate/commitpackft": 50},
+              status={"state": "ran", "passed": False, "detail": "a split check failed"})
+    for allow in (False, True):
+        with pytest.raises(HeldOutViolation, match="ran, passed=false"):
+            _facts(tmp_path, repo_history=False, allow_not_run_snapshot=allow)
 
 
 # --- quick, from the run's facts --------------------------------------------------------------
@@ -343,7 +356,7 @@ def test_the_row_is_quick_exactly_when_a_reason_stands(tmp_path):
     from qd_train.ledger import Ledger
 
     header = SimpleNamespace(data_snapshot_hash="d" * 64, tokenizer_hash="t" * 64)
-    reader = SimpleNamespace(header=header)
+    reader = SimpleNamespace(header=header, checks={})  # no coverage verdict: a NotRun metric
     recipe = {"device": "cuda", "hidden": 128, "heads": 4}
     cost = rft._cost(device="cuda", n_gpus=1, usd_per_hour=1.49, instance="lambda-1xGH200")
     common = {"reader": reader, "seed": 0, "recipe": recipe, "run_kind": "eval", "notes": "t",

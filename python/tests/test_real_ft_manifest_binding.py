@@ -46,8 +46,10 @@ def _facts(out: Path) -> rft.CorpusFacts:
 
 
 def _write_ft_row(tmp_path: Path, run_kind: str = "ft") -> dict[str, object]:
+    # A reader that recorded no coverage verdict (checks empty): the row metric is then the
+    # NotRun shard_coverage_state says, which every ft-row writer records (X6 round 2, cf89eb26).
     reader = SimpleNamespace(header=SimpleNamespace(
-        data_snapshot_hash="d" * 64, tokenizer_hash="t" * 64))
+        data_snapshot_hash="d" * 64, tokenizer_hash="t" * 64), checks={})
     recipe: dict[str, object] = {"device": "cpu", "hidden": 8, "heads": 2}
     ledger = Ledger(tmp_path / "ledger.jsonl")
     recorder = rft._recorder(
