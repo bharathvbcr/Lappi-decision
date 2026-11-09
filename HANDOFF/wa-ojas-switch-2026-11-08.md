@@ -96,26 +96,32 @@ No `ParamSpec { .. }` struct literal exists outside the definition.
 
 ## Verification status
 
-**Run 1, evidence at a pair not recommended (ojas c8e43e7) except step E (dd41efd)** (ticket finished 23:04Z, lappi 900ba91; small copy of the logs: `AUDIT/wa-ojas-switch-2026-11-08/batch-run1-summary.txt`). Real exits:
+**The recommended pair: ojas `dd41efd72436892d45a82ac90249dfd3a436dd50` (read-only `git archive`) + live tessl `bdbfd34dfb55984c9dd539c59e1ecb7dfb0b2d12` (clean), Lappi `82357456`.** Logs: `build/wA-batch-out4/` (run 4), `build/wA-batch-out3/`, `build/wA-batch-out4/`; trimmed copies and the named-test diff are in `AUDIT/wa-ojas-switch-2026-11-08/` (`batch-run1-summary.txt`, `batch-runs2-4-summary.txt`, `named-test-diff.txt`). It took four runs because each found a real defect; the defects and their fixes:
 
-| Step | ojas | exit | Result |
-| --- | --- | --- | --- |
-| B baseline qd-train + qd-train-metal + qd-metal | 4123dfb | 101 | NOT A BASELINE: the live tessl does not compile against ojas 4123dfb (16 errors in `tessl`); no test ran (GAP-WA-BASELINE-4123DFB-NEEDS-MATCHING-TESSL) |
-| A switched qd-train + qd-train-metal + qd-metal | c8e43e7 | 101 | **qd-train did not compile**: E0603 `hex` is `pub(crate)` in ojas, three sites. Real defect found by the run, fixed in 5f293a8d; fails-before for that fix is this compile error |
-| A2 workspace --no-run | c8e43e7 | 101 | same error |
-| E qd-train + qd-train-metal --no-run | dd41efd | 101 | same error (qd-train-metal not reached) |
-| O ojas-train own tests | c8e43e7 | 101 | NOT RUN: the archive's ojas workspace needs `devtools/gusset` beside it (fixed in the run-2 layout) |
-| P pytest after fix | c8e43e7 | 1 | 6 passed, 1 failed: `test_quick_gets_the_quick_cap_and_a_named_cap_needs_no_quick` calls `git rev-parse` of a pinned commit inside a scratch tree that has no `.git` (environment of the archive, not rule 4); the rule-4 tests passed |
-| P0 pytest before fix (commit 8f8442c) | c8e43e7 | 2 | **red as expected**: collection error, `FileNotFoundError`-class failure reading the deleted `crates/qd-train/src/run_control.rs` at test_wall_clock_cap_required.py:26. This is the fails-before for the python fix |
-| V dev verify | n/a | 1 | not run: `{"error": "DevCouncil state is unavailable in this directory.", "ok": false}` (GAP-WA-DEV-VERIFY-NO-DEVCOUNCIL-STATE-2026-11-08) |
+| Defect found by a run | Fix |
+| --- | --- |
+| run 1: ojas's `run_control::hex` is `pub(crate)` (E0603, 3 sites) | `ojas_io::sha256::to_hex`, `tests/digest_hex.rs` (5f293a8d) |
+| run 2: `tests/pyjson_oracle.rs:114` passed ojas's `JsonValue` to the serde adapter (E0308) | dump it with ojas's own `dumps` |
+| run 3: my new adapter unit test had the wrong key order in its expected string (`neg` sorts before `nested`); the code was right | fixed the expectation |
 
-`Cargo.lock`: the adversary's own run reports a 6-line diff (ojas-io, ojas-train, ojas-core only, no registry crate); this lane has not yet seen a lock written (run 1 never got past the compile error), so `Cargo.lock` is still uncommitted.
+**At the recommended pair (run 4, exit 0 each):**
+* `cargo test -p qd-train`: **270 passed, 0 failed, 5 ignored** (door tests included: `door`, `caller_records_are_held_out`, and the rest of the crate). Baseline for the named-test diff = pre-switch qd-train at Lappi 09bab9f (no ojas dependency; run 2 step B1, exit 0): 293 ok + 5 ignored.
+* **Named-test diff** (`named-test-diff.txt`): 298 baseline tests, 275 after. 29 baseline tests are absent from qd-train and **all 29 are listed as moved and passing in ojas-train** (run 4 D2, `--lib` plus the four `tests/lappi` oracles: 39 passed, 0 failed). 6 tests are new here (digest_hex, the draw-order agreement, the pyjson conversion, three in wall_clock_cap_boundary), all ok. Nothing else disappeared; `tests/pyjson_oracle.rs` is kept and passes through the adapter.
+* `ojas_io::sha256::to_hex` resolves at dd41efd (D3: `pub fn to_hex` found, the three imports present).
+* `Cargo.lock` committed from the dd41efd build (82357456): qd-train gains ojas-io and ojas-train; ojas-train gains ojas-core and ojas-io; no registry crate.
+* qd-metal at ojas dd41efd + tessl bdbfd34 (run 2 B2 baseline vs E2 switched, same ojas and tessl): **identical**: 44 unit tests pass in both including `recipe_hash_is_the_sha256_of_pythons_dumps` (run on the OLD pyjson in B2, so it is a real characterization); the same 3 `tests/ledger_rows.rs` tests fail in both because the scratch tree has no `.venv` python that can import `qd_train.ledger` (environment, not the switch).
+* `qd-train-metal --no-run` at dd41efd (run 2 E4): **expected red, captured**: `error[E0432]: unresolved imports ojas_qwen35::{AdamWHyper, BankState, ExternalGrad, Numerics, Precision, Qwen35Step, ...}` at `provider.rs:54`, plus `error[E0308]` at `run.rs:477`. This is the port card's starting point.
+* ojas-train's own full test target at dd41efd does not compile in ojas itself: `ojas-train/tests/step_contract_home.rs:7: unresolved import ojas_core::step` (run 3 D2). That is an ojas-side defect, not Lappi's (the moved tests above are run per target and pass). GAP-WA-OJAS-STEP-CONTRACT-HOME-TEST-DOES-NOT-COMPILE-2026-11-08.
 
-**Run 2** (`build/wA-batch2.sh`, ticket PID 46040, log `build/wA-batch2.log`, output `build/wA-batch-out2/`): one `-p` per step, qd-train baseline (no ojas), qd-metal baseline and switched at dd41efd (the live tessl's partner, labelled), qd-train-metal and the workspace at c8e43e7, ojas-train's own tests with gusset, pytest, dev verify from the worktree. **Not run until it finishes; results below if they landed before this file was committed (none had).**
+**Evidence at a pair not recommended (ojas c8e43e7 + live tessl):** run 2 A1: qd-train lib compiles; the remaining compile error was the pyjson_oracle one (since fixed); A3 `qd-train-metal` and A4 `--workspace --no-run`: red, the live tessl does not compile against c8e43e7 (`ojas_core::FenceError`, `Timeline`, `HostLease`, `AdamWScalars` missing); O ojas-train own tests at c8e43e7: 94 passed, 0 failed. Run 1 at 4123dfb: the live tessl fails (16 errors), so no baseline there.
 
-**Run 3 (`build/wA-batch3.sh`, PID 45092, log `build/wA-batch3.log`, output `build/wA-batch-out3/`): the recommended pair, ojas dd41efd archive + live tessl bdbfd34, one more ticket queued behind run 2.** Adds what run 2 lacks at dd41efd: qd-train's full tests (door tests included), ojas-train's own tests (with gusset), a check that `ojas_io::sha256::to_hex` resolves in the dd41efd archive, and `Cargo.lock.dd41efd` for committing. Run 2 already covers, at dd41efd, qd-metal (E2) and the expected-red `qd-train-metal --no-run` (E4, the `Qwen35Step` error as evidence), and the pre-switch qd-train baseline (B1, no ojas dependency) for the named-test diff. Every log's first line carries the lappi, ojas and tessl shas. NOT RUN when this file was last committed.
+**Python** (run 2 P, ojas c8e43e7 archive; the test reads `<scratch>/a/ojas`): 6 passed, 1 failed. The failure is `test_quick_gets_the_quick_cap_and_a_named_cap_needs_no_quick`, which runs `git rev-parse` on a pinned commit and the scratch tree has no `.git`; the rule-4 tests pass. Fails-before (run 1 P0, commit 8f8442c): collection error reading the deleted `crates/qd-train/src/run_control.rs`, exit 2. The python result was not re-run at dd41efd; `run_control.rs` is the same there.
+
+**`dev verify`: not run.** `{"error": "DevCouncil state is unavailable in this directory.", "ok": false}` from the worktree in runs 1 and 2 (GAP-WA-DEV-VERIFY-NO-DEVCOUNCIL-STATE-2026-11-08); the orchestrator should run it from a checkout that has DevCouncil state.
+
+**Not run:** `qd-train-metal` tests (cannot build at the recommended pair), qd-metal GPU tests, qd-train-metal at c8e43e7 with a matching tessl, python at dd41efd, `--workspace --no-run` at dd41efd (qd-train-metal is known red, so it would fail by construction).
 
 ## First command for the next lane
 
-`MAC_HEAVY_MAX_LOAD=48 MAC_HEAVY_MAX_WAIT_S=28800 bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/tools/mac_heavy.sh wA-batch2 bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/build/wA-batch2.sh`
-(per-step logs, each naming its ojas commit, in `build/wA-batch-out2/`; after it runs, commit `build/Cargo.lock.from-batch` over `Cargo.lock` if it differs).
+`MAC_HEAVY_MAX_LOAD=48 MAC_HEAVY_MAX_WAIT_S=28800 bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/tools/mac_heavy.sh wA-batch4 bash /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/build/wA-batch4.sh`
+(per-step logs, each naming its ojas commit, in `build/wA-batch-out4/`; after it runs, `Cargo.lock` is already committed from the dd41efd build).
