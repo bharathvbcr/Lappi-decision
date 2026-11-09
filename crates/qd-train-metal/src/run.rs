@@ -666,14 +666,18 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         TriState::not_run("one run; repeat-run equality was not measured by this run"),
     );
     // Amendment 2 (iv): the digest a torch arm records for the head it built from seed 0, under
-    // the same name, so gate 0 compares the two before anything else.
-    metrics.insert(
-        "train.span_head_init_digest".into(),
-        TriState::ran(true, head_content.as_str()).with_detail(format!(
-            "run_control._sidecar_digest over qd-tensor-ref-v1 of {head_file}'s span_head.* (float32), \
-             recomputed at load and equal to the pinned value; file sha256 {head_sha}"
-        )),
-    );
+    // the same name, so gate 0 compares the two before anything else. A LoRA row gets it from
+    // `lora_ft_row`, which refuses a row that already carries it.
+    if a.lora.is_none() {
+        metrics.insert(
+            "train.span_head_init_digest".into(),
+            TriState::ran(true, head_content.as_str()).with_detail(format!(
+                "run_control._sidecar_digest over qd-tensor-ref-v1 of {head_file}'s span_head.* \
+                 (float32), recomputed at load and equal to the pinned value; file sha256 \
+                 {head_sha}"
+            )),
+        );
+    }
     metrics.insert(
         "train.vocab_remap".into(),
         TriState::ran(true, "identity").with_detail(format!(
