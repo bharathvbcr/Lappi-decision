@@ -1,0 +1,25 @@
+batch start 2026-11-08T23:36:33Z 17:36  up 7 days,  4:32, 1 user, load averages: 35.94 37.85 42.63
+STEP build-clean exit 0
+STEP base-both exit 1
+STEP cargo-test-clean exit 0
+STEP m4-keep-last-in-cluster exit 1
+STEP m4-drop-val-keep-train exit 1
+STEP m4-digest-folds-whitespace exit 1
+STEP m4-digest-folds-json-key-order exit 1
+STEP m4-exact-policy-off exit 1
+STEP m4-exact-drops-keeper-too exit 1
+STEP m4-trainer-ignores-list exit 1
+STEP m4-pipeline-ignores-list exit 1
+STEP M2-char0-not-line-start-build exit 0
+STEP M2-char0-not-line-start-pipeline-test exit 0
+STEP M2-char0-not-line-start-whole-file exit 1
+STEP M2-char0-not-line-start-cargo-test exit 101
+STEP M3-start-ge-to-gt-build exit 0
+STEP M3-start-ge-to-gt-pipeline-test exit 0
+STEP M3-start-ge-to-gt-whole-file exit 0
+STEP M3-start-ge-to-gt-cargo-test exit 0
+STEP clone-main-state exit 0 (head 61549f63)
+STEP toy-clone-main-state exit 1
+STEP toy-control-advD exit 0
+STEP toy-clone-ignored-stripped exit 0
+batch end 2026-11-08T23:46:07Z
