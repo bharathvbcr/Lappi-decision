@@ -1,0 +1,83 @@
+{
+  "name": "ojas-vs-torch 0.8B LoRA loss parity on a purpose-built v6 parity shard set",
+  "written_at": "2026-11-09",
+  "written_before": "the parity shard set below was built, and before any leg of a 0.8B LoRA run has run on any data. No loss of the ojas leg or of either torch leg exists or has been read.",
+  "kind": "quick tool-parity acceptance. It asks one question: does ojas's Tape LoRA step (qd-train-metal on TapeStepProvider) follow the torch reference arm (tools/lora_reference_run.py) step by step on the same data, seed, init and batch order? It promotes no head, moves no campaign result and is not a LoRA-2B registered row (rule 8: every row under it is quick).",
+  "quick": true,
+  "promotes": false,
+  "quick_reason": "one seed, 60 steps, a purpose-built parity shard set that is not the registered LoRA-2B train set, and a narrower width and smaller token budget per step than the registered recipe",
+  "decided_by": "Fable's ruling (d), 2026-11-09, relayed by the Lappi v2 job-plan session: 'a purpose-built parity shard set whose own manifest has status run'. This lane checked the ruling against the code before acting on it; the one deviation is under data.deviation_from_ruling.",
+  "owes": {
+    "row": "smoke-0.8b-60step in campaign/lora-2b-preregistered.json mac_rows",
+    "state": "still owed. This file does not discharge it. That row is defined on the registered v6 train shards (shard_hash 94bef49a...), and only a run on those shards, through qd-prereg-bind against campaign/lora-2b-preregistered.json, can fill it.",
+    "found_while_writing": "the registered shards' own build row (6bf4abfc-98dc-42da-8e67-e329fe7ed39c, ledger/mac-v6-lora2b-shards-2026-10-18.jsonl) ends with 'snapshot status=not_run'. So the Rust shard door (open_training_manifest) refuses those shards even if their missing pool manifest were recovered, unless allow_not_run_snapshot is passed. Recorded as a gap, not decided here."
+  },
+  "lane": "ojas-train-readiness-2026-11-09 (Lappi branch claude/exciting-mccarthy-46bdc5)",
+  "data": {
+    "source": {
+      "pool": "/Users/bharath/Code/research/Lappi-decision/build/pools/pool-v6-decisions-v1",
+      "examples_sha256": "25a88f6e46af92e82e7edb26c0745552badc9b7ea2f009e10e0f4197948d6e0e",
+      "manifest_sha256": "0f2abeb32f6f13571e2486569b01f7beacb138f5df8754d6aad8070fa718792f",
+      "rows": 214407,
+      "door": "python/qd_data/decisions.py load_decision_pool admits it. Its manifest names no producing tool (a qd-prep decisions pool, allocation state applied), and none of its nine source ids is in _V6_SOURCE_IDS (intersection computed empty on 2026-11-09). This is the pool the registered build read (amendment 5 of campaign/lora-2b-preregistered.json), at the same examples sha256."
+    },
+    "deviation_from_ruling": "The ruling asked for a small slice of the pool's examples.jsonl. The pool door refuses one. A hand-cut file fails the manifest's examples_sha256 and row-count checks, and writing a new manifest for it would be a manifest no tool produced. The tool that may cut a pool, qd-prep allocate, cannot be re-run: the upstream files its inputs name are on no disk searched (Lappi build/ and data/, ~/qd-campaign, the Hugging Face hub cache). The pipeline has no flag that reads part of a pool. So the set is built from the whole pool, decisions only. Nothing else is read: no repository history, no commitpackft, no defect class, no general record. Its width is capped by --max-seq-len, which excludes over-width rows whole.",
+    "build": {
+      "tool": "tools/real_tokenizer_pipeline.py under DataConfig() (v6 rules; pool_data_config applies POOL_MAX_CANDIDATE_PAIRS = 12,500,000), --vocab full",
+      "command": "bash tools/mac_heavy.sh <label> env PYTHONPATH=python /Users/bharath/.venvs/ml/bin/python tools/real_tokenizer_pipeline.py --no-repo-history --decisions-pool /Users/bharath/Code/research/Lappi-decision/build/pools/pool-v6-decisions-v1 --vocab full --max-seq-len 2048 --span-collapse-policy refuse-gold --out <out> --ledger <build ledger> --wall-clock-cap-s <cap>",
+      "commit": "a committed, clean Lappi checkout. The build row's code_commit must not end in -dirty."
+    },
+    "train_shard": {
+      "path": "pending_before_step_0",
+      "shard_hash": "pending_before_step_0",
+      "sequences": "pending_before_step_0",
+      "padded_tokens": "pending_before_step_0",
+      "max_width": "pending_before_step_0",
+      "rule": "An amendment to this file, committed after the build and before any leg's step 0, fills these values from the built set's header.json. Until then no leg runs."
+    },
+    "admission": {
+      "snapshot_status": "The build's train manifest must carry status 'ran'. If it is 'not_run', the set is not used, no leg runs and no loss row is written. The build row and its reason are the outcome, recorded in this file's amendment and in gaps.jsonl. allow_not_run_snapshot is not passed on any leg.",
+      "size": "The set must hold at least 60 x batch_tokens = 245,760 padded train tokens, and the reader's epoch plan at batch_tokens and the plan seed must hold at least 60 batches. Both legs' readers refuse --max-steps past the plan.",
+      "prereg_bind": "qd-prereg-bind --prereg <this file> --shard-dir <set>/train must end 'RESULT: PASS' before each torch leg (tools/lora_reference_run.py --prereg <this file>). The ojas leg reads the same set through qd-train-metal's own door, which requires the 'ran' manifest."
+    }
+  },
+  "legs": {
+    "ojas": "qd-train-metal --optimizer-recipe lora, Metal, bf16 operands over the frozen base, built from Lappi at the commit that runs it and ojas 2c1436a (da2e81e plus the LoRA optimizer-table commit) with tessl e5b4f4b, both from git archives, never a dirty checkout",
+    "torch_mps": "tools/lora_reference_run.py --device mps --dtype bf16 (bf16 autocast, the d' reference)",
+    "torch_cpu": "tools/lora_reference_run.py --device cpu --dtype fp32 (deterministic algorithms on; d' calls it the tight pin)",
+    "shared": {
+      "model": "Qwen/Qwen3.5-0.8B-Base, snapshot dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68, safetensors sha256 c2b1e5a17d9c1e27685d92ed9b382911ebb99955ecd89052d1721241adfbab6c",
+      "seed": 0,
+      "span_head_init": "init.span_head.h1024 of campaign/lora-2b-preregistered.json, content digest 8005f2c329fc679cadf8a408eaa2ebaabeec8682dd3ad4a5183d741559ad327c, generated by the command registered there (no --shared)",
+      "d17_init": "zeros [17, 1024], tensor_ref_digest_h1024 6b042150cbda948d9cba9be68cb31666b55a456dfbfd4d3b52aa550c2974dfe9",
+      "lora": "r 16, alpha 16, dropout 0, targets and canonical A draw order as campaign/lora-2b-preregistered.json recipe.lora and init.lora_a; A drawn at the run seed",
+      "optimizer": "as campaign/lora-2b-preregistered.json recipe.optimizer: AdamW, betas (0.9, 0.999), eps 1e-8, weight decay 0.01, peak lr 2e-4, D17 and span head at lr_scale 0.5",
+      "schedule": "warmup max(1, 60 // 20) = 3 steps, cosine to min_lr 0, over 60 steps",
+      "objective": "the registered default only: 17-way CE over the answer rows plus the span head's loss at weight 1.0, mean over supervised positions. The smoke's second arm (full-vocabulary letter CE) and its switch_rule belong to the owed registered smoke and are not run here.",
+      "batch": "batch_tokens 4,096, grad_accum 1, batch order 'seed' (the plan seed derived from the run seed by the reader's own rule, identical on all three legs; each leg records its plan order digest)",
+      "steps": 60
+    }
+  },
+  "bound": {
+    "text_verbatim": "|delta loss| <= 0.02 nats steps 1-50, EMA(0.9) <= 0.05 after",
+    "source": "campaign/lora-2b-preregistered.json bounds.d_prime, unchanged (rule 2)",
+    "reading_fixed_here": "loss is each leg's logged training loss for step t (the objective above, on batch t, before update t), t = 1..60. delta_t = loss_ojas(t) - loss_torch(t). Steps 1-50: every |delta_t| <= 0.02. After step 50: e_1 = |delta_1|, e_t = 0.9 e_(t-1) + 0.1 |delta_t|, and every e_t for t = 51..60 is <= 0.05.",
+    "pairs": {
+      "ojas_vs_torch_mps": "judged against the bound",
+      "ojas_vs_torch_cpu": "judged against the same bound",
+      "torch_mps_vs_torch_cpu": "reported, not judged"
+    },
+    "verdict": "pass only if all three legs ran 60 steps on the same plan order digest with matching init digests, and both judged pairs pass. A leg that did not run, or ran fewer than 60 steps, makes the verdict not_run, never pass. Any judged pair outside the bound is fail. The bound is not moved after any loss is read."
+  },
+  "weaknesses": [
+    "Narrower widths: max width 2,048 against the registered 9,638. Long-sequence numerics (the GDN state over thousands of tokens, the 9,638-token step) are untested here.",
+    "Fewer tokens per step: 4,096 against the registered 35,403, chosen so the CPU fp32 leg fits in hours. A different step-loss noise and a different optimizer trajectory from the registered run.",
+    "A different loss scale and D17 class mix: decisions-pool rows only. No code defect rows, no general record, no noul rows from the defect class, so the class mix and the span-loss share differ from the registered set's.",
+    "Reader and plan parity over the registered set's 525,274 sequences is untested. This set exercises the plan on its own, smaller set.",
+    "Amendment 3's step-0 preconditions are not discharged for this set: qd-train-data (no benchmark targets in train) is not run on it, and no --exclude-identity-keys list is passed. The pool's own decontamination (excluded_total 2,101 against arc-test, boolq-val, jevjudge and vitaminc-test, positive controls passed) is the only containment applied.",
+    "smoke-0.8b-60step stays owed on the registered shards (see owes)."
+  ],
+  "ledger": "Every leg writes its row with quick = true to a new ledger file of this lane, never to a file this record cites.",
+  "amendments_rule": "An amendment may only fill a pending_before_step_0 value or record the build's outcome. It is committed before any leg's step 0. Anything written after a loss is read is void.",
+  "amendments": []
+}
