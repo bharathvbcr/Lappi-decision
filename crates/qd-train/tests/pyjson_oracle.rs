@@ -111,7 +111,8 @@ fn the_loss_log_digest_is_pythons() {
         .unwrap();
     }
     assert_eq!(
-        dumps(&log.to_json().unwrap(), CANONICAL_ASCII).unwrap(),
+        // `LossLog` is ojas's and returns ojas's JSON value, so it is dumped by ojas's own writer.
+        ojas_train::lappi::pyjson::dumps(&log.to_json().unwrap(), CANONICAL_ASCII).unwrap(),
         case["json"].as_str().unwrap()
     );
     assert_eq!(log.digest().unwrap(), case["digest"].as_str().unwrap());

@@ -7,11 +7,17 @@ mod common;
 
 use qd_train::recipe::{
     self, EntryHyper, HEAD_LR_SCALE, LORA_TARGET_SUFFIXES, LORA_UNADAPTED_LINEAR_SUFFIXES,
-    LORA_WEIGHT_DECAY, LowerLayers, OptimizerRecipe, lora_optimizer_table, lora_param_groups,
-    optimizer_table,
+    LORA_WEIGHT_DECAY, LowerLayers, OptimizerRecipe, LoraHostNames,
+    lora_optimizer_table, lora_param_groups, optimizer_table,
 };
 use qd_train::step::ParamSpec;
 use serde_json::Value;
+
+/// How Lappi tells its host entries apart: the D17 entry and the span head's tensors.
+const HOST_NAMES: LoraHostNames<'static> = LoraHostNames {
+    d17_entry: qd_train::d17::D17_ENTRY,
+    span_head: &qd_train::span_head::PARAMETER_NAMES,
+};
 
 fn oracle() -> Value {
     let path = common::crate_dir().join("tests/fixtures/lora-plan-oracle.json");
@@ -93,7 +99,7 @@ fn the_plans_groups_are_lora_param_groups_name_scale_decay_and_members() {
     let o = oracle();
     for block in o["seeds"].as_array().unwrap() {
         let (adapters, host) = tables(block);
-        let got = lora_param_groups(&adapters, &host).unwrap();
+        let got = lora_param_groups(&adapters, &host, &HOST_NAMES).unwrap();
         let want = block["groups"].as_array().unwrap();
         assert_eq!(got.len(), want.len());
         for (g, w) in got.iter().zip(want) {
@@ -118,7 +124,7 @@ fn the_plans_groups_are_lora_param_groups_name_scale_decay_and_members() {
 fn the_per_entry_table_matches_the_groups_and_has_no_lower_layer_split() {
     let o = oracle();
     let (adapters, host) = tables(&o["seeds"][0]);
-    let table = lora_optimizer_table(&adapters, &host, &recipe_lora()).unwrap();
+    let table = lora_optimizer_table(&adapters, &host, &recipe_lora(), &HOST_NAMES).unwrap();
     assert_eq!(table.len(), adapters.len() + host.len());
     let by_name = |n: &str| -> &EntryHyper { table.iter().find(|e| e.name == n).unwrap() };
     for e in &table {
@@ -139,11 +145,11 @@ fn the_per_entry_table_matches_the_groups_and_has_no_lower_layer_split() {
 }
 
 fn refused(adapters: &[ParamSpec], host: &[ParamSpec], needle: &str) {
-    let err = lora_param_groups(adapters, host)
+    let err = lora_param_groups(adapters, host, &HOST_NAMES)
         .expect_err(needle)
         .to_string();
     assert!(err.contains(needle), "{err:?} lacks {needle:?}");
-    let err = lora_optimizer_table(adapters, host, &recipe_lora())
+    let err = lora_optimizer_table(adapters, host, &recipe_lora(), &HOST_NAMES)
         .expect_err(needle)
         .to_string();
     assert!(err.contains(needle), "{err:?} lacks {needle:?}");
@@ -195,7 +201,7 @@ fn a_zero_point_one_split_under_the_lora_recipe_is_refused() {
         }),
         ..recipe_lora()
     };
-    let err = lora_optimizer_table(&adapters, &host, &split)
+    let err = lora_optimizer_table(&adapters, &host, &split, &HOST_NAMES)
         .unwrap_err()
         .to_string();
     assert!(err.contains("lower-layer split"), "{err}");

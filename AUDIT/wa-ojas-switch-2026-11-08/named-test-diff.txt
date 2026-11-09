@@ -1,0 +1,43 @@
+baseline tests: 298 ok: 293
+after tests: 275 ok: 270
+ojas moved targets tests: 39 ok: 39
+in baseline, absent after: 29
+  moved and passing in ojas-train: 29  unmatched: 0
+in after, new: 6
+  NEW digest_hex::the_digest_hex_is_lowercase_padded_and_the_published_vectors ok
+  NEW lib::lora_init::tests::the_typed_order_and_ojas_recipes_order_agree ok
+  NEW lib::pyjson::tests::the_conversion_keeps_integers_integers_and_floats_floats ok
+  NEW wall_clock_cap_boundary::a_cap_expires_at_the_cap_on_an_injected_clock_and_refuses_a_backwards_clock ok
+  NEW wall_clock_cap_boundary::a_run_with_no_cap_that_is_not_quick_is_refused ok
+  NEW wall_clock_cap_boundary::quick_gets_the_quick_cap_and_a_named_cap_needs_no_quick ok
+after tests not ok: [('export', 'export_for_the_python_scorer'), ('head_init', 'the_2048_wide_init_loads_under_its_manifest_pins'), ('lora_row', 'pythons_verifier_accepts_a_lora_row'), ('v4', 'v4_held_out_manifest_is_refused_before_a_byte_of_it_is_read'), ('v4', 'v4_train_and_val_open_through_the_door_with_the_ledger_rows_counts')]
+
+MOVED-ok  adamw_decay_sensitive::the_trainers_entry_step_reproduces_the_golden_within_the_preregistered_bound -> ojas lappi/adamw_decay_sensitive
+MOVED-ok  adamw_decay_sensitive::the_trainers_table_is_fs_builders_on_the_goldens_entries -> ojas lappi/adamw_decay_sensitive
+MOVED-ok  adamw_oracle::host_adamw_tracks_torch_adamw_step_by_step -> ojas lappi/adamw_oracle
+MOVED-ok  adamw_oracle::the_clip_coefficient_matches_torchs_norm -> ojas lappi/adamw_oracle
+MOVED-ok  lib::adamw::tests::refuses_step_zero_mismatched_lengths_and_bad_scalars -> ojas lib
+MOVED-ok  lib::adamw::tests::the_first_step_moves_each_weight_by_about_lr_against_its_gradient -> ojas lib
+MOVED-ok  lib::adamw::tests::weight_decay_is_decoupled_and_scaled_by_the_tensors_lr -> ojas lib
+MOVED-ok  lib::pyjson::tests::a_shortest_digit_tie_is_broken_as_cpythons_dtoa_breaks_it -> ojas lib
+MOVED-ok  lib::pyjson::tests::floats_take_pythons_layout_in_both_regimes -> ojas lib
+MOVED-ok  lib::pyjson::tests::hex_is_cpythons_and_round_trips -> ojas lib
+MOVED-ok  lib::recipe::tests::the_clip_coefficient_is_torchs_and_refuses_a_non_finite_norm -> ojas lib
+MOVED-ok  lib::recipe::tests::the_layer_index_is_read_as_the_python_regex_reads_it -> ojas lib
+MOVED-ok  lib::recipe::tests::the_split_scales_the_lower_layers_and_refuses_a_split_that_means_nothing -> ojas lib
+MOVED-ok  lib::recipe::tests::weight_decay_is_lappis_on_every_entry_not_tesslls_exclusions -> ojas lib
+MOVED-ok  lib::recipe::tests::without_a_split_every_entry_trains_at_the_schedules_rate -> ojas lib
+MOVED-ok  lib::run_control::tests::a_registered_run_has_no_default_cap_and_only_quick_may_omit_it -> ojas lib
+MOVED-ok  lib::run_control::tests::an_empty_prefix_has_a_real_digest -> ojas lib
+MOVED-ok  lib::run_control::tests::the_cap_is_mandatory_bounded_and_refuses_a_clock_that_steps_back -> ojas lib
+MOVED-ok  lib::run_control::tests::the_loss_log_is_strictly_increasing_and_refuses_what_is_not_a_loss -> ojas lib
+MOVED-ok  lib::schedule::tests::real_ft_warms_up_for_at_least_one_step -> ojas lib
+MOVED-ok  lib::schedule::tests::real_ft_with_floor_is_real_ft_but_for_the_floor -> ojas lib
+MOVED-ok  lib::schedule::tests::refuses_a_step_past_the_end_rather_than_clamping -> ojas lib
+MOVED-ok  lib::schedule::tests::refuses_what_lrschedule_refuses -> ojas lib
+MOVED-ok  lib::step::tests::a_job_is_checked_before_anything_runs -> ojas lib
+MOVED-ok  lib::step::tests::per_entry_vectors_are_checked_and_an_unsupported_scale_is_refused -> ojas lib
+MOVED-ok  schedule_oracle::every_dumped_rate_is_pythons_to_the_bit -> ojas lappi/schedule_oracle
+MOVED-ok  schedule_oracle::real_ft_matches_the_schedules_python_built_for_real_ft_run -> ojas lappi/schedule_oracle
+MOVED-ok  schedule_oracle::real_ft_with_floor_reproduces_every_floor_zero_schedule_bit_for_bit -> ojas lappi/schedule_oracle
+MOVED-ok  schedule_oracle::rung_d_schedule_is_the_recipes_formula_at_200_steps_bit_equal_at_every_step -> ojas lappi/schedule_oracle

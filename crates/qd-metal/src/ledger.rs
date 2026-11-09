@@ -403,6 +403,28 @@ pub fn float(x: f64) -> Result<serde_json::Value> {
 mod tests {
     use super::*;
 
+    /// `recipe_hash` and `float` write through `qd_train::pyjson`, whose formatting lives in
+    /// ojas-train: the digest is pinned to what Python's `json.dumps(sort_keys=True,
+    /// separators=(",", ":"))` hashes for the same recipe (`1e-05`, `3.0`, a `u64` past
+    /// `i64::MAX`, a non-ASCII escape), so a change of writer cannot move it unseen.
+    #[test]
+    fn recipe_hash_is_the_sha256_of_pythons_dumps() {
+        let recipe = serde_json::json!({
+            "lr": float(1e-5).unwrap(),
+            "b": [1, 2.5, "é\n"],
+            "n": null,
+            "big": u64::MAX,
+            "whole": float(3.0).unwrap(),
+            "neg": -7,
+            "nest": {"z": true, "a": []},
+        });
+        assert_eq!(
+            recipe_hash(&recipe).unwrap(),
+            "2a6e99dffeb21c76e74b205b83b75f88bb62ab26fe6540ec3b6e71ef45cdaaf9"
+        );
+        assert!(float(f64::NAN).is_err());
+    }
+
     #[test]
     fn only_mac_qd_metal_ledgers_are_writable() {
         assert!(check_ledger_path(Path::new("/r/ledger/mac-qd-metal-2026-10-02.jsonl")).is_ok());

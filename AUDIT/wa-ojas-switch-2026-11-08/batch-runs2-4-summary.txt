@@ -1,0 +1,69 @@
+# runs 2, 3 and 4 (2026-11-08/09)
+## run 2 progress (lappi ddbf5226; evidence at c8e43e7 except B2/E2/E4)
+lappi=ddbf52261f960642c44b3774578c8163475eb8ae ojas-live=dd41efd72436892d45a82ac90249dfd3a436dd50 dirty=       0 tessl=bdbfd34dfb55984c9dd539c59e1ecb7dfb0b2d12
+B1-baseline-qdtrain (ojas 4123dfb): exit=0
+A1-switched-qdtrain (ojas c8e43e7): exit=101
+B2-baseline-qdmetal (ojas dd41efd): exit=101
+E2-switched-qdmetal (ojas dd41efd): exit=101
+A3-switched-qdtrainmetal (ojas c8e43e7): exit=101
+A4-workspace-no-run (ojas c8e43e7): exit=101
+E4-evidence-qdtrainmetal-dd41efd-no-run (ojas dd41efd): exit=101
+O-ojas-train-own-tests (ojas c8e43e7): exit=0
+P-pytest-after-fix (ojas c8e43e7): exit=1
+V-dev-verify (ojas live-n/a): exit=1
+ALLDONE
+
+## run 3 progress (lappi fdb5d928, recommended pair)
+lappi=fdb5d92838414f7a1279cb0d30ae0bd6554b4d63 ojas=dd41efd72436892d45a82ac90249dfd3a436dd50 (live HEAD now dd41efd72436892d45a82ac90249dfd3a436dd50, dirty=       0) tessl=bdbfd34dfb55984c9dd539c59e1ecb7dfb0b2d12 (dirty=       0)
+D1-qdtrain-full-tests-dd41efd: exit=101
+D2-ojas-train-own-tests-dd41efd: exit=101
+D3-to_hex-resolves-dd41efd: exit=0
+ALLDONE
+
+## run 4 progress (lappi 82357456, recommended pair ojas dd41efd + tessl bdbfd34)
+lappi=82357456f4a24183261d92d461acca927ad196a5 ojas=dd41efd72436892d45a82ac90249dfd3a436dd50 (live HEAD now dd41efd72436892d45a82ac90249dfd3a436dd50, dirty=       0) tessl=bdbfd34dfb55984c9dd539c59e1ecb7dfb0b2d12 (dirty=       0)
+D1-qdtrain-full-tests-dd41efd: exit=0
+D2-ojas-train-moved-tests-dd41efd: exit=0
+D3-to_hex-resolves-dd41efd: exit=0
+ALLDONE
+
+## qd-train test totals run 4
+passed 270 failed 0 ignored 5
+## ojas-train moved targets run 4
+passed 39 failed 0
+## E4 qd-train-metal --no-run at dd41efd (expected red, the Qwen35Step evidence)
+error[E0432]: unresolved imports `ojas_qwen35::AdamWHyper`, `ojas_qwen35::BankState`, `ojas_qwen35::ExternalGrad`, `ojas_qwen35::Numerics`, `ojas_qwen35::Precision`, `ojas_qwen35::Qwen35Step`, `ojas_qwen35::Sequence`, `ojas_qwen35::Which`
+  --> crates/qd-train-metal/src/provider.rs:54:5
+error[E0308]: `?` operator has incompatible types
+   --> crates/qd-train-metal/src/run.rs:477:19
+error: could not compile `qd-train-metal` (lib) due to 2 previous errors
+error: could not compile `qd-train-metal` (lib test) due to 2 previous errors
+## qd-metal baseline (B2) vs switched (E2), ojas dd41efd + tessl bdbfd34
+   1 test decision_and_parity_rows_are_rows_python_verifies ... FAILED
+   1 test ledger::tests::recipe_hash_is_the_sha256_of_pythons_dumps ... ok
+   1 test python_refuses_a_row_edited_after_it_was_written ... FAILED
+   1 test result: FAILED. 8 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; 
+   2 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; 
+   1 test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; 
+   1 test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; 
+   1 test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; 
+--
+   1 test decision_and_parity_rows_are_rows_python_verifies ... FAILED
+   1 test ledger::tests::recipe_hash_is_the_sha256_of_pythons_dumps ... ok
+   1 test python_refuses_a_row_edited_after_it_was_written ... FAILED
+   1 test result: FAILED. 8 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; 
+   2 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; 
+   1 test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; 
+   1 test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; 
+   1 test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; 
+## ojas-train own tests at dd41efd (run 3 D2): compile error in ojas's own test
+error[E0432]: unresolved import `ojas_core::step`
+ --> ojas-train/tests/step_contract_home.rs:7:5
+  |
+7 | use ojas_core::step as core_step;
+  |     ^^^^^^^^^^^----^^^^^^^^^^^^^
+--
+error: could not compile `ojas-train` (test "step_contract_home") due to 1 previous error
+exit=101
+## ojas-train own tests at c8e43e7 (run 2 O)
+passed 94 failed 0
