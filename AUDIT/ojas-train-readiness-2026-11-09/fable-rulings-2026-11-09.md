@@ -94,3 +94,31 @@ hash moves.
 
 **Wrong if:** identical inputs give a different `data_snapshot_hash`; offenders > 0; or the confirm stage exceeds
 its Rust cap.
+
+*Lane, checked and built:*
+
+* **Two premises corrected.**
+  * The banding in the composed-file search was not pure Python. `native_minhash` already patches `split`'s
+    `MinHasher`, `shingle` and `candidate_pairs` with `qd-prep`. The 12.5 M bound was hit because the whole
+    candidate set came back to Python as a set of string tuples. So no new `confirm` stage: the existing `qd-prep
+    lsh` gained a `QDPLSIN3` request. It runs the same walk, counts every candidate and returns only the pairs that
+    cross a split with a touched end. Python never holds the set, so the bound (`--max-candidate-pairs`, at most
+    2^28) applies on the Rust side. The exact Jaccard of the few crossing pairs stays the module's
+    `exact_jaccard`. Commit `47f1f118`: three Rust unit tests and a Python parity test against the reference
+    crossing rule.
+  * The general fetch record is not missing. `~/.cache/qd-decision/general/fetch-record-2026-09-29.json` is on
+    disk at sha256 a0841f0d, the record W2-d's `chain.sh` read. Nothing is re-derived.
+* **The tree.** "Current tools/crates with `c172ab7e`'s qd_data" does not import. The current
+  `qd_train.artifacts` imports `KNOWN_FINGERPRINT_VERSIONS` and `uncovered_modules`, which `c172ab7e`'s
+  `qd_data.fingerprint` lacks. The shard writer is also in `qd_train`. So the rebuild runs all of `c172ab7e` plus
+  the seam: branch `rebuild/v6-1d33e7da-ran-1109b`, commits `3bac3a3a` and `0785916c`. qd_data and qd_train are
+  `c172ab7e`'s bytes (`git diff c172ab7e -- python/qd_data python/qd_train` is empty). The seam is adapted to that
+  tree's `native_minhash`.
+* **The command.** W2-d's `build/w2d-scratch-logs/chain.sh` stage 4, with three changes:
+  * plus `--max-candidate-pairs 268435456`;
+  * the exclusions file is `AUDIT/l3-containment-scan-2026-10-21/scan-outputs/exclusions.txt` (sha256
+    37b84644, the pinned header's), so the scan stage is not re-run;
+  * a new out dir, `build/v6-rebuild-ran-2026-11-09`, and a new ledger file.
+* **The check.** Both manifests at `data_snapshot_hash` 1d33e7da with status `ran, passed`. Every shard file
+  byte-identical to `build/shards-v6-lora2b-6bf4abfc/{train,val}`, `header.json` compared without its
+  `created_at`.
