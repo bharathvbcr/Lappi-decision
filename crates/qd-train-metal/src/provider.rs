@@ -61,13 +61,34 @@ pub type MetalTape = TapeStepProvider<MetalBackend>;
 /// What [`open_lora`] drew, for the ledger row.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoraOpened {
-    /// `(module, A values [r, in])` in the canonical draw order.
+    /// `(module, A values [r, in])` in the canonical draw order. The module is named as the
+    /// torch reference arm names it ([`torch_text_module_name`]), so the row's
+    /// `lora.a_init_digest` is comparable with the torch leg's.
     pub a: Vec<(String, Vec<f32>)>,
     /// The base file the provider loaded and its sha256.
     pub base_path: PathBuf,
     pub base_sha256: String,
     /// The number of adapted linears.
     pub targets: usize,
+}
+
+/// The name the torch reference arm gives an adapted linear: `Qwen3_5TextModel`'s own
+/// `named_modules()` name, `layers.<n>.<suffix>` (`tools/lora_reference_run.py` builds the text
+/// tower as a `Qwen3_5TextModel`, `qd_train.backbone.load_text_tower`). ojas names the target by
+/// its tensor in the snapshot, which carries the tower prefix (`model.language_model.`); the
+/// LoRA-A digest hashes the names, so the two legs' digests agree only under one naming
+/// (`GAP-LORA-A-DIGEST-NAMES-DIFFER-OJAS-VS-TORCH-2026-11-09`). A module outside the prefix, or
+/// not under `layers.`, is refused rather than renamed.
+pub fn torch_text_module_name(module: &str, tower_prefix: &str) -> Result<String, StepError> {
+    module
+        .strip_prefix(tower_prefix)
+        .filter(|m| m.starts_with("layers."))
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            contract(format!(
+                "{module}: not a decoder-layer module under the tower prefix {tower_prefix:?}"
+            ))
+        })
 }
 
 fn contract(m: impl Into<String>) -> StepError {
@@ -242,7 +263,11 @@ pub fn open_lora(
         lora_targets(&cfg.spec, &file, &cfg.prefix, &LORA_KINDS)
             .map_err(backend_err("the LoRA targets"))?
     };
-    let (adapters, a) = lora_adapters(&cfg.spec, &targets, seed, &host)?;
+    let (adapters, drawn) = lora_adapters(&cfg.spec, &targets, seed, &host)?;
+    let a = drawn
+        .into_iter()
+        .map(|(module, values)| Ok((torch_text_module_name(&module, &cfg.prefix)?, values)))
+        .collect::<Result<Vec<_>, StepError>>()?;
     let config = LoraConfig::new(LORA_RANK, LORA_ALPHA, 0.0)
         .map_err(|e| contract(format!("the LoRA config: {e}")))?;
     let backend = MetalBackend::new(Budget::new(plan.device_budget_bytes))
