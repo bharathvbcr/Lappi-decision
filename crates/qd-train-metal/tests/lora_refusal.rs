@@ -10,7 +10,7 @@
 
 use serde_json::json;
 
-use qd_train_metal::args::{ArgsError, parse};
+use qd_train_metal::args::{AnswerIds, ArgsError, answer_ids_from_tokenizer_json, parse};
 
 fn base() -> Vec<String> {
     [
@@ -73,8 +73,11 @@ fn a_lora_recipe_with_its_answer_ids_parses_as_a_lora_run() {
     ] {
         let a = parse(&form).expect("a LoRA run parses");
         let lora = a.lora.expect("the LoRA recipe is recorded");
-        assert_eq!(lora.answer_ids[0], 32);
-        assert_eq!(lora.answer_ids[16], 248_000, "noul is the last row");
+        let AnswerIds::Given(ids) = lora.answer_ids else {
+            panic!("--answer-ids is given ids")
+        };
+        assert_eq!(ids[0], 32);
+        assert_eq!(ids[16], 248_000, "noul is the last row");
         assert_eq!(a.checkpoint_recipe()["optimizer_recipe"], json!("lora"));
     }
 }
@@ -87,7 +90,12 @@ fn a_lora_recipe_without_answer_ids_is_refused_naming_the_d17_rows() {
     ] {
         match parse(&form) {
             Err(ArgsError::Refused(m)) => {
-                assert!(m.contains("--answer-ids") && m.contains("D17"), "{m}");
+                assert!(
+                    m.contains("--answer-ids")
+                        && m.contains("--answer-ids-from-tokenizer")
+                        && m.contains("D17"),
+                    "{m}"
+                );
             }
             other => panic!("a LoRA recipe without its answer rows must be Refused, got {other:?}"),
         }
@@ -205,4 +213,70 @@ fn the_preflight_flags_come_together() {
     let mut one_point = all;
     one_point[5] = "2048:3941531648";
     assert!(matches!(parse(&with(&one_point)), Err(ArgsError::Usage(_))));
+}
+
+/// `--answer-ids-from-tokenizer`: the path is recorded at parse (nothing is read), one of the two
+/// forms only, and only under the LoRA recipe.
+#[test]
+fn answer_ids_from_a_tokenizer_parse_as_a_path_and_exclude_given_ids() {
+    let a = parse(&with(&[
+        "--optimizer-recipe",
+        "lora",
+        "--answer-ids-from-tokenizer",
+        "/nonexistent/tokenizer.json",
+    ]))
+    .expect("parses without reading the file");
+    assert_eq!(
+        a.lora.unwrap().answer_ids,
+        AnswerIds::FromTokenizer("/nonexistent/tokenizer.json".into())
+    );
+    assert!(matches!(
+        parse(&with(&[
+            "--optimizer-recipe",
+            "lora",
+            "--answer-ids",
+            IDS,
+            "--answer-ids-from-tokenizer",
+            "/t.json",
+        ])),
+        Err(ArgsError::Usage(_))
+    ));
+    assert!(matches!(
+        parse(&with(&["--answer-ids-from-tokenizer", "/t.json"])),
+        Err(ArgsError::Usage(_))
+    ));
+    assert!(
+        AnswerIds::FromTokenizer("/nonexistent/tokenizer.json".into())
+            .resolve()
+            .is_err()
+    );
+}
+
+/// The derivation: each answer letter's vocabulary id, sixteen letters then `Z` (noul); a missing
+/// letter or a shared id is refused.
+#[test]
+fn the_tokenizer_rule_is_the_torch_arms() {
+    let mut vocab = serde_json::Map::new();
+    for (i, l) in "ABCDEFGHIJKLMNOP".chars().enumerate() {
+        vocab.insert(l.to_string(), json!(32 + i));
+    }
+    vocab.insert("Z".into(), json!(57));
+    vocab.insert("ab".into(), json!(7));
+    let tok = json!({"model": {"type": "BPE", "vocab": vocab}}).to_string();
+    let ids = answer_ids_from_tokenizer_json(&tok).unwrap();
+    assert_eq!(ids[0], 32);
+    assert_eq!(ids[15], 47);
+    assert_eq!(ids[16], 57, "noul (Z) is the last row");
+
+    let mut missing = vocab.clone();
+    missing.remove("K");
+    let e = answer_ids_from_tokenizer_json(&json!({"model": {"vocab": missing}}).to_string())
+        .unwrap_err();
+    assert!(e.contains("\"K\""), "{e}");
+    let mut shared = vocab;
+    shared.insert("Z".into(), json!(32));
+    assert!(
+        answer_ids_from_tokenizer_json(&json!({"model": {"vocab": shared}}).to_string()).is_err()
+    );
+    assert!(answer_ids_from_tokenizer_json("{}").is_err());
 }

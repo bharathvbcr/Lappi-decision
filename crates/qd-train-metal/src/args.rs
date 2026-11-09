@@ -28,9 +28,12 @@
 //!
 //! **The LoRA recipe** (`--optimizer-recipe lora`) trains ojas-model's `TapeStepProvider::open_lora`
 //! adapters with the D17 readout and the span head (`campaign/lora-2b-preregistered.json`
-//! `recipe`). It needs `--answer-ids`, the 17 answer rows' token ids in D17 order (sixteen option
-//! letters, then noul), which `tools/lora_reference_run.py`'s `answer_ids` derives from the
-//! tokenizer; it is refused without them before anything else is checked. It refuses the
+//! `recipe`). It needs the 17 answer rows' token ids in D17 order (sixteen option letters, then
+//! noul): `--answer-ids ID,...` as given, or `--answer-ids-from-tokenizer FILE`, which derives
+//! them by `tools/lora_reference_run.py`'s rule (`answer_ids`: each letter's id in the
+//! tokenizer's vocabulary; this binary runs only under the identity remap, so the post-remap id
+//! is that id). Exactly one of the two; it is refused without either before anything else is
+//! checked. It refuses the
 //! lower-layer split (D6 dropped it for LoRA) and, in this lane, `--resume` and
 //! `--checkpoint-every`: the Tape's adapter checkpoint has not been run through this binary.
 //!
@@ -88,7 +91,75 @@ pub struct Preflight {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoraArgs {
     /// The 17 answer rows' token ids, in D17 order (sixteen letters, then noul).
-    pub answer_ids: [u32; 17],
+    pub answer_ids: AnswerIds,
+}
+
+/// Where the D17 answer ids come from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnswerIds {
+    /// `--answer-ids`, as given.
+    Given([u32; 17]),
+    /// `--answer-ids-from-tokenizer`: read by [`answer_ids_from_tokenizer_json`] when the run
+    /// starts ([`parse`] reads no file).
+    FromTokenizer(PathBuf),
+}
+
+/// The answer letters in D17 order: `qd_data.schema.OPTION_LETTERS`, then `NOUL_LETTER`.
+pub const ANSWER_LETTERS: [&str; 17] = [
+    "A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Z",
+];
+
+/// The largest tokenizer.json read (Qwen3.5's is about 12 MiB).
+const MAX_TOKENIZER_BYTES: u64 = 64 << 20;
+
+impl AnswerIds {
+    /// The ids, reading the tokenizer when they come from one.
+    pub fn resolve(&self) -> Result<[u32; 17], String> {
+        match self {
+            AnswerIds::Given(ids) => Ok(*ids),
+            AnswerIds::FromTokenizer(path) => {
+                let len = std::fs::metadata(path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?
+                    .len();
+                if len > MAX_TOKENIZER_BYTES {
+                    return Err(format!(
+                        "{}: {len} bytes, over the {MAX_TOKENIZER_BYTES}-byte bound",
+                        path.display()
+                    ));
+                }
+                let text = std::fs::read_to_string(path)
+                    .map_err(|e| format!("{}: {e}", path.display()))?;
+                answer_ids_from_tokenizer_json(&text)
+                    .map_err(|e| format!("{}: {e}", path.display()))
+            }
+        }
+    }
+}
+
+/// The 17 answer ids a tokenizer.json gives: `model.vocab[letter]` for each of
+/// [`ANSWER_LETTERS`], in order. A letter missing from the vocabulary, or two letters on one id,
+/// is refused: the torch arm (`lora_reference_run.answer_ids`) refuses the same.
+pub fn answer_ids_from_tokenizer_json(text: &str) -> Result<[u32; 17], String> {
+    let v: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("not a tokenizer.json: {e}"))?;
+    let vocab = v
+        .pointer("/model/vocab")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("no model.vocab object")?;
+    let mut ids = [0u32; 17];
+    for (slot, letter) in ids.iter_mut().zip(ANSWER_LETTERS) {
+        *slot = vocab
+            .get(letter)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|id| u32::try_from(id).ok())
+            .ok_or_else(|| format!("letter {letter:?} has no id in model.vocab"))?;
+    }
+    let mut sorted = ids;
+    sorted.sort_unstable();
+    if sorted.windows(2).any(|w| w[0] == w[1]) {
+        return Err(format!("two answer letters share an id: {ids:?}"));
+    }
+    Ok(ids)
 }
 
 /// One training run, as the command line states it.
@@ -255,16 +326,18 @@ pub const USAGE: &str = "qd-train-metal \
 --out DIR --ledger ledger/mac-ojas-*.jsonl --repo DIR \
 --seed N --lr X --steps N --batch-tokens N --span-weight X --cap-s X --operands exact_f32|bf16 \
 [--epochs N] [--eta-at-step N --eta-margin-s X] [--checkpoint-every N] [--min-lr X] [--resume CKPT_DIR] \
-[--lower-layers-n N --lower-layers-lr-scale X] [--optimizer-recipe f32|lora] [--answer-ids ID,...x17] \
+[--lower-layers-n N --lower-layers-lr-scale X] [--optimizer-recipe f32|lora] \
+[--answer-ids ID,...x17 | --answer-ids-from-tokenizer FILE] \
 [--preflight-label S --preflight-resident-bytes N --preflight-points T:BYTES,T:BYTES --device-budget-bytes N] \
 [--unpinned-ojas]";
 
 /// The one flag that takes no value: run although ojas is not at the locked commit.
 pub const UNPINNED_OJAS: &str = "--unpinned-ojas";
 
-const TAKES_VALUE: [&str; 33] = [
+const TAKES_VALUE: [&str; 34] = [
     "--optimizer-recipe",
     "--answer-ids",
+    "--answer-ids-from-tokenizer",
     "--preflight-label",
     "--preflight-resident-bytes",
     "--preflight-points",
@@ -376,27 +449,34 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
 
     let lora = match get("--optimizer-recipe") {
         None | Some(METAL_FULL_FT_OPTIMIZER_RECIPE) => {
-            if get("--answer-ids").is_some() {
+            if get("--answer-ids").is_some() || get("--answer-ids-from-tokenizer").is_some() {
                 return Err(ArgsError::Usage(
-                    "--answer-ids is the LoRA recipe's D17 readout; give it with \
-                     --optimizer-recipe lora"
+                    "--answer-ids and --answer-ids-from-tokenizer are the LoRA recipe's D17 \
+                     readout; give one with --optimizer-recipe lora"
                         .into(),
                 ));
             }
             None
         }
         Some(LORA_OPTIMIZER_RECIPE) => {
-            let raw = get("--answer-ids").ok_or_else(|| {
-                ArgsError::Refused(format!(
-                    "--optimizer-recipe {LORA_OPTIMIZER_RECIPE} needs --answer-ids: the D17 readout \
-                     trains the 17 answer rows of the tied embedding (sixteen letters, then noul), \
-                     and a run without them would train a different objective from the torch \
-                     reference arm's"
-                ))
-            })?;
-            Some(LoraArgs {
-                answer_ids: answer_ids(raw)?,
-            })
+            let answer_ids = match (get("--answer-ids"), get("--answer-ids-from-tokenizer")) {
+                (Some(raw), None) => AnswerIds::Given(answer_ids(raw)?),
+                (None, Some(file)) => AnswerIds::FromTokenizer(PathBuf::from(file)),
+                (Some(_), Some(_)) => {
+                    return Err(ArgsError::Usage(
+                        "--answer-ids and --answer-ids-from-tokenizer: give one, not both".into(),
+                    ));
+                }
+                (None, None) => {
+                    return Err(ArgsError::Refused(format!(
+                        "--optimizer-recipe {LORA_OPTIMIZER_RECIPE} needs --answer-ids or \
+                         --answer-ids-from-tokenizer: the D17 readout trains the 17 answer rows of \
+                         the tied embedding (sixteen letters, then noul), and a run without them \
+                         would train a different objective from the torch reference arm's"
+                    )));
+                }
+            };
+            Some(LoraArgs { answer_ids })
         }
         Some(other) => {
             return Err(ArgsError::Usage(format!(

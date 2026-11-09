@@ -291,6 +291,14 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
             a.operands.as_str()
         ));
     }
+    // The D17 answer ids, resolved before anything is opened (a tokenizer that does not give them
+    // refuses the run here, not after the base is loaded).
+    let answer_ids = a
+        .lora
+        .as_ref()
+        .map(|l| l.answer_ids.resolve())
+        .transpose()
+        .map_err(|e| RunError::Refused(format!("the D17 answer ids: {e}")))?;
     check_out_dir(&a.out)?;
     let config = DataConfig::default();
     let data_seed = a.data_seed();
@@ -472,12 +480,12 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         a.span_weight,
     )
     .map_err(failed("the objective"))?;
-    let mut objective = match (&a.lora, &opened) {
-        (Some(l), Some(o)) => {
+    let mut objective = match (answer_ids, &opened) {
+        (Some(ids), Some(o)) => {
             // The tied embedding's 17 answer rows, read by name from the base the provider
             // loaded (bf16 widened exactly to f32, as torch's `embedding[row_ids]` reads them).
             let embed = format!("{}embed_tokens.weight", snapshot.config.tower_prefix);
-            let d17 = D17::from_safetensors(&o.base_path, &embed, l.answer_ids)
+            let d17 = D17::from_safetensors(&o.base_path, &embed, ids)
                 .map_err(failed("the D17 readout"))?;
             objective.with_d17(d17)
         }
