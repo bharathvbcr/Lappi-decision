@@ -34,6 +34,15 @@ OK_REPLY = json.dumps({
     }},
 })
 REQUIRED = ("RELEASE_DIR", "VAL_ROWS", "MIN_ANSWERED", "REPLAY_RESULTS", "SOCKET")
+#: The train manifest the fixture release records: a private adapter over permissive rows. Its
+#: file sha256 is what the release, the ledger binding, the ft ledger row and the val-rows
+#: binding all name, so `train_manifest_file` (lane wB) verifies it end to end.
+TRAIN_MANIFEST_BYTES = json.dumps({
+    "adapter_visibility": "private",
+    "entries": [{"row_id": "r0", "source_id": "s/permissive", "licence_id": "mit"}],
+}).encode()
+TRAIN_SHA = hashlib.sha256(TRAIN_MANIFEST_BYTES).hexdigest()
+FT_ROW_ID = "ft-fixture-1"
 
 
 def _choice(n: int) -> ChoiceSlot:
@@ -45,7 +54,7 @@ def _row(task: str, i: int, slots: tuple, *, split: str = "val") -> dict:
     return {"row_id": f"{task}:{i}:{split}", "split": split, "request": request.to_wire()}
 
 
-def _write_lines(path: Path, rows: list[dict], *, bound_to: str | None = "ab" * 32) -> Path:
+def _write_lines(path: Path, rows: list[dict], *, bound_to: str | None = TRAIN_SHA) -> Path:
     """The rows file, and (unless ``bound_to`` is None) the binding the tracked writer records."""
     path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
     if bound_to is not None:
@@ -59,21 +68,23 @@ def _write_lines(path: Path, rows: list[dict], *, bound_to: str | None = "ab" * 
 def _release(d: Path) -> Path:
     rel = d / "rel"
     rel.mkdir(exist_ok=True)
-    # The train manifest the release records (`adapter_visibility` reads it): a private adapter
-    # over permissive rows, bound to the release by its sha256.
-    train = json.dumps({
-        "adapter_visibility": "private",
-        "entries": [{"row_id": "r0", "source_id": "s/permissive", "licence_id": "mit"}],
-    }).encode()
-    (rel / "train-manifest.json").write_bytes(train)
+    # The train manifest the release records (`adapter_visibility` reads it), bound to the release
+    # by its sha256 and to one completed ft row in the ft ledger the flow passes as FT_LEDGER.
+    (rel / "train-manifest.json").write_bytes(TRAIN_MANIFEST_BYTES)
+    (d / "ft-ledger.jsonl").write_text(json.dumps({
+        "row_id": FT_ROW_ID, "run_kind": "ft", "status": "completed",
+        "train_manifest_sha256": TRAIN_SHA,
+    }) + "\n", encoding="utf-8")
     (rel / "release_manifest.json").write_text(json.dumps({
         "format": "qd-release.v2",
         "trained_families": ["code.defect_class", "fam.b"],
         "excluded_families": [],
         "train_manifest": {
             "path": str(rel / "train-manifest.json"),
-            "sha256": hashlib.sha256(train).hexdigest(),
-            "ledger_binding": {"verified": True, "train_manifest_sha256": "ab" * 32},
+            "sha256": TRAIN_SHA,
+            "ledger_binding": {
+                "verified": True, "train_manifest_sha256": TRAIN_SHA, "ft_row_ids": [FT_ROW_ID],
+            },
         },
         "expected_identity": {"weight_hash": WEIGHT, "calibration_hash": CALIB},
         "trained_slot_shapes": {
@@ -97,24 +108,20 @@ def _fake_qd(d: Path) -> Path:
 
 
 def _check_wrapper(d: Path, real: Path) -> tuple[Path, Path]:
-    """A stand-in `qd-release-check` that logs every argv, then runs the real one with
-    `--ft-ledger X --train-manifest Y` removed from `check`.
+    """A stand-in `qd-release-check` that logs every argv, then runs the real one unchanged.
 
-    `release_replay.sh` now passes both flags (lane wB's `train_manifest_file` check reads them);
-    the binary under test may predate that check, so the flow tests run it without them and the
-    wiring test reads the log for what the script passed. Behind wB's binary the stripped flags
-    only mean `train_manifest_file` is not exercised here: that check is wB's, with its own tests.
+    `release_replay.sh` passes `--ft-ledger` and `--train-manifest` (lane wB's
+    `train_manifest_file` check reads them), and the fixture release is bound to a real ft ledger
+    row, so the full flow exercises that check end to end. The wiring test reads the log for what
+    the script passed. (Before wB merged, this wrapper stripped both flags; with wB's binary that
+    left `train_manifest_file` NotRun and the full fixture's check step NOT_RUN.)
     """
     log = d / "check-argv.log"
     wrapper = d / "release-check-wrapper.sh"
     wrapper.write_text(
         "#!/bin/bash\n"
         f'printf "%s\\n" "$*" >> {log}\n'
-        'out=()\n'
-        'while [ $# -gt 0 ]; do\n'
-        '  case "$1" in --ft-ledger|--train-manifest) shift 2 ;; *) out+=("$1"); shift ;; esac\n'
-        'done\n'
-        f'exec {real} "${{out[@]}}"\n',
+        f'exec {real} "$@"\n',
         encoding="utf-8",
     )
     wrapper.chmod(0o755)
@@ -136,7 +143,7 @@ def _run(
     *,
     drop: str | None = None,
     set_env: dict[str, str] | None = None,
-    bound_to: str | None = "ab" * 32,
+    bound_to: str | None = TRAIN_SHA,
 ) -> subprocess.CompletedProcess[str]:
     env = {
         **os.environ,
