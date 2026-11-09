@@ -11,7 +11,8 @@
 //! - `qd-prep linfit --input IN --output OUT`: a `QDPLFIN1` request -> the `QDPLFOK1` fit, as
 //!   `LinearBaseline.fit` makes it, with the evaluation rows' logits.
 //! - `qd-prep lsh --input IN --output OUT`: a `QDPLSIN1` request (see `qd_prep::lsh`) -> the
-//!   `QDPLSOK1` banded-LSH candidate pairs, as `qd_data.minhash.candidate_pairs` finds them.
+//!   `QDPLSOK1` banded-LSH candidate pairs, as `qd_data.minhash.candidate_pairs` finds them; a
+//!   `QDPLSIN3` request -> the `QDPLSOK2` candidate count and crossing pairs only.
 //! - `qd-prep containment --input IN --out-dir DIR`: a `QDPCTIN1` request (see
 //!   `qd_prep::containment`) -> `DIR/{pairs.tsv, exclusions.txt, attestation.json}`, the
 //!   complete word n-gram containment pair list `qd_train.replay.decontaminate` defines.
