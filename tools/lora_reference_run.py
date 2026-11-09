@@ -92,7 +92,7 @@ from qd_data.config import DataConfig
 from qd_data.schema import NOUL_LETTER, OPTION_LETTERS
 from qd_train import lora
 from qd_train.backbone import BackboneContractViolation, load_text_tower, remap_text_tower
-from qd_train.data_access import _file_sha256, assert_path_not_held_out
+from qd_train.data_access import _file_sha256, assert_path_not_held_out, open_training_data
 from qd_train.heads import SpanPointerHead
 from qd_train.ledger import (
     SHARD_NOT_COVERED_METRIC,
@@ -289,6 +289,21 @@ def read_with_manifest_sha256(manifest: Path, read):
     return value, before
 
 
+def check_shards_bound_to_manifest(header, manifest, *, where: Path) -> None:
+    """The shard set is the one ``manifest`` describes: the same split and data snapshot.
+
+    The ojas leg's door (``qd_train::shards::ShardReader::open``) runs ``open_training_manifest``
+    and binds the header to it the same way, so both legs of the parity check open data through
+    one rule (GAP-SHARD-DOOR-RUST-NEEDS-RAN-MANIFEST-PYTHON-READER-DOES-NOT-2026-11-09).
+    ``open_training_data`` has already refused a ``not_run`` or failed snapshot."""
+    if header.split != manifest.split or header.data_snapshot_hash != manifest.snapshot_hash():
+        raise LoraDriverRefusal(
+            f"the shard set (split {header.split!r}, data snapshot {header.data_snapshot_hash}) "
+            f"was not built from {where} (split {manifest.split!r}, data snapshot "
+            f"{manifest.snapshot_hash()}): its sha256 would describe another set"
+        )
+
+
 def param_groups_summary(groups: Sequence[dict[str, object]]) -> str:
     """``lora.param_groups`` as Rust's ``lora_ft_row`` writes it: ``name xN at lr_scale S``,
     comma-separated, one per optimizer group."""
@@ -376,14 +391,18 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         # Bit-identical reruns on the CPU pin (the reference's whole point).
         torch.use_deterministic_algorithms(True)
 
-    # --- data: the reader's own door runs before a token is read -------------------------------
-    reader, manifest_sha256 = read_with_manifest_sha256(
+    # --- data: the manifest door, then the reader's own door, before a token is read ----------
+    (data, reader), manifest_sha256 = read_with_manifest_sha256(
         cfg.manifest,
-        lambda: ShardReader(
-            cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
-            expect_rev=cfg.expect_rev,
+        lambda: (
+            open_training_data(cfg.manifest, config=config, repo_root=cfg.out),
+            ShardReader(
+                cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
+                expect_rev=cfg.expect_rev,
+            ),
         ),
     )
+    check_shards_bound_to_manifest(reader.header, data.manifest, where=cfg.manifest)
     if reader.remap is None:
         raise LoraDriverRefusal(
             f"{reader.header.shard_hash()}: the shard set carries no remap table; training would "

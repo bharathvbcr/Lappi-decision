@@ -482,6 +482,59 @@ def test_a_prereg_bind_that_passes_is_called_with_the_prereg_and_the_train_shard
     assert argv[argv.index("--repo") + 1] == str(REPO)
 
 
+def _manifest_copy(env: Env, work: Path, name: str, **fields) -> Path:
+    """The fixture's train manifest with top-level ``fields`` replaced, written under ``work``."""
+    raw = json.loads((env.out / "data" / "pool" / "train.json").read_text(encoding="utf-8"))
+    raw.update(fields)
+    path = work / name
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return path
+
+
+def test_a_not_run_snapshot_is_refused_at_the_manifest_door(env, tmp_path, monkeypatch):
+    """The ojas leg's door (``open_training_manifest``) refuses a not_run snapshot; this leg's does
+    too, so neither leg of a parity check opens what the other would refuse."""
+    _nothing_opened(monkeypatch)
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    not_run = _manifest_copy(
+        env, tmp_path, "not-run.json",
+        status={"state": "not_run", "reason": "the near-duplicate search hit its bound"},
+    )
+    with pytest.raises(HeldOutViolation, match="not_run"):
+        drv.run(_cfg(env, tmp_path, manifest=not_run))
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def test_a_manifest_the_shards_were_not_built_from_is_refused(env, tmp_path):
+    """A ran manifest of another snapshot is refused: the row's train_manifest_sha256 would
+    describe a set this run did not read."""
+    header = drv.ShardReader(
+        env.out / "shards" / "train", config=DataConfig(), repo_root=env.out
+    ).header
+    other = tmp_path / "other.json"
+    other.write_text(
+        (env.out / "data" / "pool" / "train.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    with pytest.raises(drv.LoraDriverRefusal, match="was not built from"):
+        drv.check_shards_bound_to_manifest(
+            dataclasses.replace(header, data_snapshot_hash="0" * 64),
+            drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+            where=other,
+        )
+    with pytest.raises(drv.LoraDriverRefusal, match="was not built from"):
+        drv.check_shards_bound_to_manifest(
+            dataclasses.replace(header, split="val"),
+            drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+            where=other,
+        )
+    drv.check_shards_bound_to_manifest(
+        header,
+        drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+        where=other,
+    )
+
+
 _REQUIRED_ARGV = [
     "--out", "o", "--backbone", "b", "--tokenizer-json", "t", "--span-head-init", "s",
     "--span-head-init-manifest", "m", "--manifest", "j", "--ledger", "l", "--loss-log", "x",
