@@ -23,7 +23,7 @@
 //!   and names the train manifest sha256 it verified against the ft rows. A release exported
 //!   without `--ft-ledger`, or before the block existed, was not checked and fails here.
 //! * (e) `train_manifest_file`: the train manifest FILE on disk still hashes to the sha256 the
-//!   release recorded, and the hash-chained ft ledger rows named in the release's `ft_row_ids`
+//!   release recorded, and the ft ledger rows named in the release's `ft_row_ids`
 //!   record the same sha ([`train_manifest_check`], one call to
 //!   `qd_export::verify_release_train_manifest`). (d) reads the release's own text, which an
 //!   attacker can rewrite together with the manifest; (e) is anchored in the ledger. With no
@@ -118,7 +118,7 @@ pub fn train_manifest_check(
     if ft_ledger.is_none() {
         return Check::not_run(
             "train_manifest_file",
-            "no --ft-ledger given: the release's recorded hashes can be rewritten together with the manifest, so only the hash-chained ft ledger rows anchor the file check; pass the ledger the release was exported with",
+            "no --ft-ledger given: the release's recorded hashes can be rewritten together with the manifest, so only the ft ledger rows anchor the file check; pass the ledger the release was exported with",
         );
     }
     match qd_export::verify_release_train_manifest(release, ft_ledger, manifest_override) {

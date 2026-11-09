@@ -9,7 +9,7 @@
 //! ```
 //!
 //! `check` also re-hashes the release's train manifest FILE against the sha256 the release and
-//! the hash-chained ft ledger rows recorded (`train_manifest_file`). Without `--ft-ledger` that
+//! the ft ledger rows recorded (`train_manifest_file`). Without `--ft-ledger` that
 //! check is NOT_RUN (exit 3, never a pass); a verifier refusal is FAIL; `--train-manifest` is
 //! optional (the path the release records is used without it).
 //!
@@ -105,7 +105,7 @@ enum Command {
         #[arg(long)]
         eval_row_id: Option<String>,
         /// The ft ledger the release was exported with (`qd-export --ft-ledger`). The
-        /// `train_manifest_file` check re-hashes the train manifest against the hash-chained ft
+        /// `train_manifest_file` check re-hashes the train manifest against the ft
         /// rows in it; without it that check is NOT_RUN (never a pass).
         #[arg(long)]
         ft_ledger: Option<PathBuf>,

@@ -515,14 +515,15 @@ mod tests {
         }
     }
 
-    /// GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED: the cases that carry `expect_reason: "overlong"`
+    /// The overlong-line gap (see the gap ledger): the cases that carry `expect_reason: "overlong"`
     /// (python/tests/test_caller_records_overlong.py and qd-train's overlong_line_refusal.rs run
     /// the same ones) are refused naming the file, the line and the byte bound.
     #[test]
     fn an_overlong_line_is_refused_naming_the_file_the_line_and_the_bound() {
         let mut seen = 0;
         for case in oracle() {
-            if case["expect_reason"].as_str() != Some("overlong") {
+            let reason = case["expect_reason"].as_str();
+            if !matches!(reason, Some("overlong" | "bare_cr")) {
                 continue;
             }
             seen += 1;
@@ -530,10 +531,12 @@ mod tests {
             let line_bytes = case["line_bytes"].as_u64().unwrap() as usize;
             let got = scan_label(&oracle_bytes(&case)[..], "pool.jsonl", line_bytes, 8 << 30)
                 .expect_err(name);
-            let want = format!(
-                "line {} is longer than the {line_bytes}-byte line bound",
-                case["expect_line"].as_u64().unwrap()
-            );
+            let line = case["expect_line"].as_u64().unwrap();
+            let want = if reason == Some("bare_cr") {
+                format!("line {line} holds a bare carriage return")
+            } else {
+                format!("line {line} is longer than the {line_bytes}-byte line bound")
+            };
             assert!(
                 got.starts_with("pool.jsonl: ") && got.contains(&want),
                 "{name}: {got}"

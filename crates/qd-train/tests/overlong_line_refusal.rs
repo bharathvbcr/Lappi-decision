@@ -24,6 +24,11 @@ fn case_bytes(case: &serde_json::Value) -> Vec<u8> {
     }
     let g = &case["gen"];
     let eol = g["eol"].as_str().unwrap_or("\n");
+    if let Some(n) = g["record_padded_to"].as_u64() {
+        let head = r#"{"record":"lappi.caller_record","pad":""#;
+        let pad = "x".repeat(n as usize - head.len() - 2);
+        return format!("{head}{pad}\"}}{eol}").into_bytes();
+    }
     let n = g["filler_line"].as_u64().unwrap() as usize;
     format!(
         "{}{{\"pad\":\"{}\"}}{eol}{}",
@@ -38,7 +43,7 @@ fn case_bytes(case: &serde_json::Value) -> Vec<u8> {
 fn every_overlong_oracle_case_is_refused_naming_the_line_and_the_bound() {
     let cases: Vec<_> = oracle()
         .into_iter()
-        .filter(|c| c["expect_reason"].as_str() == Some("overlong"))
+        .filter(|c| matches!(c["expect_reason"].as_str(), Some("overlong" | "bare_cr")))
         .collect();
     assert!(
         cases.len() >= 8,
@@ -55,10 +60,12 @@ fn every_overlong_oracle_case_is_refused_naming_the_line_and_the_bound() {
         let err =
             assert_no_caller_records(&case_bytes(case), "pool.jsonl", limits).expect_err(name);
         assert_eq!(err.layer, HeldOutLayer::GuardIncomplete, "{name}");
-        let want = format!(
-            "line {} is longer than the {line_bytes}-byte line bound",
-            case["expect_line"].as_u64().unwrap()
-        );
+        let line = case["expect_line"].as_u64().unwrap();
+        let want = if case["expect_reason"].as_str() == Some("bare_cr") {
+            format!("line {line} holds a bare carriage return")
+        } else {
+            format!("line {line} is longer than the {line_bytes}-byte line bound")
+        };
         assert!(err.actual.contains(&want), "{name}: {}", err.actual);
         assert!(
             err.actual.starts_with("pool.jsonl: "),

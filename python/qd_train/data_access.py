@@ -57,12 +57,14 @@ from .tristate import NotRun, Ran, TriState
 
 __all__ = [
     "MAX_HELD_OUT_WALK_FILES",
+    "HeldOutLinkScan",
+    "MemberLinks",
     "TrainingData",
     "assert_manifest_trainable",
     "assert_path_not_held_out",
+    "check_held_out_links",
     "check_training_path",
     "held_out_check_report",
-    "held_out_identities",
     "open_training_data",
 ]
 
@@ -88,35 +90,67 @@ def _is_within(candidate: Path, root: Path) -> bool:
     return True
 
 
-def held_out_identities(*, config: DataConfig, repo_root: Path) -> frozenset[tuple[int, int]]:
-    """``(st_dev, st_ino)`` of every regular file under every configured held-out root.
+@dataclass(frozen=True, slots=True)
+class MemberLinks:
+    """What the hardlink check found for one training member."""
 
-    The hardlink half of rule 3 (card ft-c5ea3e71, item 8; Fable's ruling): a hardlink into
-    held-out data is a second name no path layer sees, but it IS the same inode. Symlinks are
-    not followed. Refused, loudly, never skipped:
+    #: The member's ``st_nlink`` (``1`` for anything that is not a multiply-linked regular file).
+    count: int
+    #: Configured held-out roots that do not exist, when the walk ran. An absent root holds no
+    #: file to alias, so it is admitted, but it is reported, never silent.
+    absent_roots: tuple[Path, ...] = ()
 
-    * a held-out file with ``st_nlink > 1`` (it has another name somewhere this check cannot
-      know is not a training member), and
-    * a walk that fails or lists more than :data:`MAX_HELD_OUT_WALK_FILES` files (a check that
-      could not finish is not a check that passed).
 
-    A root that does not exist holds no file. Nothing is relinked or removed.
+def check_held_out_links(*, config: DataConfig, repo_root: Path) -> tuple[Path, ...]:
+    """Walk every configured held-out root; refuse any held-out file with ``st_nlink > 1``.
+
+    The hardlink half of rule 3 (card ft-c5ea3e71, item 8; Fable's ruling). A training path that
+    is another name for a held-out file raises that file's link count to at least two, so "no
+    held-out file has more than one name" is exactly "no training path aliases held-out data":
+    there is no separate inode membership test, because it could never fire first. Symlinks are
+    not followed. Refused, loudly, never skipped: a held-out file with ``st_nlink > 1``; a root
+    that cannot be examined (anything but "does not exist": EACCES, ELOOP, ENOTDIR, I/O) or that
+    is not a directory; a walk that fails; and more than :data:`MAX_HELD_OUT_WALK_FILES` files.
+    Returns the roots that do not exist (ENOENT only), so the caller can say so. Nothing is
+    relinked or removed.
     """
     root_abs = _resolve(repo_root)
-    found: set[tuple[int, int]] = set()
+    absent: list[Path] = []
+    seen = 0
+
+    def refuse(expected: str, actual: str, detail: str) -> HeldOutViolation:
+        return HeldOutViolation(
+            expected=expected, actual=actual, detail=f"CLAUDE.md rule 3: {detail}"
+        )
 
     def walk_failed(exc: OSError) -> None:
-        raise HeldOutViolation(
-            expected="a held-out tree the hardlink check can list completely",
-            actual=f"{exc.filename}: {exc.strerror}",
-            detail="CLAUDE.md rule 3: a walk that could not finish is refused, not passed.",
+        raise refuse(
+            "a held-out tree the hardlink check can list completely",
+            f"{exc.filename}: {exc.strerror}",
+            "a walk that could not finish is refused, not passed.",
         )
 
     for root in config.held_out_roots:
         root_path = Path(root)
         absolute = _resolve(root_path if root_path.is_absolute() else root_abs / root_path)
-        if not absolute.is_dir():
+        try:
+            root_stat = absolute.stat()
+        except FileNotFoundError:
+            absent.append(absolute)
             continue
+        except OSError as exc:
+            raise refuse(
+                "a held-out root the hardlink check can examine",
+                f"{absolute}: {exc.strerror}",
+                "a held-out root that cannot be examined is not an absent one; refused, not "
+                "passed.",
+            ) from exc
+        if not stat.S_ISDIR(root_stat.st_mode):
+            raise refuse(
+                "a held-out root that is a directory",
+                f"{absolute} is not a directory",
+                "refused, not passed.",
+            )
         for directory, _dirs, names in os.walk(absolute, followlinks=False, onerror=walk_failed):
             for name in names:
                 member = os.path.join(directory, name)  # noqa: PTH118
@@ -124,47 +158,84 @@ def held_out_identities(*, config: DataConfig, repo_root: Path) -> frozenset[tup
                 if not stat.S_ISREG(st.st_mode):
                     continue
                 if st.st_nlink > 1:
-                    raise HeldOutViolation(
-                        expected="held-out files with one name (st_nlink == 1)",
-                        actual=f"st_nlink = {st.st_nlink}: {member}",
-                        detail=(
-                            "CLAUDE.md rule 3: a held-out file with another hard link has a name "
-                            "outside the held-out tree, which no path check can see. Refused, "
-                            "not relinked."
-                        ),
+                    raise refuse(
+                        "held-out files with one name (st_nlink == 1)",
+                        f"st_nlink = {st.st_nlink}: {member}",
+                        "a held-out file with another hard link has a name outside the held-out "
+                        "tree (possibly a training member), which no path check can see. "
+                        "Refused, not relinked.",
                     )
-                found.add((st.st_dev, st.st_ino))
-                if len(found) > MAX_HELD_OUT_WALK_FILES:
-                    raise HeldOutViolation(
-                        expected=f"at most {MAX_HELD_OUT_WALK_FILES} held-out files to list",
-                        actual=f"more than {MAX_HELD_OUT_WALK_FILES} under {absolute}",
-                        detail="CLAUDE.md rule 3: a walk that could not finish is refused.",
+                seen += 1
+                if seen > MAX_HELD_OUT_WALK_FILES:
+                    raise refuse(
+                        f"at most {MAX_HELD_OUT_WALK_FILES} held-out files to list",
+                        f"more than {MAX_HELD_OUT_WALK_FILES} under {absolute}",
+                        "a walk that could not finish is refused, not passed.",
                     )
-    return frozenset(found)
+    return tuple(absent)
 
 
-def check_training_path(path: Path, *, config: DataConfig, repo_root: Path) -> int:
-    """:func:`assert_path_not_held_out`, returning the member's link count.
+class HeldOutLinkScan:
+    """One walk of the held-out roots, run at most once and reused for a whole check.
 
-    ``1`` for anything that is not a regular file with more than one name. A training member
-    with ``st_nlink > 1`` that shares no inode with held-out data is ADMITTED and its count
-    returned, so the caller can record it (a pool twin pair is legitimate); one that shares an
-    inode with a held-out file is refused.
+    A multiply-linked training member needs the walk (:func:`check_held_out_links`); on 200,000
+    held-out files it costs ~0.6 s, so N twins must not pay it N times. A scan lives for ONE
+    sweep or ONE report (the caller creates it, so it is never stale across runs): the first
+    member that needs it runs the walk, every later one reuses the result, and a refusal is
+    remembered and raised again. :attr:`walks` counts the walks, for the test that pins "N twins,
+    one walk".
     """
-    return _check_path(path, config=config, repo_root=repo_root)
+
+    __slots__ = ("_absent", "_config", "_error", "_repo_root", "walks")
+
+    def __init__(self, *, config: DataConfig, repo_root: Path) -> None:
+        self._config = config
+        self._repo_root = repo_root
+        self._absent: tuple[Path, ...] | None = None
+        self._error: HeldOutViolation | None = None
+        self.walks = 0
+
+    def absent_roots(self) -> tuple[Path, ...]:
+        """Walk on first use; raise the refusal (every time) if the walk refused."""
+        if self._error is not None:
+            raise self._error
+        if self._absent is None:
+            self.walks += 1
+            try:
+                self._absent = check_held_out_links(config=self._config, repo_root=self._repo_root)
+            except HeldOutViolation as exc:
+                self._error = exc
+                raise
+        return self._absent
 
 
-def assert_path_not_held_out(path: Path, *, config: DataConfig, repo_root: Path) -> None:
+def check_training_path(
+    path: Path, *, config: DataConfig, repo_root: Path, scan: HeldOutLinkScan | None = None
+) -> MemberLinks:
+    """:func:`assert_path_not_held_out`, returning what the hardlink check found.
+
+    A training member with ``st_nlink > 1`` is ADMITTED when no held-out file has another name
+    (a pool twin pair is legitimate) and its count is returned so the caller can record it.
+    Pass one ``scan`` to a loop over members so the held-out walk runs once.
+    """
+    return _check_path(path, config=config, repo_root=repo_root, scan=scan)
+
+
+def assert_path_not_held_out(
+    path: Path, *, config: DataConfig, repo_root: Path, scan: HeldOutLinkScan | None = None
+) -> None:
     """Layers 1 and 2, and the hardlink check. Raises :class:`HeldOutViolation`.
 
     ``repo_root`` is needed because ``DataConfig.held_out_roots`` are relative by
     design -- a config carrying absolute paths would be unusable on another machine,
     and a check that silently skipped a relative root would be no check at all.
     """
-    _check_path(path, config=config, repo_root=repo_root)
+    _check_path(path, config=config, repo_root=repo_root, scan=scan)
 
 
-def _check_path(path: Path, *, config: DataConfig, repo_root: Path) -> int:
+def _check_path(
+    path: Path, *, config: DataConfig, repo_root: Path, scan: HeldOutLinkScan | None
+) -> MemberLinks:
     if not config.held_out_roots:
         raise HeldOutViolation(
             expected="at least one configured held-out root",
@@ -209,24 +280,16 @@ def _check_path(path: Path, *, config: DataConfig, repo_root: Path) -> int:
                     ),
                 )
 
-    # Layer 6: a hardlink into held-out data. The walk runs only for a regular file with more
-    # than one name, so the common (single-name) path costs one stat. A symlink is followed.
+    # Layer 6: a hardlink into held-out data. The walk runs only for a regular file with more than
+    # one name, so the common (single-name) path costs one stat. A symlink is followed.
     try:
         st = resolved.stat()
     except OSError:
-        return 1
+        return MemberLinks(1)
     if not stat.S_ISREG(st.st_mode) or st.st_nlink <= 1:
-        return 1
-    if (st.st_dev, st.st_ino) in held_out_identities(config=config, repo_root=repo_root):
-        raise HeldOutViolation(
-            expected="a training member that is not another name for a held-out file",
-            actual=f"(st_dev, st_ino) = {(st.st_dev, st.st_ino)} is held-out data: {path}",
-            detail=(
-                "CLAUDE.md rule 3: this file is a hard link to a file under a held-out root, so "
-                "the path check cannot see that it is held-out data. Refused, not relinked."
-            ),
-        )
-    return int(st.st_nlink)
+        return MemberLinks(1)
+    scan = scan or HeldOutLinkScan(config=config, repo_root=repo_root)
+    return MemberLinks(int(st.st_nlink), scan.absent_roots())
 
 
 def assert_manifest_trainable(manifest: Manifest, *, config: DataConfig, path: Path) -> None:
@@ -370,12 +433,7 @@ def open_training_data(
                 passed=True, value=str(path),
                 detail=(
                     "no configured held-out root and no held-out path marker matched"
-                    + (
-                        f"; st_nlink = {links} and no inode shared with held-out data "
-                        "(admitted, counted)"
-                        if links > 1
-                        else ""
-                    )
+                    + _links_note(links)
                 ),
             ),
             "manifest_split_trainable": Ran(passed=True, value=manifest.split),
@@ -385,6 +443,17 @@ def open_training_data(
             ),
             "snapshot_status": snapshot_status,
         },
+    )
+
+
+def _links_note(links: MemberLinks) -> str:
+    """What the check detail says about a multiply-linked member (empty for a single name)."""
+    if links.count <= 1:
+        return ""
+    absent = "".join(f"; held-out root absent: {r}" for r in links.absent_roots)
+    return (
+        f"; st_nlink = {links.count} and no held-out file has another name (admitted, counted)"
+        + absent
     )
 
 
@@ -407,17 +476,22 @@ def held_out_check_report(
         )
     violations: list[str] = []
     linked = 0
+    absent: set[Path] = set()
+    scan = HeldOutLinkScan(config=config, repo_root=repo_root)  # one walk for the whole report
     for p in paths:
         try:
-            linked += check_training_path(p, config=config, repo_root=repo_root) > 1
+            found = check_training_path(p, config=config, repo_root=repo_root, scan=scan)
         except HeldOutViolation as exc:
             violations.append(f"{p}: {exc.detail}")
+        else:
+            linked += found.count > 1
+            absent.update(found.absent_roots)
     detail = "; ".join(violations[:5])
     if linked and not violations:
         detail = (
-            f"{linked} of {len(paths)} path(s) have st_nlink > 1 and share no inode with held-out "
-            "data (admitted, counted)"
-        )
+            f"{linked} of {len(paths)} path(s) have st_nlink > 1 and no held-out file has another "
+            "name (admitted, counted)"
+        ) + "".join(f"; held-out root absent: {r}" for r in sorted(absent))
     return Ran(
         passed=not violations,
         value=len(violations),

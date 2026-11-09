@@ -1,6 +1,6 @@
 //! `qd-release-check check` has a `train_manifest_file` line: it calls
 //! `qd_export::verify_release_train_manifest`, so a release whose train manifest FILE no longer
-//! matches the sha256 the release (and the ft ledger's hash-chained rows) recorded does not pass,
+//! matches the sha256 the release (and the ft ledger's rows; the verifier does not check the ledger's row chain) recorded does not pass,
 //! and a check with no ft ledger does not pass either (it is NotRun: tri-state). Card ft-c5ea3e71, item 6's caller
 //! (GAP-QD-EXPORT-TRAIN-MANIFEST-FILE-SHA-NOT-IN-ANY-TAMPER-EVIDENT-RECORD-2026-10-18).
 //!

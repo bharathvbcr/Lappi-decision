@@ -1,12 +1,13 @@
-"""Rule 3 and hardlinks (card ft-c5ea3e71, item 8; Fable's ruling, option c).
+"""Rule 3 and hardlinks (card ft-c5ea3e71, item 8; Fable's ruling 1, reduced by construction).
 
-A hardlink into held-out data is a second name no path layer sees, but it is the same inode. The
-door builds the ``(st_dev, st_ino)`` set of every file under the held-out roots and refuses a
-training member in it; it refuses outright a held-out file that itself has ``st_nlink > 1``. A
-training member with ``st_nlink > 1`` that shares no inode with held-out data (a pool twin pair)
-is ADMITTED and counted, not refused. Nothing is relinked.
+A training path that is another name for a held-out file raises that file's link count to at
+least two, so the door's guard is: walk the configured held-out roots (only when a training member
+has ``st_nlink > 1``) and refuse if any held-out file has more than one name. There is no separate
+inode-membership test; it could never fire first. A training twin pair with no held-out link is
+ADMITTED and counted. A held-out root that cannot be examined (anything but "absent") is refused,
+never read as absent; an absent root is admitted and reported. Nothing is relinked.
 
-Rust mirror: ``crates/qd-train/tests/hardlink_refusal.rs``.
+Rust mirror: ``crates/qd-train/tests/hardlink_refusal.rs`` and ``hardlink_door.rs``.
 """
 
 from __future__ import annotations
@@ -18,13 +19,14 @@ import pytest
 from test_shards import snapshot  # noqa: F401 - fixture
 from test_shards import train_shards as _built_shards  # noqa: F401 - fixture
 
+from qd_data.config import DataConfig
 from qd_data.errors import HeldOutViolation
 from qd_train import data_access
 from qd_train.data_access import (
     assert_path_not_held_out,
+    check_held_out_links,
     check_training_path,
     held_out_check_report,
-    held_out_identities,
     open_training_data,
 )
 from qd_train.shards import TOKENS_NAME, ShardReader, assert_shard_files_trainable
@@ -54,7 +56,7 @@ def test_control_single_name_files_are_admitted_and_count_one(train_shards) -> N
     snap, out, _ = train_shards
     ShardReader(out, config=snap.config, repo_root=snap.root)
     pool = _pool_file(snap)
-    assert check_training_path(pool, config=snap.config, repo_root=snap.root) == 1
+    assert check_training_path(pool, config=snap.config, repo_root=snap.root).count == 1
 
 
 def test_a_training_path_hardlinked_to_a_held_out_file_is_refused(train_shards) -> None:
@@ -64,8 +66,8 @@ def test_a_training_path_hardlinked_to_a_held_out_file_is_refused(train_shards) 
     os.link(held, pool)
     with pytest.raises(HeldOutViolation) as err:
         assert_path_not_held_out(pool, config=snap.config, repo_root=snap.root)
-    assert "held-out data" in str(err.value)
-    assert str(pool) in str(err.value)
+    assert "st_nlink = 2" in str(err.value)
+    assert str(held) in str(err.value)
 
 
 def test_a_symlink_to_a_file_hardlinked_to_held_out_data_is_refused(train_shards, tmp_path) -> None:
@@ -77,7 +79,7 @@ def test_a_symlink_to_a_file_hardlinked_to_held_out_data_is_refused(train_shards
     link = snap.root / "data" / "pool" / "rows.jsonl"
     link.parent.mkdir(parents=True, exist_ok=True)
     link.symlink_to(twin)
-    with pytest.raises(HeldOutViolation, match="held-out data"):
+    with pytest.raises(HeldOutViolation, match="st_nlink = 2"):
         assert_path_not_held_out(link, config=snap.config, repo_root=snap.root)
 
 
@@ -87,9 +89,9 @@ def test_a_shard_member_hardlinked_to_held_out_data_is_refused_by_the_sweep(trai
     held.write_bytes((out / TOKENS_NAME).read_bytes())
     (out / TOKENS_NAME).unlink()
     os.link(held, out / TOKENS_NAME)
-    with pytest.raises(HeldOutViolation, match="held-out data"):
+    with pytest.raises(HeldOutViolation, match="st_nlink = 2"):
         assert_shard_files_trainable(out, config=snap.config, repo_root=snap.root)
-    with pytest.raises(HeldOutViolation, match="held-out data"):
+    with pytest.raises(HeldOutViolation, match="st_nlink = 2"):
         ShardReader(out, config=snap.config, repo_root=snap.root)
 
 
@@ -99,7 +101,7 @@ def test_a_training_side_twin_pair_is_admitted_and_counted(train_shards) -> None
     b = snap.root / "data" / "pool-runner" / "convert-a.jsonl"
     b.parent.mkdir(parents=True)
     os.link(a, b)
-    assert check_training_path(a, config=snap.config, repo_root=snap.root) == 2
+    assert check_training_path(a, config=snap.config, repo_root=snap.root).count == 2
     assert_path_not_held_out(b, config=snap.config, repo_root=snap.root)  # no raise
     report = held_out_check_report([a, b], config=snap.config, repo_root=snap.root)
     assert isinstance(report, Ran) and report.passed
@@ -108,7 +110,7 @@ def test_a_training_side_twin_pair_is_admitted_and_counted(train_shards) -> None
 
 
 def test_a_manifest_that_is_one_of_a_twin_pair_is_admitted_and_the_check_says_so(
-    train_shards, tmp_path
+    train_shards,
 ) -> None:
     snap, _out, _ = train_shards
     manifest = snap.paths["train"]
@@ -128,8 +130,6 @@ def test_a_held_out_file_with_two_names_is_refused_whenever_a_linked_member_is_c
     os.link(a, snap.root / "data" / "pool" / "pair-b.jsonl")  # an unrelated training twin pair
     with pytest.raises(HeldOutViolation, match="held-out files with one name"):
         assert_path_not_held_out(a, config=snap.config, repo_root=snap.root)
-    with pytest.raises(HeldOutViolation, match="st_nlink = 2"):
-        held_out_identities(config=snap.config, repo_root=snap.root)
 
 
 def test_a_directory_member_is_not_a_hardlink_question(train_shards) -> None:
@@ -147,11 +147,64 @@ def test_a_held_out_walk_that_cannot_finish_is_refused_not_passed(
     _held_out_file(snap, "two.jsonl")
     monkeypatch.setattr(data_access, "MAX_HELD_OUT_WALK_FILES", 1)
     with pytest.raises(HeldOutViolation, match="held-out files to list"):
-        held_out_identities(config=snap.config, repo_root=snap.root)
+        check_held_out_links(config=snap.config, repo_root=snap.root)
 
 
-def test_no_held_out_root_on_disk_means_an_empty_set(tmp_path) -> None:
-    from qd_data.config import DataConfig
-
+def test_an_absent_held_out_root_is_admitted_and_reported_never_silent(tmp_path) -> None:
     config = DataConfig.legacy_v5()
-    assert held_out_identities(config=config, repo_root=tmp_path) == frozenset()
+    absent = check_held_out_links(config=config, repo_root=tmp_path)
+    assert absent and all(not p.exists() for p in absent)
+    a = tmp_path / "pool" / "a.jsonl"
+    a.parent.mkdir()
+    a.write_bytes(b"{}\n")
+    os.link(a, tmp_path / "pool" / "b.jsonl")
+    report = held_out_check_report([a], config=config, repo_root=tmp_path)
+    assert isinstance(report, Ran) and report.passed
+    assert f"held-out root absent: {absent[0]}" in report.detail
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root ignores directory modes")
+def test_a_held_out_root_that_cannot_be_examined_is_refused_not_read_as_absent(tmp_path) -> None:
+    """The adversary's case [9]: the held-out root's parent has mode 000, so stat raises EACCES.
+    The walk used ``is_dir()`` (False on EACCES, so "absent") and admitted a hardlinked member."""
+    config = DataConfig.legacy_v5()
+    locked = tmp_path / "locked"
+    held = locked / "data" / "heldout" / "secret.jsonl"
+    held.parent.mkdir(parents=True)
+    held.write_bytes(b"{}\n")
+    pool = tmp_path / "pool" / "stolen.jsonl"
+    pool.parent.mkdir()
+    os.link(held, pool)
+    locked.chmod(0)
+    try:
+        with pytest.raises(HeldOutViolation, match="cannot be examined"):
+            assert_path_not_held_out(pool, config=config, repo_root=locked)
+    finally:
+        locked.chmod(0o755)
+
+
+def test_n_twins_in_one_check_trigger_one_held_out_walk(train_shards, monkeypatch) -> None:
+    """The adversary's cost finding: every multiply-linked member re-walked the held-out tree
+    (0.6 s per member on 200,000 files). One scan per report / sweep runs it once."""
+    snap, _out, _ = train_shards
+    walks: list[int] = []
+    real = data_access.check_held_out_links
+
+    def counting(**kwargs):
+        walks.append(1)
+        return real(**kwargs)
+
+    monkeypatch.setattr(data_access, "check_held_out_links", counting)
+    twins = []
+    for i in range(5):
+        a = _pool_file(snap, f"t{i}-a.jsonl")
+        os.link(a, snap.root / "data" / "pool" / f"t{i}-b.jsonl")
+        twins.append(a)
+    report = held_out_check_report(twins, config=snap.config, repo_root=snap.root)
+    assert isinstance(report, Ran) and report.passed
+    assert "5 of 5 path(s) have st_nlink > 1" in report.detail
+    assert len(walks) == 1
+    scan = data_access.HeldOutLinkScan(config=snap.config, repo_root=snap.root)
+    for a in twins:
+        assert_path_not_held_out(a, config=snap.config, repo_root=snap.root, scan=scan)
+    assert scan.walks == 1

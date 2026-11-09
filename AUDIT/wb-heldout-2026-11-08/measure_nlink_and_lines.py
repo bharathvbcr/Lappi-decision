@@ -1,3 +1,4 @@
+# ruff: noqa: E501, PTH118, PTH123
 """Read-only measurement for card ft-c5ea3e71 items 4 and 8 (lane wB, 2026-11-08).
 
 Walks the given roots with lstat only (never opens a file for writing, never relinks), and

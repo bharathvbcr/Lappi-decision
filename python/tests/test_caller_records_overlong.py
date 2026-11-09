@@ -28,7 +28,11 @@ from qd_data.caller_records import (
 
 REPO = Path(__file__).resolve().parents[2]
 ORACLE = json.loads((REPO / "fixtures/caller/guard-cases.json").read_text(encoding="utf-8"))
-OVERLONG = [c for c in ORACLE["cases"] if c.get("expect_reason") == "overlong"]
+OVERLONG = [c for c in ORACLE["cases"] if c.get("expect_reason") in ("overlong", "bare_cr")]
+REASONS = {
+    "overlong": "is longer than the {line_bytes}-byte line bound",
+    "bare_cr": "holds a bare carriage return",
+}
 
 
 def _bytes(case: dict) -> bytes:
@@ -36,6 +40,9 @@ def _bytes(case: dict) -> bytes:
         return case["text"].encode("utf-8")
     g = case["gen"]
     eol = g.get("eol", "\n")
+    if "record_padded_to" in g:
+        head = '{"record":"lappi.caller_record","pad":"'
+        return (head + "x" * (g["record_padded_to"] - len(head) - 2) + '"}' + eol).encode()
     core = '{"pad":"' + "x" * (g["filler_line"] - 10) + '"}' + eol
     return (g.get("first", "") + core + g.get("then", "")).encode("utf-8")
 
@@ -56,7 +63,9 @@ def test_an_overlong_line_is_refused_naming_the_file_and_the_line(case: dict) ->
     assert err.value.verdict == "unscannable"
     msg = str(err.value)
     assert msg.startswith("pool.jsonl: "), msg
-    want = f"line {case['expect_line']} is longer than the {case['line_bytes']}-byte line bound"
+    want = f"line {case['expect_line']} " + REASONS[case["expect_reason"]].format(
+        line_bytes=case["line_bytes"]
+    )
     assert want in msg
 
 
@@ -74,13 +83,25 @@ def test_a_file_on_disk_is_refused_one_byte_over_the_default_bound(tmp_path: Pat
 
 
 class _CountingStream(io.RawIOBase):
-    """An endless line of ``x``: reading it all would never finish and never fit in memory."""
+    """An endless line of ``x``: reading it all would never finish and never fit in memory.
+
+    Seekable (as every file ``scan_stream`` is given is: it reads the magic and seeks back), so
+    the bound under test is the guard's, not a pipe's."""
 
     def __init__(self) -> None:
         self.served = 0
 
     def readable(self) -> bool:
         return True
+
+    def seekable(self) -> bool:
+        return True
+
+    def tell(self) -> int:
+        return 0
+
+    def seek(self, offset: int, whence: int = 0) -> int:
+        return 0
 
     def readinto(self, buffer) -> int:
         n = len(buffer)

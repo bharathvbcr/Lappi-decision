@@ -129,7 +129,7 @@ from .artifacts import (
     line_start_indices,
     padding_waste,
 )
-from .data_access import assert_path_not_held_out, open_training_data
+from .data_access import HeldOutLinkScan, assert_path_not_held_out, open_training_data
 from .tristate import NotRun, Ran, TriState, parse_tristate
 
 __all__ = [
@@ -2055,7 +2055,8 @@ def assert_shard_files_trainable(
     was checked (:func:`open_shard_member`); a caller that only wants the refusal ignores it.
     """
     root = Path(root)
-    assert_path_not_held_out(root, config=config, repo_root=repo_root)
+    scan = HeldOutLinkScan(config=config, repo_root=repo_root)  # one held-out walk per sweep
+    assert_path_not_held_out(root, config=config, repo_root=repo_root, scan=scan)
     try:
         entries = list(itertools.islice(root.iterdir(), MAX_SHARD_DIR_ENTRIES + 1))
     except FileNotFoundError as exc:
@@ -2071,7 +2072,7 @@ def assert_shard_files_trainable(
         )
     identities: MemberIdentities = {}
     for entry in sorted(entries):
-        assert_path_not_held_out(entry, config=config, repo_root=repo_root)
+        assert_path_not_held_out(entry, config=config, repo_root=repo_root, scan=scan)
         try:
             st = entry.lstat()
         except OSError as exc:

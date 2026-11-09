@@ -1,6 +1,7 @@
 //! The behaviour half of the hardlink ruling, through the PRE-EXISTING public door only
 //! (`assert_path_not_held_out`, `ShardReader::open`), so it also runs against the pre-fix source,
-//! where a training path that is another name for a held-out file was admitted.
+//! where a training path that is another name for a held-out file was admitted. The refusal is the
+//! held-out file's link count: a training path aliasing it raises that count to two.
 
 mod common;
 
@@ -50,7 +51,7 @@ fn a_training_path_hardlinked_to_a_held_out_file_is_refused() {
     std::fs::hard_link(&secret, &stolen).unwrap();
     let err = assert_path_not_held_out(&stolen, &config, &tmp)
         .expect_err("a hard link to a held-out file is refused");
-    assert!(err.to_string().contains("is held-out data"), "{err}");
+    assert!(err.to_string().contains("st_nlink = 2"), "{err}");
 }
 
 #[test]
@@ -81,5 +82,5 @@ fn a_shard_member_hardlinked_to_held_out_data_is_refused_by_the_sweep() {
         .err()
         .expect("a member that is a held-out file's other name is refused");
     let v = err.held_out().expect("a rule-3 refusal");
-    assert!(v.actual.contains("is held-out data"), "{v}");
+    assert!(v.actual.contains("st_nlink = 2"), "{v}");
 }

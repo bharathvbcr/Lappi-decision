@@ -199,28 +199,26 @@ fn the_budget_is_bounded_and_a_check_that_could_not_finish_is_a_refusal() {
         layer_of(big.as_bytes(), tight),
         Some(HeldOutLayer::GuardIncomplete)
     );
-    // an over-long line is skipped unparsed, but a record line beside it still refuses
+    // an over-long line is REFUSED as unscanned, never skipped (the earlier rule skipped it,
+    // which left a place to hide a record), whether or not a record line sits beside it
     let long = format!("{{\"pad\":\"{}\"}}\n{REC}\n", "x".repeat(200));
+    let limits = GuardLimits {
+        line_bytes: 150,
+        total_bytes: 4096,
+    };
     assert_eq!(
-        layer_of(
-            long.as_bytes(),
-            GuardLimits {
-                line_bytes: 150,
-                total_bytes: 4096
-            }
-        ),
-        Some(HeldOutLayer::CallerRecord)
+        layer_of(long.as_bytes(), limits),
+        Some(HeldOutLayer::GuardIncomplete)
     );
     let only_long = format!("{{\"pad\":\"{}\"}}\n", "x".repeat(200));
     assert_eq!(
-        layer_of(
-            only_long.as_bytes(),
-            GuardLimits {
-                line_bytes: 150,
-                total_bytes: 4096
-            }
-        ),
-        None
+        layer_of(only_long.as_bytes(), limits),
+        Some(HeldOutLayer::GuardIncomplete)
+    );
+    // a record on a line within the bound is still a record
+    assert_eq!(
+        layer_of(format!("{REC}\n").as_bytes(), limits),
+        Some(HeldOutLayer::CallerRecord)
     );
 }
 

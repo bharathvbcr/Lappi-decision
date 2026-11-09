@@ -35,9 +35,10 @@ per-line bound; the contract's record cap is 64 KiB, and the real v6 pool holds 
 row) is on the line's content in BYTES (not characters), without its ``\\n`` or ``\\r\\n``, so a
 record of exactly the bound is scanned and one byte more is refused as ``unscannable``, naming
 the file and the line (``line N is longer than the B-byte line bound``).
-Skipping it (the rule until 2026-11-08, GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED-PYTHON-AND-RUST)
-left a place to hide a record. A line is read in one piece of at most bound + 2 bytes, so refusing
-one never reads an unbounded line into memory.
+Skipping it (the rule until 2026-11-08, gap id
+GAP-POOL-GUARD-OVERLONG-LINE-UNSCANNED-PYTHON-AND-RUST-2026-10-17) left a place to hide a
+record. A line is read in one piece of at most bound + 2 bytes, so refusing one never reads an
+unbounded line into memory.
 
 **A line is what ends in ``\\n``, with an optional preceding ``\\r`` stripped.** Every reader on
 the way to training splits that way (:func:`jsonl_lines`, :func:`split_jsonl_text`); the
