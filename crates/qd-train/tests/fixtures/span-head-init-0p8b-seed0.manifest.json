@@ -1,0 +1,76 @@
+{
+ "what": "the span head QwenDecisionStep(seed=0) initialises at hidden 1024: ojas plan Q3 Amendment 2 (iv). The Rust trainer loads the file by path, recomputes sha256 and content_digest, and refuses to start on a mismatch",
+ "file": {
+  "path": "/Users/bharath/Code/research/Lappi-decision/data/checkpoints/span-head-init/span_head_init-0p8b-seed0.safetensors",
+  "tracked": false,
+  "bytes": 8397168,
+  "sha256": "63088ca9085f18f3252c292aa587813b0c6174113397336c25e8d9978cf2c2a0",
+  "safetensors_metadata": null
+ },
+ "content_digest": {
+  "value": "8005f2c329fc679cadf8a408eaa2ebaabeec8682dd3ad4a5183d741559ad327c",
+  "formula": "run_control._sidecar_digest over run_control.TensorRef.digest of each tensor: per tensor sha256(b'qd-tensor-ref-v1' || u32be(len(dtype)) || dtype ascii || u32be(ndim) || u64be(each axis) || u64be(nbytes) || little-endian data); over the set sha256(b'qd-checkpoint-sidecar-v1' || u64be(count) || for each name in sorted order: u64be(len(name utf-8)) || name || the 32 raw digest bytes)",
+  "names": "span_head.*",
+  "dtype": "float32",
+  "source": "python/qd_train/run_control.py _TENSOR_REF_DOMAIN, TensorRef.digest, _SIDECAR_DOMAIN, _sidecar_digest"
+ },
+ "tensors": {
+  "span_head.abstain_end": {
+   "dtype": "float32",
+   "shape": [
+    1024
+   ],
+   "nbytes": 4096,
+   "digest": "0800397fbe71cc9fee01cdd871d0030f3d575b41a9fc30e3b38985a7edffc741"
+  },
+  "span_head.abstain_start": {
+   "dtype": "float32",
+   "shape": [
+    1024
+   ],
+   "nbytes": 4096,
+   "digest": "0800397fbe71cc9fee01cdd871d0030f3d575b41a9fc30e3b38985a7edffc741"
+  },
+  "span_head.end_proj.weight": {
+   "dtype": "float32",
+   "shape": [
+    1024,
+    1024
+   ],
+   "nbytes": 4194304,
+   "digest": "18d128f23b00d5758632cf7ca51273bd57e3d7392cd121aaf498d57ce4e09ca0"
+  },
+  "span_head.start_proj.weight": {
+   "dtype": "float32",
+   "shape": [
+    1024,
+    1024
+   ],
+   "nbytes": 4194304,
+   "digest": "9e02624fb85b18254e63d3fd9ca4817b9ae8bc1f43300e0451a7369c0855edb1"
+  }
+ },
+ "construction": {
+  "path": "python/qd_train/backbone.py:983-1000: torch.manual_seed(seed), then SpanPointerHead(tower.hidden_size) built on the CPU and moved to float32",
+  "seed": 0,
+  "hidden": 1024,
+  "stand_in_tower": "tiny Qwen3.5 family (tools/qd_train_oracle_tiny.py), 2 layers, hidden 1024; only its hidden size reaches the head",
+  "checks": {
+   "bf16_master_tower_equals_fp32_tower": true,
+   "step_equals_direct_manual_seed_then_SpanPointerHead": true,
+   "content_digest_from_file_equals_in_memory": true
+  },
+  "default_device_or_dtype_set_anywhere": "no call to torch.set_default_device or torch.set_default_dtype in tools/real_ft_run.py or python/qd_train (rg, 2026-10-01; the one torch.device context there is the 'meta' skeleton at backbone.py:559, before the step), so a CUDA run's head is drawn on the CPU too [inferred: no CUDA host here]"
+ },
+ "compared_with": null,
+ "generator": {
+  "script": "tools/qd_train_oracle_span_head_init.py",
+  "script_sha256": "8ce1971525bef0aeeddc5f6adc942404a00697de3df30b35e6c89e4b5a64e628",
+  "command": "PYTHONPATH=python /Users/bharath/.venvs/ml/bin/python tools/qd_train_oracle_span_head_init.py --hidden 1024 --seed 0 --out /Users/bharath/Code/research/Lappi-decision/data/checkpoints/span-head-init/span_head_init-0p8b-seed0.safetensors --manifest crates/qd-train/tests/fixtures/span-head-init-0p8b-seed0.manifest.json",
+  "git_head": "619ba87278d9e2ef1f2b5d61cafa37338c4a75d3",
+  "python": "3.14.10",
+  "torch": "2.12.1",
+  "safetensors": "0.8.0",
+  "device": "cpu"
+ }
+}
