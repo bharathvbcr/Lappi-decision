@@ -32,8 +32,8 @@ use std::path::Path;
 use qd_export::bf16::{bf16_bits_to_f32, f16_bits_to_f32};
 use qd_export::safetensors::{Dtype, SafeTensorsFile};
 
-use crate::step::ParamSpec;
-use crate::trainer::HostParams;
+use ojas_train::lappi::step::ParamSpec;
+use ojas_train::lappi::trainer::HostParams;
 
 /// The host entry's tensor name: `d17.delta`, as in `tools/ckpt_average.py`'s `d17` tree,
 /// `qd-export` and `tools/gen_span_fixture.py`.

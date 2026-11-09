@@ -4,8 +4,12 @@ GAP-LORA2B-REDUCED-RUN-DEFAULT-CAP-1800S-2026-10-17 and
 GAP-RUN-CONTROL-DEFAULT-CAP-CALLERS-OUTSIDE-L-OPS-2026-10-17: ``real_ft_run.py`` filled in a
 1800 s cap when ``--wall-clock-cap-s`` was left out, and a registered, non-quick run silently
 stopped after about 13 steps. ``WallClockCap.resolve(cap, quick)`` is the Python twin of
-``crates/qd-train/src/run_control.rs`` ``WallClockCap::resolve``; the tests pin the two to one
-value and one refusal.
+``WallClockCap::resolve`` in ojas-train's ``lappi/run_control.rs``, which qd-train re-exports as
+``qd_train::run_control`` (the Lappi copy moved to ojas with card ft-d066187f); the tests pin the
+two to one value and one refusal. The Rust text is read through the resolved sibling checkout
+``<repo>/../ojas`` and a missing file is an error, never a skip: rule 4 (a wall-clock cap is
+required) is asserted here or the suite fails. ``crates/qd-train/tests/wall_clock_cap_boundary.rs``
+asserts the same rule at Lappi's own call boundary.
 """
 
 from __future__ import annotations
@@ -23,17 +27,29 @@ sys.path.insert(0, str(REPO / "python"))
 from qd_train.run_control import MAX_CAP_S, QUICK_CAP_S, WallClockCap  # noqa: E402
 
 TORCH_REASON = "torch is an optional 'mac' extra, not in .venv"
-RUST = (REPO / "crates" / "qd-train" / "src" / "run_control.rs").read_text(encoding="utf-8")
+OJAS_RUN_CONTROL = REPO.parent / "ojas" / "ojas-train" / "src" / "lappi" / "run_control.rs"
+
+
+def _rust_source() -> str:
+    """ojas-train's run control, read as text; absent is a hard failure, not a skip."""
+    if not OJAS_RUN_CONTROL.is_file():
+        raise AssertionError(
+            f"{OJAS_RUN_CONTROL} is missing: this rule is asserted against ojas-train's "
+            "run_control.rs through the sibling checkout <repo>/../ojas, and cannot be checked "
+            "without it"
+        )
+    return OJAS_RUN_CONTROL.read_text(encoding="utf-8")
 
 
 def _rust_quick_cap_s() -> float:
-    found = re.search(r"pub const QUICK_CAP_S: f64 = ([0-9_.]+);", RUST)
+    found = re.search(r"pub const QUICK_CAP_S: f64 = ([0-9_.]+);", _rust_source())
     assert found, "run_control.rs no longer defines QUICK_CAP_S"
     return float(found.group(1).replace("_", ""))
 
 
 def _rust_refusal() -> str:
-    block = RUST[RUST.index("pub fn resolve("):]
+    rust = _rust_source()
+    block = rust[rust.index("pub fn resolve("):]
     literal = re.search(r'\(None, false\) => Err\(RunControlError::Invalid\(\s*"(.*?)"\s*\.into',
                         block, re.S)
     assert literal, "run_control.rs resolve() no longer refuses (None, false)"
@@ -46,6 +62,17 @@ def test_the_quick_cap_and_the_refusal_are_the_rust_ones() -> None:
     with pytest.raises(ValueError) as refused:
         WallClockCap.resolve(None, False)
     assert str(refused.value) == _rust_refusal()
+
+
+def test_qd_train_has_no_run_control_of_its_own_and_reexports_ojas_trains() -> None:
+    assert not (REPO / "crates" / "qd-train" / "src" / "run_control.rs").exists(), (
+        "a second run_control.rs in qd-train would drift from the one this suite pins"
+    )
+    lib = (REPO / "crates" / "qd-train" / "src" / "lib.rs").read_text(encoding="utf-8")
+    reexport = re.search(r"pub use ojas_train::lappi::\{([^}]*)\};", lib)
+    assert reexport and "run_control" in reexport.group(1), (
+        "qd_train::run_control must be ojas-train's run control"
+    )
 
 
 def test_resolve_follows_the_rust_truth_table() -> None:

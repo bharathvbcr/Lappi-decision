@@ -863,6 +863,8 @@ dependencies = [
 name = "qd-train"
 version = "0.1.0"
 dependencies = [
+ "ojas-io",
+ "ojas-train",
  "qd-export",
  "serde",
  "serde_json",

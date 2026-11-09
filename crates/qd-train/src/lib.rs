@@ -15,7 +15,6 @@
 //! objective's traits. [`pyjson`] (the bytes Python hashes) and [`tristate`] are shared by both
 //! halves. None of it depends on tessl, so the crate builds and tests on Linux too.
 
-pub mod adamw;
 pub mod d17;
 pub mod export;
 pub mod files;
@@ -23,19 +22,19 @@ pub mod ft_data;
 pub mod held_out;
 pub mod ledger;
 pub mod lora_init;
-pub mod mock;
 pub mod np_random;
 pub mod npy;
 pub mod npz;
 pub mod objective;
 pub mod pyjson;
-pub mod recipe;
 pub mod remap;
-pub mod run_control;
-pub mod schedule;
 pub mod shards;
 pub mod span_head;
-pub mod step;
 pub mod supervision;
-pub mod trainer;
 pub mod tristate;
+
+// The trainer half's moving set lives in ojas (`ojas-train`, imported from this crate at Lappi
+// fecfd5d); re-exported under the paths Lappi code and tests always used, so there is one
+// definition of each and no copy here to drift. `pyjson` is a Lappi adapter over ojas's: see
+// its module doc.
+pub use ojas_train::lappi::{adamw, mock, recipe, run_control, schedule, step, trainer};

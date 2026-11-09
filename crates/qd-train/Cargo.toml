@@ -20,6 +20,14 @@ path = "src/lib.rs"
 # The export's safetensors writer and bf16 cast (export.rs), reused rather than duplicated. A
 # path dependency inside this workspace; qd-export builds on the Linux box (no Metal in it).
 qd-export = { path = "../qd-export" }
+# The trainer half's moving set (step, trainer, schedule, recipe, adamw, mock, run_control,
+# pyjson), imported into ojas at Lappi fecfd5d and owned there now. Path dependencies on sibling
+# ojas crates, as qd-train-metal does for ojas-core/ojas-qwen35; ojas-train and ojas-io depend on
+# ojas-core only, build on every host and add no registry crate. In a worktree under
+# .claude/worktrees/ the path goes through the local `ojas` symlink (never committed).
+ojas-train = { path = "../../../ojas/ojas-train" }
+# `ojas_io::json::JsonValue`, the value type ojas-train's pyjson is typed on (src/pyjson.rs).
+ojas-io = { path = "../../../ojas/ojas-io" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

@@ -1,0 +1,51 @@
+# wA batch run 1 (lappi 900ba91), 2026-11-08, mac_heavy ticket finished 23:04Z exit 0; every step below is the real exit
+lappi=900ba91f718f87b848ec41b84ca4abbc3faf00ee ojas-live=dd41efd72436892d45a82ac90249dfd3a436dd50 dirty=       0
+B-baseline-qdtrain-qdtrainmetal-qdmetal (ojas 4123dfb): exit=101
+A-switched-qdtrain-qdtrainmetal-qdmetal (ojas c8e43e7): exit=101
+A2-workspace-no-run (ojas c8e43e7): exit=101
+O-ojas-train-own-tests (ojas c8e43e7): exit=101
+P-pytest-after-fix (ojas c8e43e7): exit=1
+P0-pytest-before-fix-expected-red (ojas c8e43e7): exit=2
+E-evidence-for-pin-recommendation-dd41efd-no-run (ojas dd41efd): exit=101
+V-dev-verify-real (ojas live-n/a): exit=1
+ALLDONE
+
+## A-switched-qdtrain-qdtrainmetal-qdmetal (first lines)
+=== A-switched-qdtrain-qdtrainmetal-qdmetal | ojas=c8e43e7 | env CARGO_TARGET_DIR=/private/tmp/claude-501/-Users-bharath-Code-research-Lappi-decision/0d684737-8a32-483d-a2e2-b8a531c6bef2/scratchpad/wA
+   1 error: could not compile `qd-train` (lib) due to 3 previous errors
+   3 error[E0603]: function `hex` is private
+   1 exit=101
+
+## B-baseline-qdtrain-qdtrainmetal-qdmetal (first lines)
+=== B-baseline-qdtrain-qdtrainmetal-qdmetal | ojas=4123dfb | env CARGO_TARGET_DIR=/private/tmp/claude-501/-Users-bharath-Code-research-Lappi-decision/0d684737-8a32-483d-a2e2-b8a531c6bef2/scratchpad/wA
+   1     |                                                                                        ^^^^^^^^^^ could not find `FenceError` in `ojas_core`
+   1     |                                                               ^^^^^^^^^^ could not find `FenceError` in `ojas_core`
+   1     |                                                     ^^^^^^^^^^ could not find `FenceError` in `ojas_core`
+   3     |                                    ^^^^^^^^^^ could not find `FenceError` in `ojas_core`
+   2     |                                   ^^^^^^^^^^ could not find `FenceError` in `ojas_core`
+   1    |                                          no `FenceError` in the root
+   1 148 |     fn submitted(&self) -> Result<u64, ojas_core::FenceError> {
+   1 150 |             return Err(ojas_core::FenceError::Poisoned);
+   1 155 |     fn completed(&self) -> Result<u64, ojas_core::FenceError> {
+   1 157 |             return Err(ojas_core::FenceError::Poisoned);
+   1 159 |         self.checked_value().map_err(|_| ojas_core::FenceError::Poisoned)
+   1 166 |     fn wait(&self, value: u64) -> Result<(), ojas_core::FenceError> {
+
+## O-ojas-train-own-tests (first lines)
+=== O-ojas-train-own-tests | ojas=c8e43e7 | env CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.claude/worktrees/wA-ojas-switch/target-ojas cargo test --manifest-path /private/tmp/claude
+   1 error: failed to load manifest for workspace member `/private/tmp/claude-501/-Users-bharath-Code-research-Lappi-decision/0d684737-8a32-483d-a2e2-b8a531c6bef2/scratchpad/wA-batch-scratch/a/ojas/ojas-capi`
+   1 exit=101
+
+## P0-pytest-before-fix-expected-red (first lines)
+=== P0-pytest-before-fix-expected-red | ojas=c8e43e7 | bash -c echo "the test reads ojas at: $(cd "$1/f/tree/.." && pwd -P)/ojas (archive of c8e43e7, not the live checkout)"; shift; exec "$@" _ /priva
+   1 E   FileNotFoundError: [Errno 2] No such file or directory: '/private/tmp/claude-501/-Users-bharath-Code-research-Lappi-decision/0d684737-8a32-483d-a2e2-b8a531c6bef2/scratchpad/wA-batch-scratch/f/tree/crates/qd-trai
+   1 exit=2
+
+## V-dev-verify-real (first lines)
+=== V-dev-verify-real | ojas=live-n/a | timeout 1800 dev verify ft-d066187fdc2e8fab5ada677e516113c8 --json --mode advisory --project-root /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/
+   1   "error": "DevCouncil state is unavailable in this directory.",
+   1 exit=1
+
+## P-pytest-after-fix
+E               subprocess.CalledProcessError: Command '['git', 'rev-parse', '--verify', '0632f693d3b765b726499e7b4bf19c67959b75cb^{commit}']' returned non-zero exit status 128.
+==================== 1 failed, 6 passed, 1 warning in 2.74s ====================

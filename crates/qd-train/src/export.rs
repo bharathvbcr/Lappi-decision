@@ -46,7 +46,7 @@ use qd_export::safetensors::{Dtype, PlannedTensor, Writer};
 use serde_json::Value;
 
 use crate::pyjson::{CANONICAL, PyJsonError, dumps, float, obj};
-use crate::run_control::hex;
+use ojas_io::sha256::to_hex as hex;
 use crate::step::ParamSpec;
 
 /// `real_ft_run.METAL_EXPORT_SOURCE`: the scored export's manifest `from`.
