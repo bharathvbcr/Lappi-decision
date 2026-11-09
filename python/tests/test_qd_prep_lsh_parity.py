@@ -415,3 +415,55 @@ def test_benchmark_lsh_reference_against_qd_prep_interleaved_min_of_n(qd_prep: P
         "speedup_min_over_min": round(min(times["reference"]) / min(times["qd_prep"]), 1),
     }))
     assert min(times["qd_prep"]) < min(times["reference"])
+
+
+def _crossing_case(rows):
+    """Every row's text as a unit, a split label by row-id parity, and a touching subset."""
+    texts = {r.row_id: r.dedupe_text for r in rows}
+    split_of = {uid: ("a" if sum(map(ord, uid)) % 2 else "b") for uid in texts}
+    touching = frozenset(uid for i, uid in enumerate(sorted(texts)) if i % 3 == 0)
+    return texts, split_of, touching
+
+
+def _sized(found):
+    return None if found is None else (len(found[0]), list(found[1]), list(found[2]))
+
+
+def test_the_native_crossing_search_is_the_references(qd_prep: Path, monkeypatch) -> None:
+    """Fable's ruling 2 (2026-11-09): inside the block, qd_data.split._crossing_near_duplicates
+    bands in qd-prep lsh (QDPLSIN3) and receives only the crossing pairs and the candidate count.
+    Every result -- candidate count, crossing pairs, offenders, and None when the bound truncates
+    -- is the reference's, with and without a touching subset; the reference bands only
+    canary-sized subsets; and the reference function is back after the block."""
+    rows = _corpus_rows()
+    texts, split_of, touching = _crossing_case(rows)
+    reference = split_module._crossing_near_duplicates
+    cases = [(only, bound) for only in (None, touching) for bound in (10**9, 3)]
+    want = [
+        _sized(reference(texts, split_of=split_of, config=CONFIG, max_candidate_pairs=bound,
+                         only_pairs_touching=only))
+        for only, bound in cases
+    ]
+    assert want[0] is not None and want[0][0] > 3, "the corpus must exercise the search"
+    assert want[1] is None, "a bound of 3 must truncate"
+    assert any(w and w[1] for w in want), "some pair must cross a label"
+    sizes: list[int] = []
+
+    def counting(signatures, *, config, max_pairs):  # type: ignore[no-untyped-def]
+        sizes.append(len(signatures))
+        return candidate_pairs(signatures, config=config, max_pairs=max_pairs)
+
+    for module in (minhash_module, dedupe_module, split_module):
+        monkeypatch.setattr(module, "candidate_pairs", counting)
+    with pipeline.native_minhash(rows, config=CONFIG):
+        assert split_module._crossing_near_duplicates is not reference
+        got = [
+            _sized(split_module._crossing_near_duplicates(
+                texts, split_of=split_of, config=CONFIG, max_candidate_pairs=bound,
+                only_pairs_touching=only))
+            for only, bound in cases
+        ]
+    assert split_module._crossing_near_duplicates is reference
+    assert got == want
+    assert sizes and max(sizes) <= 6 * pipeline.NATIVE_LSH_CANARIES, sizes
+

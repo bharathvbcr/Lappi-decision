@@ -32,6 +32,20 @@
 //! Reply (`QDPLSOK1`): `magic 8 | truncated u8 | n_pairs u64 | n_pairs x (lo u32, hi u32)`, key
 //! indices in the order the reference added the pairs, `key[lo] < key[hi]` bytewise.
 //!
+//! **Crossing pairs** (`QDPLSIN3`, Fable's ruling 2 of 2026-11-09,
+//! `AUDIT/ojas-train-readiness-2026-11-09/fable-rulings-2026-11-09.md`). `qd_data.split`'s
+//! cross-split checks ask only which candidate pairs cross a repo split (and, for the composed
+//! file-level check, have a composed end). Returning every candidate pair to Python, which then
+//! holds them as a set of string tuples, is what bounded the composed-file search at 12.5
+//! million pairs. A `QDPLSIN3` request is a `QDPLSIN2` request followed by
+//! `n_keys x u32 split label | n_keys x u8 touch flag`. The search is the same walk (same
+//! pairs, same order, same `max_pairs` truncation over ALL candidates), and the reply
+//! (`QDPLSOK2`) is
+//! `magic 8 | truncated u8 | n_candidates u64 | n_crossing u64 | n_crossing x (lo u32, hi u32)`:
+//! the count of every candidate pair, and only the pairs whose labels differ and one of whose
+//! keys has its touch flag set (all flags set is `only_pairs_touching=None`), in the order
+//! the walk added them.
+//!
 //! Keys are opaque bytes, ordered bytewise. The caller encodes each `str` key with UTF-8 and
 //! `surrogatepass`, which writes every code point (a lone surrogate included) in UTF-8's bit
 //! layout, so bytewise order is Python's code-point order for `str`. A bands or rows of zero
@@ -47,6 +61,10 @@ pub const INPUT_MAGIC: &[u8; 8] = b"QDPLSIN1";
 /// The request with the agreement prefilter (see the module docs).
 pub const INPUT_MAGIC_V2: &[u8; 8] = b"QDPLSIN2";
 pub const OUTPUT_MAGIC: &[u8; 8] = b"QDPLSOK1";
+/// The crossing-pairs request (see the module docs).
+pub const INPUT_MAGIC_V3: &[u8; 8] = b"QDPLSIN3";
+/// The crossing-pairs reply.
+pub const OUTPUT_MAGIC_V2: &[u8; 8] = b"QDPLSOK2";
 /// A per-mille prefilter cannot ask for more than every position.
 pub const MAX_AGREEMENT_PERMILLE: u32 = 1000;
 /// The phase-4 rebuild's largest call is ~280 thousand keys of 128 values, ~290 MB; J1's is
@@ -73,6 +91,23 @@ pub struct Request<'b> {
     pub values: Vec<u64>,
     /// The agreement prefilter in per mille of `bands * rows`; 0 is none.
     pub min_agreement_permille: u32,
+    /// A `QDPLSIN3` request's per-key split labels and touch flags.
+    pub crossing: Option<Crossing>,
+}
+
+/// Which pairs a `QDPLSIN3` request returns: labels differ and one end is flagged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crossing {
+    pub labels: Vec<u32>,
+    pub touch: Vec<bool>,
+}
+
+impl Crossing {
+    /// Whether `(a, b)` crosses a split with a flagged end.
+    pub fn keeps(&self, (a, b): (u32, u32)) -> bool {
+        let (a, b) = (a as usize, b as usize);
+        self.labels[a] != self.labels[b] && (self.touch[a] || self.touch[b])
+    }
 }
 
 /// Parse and validate a request. Nothing is hashed until all of it has been read.
@@ -85,14 +120,16 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
     }
     let mut c = Cursor::new(buf);
     let magic = c.take(8, "the magic")?;
-    let prefiltered = match &buf[magic] {
-        m if m == INPUT_MAGIC => false,
-        m if m == INPUT_MAGIC_V2 => true,
+    let (prefiltered, crossing) = match &buf[magic] {
+        m if m == INPUT_MAGIC => (false, false),
+        m if m == INPUT_MAGIC_V2 => (true, false),
+        m if m == INPUT_MAGIC_V3 => (true, true),
         _ => {
             return Err(format!(
-                "input does not start with {:?} or {:?}",
+                "input does not start with {:?}, {:?} or {:?}",
                 String::from_utf8_lossy(INPUT_MAGIC),
-                String::from_utf8_lossy(INPUT_MAGIC_V2)
+                String::from_utf8_lossy(INPUT_MAGIC_V2),
+                String::from_utf8_lossy(INPUT_MAGIC_V3)
             ));
         }
     };
@@ -142,6 +179,29 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
             .ok_or("the signature bytes overflow")?,
         "signatures",
     )?;
+    let crossing = if crossing {
+        let labels = c.take(keys.len() * 4, "split labels")?;
+        let touch = c.take(keys.len(), "touch flags")?;
+        let touch: Vec<bool> = buf[touch]
+            .iter()
+            .map(|&f| match f {
+                0 => Ok(false),
+                1 => Ok(true),
+                other => Err(format!("a touch flag of {other}; 0 or 1")),
+            })
+            .collect::<Result<_, _>>()?;
+        Some(Crossing {
+            labels: buf[labels]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|v| u32::from_le_bytes(*v))
+                .collect(),
+            touch,
+        })
+    } else {
+        None
+    };
     if c.at != buf.len() {
         return Err(format!(
             "{} bytes follow the last of {n_keys} signatures; refusing a file that is not \
@@ -162,6 +222,7 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
         keys,
         values,
         min_agreement_permille,
+        crossing,
     })
 }
 
@@ -214,11 +275,24 @@ impl Request<'_> {
     /// The reference's pairs, in the order it added them, and whether it stopped at
     /// `max_pairs`. The result does not depend on `threads`.
     pub fn candidate_pairs(&self, threads: usize) -> Result<(Vec<(u32, u32)>, bool), String> {
+        let mut order: Vec<(u32, u32)> = Vec::new();
+        let (_, truncated) = self.walk(threads, |pair| order.push(pair))?;
+        Ok((order, truncated))
+    }
+
+    /// `candidate_pairs`' walk, handing each pair to `on_pair` in the order the reference adds
+    /// it. Returns how many pairs were added and whether the walk stopped past `max_pairs`.
+    /// The walk holds the set of pairs seen (as the reference does), not their order.
+    pub fn walk(
+        &self,
+        threads: usize,
+        mut on_pair: impl FnMut((u32, u32)),
+    ) -> Result<(u64, bool), String> {
         let hasher = Keyed::new(&[], 16)?;
         let mut seen: HashSet<(u32, u32)> = HashSet::new();
         // Pairs the prefilter turned down, so a pair two bands propose is compared once.
         let mut rejected: HashSet<(u32, u32)> = HashSet::new();
-        let mut order: Vec<(u32, u32)> = Vec::new();
+        let mut added: u64 = 0;
         for band in 0..self.bands {
             let digests = self.band_digests(band, threads, &hasher);
             // Buckets in the order their first member arrived: a Python dict's iteration.
@@ -249,17 +323,48 @@ impl Request<'_> {
                             }
                         }
                         if seen.insert(pair) {
-                            order.push(pair);
-                            if order.len() as u64 > self.max_pairs {
-                                return Ok((order, true));
+                            on_pair(pair);
+                            added += 1;
+                            if added > self.max_pairs {
+                                return Ok((added, true));
                             }
                         }
                     }
                 }
             }
         }
-        Ok((order, false))
+        Ok((added, false))
     }
+
+    /// A `QDPLSIN3` request's answer: every candidate pair counted, the crossing ones kept in
+    /// the walk's order, and whether the walk stopped past `max_pairs`.
+    pub fn crossing_pairs(&self, threads: usize) -> Result<(u64, Vec<(u32, u32)>, bool), String> {
+        let crossing = self
+            .crossing
+            .as_ref()
+            .ok_or("not a QDPLSIN3 request: it carries no split labels")?;
+        let mut kept = Vec::new();
+        let (n, truncated) = self.walk(threads, |pair| {
+            if crossing.keeps(pair) {
+                kept.push(pair);
+            }
+        })?;
+        Ok((n, kept, truncated))
+    }
+}
+
+/// A `QDPLSOK2` reply's bytes.
+pub fn encode_crossing_output(n_candidates: u64, pairs: &[(u32, u32)], truncated: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(8 + 1 + 8 + 8 + pairs.len() * 8);
+    out.extend_from_slice(OUTPUT_MAGIC_V2);
+    out.push(u8::from(truncated));
+    out.extend_from_slice(&n_candidates.to_le_bytes());
+    out.extend_from_slice(&(pairs.len() as u64).to_le_bytes());
+    for (lo, hi) in pairs {
+        out.extend_from_slice(&lo.to_le_bytes());
+        out.extend_from_slice(&hi.to_le_bytes());
+    }
+    out
 }
 
 /// The reply's bytes.
@@ -278,6 +383,22 @@ pub fn encode_output(pairs: &[(u32, u32)], truncated: bool) -> Vec<u8> {
 /// `qd-prep lsh`: request bytes in, reply bytes and a summary line out.
 pub fn run_lsh(buf: &[u8], threads: usize) -> Result<(Vec<u8>, String), String> {
     let request = parse(buf)?;
+    if request.crossing.is_some() {
+        let (n, kept, truncated) = request.crossing_pairs(threads)?;
+        return Ok((
+            encode_crossing_output(n, &kept, truncated),
+            format!(
+                "qd-prep lsh: {} keys x {} bands of {} rows (agreement >= {} per mille) -> {n} \
+                 pairs{}, {} crossing a split with a touched end, on {threads} thread(s)",
+                request.keys.len(),
+                request.bands,
+                request.rows,
+                request.min_agreement_permille,
+                if truncated { " (truncated)" } else { "" },
+                kept.len(),
+            ),
+        ));
+    }
     let (pairs, truncated) = request.candidate_pairs(threads)?;
     Ok((
         encode_output(&pairs, truncated),
@@ -531,5 +652,113 @@ mod tests {
         assert_eq!(bytes[8], 1);
         assert_eq!(u64::from_le_bytes(bytes[9..17].try_into().unwrap()), 1);
         assert_eq!(&bytes[17..], &[0, 0, 0, 0, 2, 0, 0, 0]);
+    }
+
+    /// A `QDPLSIN3` request: `request_v2`'s bytes, then the labels and touch flags.
+    fn request_v3(v2: Vec<u8>, labels: &[u32], touch: &[u8]) -> Vec<u8> {
+        let mut out = INPUT_MAGIC_V3.to_vec();
+        out.extend_from_slice(&v2[8..]);
+        for l in labels {
+            out.extend_from_slice(&l.to_le_bytes());
+        }
+        out.extend_from_slice(touch);
+        out
+    }
+
+    /// Forty keys whose 4 bands of 2 rows draw from three values each, so many pairs collide and
+    /// the prefilter (500 per mille) rejects some. Deterministic.
+    fn crowd() -> (Vec<String>, Vec<Vec<u64>>) {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % 3
+        };
+        let keys: Vec<String> = (0..40).map(|i| format!("u{i:02}")).collect();
+        let sigs = keys
+            .iter()
+            .map(|_| (0..8).map(|_| next()).collect())
+            .collect();
+        (keys, sigs)
+    }
+
+    /// The crossing reply is the V2 walk filtered: the same total, and exactly the V2 pairs that
+    /// cross a label with a touched end, in V2's order. Holds truncated and not, on 1 and 4
+    /// threads, with every flag set (`only_pairs_touching=None`) and with some.
+    #[test]
+    fn crossing_pairs_are_the_filtered_walk() {
+        let (keys, sigs) = crowd();
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let labels: Vec<u32> = (0..40).map(|i| i % 3).collect();
+        for touch in [
+            vec![1u8; 40],
+            (0..40).map(|i| u8::from(i % 5 == 0)).collect(),
+        ] {
+            for max_pairs in [1_000_000u64, 25, 0] {
+                let v2 = request_v2(4, 2, 500, max_pairs, &refs, &sigs);
+                let (all, truncated) = pairs(&v2, 1);
+                let req = parse(&request_v3(v2.clone(), &labels, &touch)).unwrap();
+                for threads in [1, 4] {
+                    let (n, kept, t) = req.crossing_pairs(threads).unwrap();
+                    assert_eq!((n, t), (all.len() as u64, truncated));
+                    let want: Vec<(u32, u32)> = all
+                        .iter()
+                        .copied()
+                        .filter(|&(a, b)| {
+                            labels[a as usize] != labels[b as usize]
+                                && (touch[a as usize] == 1 || touch[b as usize] == 1)
+                        })
+                        .collect();
+                    assert_eq!(kept, want);
+                }
+                assert!(!all.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn a_crossing_request_must_be_exact_and_its_flags_binary() {
+        let (keys, sigs) = crowd();
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let v2 = request_v2(4, 2, 500, 100, &refs, &sigs);
+        let labels = vec![0u32; 40];
+        let mut bad = vec![0u8; 40];
+        bad[3] = 2;
+        assert!(
+            parse(&request_v3(v2.clone(), &labels, &bad))
+                .unwrap_err()
+                .contains("touch flag")
+        );
+        let mut short = request_v3(v2.clone(), &labels, &[0u8; 40]);
+        short.pop();
+        assert!(parse(&short).is_err());
+        let mut long = request_v3(v2.clone(), &labels, &[0u8; 40]);
+        long.push(0);
+        assert!(parse(&long).is_err());
+        // A V2 request carries no labels, so it cannot be asked for crossing pairs.
+        assert!(parse(&v2).unwrap().crossing_pairs(1).is_err());
+    }
+
+    #[test]
+    fn the_crossing_reply_is_magic_flag_total_count_and_pairs() {
+        let bytes = encode_crossing_output(7, &[(0, 2)], true);
+        assert_eq!(&bytes[..8], OUTPUT_MAGIC_V2);
+        assert_eq!(bytes[8], 1);
+        assert_eq!(u64::from_le_bytes(bytes[9..17].try_into().unwrap()), 7);
+        assert_eq!(u64::from_le_bytes(bytes[17..25].try_into().unwrap()), 1);
+        assert_eq!(&bytes[25..], &[0, 0, 0, 0, 2, 0, 0, 0]);
+        let (keys, sigs) = crowd();
+        let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+        let v3 = request_v3(
+            request_v2(4, 2, 500, 100, &refs, &sigs),
+            &vec![0u32; 40],
+            &[1u8; 40],
+        );
+        let (reply, line) = run_lsh(&v3, 2).unwrap();
+        assert_eq!(&reply[..8], OUTPUT_MAGIC_V2);
+        // One label for every key: nothing crosses.
+        assert_eq!(u64::from_le_bytes(reply[17..25].try_into().unwrap()), 0);
+        assert!(line.contains("0 crossing"), "{line}");
     }
 }
