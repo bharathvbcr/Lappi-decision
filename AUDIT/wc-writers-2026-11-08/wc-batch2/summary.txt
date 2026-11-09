@@ -1,0 +1,12 @@
+12-base-rust exit 0
+13-red-rust-cli exit 101
+14-red-rust-lib exit 101
+20-green-rust exit 0
+22-fmt exit 0
+23-clippy exit 101
+30-green-py exit 1
+31-ruff exit 0
+32-main-head exit 0
+33-main-status exit 0
+34-main-two-tests exit 1
+batch-done

@@ -142,6 +142,9 @@ def _run(
         "MAC_HEAVY_MAX_LOAD": "999999", "MAC_HEAVY_MAX_PROCS": "999999",
         "MAC_HEAVY_MIN_FREE_GB": "0", "MAC_HEAVY_MAX_WAIT_S": "60",
         "MAC_HEAVY_QD_SOCKET": str(sock),
+        # no machine-wide cargo slot gate: an absent directory is not busy, so a busy host (exit 76,
+        # seen in the second batch) cannot fail what these tests observe
+        "MAC_HEAVY_CARGO_SLOTS_DIR": str(tmp_path / "no-cargo-slots"),
     })
     env.update(extra)
     return subprocess.run(["bash", str(SCRIPT), *args], capture_output=True, text=True,

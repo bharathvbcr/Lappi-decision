@@ -24,9 +24,29 @@ One batched job (`build/wc-batch.sh`, ticket 31, waited 9520 s) ran every step; 
 | 40 `qd-release-check check` on the v0.1 preview | see AC2 |
 | 90 `dev verify` | **NOT RUN**: exit 1, `{"error": "DevCouncil state is unavailable in this directory.", "ok": false}` (GAP-WC-DEV-VERIFY-NOT-RUN-2026-11-08) |
 
-**Edits made after the batch, so unverified by any run:** the clippy fix in `export.rs`, rustfmt of three Rust
-files, the verbatim-test stub, three docstring/line wraps. `build/wc-batch2.sh` (copy in the AUDIT directory)
-re-runs exactly these plus the Rust fails-before; it was not submitted (one ticket per lane).
+### Second batch (`wC-batch2`, ticket 46, waited 3360 s, ran 2026-11-09 00:16Z-00:22Z; logs in AUDIT/.../wc-batch2/)
+| step | result |
+| --- | --- |
+| 12 Rust baseline, unmodified qd-export (7 suites) | exit 0, all ok (scratch symlinks fixed the manifest load) |
+| 13 fails-before, `adapter_visibility_cli` vs unmodified qd-export | exit 101: 4 failed at runtime (`error: unexpected argument '--adapter-visibility' found`) |
+| 14 fails-before, `adapter_visibility` vs unmodified qd-export | exit 101: does not compile (`unresolved import qd_export::AdapterVisibility`, no field `adapter_visibility` on `ExportRequest`) |
+| 20 green `cargo test -p qd-export` | exit 0 (5 + 4 new tests passed again) |
+| 22 rustfmt on my Rust files | exit 0 |
+| 23 clippy `-p qd-export --all-targets -D warnings` | **NOT RUN for qd-export**: exit 101 on `qd-train` (lib), `collapsible_if` in a crate this lane does not touch, so qd-export was never linted. Needs `--no-deps`; not re-run |
+| 31 ruff on my Python files | exit 0 ("All checks passed") |
+| 30 pytest (6 test files + test_gaps_ledger + test_lint_gate) | 92 passed, 3 failed: (a) `test_only_the_fit_steps_receive_the_marker` and (b) `test_no_extraction_or_gate_step_is_marked_under_redo` got exit 76 from the nested `mac_heavy.sh` instead of 0/66: 76 is its busy-machine/cargo-slot exit and the host was loaded by other lanes (inferred from the exit code; both passed in batch 1). Fixed by pointing the tests at an absent cargo-slots dir (hermetic); **not re-run**. (c) `test_the_repository_has_no_ruff_findings`, see below |
+| 34 two reds on a REAL main checkout (HEAD 61549f6, dirty: gaps.jsonl, tools/span_refit_extract.py, two untracked files, so not a clean main) | `test_every_gap_id_cited_in_a_tracked_file_exists_in_the_ledger` FAILS on main too (`GAP-WSP-MPS-FOOTPRINT-CREEP cited in tools/span_refit_extract.py`, a dirty file another session holds): attributed to main, not this lane. `test_the_repository_has_no_ruff_findings` and `test_ruff_is_installed_not_merely_declared` PASS on main |
+
+The ruff-findings test fails on this branch's worktree and passed on main, with an identical `pyproject.toml` (cmp). Cause
+(read from the failure, not guessed): the findings are printed as `.claude/worktrees/wC-writers/tools/span_refit_score.py`,
+i.e. relative to the main checkout as cwd, so the `per-file-ignores` globs (`tools/span_refit_score.py`) do not match; I
+confirmed `ruff check tools/span_refit_score.py` is clean from main and has 12 findings from the worktree. A location
+artifact of running the suite from a `.claude/worktrees/` tree, not a finding about this lane's files (step 31 is clean).
+
+Sibling drift: no step failed inside `ojas-core` or `tessl`.
+
+**Edits made after the second batch, unverified by any run:** the hermetic cargo-slots env in
+`test_training_launchers_marker.py::_run`.
 
 ## What was measured (ledger rows)
 
