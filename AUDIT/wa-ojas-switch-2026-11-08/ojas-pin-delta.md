@@ -51,6 +51,16 @@ are the owner's. (Neither `upstream.lock.json` nor any file in Lappi records a t
 | Checkpoints parse through `ojas_io::parse_json` (100 MB input cap, depth 64) | ojas-train trainer | Estimated 250 to 330 bytes per step: a 12,176-step run is about 3 to 4 MB (HANDOFF). |
 | ojas-core, ojas-io, ojas-train: no dependencies beyond each other | their Cargo.toml (dd41efd and c8e43e7) | No registry crate is added to Lappi's graph. |
 
+## Known limit the pin carries until ojas fixes it
+
+`ResumeState::read` (ojas-train `trainer.rs:1506`) parses `trainer.json` with the default 100,000,000-byte JSON limit
+(ojas-io `json.rs:38`); the adversary's run at Lappi 82357456 / ojas dd41efd / tessl bdbfd34 (`adv_switch_moved.rs:177`) shows a
+111,088,910-byte body refused where serde_json read it. The full recipe is 12,176 steps per seed
+(`campaign/lora-2b-preregistered.json`, `steps.full_recipe`); its checkpoint is about 3 to 4 MB, **an estimate** (no old checkpoint
+on disk to measure), from 250 to 330 bytes per step, **an estimate by reading** the writer. No run above the bound (about 300,000
+to 400,000 steps) until the ojas fix lands and the pin moves past it. Other stricter `parse_json` behaviour (depth over 64,
+duplicate keys, integers beyond u64) is in the HANDOFF; the writer's maximum depth is 4.
+
 ## Commits in 4123dfb..dd41efd touching ojas-train/ ojas-core/ ojas-io/ ojas-qwen35/
 
 Command: `git -C /Users/bharath/Code/research/ojas log --oneline 4123dfb..dd41efd -- ojas-train/ ojas-core/ ojas-io/ ojas-qwen35/`
