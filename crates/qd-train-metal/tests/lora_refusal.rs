@@ -1,11 +1,12 @@
-//! A LoRA recipe given to qd-train-metal is refused on the host, before the shard door, the
-//! snapshot or the GPU, and never becomes an `f32`-labelled row (ft-57fc7484 item b5).
+//! The LoRA recipe on the command line (ft-57fc7484 item b5, closed by the Tape port).
 //!
-//! The decision this pins (outcome b): at the pinned ojas `4123dfb` the only LoRA provider is
-//! `ojas_model::qwen35::TapeStepProvider::open_lora`, which implements ojas-train's copy of the
-//! `StepProvider` trait and sits behind a dependency this crate does not have. `Qwen35Provider`
-//! here is full fine-tuning, so there is no producer for `qd_train::ledger::lora_ft_row` to wire
-//! to. CPU only: nothing here opens a shard set, a snapshot or a GPU.
+//! Until the port, a LoRA recipe was refused here: the only provider was full fine-tuning and
+//! `qd_train::ledger::lora_ft_row` had no caller. qd-train-metal now opens ojas-model's
+//! `TapeStepProvider::open_lora` and writes its row through `lora_ft_row`. Pinned: a LoRA run
+//! parses only with its 17 D17 answer ids, refuses what the Tape LoRA path does not run here
+//! (the lower-layer split, `--resume`, `--checkpoint-every`), never resumes across the LoRA
+//! boundary, and takes its device pre-flight as all four flags or none. CPU only: nothing here
+//! opens a shard set, a snapshot or a GPU.
 
 use serde_json::json;
 
@@ -61,34 +62,79 @@ fn with(extra: &[&str]) -> Vec<String> {
     v
 }
 
+/// Seventeen distinct ids (sixteen letters, then noul), as `--answer-ids` takes them.
+const IDS: &str = "32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,248000";
+
 #[test]
-fn a_lora_recipe_is_refused_naming_the_missing_provider() {
+fn a_lora_recipe_with_its_answer_ids_parses_as_a_lora_run() {
+    for form in [
+        with(&["--optimizer-recipe", "lora", "--answer-ids", IDS]),
+        with(&["--optimizer-recipe=lora", &format!("--answer-ids={IDS}")]),
+    ] {
+        let a = parse(&form).expect("a LoRA run parses");
+        let lora = a.lora.expect("the LoRA recipe is recorded");
+        assert_eq!(lora.answer_ids[0], 32);
+        assert_eq!(lora.answer_ids[16], 248_000, "noul is the last row");
+        assert_eq!(a.checkpoint_recipe()["optimizer_recipe"], json!("lora"));
+    }
+}
+
+#[test]
+fn a_lora_recipe_without_answer_ids_is_refused_naming_the_d17_rows() {
     for form in [
         with(&["--optimizer-recipe", "lora"]),
         with(&["--optimizer-recipe=lora"]),
     ] {
         match parse(&form) {
             Err(ArgsError::Refused(m)) => {
-                assert!(
-                    m.contains("TapeStepProvider")
-                        && m.contains("no LoRA provider")
-                        && m.contains("lora_ft_row"),
-                    "the refusal must name the missing provider and the unwired row writer: {m}"
-                );
+                assert!(m.contains("--answer-ids") && m.contains("D17"), "{m}");
             }
-            other => panic!("a lora recipe must be Refused, got {other:?}"),
+            other => panic!("a LoRA recipe without its answer rows must be Refused, got {other:?}"),
         }
     }
 }
 
 #[test]
-fn only_the_two_known_recipe_labels_parse_and_f32_is_todays_run() {
+fn answer_ids_must_be_seventeen_distinct_ids_and_only_under_lora() {
+    let short = "1,2,3";
+    let repeated = "32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,32,248000";
+    for ids in [short, repeated, "1,2,x"] {
+        assert!(
+            matches!(
+                parse(&with(&["--optimizer-recipe", "lora", "--answer-ids", ids])),
+                Err(ArgsError::Usage(_))
+            ),
+            "{ids}"
+        );
+    }
+    assert!(matches!(
+        parse(&with(&["--answer-ids", IDS])),
+        Err(ArgsError::Usage(_))
+    ));
+}
+
+#[test]
+fn the_lora_recipe_refuses_the_lower_layer_split_and_checkpoints() {
+    for extra in [
+        &["--lower-layers-n", "8", "--lower-layers-lr-scale", "0.1"][..],
+        &["--resume", "/nonexistent/ckpt-5"][..],
+        &["--checkpoint-every", "10"][..],
+    ] {
+        let mut v = vec!["--optimizer-recipe", "lora", "--answer-ids", IDS];
+        v.extend_from_slice(extra);
+        assert!(
+            matches!(parse(&with(&v)), Err(ArgsError::Refused(_))),
+            "{extra:?}"
+        );
+    }
+}
+
+#[test]
+fn only_the_two_known_recipe_labels_parse_and_f32_is_the_default() {
     let plain = parse(&base()).unwrap();
     let named = parse(&with(&["--optimizer-recipe", "f32"])).unwrap();
-    assert_eq!(
-        plain, named,
-        "naming the only label this binary trains changes nothing"
-    );
+    assert_eq!(plain, named, "f32 is the default label");
+    assert!(plain.lora.is_none());
     for bad in ["master", "LoRA", "lora-2b", "adamw"] {
         assert!(
             matches!(
@@ -111,25 +157,52 @@ fn only_the_two_known_recipe_labels_parse_and_f32_is_todays_run() {
 
 #[test]
 fn a_resume_across_the_lora_boundary_is_refused_both_ways() {
-    let args = parse(&base()).unwrap();
-    // A checkpoint root whose recipe.json says it was trained as LoRA, resumed as full FT.
-    let mut saved = args.checkpoint_recipe();
-    saved["optimizer_recipe"] = json!("lora");
-    saved["precision"] = json!("lora");
-    let err = args.check_resume_recipe(&saved).unwrap_err();
+    let full = parse(&base()).unwrap();
+    let lora = parse(&with(&["--optimizer-recipe", "lora", "--answer-ids", IDS])).unwrap();
+    // A full fine-tune's recipe.json never names optimizer_recipe, so an existing checkpoint
+    // still resumes; a LoRA one does, and neither resumes as the other.
+    assert!(full.checkpoint_recipe().get("optimizer_recipe").is_none());
+    assert!(full.check_resume_recipe(&full.checkpoint_recipe()).is_ok());
+    let err = full
+        .check_resume_recipe(&lora.checkpoint_recipe())
+        .unwrap_err();
     assert!(err.contains("optimizer_recipe"), "{err}");
-    // The reverse: a full-FT checkpoint resumed under a LoRA label cannot be requested, because
-    // the LoRA label is refused at parse; and this binary's own recipe.json never names
-    // optimizer_recipe, so an existing checkpoint still resumes.
-    assert!(args.checkpoint_recipe().get("optimizer_recipe").is_none());
-    assert!(args.check_resume_recipe(&args.checkpoint_recipe()).is_ok());
-    assert!(matches!(
-        parse(&with(&[
-            "--optimizer-recipe",
-            "lora",
-            "--resume",
-            "/nonexistent/ckpt-5"
-        ])),
-        Err(ArgsError::Refused(_))
-    ));
+    let err = lora
+        .check_resume_recipe(&full.checkpoint_recipe())
+        .unwrap_err();
+    assert!(err.contains("optimizer_recipe"), "{err}");
+}
+
+#[test]
+fn the_preflight_flags_come_together() {
+    let all = [
+        "--preflight-label",
+        "0.8B lora rows",
+        "--preflight-resident-bytes",
+        "1987938368",
+        "--preflight-points",
+        "2048:3941531648,9638:7833255936",
+        "--device-budget-bytes",
+        "30064771072",
+    ];
+    let a = parse(&with(&all)).unwrap();
+    let p = a.preflight.expect("all four given");
+    assert_eq!(p.points, vec![(2048, 3_941_531_648), (9638, 7_833_255_936)]);
+    assert_eq!(p.device_budget_bytes, 30_064_771_072);
+    assert!(parse(&base()).unwrap().preflight.is_none());
+    for skip in 0..4 {
+        let partial: Vec<&str> = all
+            .chunks(2)
+            .enumerate()
+            .filter(|(i, _)| *i != skip)
+            .flat_map(|(_, c)| c.iter().copied())
+            .collect();
+        assert!(
+            matches!(parse(&with(&partial)), Err(ArgsError::Usage(_))),
+            "{skip}"
+        );
+    }
+    let mut one_point = all;
+    one_point[5] = "2048:3941531648";
+    assert!(matches!(parse(&with(&one_point)), Err(ArgsError::Usage(_))));
 }

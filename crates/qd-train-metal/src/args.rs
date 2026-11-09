@@ -25,6 +25,20 @@
 //! * The door's escape hatches (`--allow-stale-code`, `--allow-rev-mismatch`,
 //!   `--allow-not-run-snapshot`). This binary trains only from a shard set that passes every
 //!   check.
+//!
+//! **The LoRA recipe** (`--optimizer-recipe lora`) trains ojas-model's `TapeStepProvider::open_lora`
+//! adapters with the D17 readout and the span head (`campaign/lora-2b-preregistered.json`
+//! `recipe`). It needs `--answer-ids`, the 17 answer rows' token ids in D17 order (sixteen option
+//! letters, then noul), which `tools/lora_reference_run.py`'s `answer_ids` derives from the
+//! tokenizer; it is refused without them before anything else is checked. It refuses the
+//! lower-layer split (D6 dropped it for LoRA) and, in this lane, `--resume` and
+//! `--checkpoint-every`: the Tape's adapter checkpoint has not been run through this binary.
+//!
+//! **The device pre-flight** (`--preflight-label`, `--preflight-resident-bytes`,
+//! `--preflight-points T:BYTES,T:BYTES[,...]`, `--device-budget-bytes`) is the calibration the
+//! Tape provider plans its widest bucket against: measured step peaks, never a number of this
+//! binary's choosing. The four come together; `run` refuses a run without them before the shard
+//! door opens.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -56,6 +70,25 @@ impl Operands {
             Operands::Bf16 => "bf16",
         }
     }
+}
+
+/// The Tape provider's pre-flight: measured step peaks (`peak(T) = c0 + c1 T` is fitted through
+/// them), the bytes the frozen base holds resident, and the device budget the run may use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Preflight {
+    /// What the points were measured on (it names the calibration in a refusal).
+    pub label: String,
+    pub resident_bytes: u64,
+    /// `(tokens, peak device bytes)`, at least two.
+    pub points: Vec<(u64, u64)>,
+    pub device_budget_bytes: u64,
+}
+
+/// The LoRA recipe's own inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoraArgs {
+    /// The 17 answer rows' token ids, in D17 order (sixteen letters, then noul).
+    pub answer_ids: [u32; 17],
 }
 
 /// One training run, as the command line states it.
@@ -111,6 +144,10 @@ pub struct TrainArgs {
     /// `--unpinned-ojas`: run although the ojas checkout is not at the commit `upstream.lock.json`
     /// pins. The row is then marked `unpinned ojas` ([`crate::pin`]); it is quick either way.
     pub unpinned_ojas: bool,
+    /// `--optimizer-recipe lora`: the Tape LoRA recipe; `None` is the full fine-tune (`f32`).
+    pub lora: Option<LoraArgs>,
+    /// The device pre-flight (all four flags, or none; `run` refuses none).
+    pub preflight: Option<Preflight>,
 }
 
 impl TrainArgs {
@@ -143,6 +180,10 @@ impl TrainArgs {
         // it was before `--epochs` existed and its checkpoints still resume.
         if self.epochs > 1 {
             recipe["epochs"] = Value::from(self.epochs);
+        }
+        // Only a LoRA run names its recipe, so a full fine-tune's recipe.json is unchanged.
+        if self.lora.is_some() {
+            recipe["optimizer_recipe"] = Value::from(LORA_OPTIMIZER_RECIPE);
         }
         recipe
     }
@@ -214,13 +255,20 @@ pub const USAGE: &str = "qd-train-metal \
 --out DIR --ledger ledger/mac-ojas-*.jsonl --repo DIR \
 --seed N --lr X --steps N --batch-tokens N --span-weight X --cap-s X --operands exact_f32|bf16 \
 [--epochs N] [--eta-at-step N --eta-margin-s X] [--checkpoint-every N] [--min-lr X] [--resume CKPT_DIR] \
-[--lower-layers-n N --lower-layers-lr-scale X] [--optimizer-recipe f32] [--unpinned-ojas]";
+[--lower-layers-n N --lower-layers-lr-scale X] [--optimizer-recipe f32|lora] [--answer-ids ID,...x17] \
+[--preflight-label S --preflight-resident-bytes N --preflight-points T:BYTES,T:BYTES --device-budget-bytes N] \
+[--unpinned-ojas]";
 
 /// The one flag that takes no value: run although ojas is not at the locked commit.
 pub const UNPINNED_OJAS: &str = "--unpinned-ojas";
 
-const TAKES_VALUE: [&str; 28] = [
+const TAKES_VALUE: [&str; 33] = [
     "--optimizer-recipe",
+    "--answer-ids",
+    "--preflight-label",
+    "--preflight-resident-bytes",
+    "--preflight-points",
+    "--device-budget-bytes",
     "--epochs",
     "--head-init-sha256",
     "--head-init-content-digest",
@@ -326,26 +374,57 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
     let req = |flag: &str| get(flag).ok_or_else(|| ArgsError::Usage(format!("{flag} is required")));
     let path = |flag: &str| req(flag).map(PathBuf::from);
 
-    match get("--optimizer-recipe") {
-        None | Some(METAL_FULL_FT_OPTIMIZER_RECIPE) => {}
+    let lora = match get("--optimizer-recipe") {
+        None | Some(METAL_FULL_FT_OPTIMIZER_RECIPE) => {
+            if get("--answer-ids").is_some() {
+                return Err(ArgsError::Usage(
+                    "--answer-ids is the LoRA recipe's D17 readout; give it with \
+                     --optimizer-recipe lora"
+                        .into(),
+                ));
+            }
+            None
+        }
         Some(LORA_OPTIMIZER_RECIPE) => {
-            return Err(ArgsError::Refused(format!(
-                "--optimizer-recipe {LORA_OPTIMIZER_RECIPE}: qd-train-metal has no LoRA provider. \
-                 Its Qwen35Provider is full fine-tuning, so a LoRA run here would train every \
-                 weight and write a row labelled {METAL_FULL_FT_OPTIMIZER_RECIPE:?}. The LoRA \
-                 provider is ojas-model's TapeStepProvider::open_lora, which implements \
-                 ojas-train's StepProvider and is not reachable from this crate (no dependency on \
-                 it, and the loop still dispatches optimizer_table, not lora_optimizer_table), so \
-                 qd_train::ledger::lora_ft_row has no caller yet (ft-57fc7484 b5; ojas \
-                 ft-b5e64557 phase B)"
-            )));
+            let raw = get("--answer-ids").ok_or_else(|| {
+                ArgsError::Refused(format!(
+                    "--optimizer-recipe {LORA_OPTIMIZER_RECIPE} needs --answer-ids: the D17 readout \
+                     trains the 17 answer rows of the tied embedding (sixteen letters, then noul), \
+                     and a run without them would train a different objective from the torch \
+                     reference arm's"
+                ))
+            })?;
+            Some(LoraArgs {
+                answer_ids: answer_ids(raw)?,
+            })
         }
         Some(other) => {
             return Err(ArgsError::Usage(format!(
-                "--optimizer-recipe {other:?}: only {METAL_FULL_FT_OPTIMIZER_RECIPE:?} is trained here"
+                "--optimizer-recipe {other:?}: {METAL_FULL_FT_OPTIMIZER_RECIPE:?} or \
+                 {LORA_OPTIMIZER_RECIPE:?}"
             )));
         }
+    };
+    if lora.is_some() {
+        for flag in ["--lower-layers-n", "--lower-layers-lr-scale"] {
+            if get(flag).is_some() {
+                return Err(ArgsError::Refused(format!(
+                    "{flag}: the LoRA recipe has no lower-layer split (D6 dropped the 0.1x split \
+                     for LoRA)"
+                )));
+            }
+        }
+        for flag in ["--resume", "--checkpoint-every"] {
+            if get(flag).is_some() {
+                return Err(ArgsError::Refused(format!(
+                    "{flag} under --optimizer-recipe {LORA_OPTIMIZER_RECIPE}: the Tape adapter \
+                     checkpoint (docs/adapter-checkpoint.md) has not been run through this binary, \
+                     so a LoRA run here neither checkpoints nor resumes"
+                )));
+            }
+        }
     }
+    let preflight = parse_preflight(&get)?;
     let lr: f64 = number("--lr", req("--lr")?)?;
     if !(lr.is_finite() && lr > 0.0) {
         return Err(ArgsError::Usage(format!(
@@ -507,5 +586,75 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
         resume: get("--resume").map(PathBuf::from),
         lower_layers,
         unpinned_ojas,
+        lora,
+        preflight,
     })
+}
+
+/// `--answer-ids`: exactly 17 comma-separated token ids, all distinct.
+fn answer_ids(raw: &str) -> Result<[u32; 17], ArgsError> {
+    let ids = raw
+        .split(',')
+        .map(|t| number::<u32>("--answer-ids", t))
+        .collect::<Result<Vec<u32>, ArgsError>>()?;
+    let n = ids.len();
+    let ids: [u32; 17] = ids
+        .try_into()
+        .map_err(|_| ArgsError::Usage(format!("--answer-ids has {n} ids; D17 has 17 rows")))?;
+    let mut sorted = ids;
+    sorted.sort_unstable();
+    if sorted.windows(2).any(|w| w[0] == w[1]) {
+        return Err(ArgsError::Usage(format!(
+            "--answer-ids {raw:?} repeats an id: two answer rows would be one embedding row"
+        )));
+    }
+    Ok(ids)
+}
+
+/// The four pre-flight flags: all of them, or none.
+fn parse_preflight<'a>(
+    get: &impl Fn(&str) -> Option<&'a str>,
+) -> Result<Option<Preflight>, ArgsError> {
+    let flags = [
+        "--preflight-label",
+        "--preflight-resident-bytes",
+        "--preflight-points",
+        "--device-budget-bytes",
+    ];
+    let given: Vec<Option<&str>> = flags.iter().map(|f| get(f)).collect();
+    if given.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let [Some(label), Some(resident), Some(points), Some(budget)] = given[..] else {
+        return Err(ArgsError::Usage(format!("{flags:?} come together")));
+    };
+    let points = points
+        .split(',')
+        .map(|p| {
+            let (t, b) = p.split_once(':').ok_or_else(|| {
+                ArgsError::Usage(format!("--preflight-points {p:?} is not TOKENS:BYTES"))
+            })?;
+            Ok((
+                number::<u64>("--preflight-points", t)?,
+                number::<u64>("--preflight-points", b)?,
+            ))
+        })
+        .collect::<Result<Vec<(u64, u64)>, ArgsError>>()?;
+    if points.len() < 2 {
+        return Err(ArgsError::Usage(
+            "--preflight-points needs at least two measured points".into(),
+        ));
+    }
+    let device_budget_bytes: u64 = number("--device-budget-bytes", budget)?;
+    if device_budget_bytes == 0 {
+        return Err(ArgsError::Usage(
+            "--device-budget-bytes must be positive".into(),
+        ));
+    }
+    Ok(Some(Preflight {
+        label: label.to_owned(),
+        resident_bytes: number("--preflight-resident-bytes", resident)?,
+        points,
+        device_budget_bytes,
+    }))
 }

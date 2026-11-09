@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use qd_train::ft_data::HeadInitPin;
-use qd_train_metal::args::{Operands, TrainArgs};
+use qd_train_metal::args::{Operands, Preflight, TrainArgs};
 use qd_train_metal::provider::TESSL_DIR;
 
 /// `crates/qd-train-metal/tests/../..`: the repository root.
@@ -120,6 +120,14 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
         resume: None,
         lower_layers: None,
         unpinned_ojas: false,
+        lora: None,
+        // A nominal calibration: these tests stop at the door, before the provider opens.
+        preflight: Some(Preflight {
+            label: "run_v64 nominal".into(),
+            resident_bytes: 1 << 20,
+            points: vec![(8, 2 << 20), (64, 4 << 20)],
+            device_budget_bytes: 1 << 30,
+        }),
     }
 }
 
