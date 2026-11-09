@@ -350,15 +350,41 @@ def load_tower(args, prereg, reader, batches, device: str) -> tuple[Any, dict[st
 # --- the run ---------------------------------------------------------------------------------
 
 
+#: Padded widths are rounded up to a multiple of this. PyTorch MPS keeps state per distinct
+#: (rows, width) input shape that ``torch.mps.empty_cache`` does not release (~70 MiB of
+#: phys_footprint per shape), so padding every batch to its own longest row (one shape per
+#: batch) walked a long pass past mac_heavy's 28 GiB cap. Rounding bounds a pass to two
+#: shapes per width step. Right padding is safe because the tower is causal; parity at this
+#: step was measured against the exact-width cache (GAP-WSP-MPS-FOOTPRINT-CREEP, 2026-11-08 probe).
+WIDTH_STEP = 256
+
+
+def padded_width(length: int) -> int:
+    """``length`` rounded up to the next multiple of :data:`WIDTH_STEP`."""
+    if length < 1:
+        raise ValueError(f"a sequence must hold at least one token, got {length}")
+    return -(-length // WIDTH_STEP) * WIDTH_STEP
+
+
 def plan_batches(pending: list[int], lengths: np.ndarray, batch_tokens: int, max_rows: int) -> list[list[int]]:
+    """Group length-sorted rows into batches that share one padded width.
+
+    A batch never spans two widths, so every batch of a width but its last has
+    ``min(max_rows, batch_tokens // width)`` rows: at most two shapes per width.
+    """
     out: list[list[int]] = []
     cur: list[int] = []
+    cur_width = 0
     for i in pending:  # already length-sorted
-        width = max([int(lengths[j]) for j in cur] + [int(lengths[i])])
-        if cur and ((len(cur) + 1) * width > batch_tokens or len(cur) >= max_rows):
+        width = padded_width(int(lengths[i]))
+        if width > batch_tokens:
+            raise ValueError(f"row {i} pads to {width} tokens, above batch_tokens={batch_tokens}")
+        if cur and (width != cur_width or (len(cur) + 1) * width > batch_tokens
+                    or len(cur) >= max_rows):
             out.append(cur)
             cur = []
         cur.append(i)
+        cur_width = width
     if cur:
         out.append(cur)
     return out
@@ -370,7 +396,7 @@ def build_batch(reader: ShardReader, group: list[int], index: int):
     return assemble_batch(
         seqs, kinds=reader._slot_kind[rows], target_index=reader._target_index[rows],
         spans=reader._span_target[rows], candidates=[reader.candidates(i) for i in group],
-        width=max(s.size for s in seqs), bucket=0, index=index,
+        width=padded_width(max(s.size for s in seqs)), bucket=0, index=index,
     )
 
 
@@ -396,8 +422,9 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     if args.tower == "seed1" and args.split == "train":
         raise SystemExit("the prereg fits on the averaged tower only; seed 1's tower reads val (arm d)")
-    if args.batch_tokens < 2084 or args.max_rows < 1:
-        raise SystemExit("--batch-tokens must hold one sequence of the 2,084-token cap")
+    if args.batch_tokens < padded_width(2084) or args.max_rows < 1:
+        raise SystemExit(f"--batch-tokens must hold one sequence of the 2,084-token cap, "
+                         f"padded to {padded_width(2084)}")
     t0 = time.monotonic()
     prereg = C.load_prereg()
     prereg_sha = C.prereg_sha256()
