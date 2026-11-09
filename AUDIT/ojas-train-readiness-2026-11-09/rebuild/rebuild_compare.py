@@ -2,8 +2,9 @@
 
     python -I rebuild_compare.py <rebuild out dir> <pinned shards dir>
 
-Prints one JSON verdict. Wrong if: the train manifest's data_snapshot_hash is not 1d33e7da...,
-its status is not ran/passed, or any shard file differs byte for byte from the pinned set.
+Prints one JSON verdict. Wrong if: a manifest's data_snapshot_hash is not the pinned header's
+(train 1d33e7da..., val read from the pinned val header), its status is not ran/passed, or any
+shard file differs byte for byte from the pinned set.
 """
 
 import filecmp
@@ -12,7 +13,13 @@ import json
 import sys
 from pathlib import Path
 
-WANT_SNAPSHOT = "1d33e7da82e2e5a382a22763c360ad79924f8e1ca08ff40f39a24c0614cb0450"
+WANT_SNAPSHOT = {
+    split: json.loads(
+        (Path(sys.argv[2]) / split / "header.json").read_text(encoding="utf-8")
+    )["data_snapshot_hash"]
+    for split in ("train", "val")
+}
+assert WANT_SNAPSHOT["train"].startswith("1d33e7da"), WANT_SNAPSHOT
 WANT_SHARD = {
     "train": "94bef49aa2c13ed675d64d1d93b75ce201c2b47932596908e927c7172e01a0ac",
     "val": "58bd753fc93391f191f9f7ff2bf8a5ea3d1e990f83c33752c7399a951a62435b",
@@ -32,7 +39,8 @@ for split in ("train", "val"):
         "status": m["status"],
         "n_rows": m["n_rows"],
     }
-    if m["data_snapshot_hash"] != WANT_SNAPSHOT:
+    entry["want_data_snapshot_hash"] = WANT_SNAPSHOT[split]
+    if m["data_snapshot_hash"] != WANT_SNAPSHOT[split]:
         ok = False
         entry["snapshot_mismatch"] = True
     state = m["status"].get("state")

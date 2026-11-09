@@ -63,12 +63,25 @@ CORPUS=(--no-repo-history
   --defect-noul data/pool/defect-noul-v3c
   --general-record "$REC" --general-max-rows 200000
   --decisions-pool "$POOL")
+rc=0
 /usr/bin/time -l "$PY" -u tools/real_tokenizer_pipeline.py --out "$OUT/out" --rev $REV --max-seq-len 10240 \
   "${CORPUS[@]}" --vocab full --val-shards --span-collapse-policy refuse-gold --memo-limit 0 \
   --exclude-identity-keys "$EXCL" --max-candidate-pairs $MAXPAIRS \
-  --ledger "$LANE/ledger/mac-v6-rebuild-ran-2026-11-09.jsonl" > "$LOG/pipeline.log" 2>&1
+  --ledger "$LANE/ledger/mac-v6-rebuild-ran-2026-11-09.jsonl" > "$LOG/pipeline.log" 2>&1 || rc=$?
+echo "pipeline exit $rc" | tee -a "$LOG/chain.log"
 tail -3 "$LOG/pipeline.log" | tee -a "$LOG/chain.log"
 
+# A failing pipeline (offenders found: ran, passed=false) is the case a verdict matters most for,
+# so the compare runs whenever the manifests were written.
 echo "== stage 5: compare with the pinned set" | tee -a "$LOG/chain.log"
-"$PY" -I "$SC/rebuild_compare.py" "$OUT/out" "$PINNED" 2>&1 | tee "$LOG/compare.txt" | tee -a "$LOG/chain.log"
+crc=0
+if [ -f "$OUT/out/data/pool/train.json" ] && [ -f "$OUT/out/data/pool/val.json" ]; then
+    "$PY" -I "$SC/rebuild_compare.py" "$OUT/out" "$PINNED" > "$LOG/compare.txt" 2>&1 || crc=$?
+    tee -a "$LOG/chain.log" < "$LOG/compare.txt"
+else
+    crc=2
+    echo "no manifests written; nothing to compare" | tee -a "$LOG/chain.log"
+fi
+echo "compare exit $crc" | tee -a "$LOG/chain.log"
 echo "# end $(date -u +%FT%TZ)" | tee -a "$LOG/chain.log"
+[ "$rc" = 0 ] && [ "$crc" = 0 ]

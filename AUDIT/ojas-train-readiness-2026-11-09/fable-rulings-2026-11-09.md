@@ -119,6 +119,7 @@ its Rust cap.
   * the exclusions file is `AUDIT/l3-containment-scan-2026-10-21/scan-outputs/exclusions.txt` (sha256
     37b84644, the pinned header's), so the scan stage is not re-run;
   * a new out dir, `build/v6-rebuild-ran-2026-11-09`, and a new ledger file.
-* **The check.** Both manifests at `data_snapshot_hash` 1d33e7da with status `ran, passed`. Every shard file
+* **The check.** Each manifest at its pinned header's `data_snapshot_hash` (train 1d33e7da, val 3743996d), with
+  status `ran, passed`. Every shard file
   byte-identical to `build/shards-v6-lora2b-6bf4abfc/{train,val}`, `header.json` compared without its
   `created_at`.
