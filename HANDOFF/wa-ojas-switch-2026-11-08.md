@@ -16,10 +16,7 @@ written. **Verification builds against named `git archive` commits of ojas, neve
    and calls ojas's `dumps`. `obj` and `float` run ojas's `obj` (over the keys) and `float` for the refusal and then build the
    serde value. `tests/pyjson_oracle.rs` (kept) therefore exercises ojas's implementation through the adapter.
    Whether to migrate the crate family off `serde_json` is the orchestrator's decision.
-2. **Pin recommendation to the owner: ojas `c8e43e7`**, not dd41efd. `qd-train-metal` cannot build against dd41efd,
-   with or without this switch (GAP-WA-QD-TRAIN-METAL-QWEN35STEP-RETIRED-AT-DD41EFD-2026-11-08): ojas f678ba7 retired
-   `Qwen35Step`; the port to `ojas_model::qwen35::TapeStepProvider` is proposed as the next pin step on its own card.
-   Details: `AUDIT/wa-ojas-switch-2026-11-08/ojas-pin-delta.md` (4123dfb..c8e43e7). `upstream.lock.json` not edited; `make pin` owner-run.
+2. **Pin recommendation to the owner (Fable, revised): ojas `dd41efd` + tessl at its live HEAD `bdbfd34dfb55984c9dd539c59e1ecb7dfb0b2d12` + the `TapeStepProvider` port of `qd-train-metal` as its own P0 card.** `qd-train-metal` cannot build against dd41efd, with or without this switch (GAP-WA-QD-TRAIN-METAL-QWEN35STEP-RETIRED-AT-DD41EFD-2026-11-08): ojas f678ba7 retired `Qwen35Step`. ojas c8e43e7 + an older tessl is rejected; the live tessl builds against neither 4123dfb nor c8e43e7. Delta report (4123dfb..dd41efd): `AUDIT/wa-ojas-switch-2026-11-08/ojas-pin-delta.md`. `upstream.lock.json` not edited; `make pin` owner-run. Results obtained at ojas c8e43e7 are "evidence at a pair not recommended".
 3. **Nothing in this file is green unless listed with an exit code under "Verification status".**
 
 ## Archive recipe (for wB / wC; they use 4123dfb)
@@ -99,7 +96,7 @@ No `ParamSpec { .. }` struct literal exists outside the definition.
 
 ## Verification status
 
-**Run 1** (ticket finished 23:04Z, lappi 900ba91; small copy of the logs: `AUDIT/wa-ojas-switch-2026-11-08/batch-run1-summary.txt`). Real exits:
+**Run 1, evidence at a pair not recommended (ojas c8e43e7) except step E (dd41efd)** (ticket finished 23:04Z, lappi 900ba91; small copy of the logs: `AUDIT/wa-ojas-switch-2026-11-08/batch-run1-summary.txt`). Real exits:
 
 | Step | ojas | exit | Result |
 | --- | --- | --- | --- |
@@ -115,6 +112,8 @@ No `ParamSpec { .. }` struct literal exists outside the definition.
 `Cargo.lock`: the adversary's own run reports a 6-line diff (ojas-io, ojas-train, ojas-core only, no registry crate); this lane has not yet seen a lock written (run 1 never got past the compile error), so `Cargo.lock` is still uncommitted.
 
 **Run 2** (`build/wA-batch2.sh`, ticket PID 46040, log `build/wA-batch2.log`, output `build/wA-batch-out2/`): one `-p` per step, qd-train baseline (no ojas), qd-metal baseline and switched at dd41efd (the live tessl's partner, labelled), qd-train-metal and the workspace at c8e43e7, ojas-train's own tests with gusset, pytest, dev verify from the worktree. **Not run until it finishes; results below if they landed before this file was committed (none had).**
+
+**Run 3 (`build/wA-batch3.sh`, PID 45092, log `build/wA-batch3.log`, output `build/wA-batch-out3/`): the recommended pair, ojas dd41efd archive + live tessl bdbfd34, one more ticket queued behind run 2.** Adds what run 2 lacks at dd41efd: qd-train's full tests (door tests included), ojas-train's own tests (with gusset), a check that `ojas_io::sha256::to_hex` resolves in the dd41efd archive, and `Cargo.lock.dd41efd` for committing. Run 2 already covers, at dd41efd, qd-metal (E2) and the expected-red `qd-train-metal --no-run` (E4, the `Qwen35Step` error as evidence), and the pre-switch qd-train baseline (B1, no ojas dependency) for the named-test diff. Every log's first line carries the lappi, ojas and tessl shas. NOT RUN when this file was last committed.
 
 ## First command for the next lane
 
