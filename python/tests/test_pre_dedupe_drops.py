@@ -459,9 +459,17 @@ def test_v6_dedupe_drops_the_same_plain_train_duplicates_in_the_pipeline_and_the
             for s, rel in manifests.items()
         }
         written_all = {i for ids in written.values() for i in ids}
+        # ``pipeline.run`` keeps its default ``repo_history=True``, so the manifests also hold this
+        # repository's history rows (``cpft:`` and ``squad:``, read from git at ``rev``): not
+        # built here. They are restricted out of the drop arithmetic below, and asserted to be
+        # nothing but history rows (no pool row of this fixture's family is missing from
+        # ``built``); the parity check after it still covers them, since the trainer rebuilds the
+        # same history rows.
+        extra = written_all - set(by_id)
+        assert not any(i.startswith("decision:") for i in extra), sorted(extra)[:3]
         gone = {r.identity_key for r in built.values()} - {
-            built[by_id[i]].identity_key for i in written_all if i in by_id
-        }  # the manifests also hold the pipeline's other rows (squad, ...): not this fixture's
+            built[by_id[i]].identity_key for i in written_all - extra
+        }
         assert gone == expected | listed, (name, "the manifests the pipeline wrote")
 
         splits = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config,
