@@ -854,8 +854,11 @@ dependencies = [
  "ojas-model",
  "ojas-qwen35",
  "qd-export",
+ "qd-prep",
+ "qd-runtime",
  "qd-train",
  "serde_json",
+ "tokenizers",
 ]
 
 [[package]]

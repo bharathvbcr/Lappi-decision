@@ -1,5 +1,6 @@
-//! `qd-span-extract extract` caches span features on the ojas tower; `qd-span-extract compare`
-//! judges an ojas cache against a torch cache under a pre-registration's thresholds.
+//! `qd-span-extract extract` caches span features on the ojas tower. `posting-extract` caches
+//! one final-norm vector per rendered job posting. `compare` and `ready` judge an ojas cache
+//! against a torch cache under a pre-registration's thresholds.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -92,6 +93,40 @@ enum Cmd {
         ojas_sha: String,
         #[arg(long)]
         out: PathBuf,
+    },
+    /// One final-norm vector per rendered job posting. Writes the posting cache.
+    /// There is no flag for a relative-L2 bound, an agreement floor, or a row floor.
+    PostingExtract {
+        /// Job-event snapshot jsonl.
+        #[arg(long)]
+        snapshot: PathBuf,
+        /// The backbone snapshot's config.json.
+        #[arg(long)]
+        config: PathBuf,
+        /// The text tower's safetensors shard.
+        #[arg(long)]
+        weights: PathBuf,
+        /// tokenizer.json. Encoded with no BOS/EOS.
+        #[arg(long)]
+        tokenizer: PathBuf,
+        /// Strided postings to write. A ready pass still requires at least 500 compared rows.
+        #[arg(long)]
+        limit: usize,
+        #[arg(long)]
+        out: PathBuf,
+        /// The ojas checkout this binary was compiled against.
+        #[arg(long)]
+        ojas_checkout: PathBuf,
+        #[arg(long, default_value_t = 8192)]
+        batch_tokens: usize,
+        #[arg(long, default_value_t = 8)]
+        max_rows: usize,
+        /// Cap on Metal device allocations, GiB.
+        #[arg(long, default_value_t = 20)]
+        device_gib: u64,
+        /// Cap on host tensors the load stages, GiB.
+        #[arg(long, default_value_t = 12)]
+        host_gib: u64,
     },
 }
 
@@ -233,6 +268,38 @@ fn run(cli: Cli) -> Result<bool, String> {
             );
             Ok(report["verdict"] == "pass")
         }
+        #[cfg(target_os = "macos")]
+        Cmd::PostingExtract {
+            snapshot,
+            config,
+            weights,
+            tokenizer,
+            limit,
+            out,
+            ojas_checkout,
+            batch_tokens,
+            max_rows,
+            device_gib,
+            host_gib,
+        } => {
+            let a = qd_span_extract::posting_forward::PostingExtractArgs {
+                snapshot,
+                config,
+                weights,
+                tokenizer,
+                limit,
+                out,
+                ojas_checkout,
+                batch_tokens,
+                max_rows,
+                device_bytes: gib(device_gib)?,
+                host_bytes: gib(host_gib)?,
+            };
+            qd_span_extract::posting_forward::run(&a)?;
+            Ok(true)
+        }
+        #[cfg(not(target_os = "macos"))]
+        Cmd::PostingExtract { .. } => Err("posting extract needs Metal: macOS only".into()),
     }
 }
 
@@ -265,6 +332,40 @@ mod tests {
                 "--ojas-sha",
                 "e",
                 "--out",
+                "f",
+            ]) {
+                Err(e) => e,
+                Ok(_) => panic!("{flag} was accepted"),
+            };
+            let text = err.to_string();
+            assert!(
+                text.contains("unexpected") || text.contains("unrecognized"),
+                "{flag}: {text}"
+            );
+        }
+    }
+
+    #[test]
+    fn posting_extract_has_no_threshold_flag() {
+        for flag in ["--threshold", "--max-rel-l2", "--min-rows"] {
+            let err = match Cli::try_parse_from([
+                "qd-span-extract",
+                "posting-extract",
+                flag,
+                "1",
+                "--snapshot",
+                "a",
+                "--config",
+                "b",
+                "--weights",
+                "c",
+                "--tokenizer",
+                "d",
+                "--limit",
+                "500",
+                "--out",
+                "e",
+                "--ojas-checkout",
                 "f",
             ]) {
                 Err(e) => e,
