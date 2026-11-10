@@ -30,7 +30,9 @@ pub fn obj<K: Into<String>>(
 ) -> Result<Value, PyJsonError> {
     let pairs: Vec<(String, Value)> = pairs.into_iter().map(|(k, v)| (k.into(), v)).collect();
     ojas_train::lappi::pyjson::obj(pairs.iter().map(|(k, _)| (k.as_str(), JsonValue::Null)))?;
-    Ok(Value::Object(pairs.into_iter().collect::<Map<String, Value>>()))
+    Ok(Value::Object(
+        pairs.into_iter().collect::<Map<String, Value>>(),
+    ))
 }
 
 /// A float as a JSON number Python reads back as a `float` (serde_json keeps it a float even
@@ -38,9 +40,9 @@ pub fn obj<K: Into<String>>(
 /// [`ojas_train::lappi::pyjson::float`].
 pub fn float(x: f64) -> Result<Value, PyJsonError> {
     ojas_train::lappi::pyjson::float(x)?;
-    Ok(Value::Number(Number::from_f64(x).ok_or_else(|| {
-        PyJsonError::NonFinite(format!("{x}"))
-    })?))
+    Ok(Value::Number(
+        Number::from_f64(x).ok_or_else(|| PyJsonError::NonFinite(format!("{x}")))?,
+    ))
 }
 
 /// `json.dumps(value, ...)` with the given options.
@@ -76,6 +78,32 @@ fn to_ojas(value: &Value) -> Result<JsonValue, PyJsonError> {
                 .map(|(k, v)| Ok((k.clone(), to_ojas(v)?)))
                 .collect::<Result<Vec<_>, PyJsonError>>()?,
         ),
+    })
+}
+
+/// An ojas JSON value (what ojas's writers, such as `LrSchedule::to_json`, return) as the
+/// `serde_json` value this crate holds: the inverse of [`to_ojas`]. An integer stays an integer
+/// and a float stays a float, so the value dumps to the same bytes either side of the seam. An
+/// object carrying a key twice is refused as [`PyJsonError::DuplicateKey`] (a map would keep only
+/// the later value), and a float that is not finite as [`PyJsonError::NonFinite`].
+pub fn from_ojas(value: &JsonValue) -> Result<Value, PyJsonError> {
+    Ok(match value {
+        JsonValue::Null => Value::Null,
+        JsonValue::Bool(b) => Value::Bool(*b),
+        JsonValue::Number(JsonNumber::I64(i)) => Value::Number(Number::from(*i)),
+        JsonValue::Number(JsonNumber::U64(u)) => Value::Number(Number::from(*u)),
+        JsonValue::Number(JsonNumber::F64(f)) => float(*f)?,
+        JsonValue::String(s) => Value::String(s.clone()),
+        JsonValue::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(from_ojas)
+                .collect::<Result<Vec<_>, PyJsonError>>()?,
+        ),
+        JsonValue::Object(pairs) => obj(pairs
+            .iter()
+            .map(|(k, v)| Ok((k.clone(), from_ojas(v)?)))
+            .collect::<Result<Vec<_>, PyJsonError>>()?)?,
     })
 }
 
@@ -147,5 +175,37 @@ mod tests {
             dumps(&v, CANONICAL).unwrap(),
             "{\"i\":-9223372036854775808,\"neg\":-7,\"nested\":[[],{},[-0.0]],\"u\":18446744073709551615,\"whole_float\":3.0}"
         );
+    }
+
+    /// `from_ojas` is `to_ojas`'s inverse: a round trip dumps to the same bytes, an integer
+    /// stays an integer, an integral float stays a float, and an ojas object with a key twice
+    /// is refused rather than collapsed.
+    #[test]
+    fn from_ojas_inverts_to_ojas_and_refuses_a_repeated_key() {
+        let v = json!({
+            "neg": -7,
+            "u": u64::MAX,
+            "whole_float": float(3.0).unwrap(),
+            "tiny": float(1e-5).unwrap(),
+            "nested": [[], {}, [float(-0.0).unwrap(), null, true, "é"]],
+        });
+        let back = from_ojas(&to_ojas(&v).unwrap()).unwrap();
+        assert_eq!(back, v);
+        assert_eq!(
+            dumps(&back, CANONICAL).unwrap(),
+            dumps(&v, CANONICAL).unwrap()
+        );
+        assert!(back["whole_float"].is_f64() && back["neg"].is_i64() && back["u"].is_u64());
+
+        let twice = JsonValue::Object(vec![
+            ("k".into(), JsonValue::Null),
+            ("k".into(), JsonValue::Bool(true)),
+        ]);
+        assert!(matches!(
+            from_ojas(&twice),
+            Err(PyJsonError::DuplicateKey(_))
+        ));
+        let inf = JsonValue::Number(JsonNumber::F64(f64::INFINITY));
+        assert!(matches!(from_ojas(&inf), Err(PyJsonError::NonFinite(_))));
     }
 }

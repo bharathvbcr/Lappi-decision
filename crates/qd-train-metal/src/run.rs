@@ -62,8 +62,8 @@ use qd_train::shards::{Plan, ShardOpen, ShardReader};
 use qd_train::span_head::PARAMETER_NAMES;
 use qd_train::step::{ParamSpec, StepProvider};
 use qd_train::trainer::{
-    self, CheckpointPolicy, EpochSource, Hooks, HostParams, Progress, ResumeState, TableRule,
-    Termination, TrainConfig, TrainError, TrainResult,
+    self, CheckpointPolicy, EpochSource, Hooks, HostParams, Objective, Progress, ResumeState,
+    TableRule, Termination, TrainConfig, TrainError, TrainResult,
 };
 use qd_train::tristate::TriState;
 
@@ -624,7 +624,10 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
             ft_row_id: row_id.clone(),
             vocab_size: vocab,
             span_weight: a.span_weight,
-            schedule: schedule.to_json().map_err(failed("the schedule's JSON"))?,
+            schedule: schedule
+                .to_json()
+                .and_then(|v| qd_train::pyjson::from_ojas(&v))
+                .map_err(failed("the schedule's JSON"))?,
             provider: provider_text.clone(),
             operands: a.operands.as_str().into(),
             recipe_hash: protocol.recipe_hash.clone(),

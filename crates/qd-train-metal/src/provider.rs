@@ -95,7 +95,7 @@ fn contract(m: impl Into<String>) -> StepError {
     StepError::Contract(m.into())
 }
 
-fn backend_err(what: &str) -> impl FnOnce(ojas_core::OjasError) -> StepError + '_ {
+fn backend_err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> StepError + '_ {
     move |e| StepError::Backend(format!("{what}: {e}"))
 }
 
@@ -177,13 +177,16 @@ fn open_config(
     }
 }
 
+/// [`lora_adapters`]' answer: the adapters, and each module's drawn `A` values by name.
+pub type DrawnAdapters = (Qwen35Lora<LoraSite<Tensor>>, Vec<(String, Vec<f32>)>);
+
 /// The adapters of every D6 target: `A` by Lappi's rule at `seed`, `B` zero.
 pub fn lora_adapters(
     spec: &ojas_model::qwen35::Qwen35Spec,
     targets: &[LoraTarget],
     seed: u64,
     budget: &Budget,
-) -> Result<(Qwen35Lora<LoraSite<Tensor>>, Vec<(String, Vec<f32>)>), StepError> {
+) -> Result<DrawnAdapters, StepError> {
     let modules: Vec<(String, usize)> = targets
         .iter()
         .map(|t| (t.module().to_owned(), t.in_features))

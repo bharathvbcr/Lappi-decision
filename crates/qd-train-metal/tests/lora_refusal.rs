@@ -72,8 +72,8 @@ fn a_lora_recipe_with_its_answer_ids_parses_as_a_lora_run() {
         with(&["--optimizer-recipe=lora", &format!("--answer-ids={IDS}")]),
     ] {
         let a = parse(&form).expect("a LoRA run parses");
-        let lora = a.lora.expect("the LoRA recipe is recorded");
-        let AnswerIds::Given(ids) = lora.answer_ids else {
+        let lora = a.lora.as_ref().expect("the LoRA recipe is recorded");
+        let AnswerIds::Given(ids) = &lora.answer_ids else {
             panic!("--answer-ids is given ids")
         };
         assert_eq!(ids[0], 32);
