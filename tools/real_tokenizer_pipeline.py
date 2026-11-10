@@ -72,9 +72,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from repo_git import git_bytes, git_text, require_full_sha, resolve_rev, tracked_paths
 
 from qd_data.caller_records import assert_no_caller_records, jsonl_lines, split_jsonl_text
-from qd_data.config import DataConfig
+from qd_data.config import SPLITS, DataConfig
 from qd_data.decisions import load_decision_pool, pool_data_config
-from qd_data.dedupe import dedupe
+from qd_data.dedupe import DedupeReport, dedupe
 from qd_data.defect_class import (
     CHOICE_SLOT as DEFECT_CHOICE_SLOT,
 )
@@ -3701,6 +3701,54 @@ def r1_defect_share(
     return defect_share
 
 
+def rederive_split_after_exclusions(
+    pre: SplitReport, post: SplitReport, *, dedupe_report: DedupeReport, config: DataConfig,
+) -> SplitReport:
+    """``post`` with every split post-condition re-derived over the rows it holds.
+
+    Fable's ruling 4 (2026-11-10, approved by the owner): ``split`` computes its checks over
+    the pre-exclusion population, and :func:`exclusions_then_contrast` then removes listed
+    train rows and adds contrast rows without re-checking, so a manifest's split status
+    described rows it did not contain (the v6 rebuild: 68 composed-file offenders, every one
+    a train row the same build excluded; GAP-PIPELINE-SPLIT-STATUS-COMPUTED-BEFORE-EXCLUSIONS-
+    2026-11-10). ``split`` is run again on exactly the rows the manifests receive, so a check
+    passes only over what is written: an excluded offender no longer fails it, and an offender
+    that stayed, or one a contrast row brought in, still does.
+
+    Guarded, because a re-split that moved a row would describe yet another population: every
+    row keeps its split, val and held-out are ``pre``'s rows exactly, and only train may differ
+    (exclusions out, contrast rows in). ``post``'s rows are returned as ``post`` holds them, in
+    its order; the checks, the assignments and the counts behind them come from the re-split.
+    ``post is pre`` (no list, no contrast rows) returns ``pre`` itself. The caller runs this
+    inside the native seam, under the build's ``max_candidate_pairs``.
+    """
+    if post is pre:
+        return pre
+    for name in SPLITS:
+        if name == "train":
+            continue
+        before = {r.row_id for r in pre.rows_by_split.get(name, ())}
+        after = {r.row_id for r in post.rows_by_split.get(name, ())}
+        if before != after:
+            raise SystemExit(
+                f"split re-derivation: the {name} split changed between split and the manifests "
+                f"({len(before - after)} row(s) left, {len(after - before)} came); only train may "
+                "change (exclusions out, contrast rows in)"
+            )
+    rows = tuple(r for name in SPLITS for r in post.rows_by_split.get(name, ()))
+    redone = split(dataclasses.replace(dedupe_report, kept=rows), config=config)
+    held = {r.row_id: name for name in SPLITS for r in post.rows_by_split.get(name, ())}
+    now = {a.row_id: a.split for a in redone.assignments}
+    moved = sorted(i for i in held if now.get(i) != held[i])
+    if moved or len(now) != len(held):
+        raise SystemExit(
+            f"split re-derivation: {len(moved)} row(s) would move split on re-splitting the "
+            f"rows the manifests hold, first {moved[:3]}; the re-derived checks would describe "
+            "another population, so the build is refused"
+        )
+    return dataclasses.replace(redone, rows_by_split=post.rows_by_split)
+
+
 def run(
     *,
     out: Path,
@@ -4130,7 +4178,29 @@ def run(
         split_report, exclude_identity_keys=exclude_identity_keys, corpus=containment,
         defect_noul=defect_noul, config=config,
     )
+    pre_exclusion_split = split_report
     split_report, exclusions, excluded_rows = post.report, post.exclusions, post.excluded_rows
+    if split_report is not pre_exclusion_split:
+        # Fable's ruling 4: every split post-condition re-derived over the rows the manifests
+        # hold, in the native seam under this build's bound. The pre-exclusion status stays
+        # on the row, beside the one the manifests carry.
+        held = [r for name in SPLITS for r in split_report.rows_by_split.get(name, ())]
+        with native_minhash(held, config=config):
+            split_report = rederive_split_after_exclusions(
+                pre_exclusion_split, split_report, dedupe_report=report, config=config,
+            )
+        extra_metrics["split_rederived_after_exclusions"] = Ran(
+            passed=True, value=len(held), n=len(held), n_total=len(held),
+            detail=(
+                "split's post-conditions re-derived over the rows the manifests hold, after the "
+                "exclusions and contrast rows (Fable ruling 4); no row moved split, val and "
+                "held-out unchanged. Before: "
+                f"{json.dumps(pre_exclusion_split.status.to_json(), sort_keys=True)}. After: "
+                f"{json.dumps(split_report.status.to_json(), sort_keys=True)}"
+            ),
+        )
+        print(f"  split status re-derived over the {len(held)} rows the manifests hold: "
+              f"{json.dumps(split_report.status.to_json(), sort_keys=True)[:400]}")
     contrast_header = None if post.contrast is None else post.contrast.header()
     if post.contrast_status is not None:
         extra_metrics["contrast_rows"] = post.contrast_status

@@ -236,4 +236,24 @@ If any admission condition fails, (c) with new hashes, as ruling 2 said.
 
 * All 68 row ids are absent from the registered index, and all 68 identity keys are in exclusions 37b84644. Both were checked by set operations over the full 68 in `offenders_diag.py`, not a sample [V].
 * Correction: the index holds 525,274 sequences from 453,987 rows. The lane's earlier "453,987 sequences" is fixed above.
-* The lane has not built the fix: it awaits the owner.
+* The lane had not built the fix: it awaited the owner.
+
+**Owner's decision (2026-11-10, in this lane's session):** "Approve fix + rerun", the answer to "Approve the
+post-exclusion re-check fix and rerun for the registered v6 set?". Built as ruling 4 specifies:
+
+* `tools/real_tokenizer_pipeline.py` `rederive_split_after_exclusions` re-runs `split` over exactly the rows
+  `build_manifests` receives, in the native seam under the build's `--max-candidate-pairs`.
+  * It refuses a row that would move split, and any change to val or held-out.
+  * It keeps post's rows byte for byte, and returns the report itself when nothing was applied.
+  * The pre-exclusion status stays on the ledger row (`split_rederived_after_exclusions`).
+* It is in `tools/`, not `qd_data` or `qd_train/exclusions.py`, so no fingerprint or containment closure moves.
+* Tests: `python/tests/test_split_rederived_after_exclusions.py`.
+  * Ruling 4's four cases: an excluded offender gives ran/passed; an offender that stayed, and one a contrast
+    row brings in, still fail; a moved row is refused. Two more: a val change is refused, and nothing
+    applied is the identity.
+  * Against the pre-fix pipeline, 6 of 7 fail. The seventh is the fixture's own characterization, which
+    passes by design.
+* Commits: rebuild branch `rebuild/v6-1d33e7da-ran-1109b` a6ce5f95, the tree the rerun builds from; and this
+  lane's branch, the same change.
+* The rerun is `rebuild_chain.sh` at a6ce5f95 into `build/v6-rebuild-ran-2026-11-10`, under the admission
+  conditions above.
