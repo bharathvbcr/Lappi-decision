@@ -1,0 +1,12 @@
+{
+  "compared": 500,
+  "lock_revision": "da2e81e43fa2160330bcbf3ab8db12ec4ed873d0",
+  "max_row_rel_l2": 0.001,
+  "min_rows": 500,
+  "ojas_sha": "da2e81e43fa2160330bcbf3ab8db12ec4ed873d0",
+  "rows_over_bound": 0,
+  "sha_matches_lock": true,
+  "top1_flips": 0,
+  "verdict": "pass",
+  "worst_rel_l2": 4.806998251030609e-6
+}
