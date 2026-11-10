@@ -3219,8 +3219,11 @@ class RunRecorder:
             protocol=self.protocol,
             run_kind=self.run_kind,
             status="started",
-            quick=False,
-            quick_reason=None,
+            # What the run was started as: a run constructed quick says so from its first row
+            # (a registration that requires every row quick reads this one too). Truncation
+            # marks the terminal row quick later; the started row cannot know it yet.
+            quick=self.quick,
+            quick_reason=self.quick_reason if self.quick else None,
             code_commit=_git_commit(self.repo, writing=self.ledger.path),
             env=self.env,
             metrics={
