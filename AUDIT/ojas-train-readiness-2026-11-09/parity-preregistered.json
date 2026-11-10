@@ -42,7 +42,7 @@
     }
   },
   "legs": {
-    "ojas": "qd-train-metal --optimizer-recipe lora, Metal, bf16 operands over the frozen base, built from Lappi at the commit that runs it and ojas 2c1436a (da2e81e plus the LoRA optimizer-table commit) with tessl e5b4f4b, both from git archives, never a dirty checkout",
+    "ojas": "qd-train-metal --optimizer-recipe lora, Metal, bf16 operands over the frozen base, built from Lappi at the commit that runs it and ojas 83c1b00 (da2e81e plus the LoRA optimizer-table commit 2c1436a and a test-only fix on top; the library code is 2c1436a's, AUDIT/ojas-pin-83c1b00-2026-11-10) with tessl e5b4f4b, both from git archives, never a dirty checkout",
     "torch_mps": "tools/lora_reference_run.py --device mps --dtype bf16 (bf16 autocast, the d' reference)",
     "torch_cpu": "tools/lora_reference_run.py --device cpu --dtype fp32 (deterministic algorithms on; d' calls it the tight pin)",
     "shared": {
