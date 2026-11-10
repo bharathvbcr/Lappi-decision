@@ -102,6 +102,10 @@ pub struct Crossing {
     pub touch: Vec<bool>,
 }
 
+/// [`Request::crossing_pairs`]'s answer: the candidate total, the crossing pairs in walk order,
+/// and whether the walk stopped past `max_pairs`.
+pub type CrossingAnswer = (u64, Vec<(u32, u32)>, bool);
+
 impl Crossing {
     /// Whether `(a, b)` crosses a split with a flagged end.
     pub fn keeps(&self, (a, b): (u32, u32)) -> bool {
@@ -338,7 +342,7 @@ impl Request<'_> {
 
     /// A `QDPLSIN3` request's answer: every candidate pair counted, the crossing ones kept in
     /// the walk's order, and whether the walk stopped past `max_pairs`.
-    pub fn crossing_pairs(&self, threads: usize) -> Result<(u64, Vec<(u32, u32)>, bool), String> {
+    pub fn crossing_pairs(&self, threads: usize) -> Result<CrossingAnswer, String> {
         let crossing = self
             .crossing
             .as_ref()
@@ -698,7 +702,8 @@ mod tests {
             for max_pairs in [1_000_000u64, 25, 0] {
                 let v2 = request_v2(4, 2, 500, max_pairs, &refs, &sigs);
                 let (all, truncated) = pairs(&v2, 1);
-                let req = parse(&request_v3(v2.clone(), &labels, &touch)).unwrap();
+                let v3 = request_v3(v2.clone(), &labels, &touch);
+                let req = parse(&v3).unwrap();
                 for threads in [1, 4] {
                     let (n, kept, t) = req.crossing_pairs(threads).unwrap();
                     assert_eq!((n, t), (all.len() as u64, truncated));
@@ -752,7 +757,7 @@ mod tests {
         let refs: Vec<&str> = keys.iter().map(String::as_str).collect();
         let v3 = request_v3(
             request_v2(4, 2, 500, 100, &refs, &sigs),
-            &vec![0u32; 40],
+            &[0u32; 40],
             &[1u8; 40],
         );
         let (reply, line) = run_lsh(&v3, 2).unwrap();
