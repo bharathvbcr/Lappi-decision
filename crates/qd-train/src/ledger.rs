@@ -1018,7 +1018,12 @@ pub fn isoformat_utc(t: SystemTime) -> Result<String, LedgerError> {
 
 /// `_git_commit`: HEAD, with `-dirty` when the tree has any change (an unknown(...) string when
 /// git cannot answer, never a guess).
-pub fn git_commit(repo: &Path) -> String {
+///
+/// `writing` is the ledger file the row is about to be appended to; that one path is not
+/// counted, because a run's own earlier rows create or extend it and would otherwise mark every
+/// later row `-dirty` (GAP-V5-BUILD-ROW-DIRTY-FROM-UNTRACKED-LEDGER-2026-10-03). Any other
+/// change, tracked or untracked, still marks the row. Mirrors Python `qd_train.ledger._git_commit`.
+pub fn git_commit(repo: &Path, writing: Option<&Path>) -> String {
     let run = |args: &[&str]| -> Result<String, String> {
         let out = Command::new("git")
             .args(args)
@@ -1028,18 +1033,64 @@ pub fn git_commit(repo: &Path) -> String {
         if !out.status.success() {
             return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
+        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     };
-    match (run(&["rev-parse", "HEAD"]), run(&["status", "--porcelain"])) {
-        (Ok(head), Ok(dirty)) => {
-            if dirty.is_empty() {
-                head
-            } else {
+    let own = match writing {
+        None => Ok(None),
+        Some(path) => {
+            run(&["rev-parse", "--show-toplevel"]).map(|top| repo_relative(top.trim(), path))
+        }
+    };
+    let status = run(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]);
+    match (run(&["rev-parse", "HEAD"]), status, own) {
+        (Ok(head), Ok(status), Ok(own)) => {
+            let head = head.trim();
+            if dirty_paths(&status)
+                .iter()
+                .any(|p| own.as_deref() != Some(p.as_str()))
+            {
                 format!("{head}-dirty")
+            } else {
+                head.to_owned()
             }
         }
-        (Err(e), _) | (_, Err(e)) => format!("unknown({e})"),
+        (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => format!("unknown({e})"),
     }
+}
+
+/// `path` relative to the work tree `top`, `/`-separated, or `None` outside it. The file need
+/// not exist yet: its parent is resolved, so a symlinked temp dir still matches.
+fn repo_relative(top: &str, path: &Path) -> Option<String> {
+    let name = path.file_name()?;
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.canonicalize().ok()?,
+        _ => std::env::current_dir().ok()?.canonicalize().ok()?,
+    };
+    let top = Path::new(top).canonicalize().ok()?;
+    let rel = parent.join(name).strip_prefix(&top).ok()?.to_path_buf();
+    let parts: Vec<String> = rel
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    Some(parts.join("/"))
+}
+
+/// Every path `git status --porcelain=v1 -z` names; a rename or copy names both ends.
+fn dirty_paths(porcelain_z: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut fields = porcelain_z.split('\0');
+    while let Some(entry) = fields.next() {
+        if entry.len() < 4 {
+            continue;
+        }
+        out.push(entry[3..].to_owned());
+        if matches!(entry.as_bytes()[0], b'R' | b'C')
+            && let Some(orig) = fields.next()
+        {
+            out.push(orig.to_owned());
+        }
+    }
+    out
 }
 
 /// This host's name (`socket.gethostname()`), or an `unknown(...)` string.

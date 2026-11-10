@@ -307,7 +307,9 @@ pub struct Provenance {
 
 impl Provenance {
     /// The provenance of `exe` (the running binary when `None`).
-    pub fn of(exe: Option<&Path>) -> Result<Self> {
+    /// `writing`: the ledger file the row will be appended to, left out of `code_commit`'s dirty
+    /// check (`qd_train::ledger::git_commit`).
+    pub fn of(exe: Option<&Path>, writing: Option<&Path>) -> Result<Self> {
         let exe_path = match exe {
             Some(p) => p.to_path_buf(),
             None => std::env::current_exe()
@@ -321,7 +323,7 @@ impl Provenance {
             exe_sha256: qd_runtime::hex(&qd_runtime::sha256(&bytes)),
             exe_built_s,
             exe_path,
-            code_commit: qledger::git_commit(&build_repo()),
+            code_commit: qledger::git_commit(&build_repo(), writing),
             tessl: TreeState::read(&tessl_dir())?,
             host: qledger::hostname(),
         })

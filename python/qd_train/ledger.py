@@ -1530,21 +1530,62 @@ class PromotionVerdict:
                 + (f"\n  read under the decisions record:\n{read}" if read else ""))
 
 
-def _git_commit(repo: Path) -> str:
+def _repo_relative(top: str, path: Path) -> str | None:
+    """``path`` relative to the work tree ``top`` (``/``-separated), or ``None`` outside it.
+    The file need not exist yet: its parent is resolved, so a symlinked temp dir still matches."""
+    resolved = path.parent.resolve() / path.name
+    try:
+        return resolved.relative_to(Path(top).resolve()).as_posix()
+    except ValueError:
+        return None
+
+
+def _dirty_paths(porcelain_z: str) -> list[str]:
+    """Every path ``git status --porcelain=v1 -z`` names; a rename or copy names both ends."""
+    out: list[str] = []
+    fields = porcelain_z.split("\0")
+    i = 0
+    while i < len(fields):
+        entry = fields[i]
+        i += 1
+        if len(entry) < 4:
+            continue
+        out.append(entry[3:])
+        if entry[0] in "RC" and i < len(fields):
+            out.append(fields[i])
+            i += 1
+    return out
+
+
+def _git_commit(repo: Path, *, writing: Path | None = None) -> str:
     """HEAD, with a -dirty suffix when the tree is not clean.
 
     A number produced from an uncommitted tree cannot be reproduced from the
     commit it claims, so the row says so rather than implying reproducibility.
+
+    ``writing`` is the ledger file the row is about to be appended to. That one path is not
+    counted: a recorder's own ``started`` row creates or extends it, so without this every
+    ``completed`` row in a repo ledger read ``-dirty`` from its own output
+    (GAP-V5-BUILD-ROW-DIRTY-FROM-UNTRACKED-LEDGER-2026-10-03). Any other change, tracked or
+    untracked, still marks the row. Mirrored by Rust ``qd_train::ledger::git_commit``.
     """
     try:
         head = subprocess.run(
             ["git", "-C", str(repo), "rev-parse", "HEAD"],
             capture_output=True, text=True, timeout=10, check=True,
         ).stdout.strip()
-        dirty = subprocess.run(
-            ["git", "-C", str(repo), "status", "--porcelain"],
+        status = subprocess.run(
+            ["git", "-C", str(repo), "status", "--porcelain=v1", "-z", "--untracked-files=all"],
             capture_output=True, text=True, timeout=10, check=True,
-        ).stdout.strip()
+        ).stdout
+        own = None
+        if writing is not None:
+            top = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--show-toplevel"],
+                capture_output=True, text=True, timeout=10, check=True,
+            ).stdout.strip()
+            own = _repo_relative(top, Path(writing))
+        dirty = [p for p in _dirty_paths(status) if p != own]
         return f"{head}-dirty" if dirty else head
     except (subprocess.SubprocessError, OSError) as exc:
         return f"unknown({type(exc).__name__})"
@@ -3180,7 +3221,7 @@ class RunRecorder:
             status="started",
             quick=False,
             quick_reason=None,
-            code_commit=_git_commit(self.repo),
+            code_commit=_git_commit(self.repo, writing=self.ledger.path),
             env=self.env,
             metrics={
                 LIFECYCLE_RUN_ID: Ran(passed=True, value=run_id),
@@ -3250,7 +3291,7 @@ class RunRecorder:
                 status=status,
                 quick=self.quick,
                 quick_reason=self.quick_reason,
-                code_commit=_git_commit(self.repo),
+                code_commit=_git_commit(self.repo, writing=self.ledger.path),
                 env=self.env,
                 metrics=self.metrics,
                 noul_rate=self.noul_rate,

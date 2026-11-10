@@ -98,7 +98,7 @@ fn run(argv: &[String]) -> Result<i32> {
             .to_string(),
         vocab: cfg.vocab,
     };
-    let prov = Provenance::of(Some(&args.parity_bin))?;
+    let prov = Provenance::of(Some(&args.parity_bin), Some(&args.ledger))?;
     println!("tessl: {}", prov.tessl.describe());
 
     let mut cmd_args = args.passthrough.clone();

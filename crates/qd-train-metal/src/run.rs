@@ -472,8 +472,8 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     let provider_text = format!(
         "{} (ojas {}, tessl {}: commits read at run time; pre-flight {:?})",
         provider.describe(),
-        ledger::git_commit(Path::new(pin::OJAS_DIR)),
-        ledger::git_commit(Path::new(TESSL_DIR)),
+        ledger::git_commit(Path::new(pin::OJAS_DIR), None),
+        ledger::git_commit(Path::new(TESSL_DIR), None),
         plan
     );
     let objective: LetterSpanObjective<RealBatch, HostSpanHead> = LetterSpanObjective::new(
@@ -722,7 +722,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
             quick_reason(a.steps, a.epochs, epoch_batches, a.lower_layers),
             &pin,
         ),
-        code_commit: ledger::git_commit(&a.repo),
+        code_commit: ledger::git_commit(&a.repo, Some(&a.ledger)),
         env: Environment::rust_metal(ledger::hostname()),
         metrics,
         wall_clock_s: result.wall_clock_s,
