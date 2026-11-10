@@ -1,0 +1,7 @@
+teacher: sampled 6700 of 40161 postings (seed 20261111)
+teacher: 6700 postings read by d1-ultra (left out: 0 with no text, 148 copied readings); 1641 already stored for this model, fixture and prompt; 5059 to ask
+teacher: each question carries the triage prompt, your target summary and one posting framed as untrusted content, sent to anthropic claude-sonnet-5-5
+teacher: input tokens per posting (estimated with Manvi's prompt.EstimateTokens over the exact messages): mean 1969, min 614, max 9596, total 9965052
+teacher: price from Anthropic's published rate table (Manvi llm/anthropic) for claude-sonnet-5-5: input $2.0000 and output $10.0000 per million tokens
+teacher: typically about $27.5186 (replies of 150 tokens), at most $169.3077 counting every reply at its full budget and every prompt at its physical ceiling (one token per byte, plus 256 for the envelope), the bound the spend gate reserves
+teacher: the daily llm cap is $50.00: at most 4 day(s) at the worst case if nothing else spends from it

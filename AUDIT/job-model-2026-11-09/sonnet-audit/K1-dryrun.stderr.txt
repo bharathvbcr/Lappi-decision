@@ -1,0 +1,8 @@
+teacher: kept the 1000 postings b1-keys.txt lists, of 40157 read by d1-ultra
+teacher: 1000 postings read by d1-ultra (left out: 0 with no text, 148 copied readings); 0 already stored for this task, model, fixture, prompt and knowledge-base digest; 1000 to ask
+teacher: each question carries the kb_match prompt, your target summary, the full 5053-byte digest of your knowledge base (titles, stack terms and bullets, with employers, dates, places and contact details already removed; no embedding-picked lines) and one posting, all framed as untrusted content, sent to anthropic claude-sonnet-5-5
+teacher: input tokens per posting (estimated with Manvi's prompt.EstimateTokens over the exact messages): mean 3316, min 1962, max 9353, total 3316281
+teacher: price from Anthropic's published rate table (Manvi llm/anthropic) for claude-sonnet-5-5: input $2.0000 and output $10.0000 per million tokens
+teacher: typically about $8.1326 (replies of 150 tokens), at most $46.9310 counting every reply at its full budget and every prompt at its physical ceiling (one token per byte, plus 256 for the envelope), the bound the spend gate reserves
+teacher: the daily llm cap is $50.00: at most 1 day(s) at the worst case if nothing else spends from it
+teacher: the 1000 drawn keys, in the order they are asked, are saved to /private/tmp/claude-501/-Users-bharath-Code-research-Lappi-decision/6f7c9070-749a-4d7c-8d5c-597608f9c334/scratchpad/K1-dryrun-draw.keys (resume this sample with --keys)
