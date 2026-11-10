@@ -8,6 +8,8 @@ use clap::{Parser, Subcommand};
 use qd_span_extract::cache::Cache;
 use qd_span_extract::compare::{Bounds, compare};
 use qd_span_extract::heads;
+use qd_span_extract::posting::PostingCache;
+use qd_span_extract::ready::{self, run_ready};
 
 #[derive(Parser)]
 #[command(about = "Span features of a Lappi tower on ojas's Metal forward")]
@@ -69,6 +71,25 @@ enum Cmd {
         /// the decode-port check. Without it that check is not run.
         #[arg(long)]
         heads_prereg: Option<PathBuf>,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Judge posting features against a torch cache. Thresholds come from the pre-registration.
+    /// There is no flag for a relative-L2 bound, an agreement floor, or a row floor.
+    Ready {
+        #[arg(long)]
+        ours: PathBuf,
+        #[arg(long)]
+        theirs: PathBuf,
+        /// The span parity pre-registration. Its tower relative-L2 bound is the only threshold.
+        #[arg(long)]
+        parity_prereg: PathBuf,
+        /// `upstream.lock.json`. The ojas sha must equal `ojas.revision`.
+        #[arg(long)]
+        lock: PathBuf,
+        /// The ojas revision the features were extracted with.
+        #[arg(long)]
+        ojas_sha: String,
         #[arg(long)]
         out: PathBuf,
     },
@@ -171,6 +192,87 @@ fn run(cli: Cli) -> Result<bool, String> {
                 serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
             );
             Ok(report["verdict"] == "pass")
+        }
+        Cmd::Ready {
+            ours,
+            theirs,
+            parity_prereg,
+            lock,
+            ojas_sha,
+            out,
+        } => {
+            let pre: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&parity_prereg)
+                    .map_err(|e| format!("{}: {e}", parity_prereg.display()))?,
+            )
+            .map_err(|e| e.to_string())?;
+            let lock_v: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?,
+            )
+            .map_err(|e| e.to_string())?;
+            let revision = ready::lock_revision(&lock_v)?.to_owned();
+            let report = run_ready(
+                &PostingCache::open(&ours)?,
+                &PostingCache::open(&theirs)?,
+                &pre,
+                &revision,
+                &ojas_sha,
+                None,
+            )?;
+            std::fs::write(
+                &out,
+                format!(
+                    "{}\n",
+                    serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+                ),
+            )
+            .map_err(|e| format!("{}: {e}", out.display()))?;
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+            );
+            Ok(report["verdict"] == "pass")
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ready_has_no_threshold_flag() {
+        for flag in [
+            "--threshold",
+            "--max-rel-l2",
+            "--max-row-rel-l2",
+            "--min-agreement",
+            "--min-rows",
+        ] {
+            let err = Cli::try_parse_from([
+                "qd-span-extract",
+                "ready",
+                flag,
+                "1",
+                "--ours",
+                "a",
+                "--theirs",
+                "b",
+                "--parity-prereg",
+                "c",
+                "--lock",
+                "d",
+                "--ojas-sha",
+                "e",
+                "--out",
+                "f",
+            ])
+            .unwrap_err();
+            let text = err.to_string();
+            assert!(
+                text.contains("unexpected") || text.contains("unrecognized"),
+                "{flag}: {text}"
+            );
         }
     }
 }

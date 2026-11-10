@@ -10,6 +10,8 @@
 //! * [`cache`]: the layout, the resumable writer and the reader.
 //! * [`heads`]: the shipped head (A0) and seed 1's head (A1), and the decode rule.
 //! * [`compare`]: an ojas cache against a torch cache, under a pre-registration's thresholds.
+//! * [`posting`]: one feature vector per job posting, read by all four choice slots.
+//! * [`ready`]: that vector against a torch cache, under the span pre-registration's relative-L2 bound.
 //! * [`tower`] and [`extract`] (macOS only, where tessl builds): the forward and the pass.
 //!
 //! Rows come through qd-train's shard door, so rule 3 (no held-out data) is enforced here
@@ -19,6 +21,8 @@ pub mod cache;
 pub mod compare;
 pub mod heads;
 pub mod plan;
+pub mod posting;
+pub mod ready;
 
 #[cfg(target_os = "macos")]
 pub mod extract;

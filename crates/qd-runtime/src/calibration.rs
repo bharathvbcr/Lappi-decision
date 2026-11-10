@@ -64,6 +64,11 @@ pub struct CalibrationTable {
     /// A `span` slot's row count is the context's line count, so it cannot be enumerated; one entry
     /// covers the pointer head.
     span: Option<CalibrationEntry>,
+    /// One entry per choice-slot name. `role_fit` and `seniority` both have six rows and must not
+    /// share the `(choice, 6)` letters entry. Empty on every table that was fitted before slot
+    /// identity existed, and omitted from the hash when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    by_slot: BTreeMap<String, CalibrationEntry>,
 }
 
 fn letters_key(kind: SlotKind, rows: usize) -> String {
@@ -76,7 +81,14 @@ impl CalibrationTable {
             name: name.into(),
             letters: BTreeMap::new(),
             span: None,
+            by_slot: BTreeMap::new(),
         }
+    }
+
+    /// A calibration entry that belongs to one slot, not to every slot with the same row count.
+    pub fn with_slot(mut self, slot: impl Into<String>, entry: CalibrationEntry) -> Self {
+        self.by_slot.insert(slot.into(), entry);
+        self
     }
 
     pub fn with_letters(mut self, kind: SlotKind, rows: usize, entry: CalibrationEntry) -> Self {
@@ -97,6 +109,9 @@ impl CalibrationTable {
         if let Some(entry) = &self.span {
             entry.validate("span")?;
         }
+        for (key, entry) in &self.by_slot {
+            entry.validate(key)?;
+        }
         Ok(())
     }
 
@@ -106,6 +121,11 @@ impl CalibrationTable {
         kind: SlotKind,
         rows: usize,
     ) -> Result<&CalibrationEntry, Refusal> {
+        if kind != SlotKind::Span {
+            if let Some(entry) = self.by_slot.get(slot) {
+                return Ok(entry);
+            }
+        }
         let found = match kind {
             SlotKind::Span => self.span.as_ref(),
             SlotKind::Choice | SlotKind::Score => self.letters.get(&letters_key(kind, rows)),
@@ -115,6 +135,18 @@ impl CalibrationTable {
             slot_type: kind.as_str().to_string(),
             rows,
         })
+    }
+
+    /// The entry stored for `slot` alone. Does not fall back to `(choice, rows)`, so two slots
+    /// with the same option count cannot share a calibration.
+    pub fn lookup_named_slot(&self, slot: &str, rows: usize) -> Result<&CalibrationEntry, Refusal> {
+        self.by_slot
+            .get(slot)
+            .ok_or_else(|| Refusal::CalibrationEntryMissing {
+                slot: slot.to_string(),
+                slot_type: SlotKind::Choice.as_str().to_string(),
+                rows,
+            })
     }
 
     /// SHA-256 over the canonical serialization, so a table can be hash-bound like the weights.
@@ -238,4 +270,38 @@ pub fn calibrate(
         margin,
         set,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(temperature: f64) -> CalibrationEntry {
+        CalibrationEntry {
+            temperature,
+            conformal_quantile: 0.2,
+            noul_margin: 0.1,
+        }
+    }
+
+    #[test]
+    fn role_fit_and_seniority_do_not_share_an_entry() {
+        let shared = entry(9.0);
+        let table = CalibrationTable::new("job")
+            .with_letters(SlotKind::Choice, 6, shared)
+            .with_slot("role_fit", entry(1.5))
+            .with_slot("seniority", entry(0.7));
+        let role = table.lookup_named_slot("role_fit", 6).unwrap();
+        let seniority = table.lookup_named_slot("seniority", 6).unwrap();
+        assert_ne!(role.temperature, seniority.temperature);
+        assert_ne!(role.temperature, shared.temperature);
+        assert!(table.lookup_named_slot("sponsorship", 5).is_err());
+        let via_lookup = table.lookup("role_fit", SlotKind::Choice, 6).unwrap();
+        assert_eq!(via_lookup.temperature, 1.5);
+        let reference = serde_json::to_value(CalibrationTable::reference()).unwrap();
+        assert!(
+            reference.get("by_slot").is_none(),
+            "an empty slot map must not change the reference table's bytes"
+        );
+    }
 }
