@@ -47,7 +47,18 @@ for split in ("train", "val"):
     if state != "ran" or m["status"].get("passed") is not True:
         ok = False
         entry["status_not_ran_passed"] = True
-    header = json.loads((out / "shards" / split / "header.json").read_text(encoding="utf-8"))
+    entry["split_report_status"] = m.get("split_report", {}).get("status")
+    header_path = out / "shards" / split / "header.json"
+    if not header_path.is_file():
+        # The shard door refuses a snapshot that is not 'ran, passed' before writing anything,
+        # so a failing snapshot has no shards: that is a verdict, not a crash.
+        ok = False
+        entry["shards_written"] = False
+        entry["shard_hash"] = None
+        verdict[split] = entry
+        continue
+    entry["shards_written"] = True
+    header = json.loads(header_path.read_text(encoding="utf-8"))
     entry["shard_hash"] = header["shard_hash"]
     if header["shard_hash"] != WANT_SHARD[split]:
         ok = False

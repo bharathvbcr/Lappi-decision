@@ -123,3 +123,22 @@ its Rust cap.
   status `ran, passed`. Every shard file
   byte-identical to `build/shards-v6-lora2b-6bf4abfc/{train,val}`, `header.json` compared without its
   `created_at`.
+
+*Lane, the result (2026-11-10): `passed=false`, from 68 offenders, none of which is trained on. Needs a ruling.*
+
+* The rebuild ran under mac_heavy, 12:29Z to 12:51Z, at rebuild branch `b6c56ab9`, with every input sha matching.
+* It reproduced both snapshot hashes exactly (train 1d33e7da, val 3743996d). The composed-file search completed:
+  * 14,209,398 candidates. That is above October's 12.5M bound, so the bound was the October cause.
+  * 2 crossing searches, none handed to the reference, every canary equal.
+* `composed_file_near_duplicate_disjoint` found **68 offending pairs** by exact Jaccard, so the snapshot is
+  `ran, passed=false` and `write_shards` refused it. Every other split check passed.
+* A diagnostic run listed all 68 (`rebuild/offenders-2026-11-10.json`). Each pair is a composed **train** row
+  against one of 3 val rows. All 68 composed rows are on the L3 exclusion list (37b84644), which the pipeline
+  applies after split.
+* None of the 68 is in the registered train shards. Their sequence index lists 453,987 sequences, 17,657 of them
+  composed, and none of the 68.
+* So the failure comes from the order of check and exclusion, not a leak into the trained data.
+* Your second "wrong if" (offenders > 0) happened literally; the first and third did not. Whether it forces (c)
+  given that every offender is excluded is the open question. The choices are (c) new hashes, re-evaluating the
+  check after the exclusion, or admitting the set on this record.
+* Evidence: `rebuild/verdict-2026-11-10.md`; the gap's latest 2026-11-10 record.

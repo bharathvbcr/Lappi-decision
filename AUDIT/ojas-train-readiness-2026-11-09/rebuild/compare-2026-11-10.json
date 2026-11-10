@@ -1,0 +1,53 @@
+{
+  "out": "/Users/bharath/Code/research/Lappi-decision/build/v6-rebuild-ran-2026-11-09/out",
+  "pinned": "/Users/bharath/Code/research/Lappi-decision/build/shards-v6-lora2b-6bf4abfc",
+  "train": {
+    "manifest": "/Users/bharath/Code/research/Lappi-decision/build/v6-rebuild-ran-2026-11-09/out/data/pool/train.json",
+    "manifest_sha256": "e3f8dfe32f6f76b67945b2509e2dc4885917172ead8ab24253a64e28fb233eaf",
+    "data_snapshot_hash": "1d33e7da82e2e5a382a22763c360ad79924f8e1ca08ff40f39a24c0614cb0450",
+    "status": {
+      "state": "ran",
+      "passed": false,
+      "n": 3,
+      "n_total": 3,
+      "detail": "data_snapshot: failing inputs: split"
+    },
+    "n_rows": 453987,
+    "want_data_snapshot_hash": "1d33e7da82e2e5a382a22763c360ad79924f8e1ca08ff40f39a24c0614cb0450",
+    "status_not_ran_passed": true,
+    "split_report_status": {
+      "state": "ran",
+      "passed": false,
+      "n": 8,
+      "n_total": 8,
+      "detail": "split: failing inputs: composed_file_near_duplicate_disjoint"
+    },
+    "shards_written": false,
+    "shard_hash": null
+  },
+  "val": {
+    "manifest": "/Users/bharath/Code/research/Lappi-decision/build/v6-rebuild-ran-2026-11-09/out/data/pool/val.json",
+    "manifest_sha256": "ab5f575bd11b1fc957515e49b3aa92f9f69e6b65a5c5c686b475209f308e81cf",
+    "data_snapshot_hash": "3743996d2aeeb3107218335e3314f4dca029ec17c69ca8493c5459fff5f67dcb",
+    "status": {
+      "state": "ran",
+      "passed": false,
+      "n": 3,
+      "n_total": 3,
+      "detail": "data_snapshot: failing inputs: split"
+    },
+    "n_rows": 21005,
+    "want_data_snapshot_hash": "3743996d2aeeb3107218335e3314f4dca029ec17c69ca8493c5459fff5f67dcb",
+    "status_not_ran_passed": true,
+    "split_report_status": {
+      "state": "ran",
+      "passed": false,
+      "n": 8,
+      "n_total": 8,
+      "detail": "split: failing inputs: composed_file_near_duplicate_disjoint"
+    },
+    "shards_written": false,
+    "shard_hash": null
+  },
+  "identical_and_ran": false
+}
