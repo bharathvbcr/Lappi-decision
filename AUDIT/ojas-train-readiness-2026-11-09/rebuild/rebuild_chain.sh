@@ -47,10 +47,28 @@ check "$POOL/examples.jsonl" 25a88f6e46af92e82e7edb26c0745552badc9b7ea2f009e10e0
 check data/pool/commitpackft-composed-v2/examples.jsonl 6cad5948640f8b11ada2e4d3c73fbc01c2808cc596e44ddcbda32358939c67cf
 
 echo "== stage 1: cargo build and the crossing parity" | tee -a "$LOG/chain.log"
+# The workspace's members reach ojas and tessl as ../../../{ojas,tessl}, which from this tree is
+# $SC. qd-prep depends on neither; cargo only has to load their manifests. Cargo.lock is put back
+# afterwards so the tree the pipeline records is c172ab7e + the seam, nothing else.
+for sib in ojas tessl; do
+    [ -e "$SC/$sib" ] || ln -s "/Users/bharath/Code/research/$sib" "$SC/$sib"
+done
+cp Cargo.lock "$LOG/Cargo.lock.before"
+set +e
 cargo build --release --offline -p qd-prep --bin qd-prep > "$LOG/cargo-build.log" 2>&1
-tail -2 "$LOG/cargo-build.log" | tee -a "$LOG/chain.log"
+brc=$?
 cargo test --offline -p qd-prep --lib lsh -- --test-threads=1 > "$LOG/cargo-test-lsh.log" 2>&1
+trc=$?
+set -e
+tail -2 "$LOG/cargo-build.log" | tee -a "$LOG/chain.log"
 tail -3 "$LOG/cargo-test-lsh.log" | tee -a "$LOG/chain.log"
+if ! cmp -s Cargo.lock "$LOG/Cargo.lock.before"; then
+    diff "$LOG/Cargo.lock.before" Cargo.lock > "$LOG/cargo-lock.diff" || true
+    cp "$LOG/Cargo.lock.before" Cargo.lock
+    echo "Cargo.lock was rewritten by the build (diff in cargo-lock.diff); restored" | tee -a "$LOG/chain.log"
+fi
+[ "$brc" = 0 ] && [ "$trc" = 0 ] || { echo "qd-prep build $brc / lsh test $trc: not running the pipeline" | tee -a "$LOG/chain.log"; exit 89; }
+echo "tracked-dirty after the build: $(git status --porcelain --untracked-files=no | wc -l | tr -d ' ')" | tee -a "$LOG/chain.log"
 /Users/bharath/.local/bin/uv run --no-project --python "$PY" --with pytest --with hypothesis \
     --with datasketch python -m pytest python/tests/test_qd_prep_lsh_parity.py -o addopts= -q \
     -p no:cacheprovider > "$LOG/py-lsh-parity.log" 2>&1
