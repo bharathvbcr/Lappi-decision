@@ -1,0 +1,12 @@
+teacher: kept the 1000 postings b1-keys.txt lists, of 40340 read by d1-ultra
+teacher: kept 1000 of 1000 postings that have a current reading by claude-sonnet-5-5
+teacher: 1000 postings read by d1-ultra (left out: 0 with no text, 153 copied readings); 0 already stored for this task, model, fixture, prompt and knowledge-base digest; 1000 to ask
+teacher: each question carries the kb_match prompt, your target summary, the full 5053-byte digest of your knowledge base (titles, stack terms and bullets, with employers, dates, places and contact details already removed; no embedding-picked lines) and one posting, all framed as untrusted content, sent to anthropic claude-haiku-5-5
+teacher: input tokens per posting (estimated with Manvi's prompt.EstimateTokens over the exact messages): mean 3316, min 1962, max 9353, total 3316302
+teacher: price from Anthropic's published rate table (Manvi llm/anthropic) for claude-haiku-5-5: input $0.1000 and output $0.5000 per million tokens; above 100000 prompt tokens input $0.5000 and output $2.5000 (0 postings are that long)
+teacher: typically about $0.4066 (replies of 150 tokens), at most $2.3466 counting every reply at its full budget and every prompt at its physical ceiling (one token per byte, plus 256 for the envelope), the bound the spend gate reserves
+teacher: the daily llm cap is $120.00: at most 1 day(s) at the worst case if nothing else spends from it
+teacher: the 1000 drawn keys, in the order they are asked, are saved to AUDIT/job-model-2026-11-09/sonnet-audit/K2-draw.keys (resume this sample with --keys)
+teacher: spending at most $3.0000 (the lesser of --budget-usd and the $120.00 daily cap's headroom)
+teacher: asked 1000, stored 1000 (0 with an unusable slot), no reading 0, already stored 0
+teacher: settled spend $0.6381 (ledger delta, provider-reported usage), plus $0.0000 of reservations kept unproven; budget remaining today $28.4035 of $120.0000

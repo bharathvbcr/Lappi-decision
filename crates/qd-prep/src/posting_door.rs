@@ -120,7 +120,9 @@ impl std::fmt::Display for Refusal {
                  estimated jaccard {jaccard:.3} (refused from {JACCARD_THRESHOLD}), containment \
                  {containment:.3} (refused from {CONTAINMENT_THRESHOLD})"
             ),
-            Refusal::Unscannable(why) => write!(f, "cannot be compared with the held-out set: {why}"),
+            Refusal::Unscannable(why) => {
+                write!(f, "cannot be compared with the held-out set: {why}")
+            }
         }
     }
 }
@@ -154,7 +156,10 @@ impl PostingDoor {
                 return Err(format!("held-out posting key {:?} repeats", e.key));
             }
             if e.n_ngrams == 0 {
-                return Err(format!("held-out posting {:?} has no 8-gram to compare", e.key));
+                return Err(format!(
+                    "held-out posting {:?} has no 8-gram to compare",
+                    e.key
+                ));
             }
             if e.signature.len() != NUM_PERM {
                 return Err(format!(
@@ -181,22 +186,20 @@ impl PostingDoor {
 
     /// Distinct 8-gram count and signature of a posting's text.
     fn sign(&self, text: &str) -> Result<(u64, Vec<u64>), String> {
-        if text.len() > MAX_POSTING_BYTES {
-            return Err(format!(
-                "{} bytes of text; the bound is {MAX_POSTING_BYTES}",
-                text.len()
-            ));
+        match (TextSigner {
+            family: &self.family,
+            hasher: &self.hasher,
+        })
+        .sign(text)?
+        {
+            Some(signed) => Ok(signed),
+            None => Err(format!("fewer than {NGRAM_N} words, so no {NGRAM_N}-gram")),
         }
-        pyunicode::check_assigned(text)?;
-        let grams = word_ngrams(text, NGRAM_N, &self.hasher)?;
-        if grams.is_empty() {
-            return Err(format!("fewer than {NGRAM_N} words, so no {NGRAM_N}-gram"));
-        }
-        let bytes: Vec<[u8; 8]> = grams.iter().map(|g| g.to_be_bytes()).collect();
-        let mut signature = vec![0u64; NUM_PERM];
-        self.family
-            .signature(bytes.iter().map(|b| b.as_slice()), &mut signature)?;
-        Ok((grams.len() as u64, signature))
+    }
+
+    /// The seed the signature file was built with.
+    pub fn seed(&self) -> u64 {
+        self.seed
     }
 
     /// The door's own export: sign each held-out posting `(key, text)`. Refuses an empty set, a
@@ -236,7 +239,12 @@ impl PostingDoor {
         let mut text = format!("{FORMAT}|{NGRAM_N}|{NUM_PERM}|{seed}\x1d");
         for e in entries {
             let sig: Vec<String> = e.signature.iter().map(|v| format!("{v:016x}")).collect();
-            text.push_str(&format!("{}\x1f{}\x1f{}\x1e", e.key, e.n_ngrams, sig.join(",")));
+            text.push_str(&format!(
+                "{}\x1f{}\x1f{}\x1e",
+                e.key,
+                e.n_ngrams,
+                sig.join(",")
+            ));
         }
         sha256_hex(text.as_bytes())
     }
@@ -281,7 +289,9 @@ impl PostingDoor {
         let field = |k: &str| doc.get(k).ok_or_else(|| format!("corrupt: no {k:?}"));
         let format = field("format")?.as_str();
         if format != Some(FORMAT) {
-            return Err(format!("wrong version: format is {format:?}, this reader reads {FORMAT:?}"));
+            return Err(format!(
+                "wrong version: format is {format:?}, this reader reads {FORMAT:?}"
+            ));
         }
         for (name, want) in [("ngram_n", NGRAM_N as u64), ("num_perm", NUM_PERM as u64)] {
             let got = field(name)?.as_u64();
@@ -324,7 +334,11 @@ impl PostingDoor {
                     v.as_str()
                         .filter(|s| s.len() == 16)
                         .and_then(|s| u64::from_str_radix(s, 16).ok())
-                        .ok_or_else(|| format!("corrupt: entry {i} has a signature value that is not 16 hex digits"))
+                        .ok_or_else(|| {
+                            format!(
+                                "corrupt: entry {i} has a signature value that is not 16 hex digits"
+                            )
+                        })
                 })
                 .collect::<Result<Vec<u64>, String>>()?;
             entries.push(Entry {
@@ -383,6 +397,70 @@ impl PostingDoor {
     }
 }
 
+/// Signs posting text with the door's family. A text with fewer than [`NGRAM_N`] words signs
+/// as `None`: it has no MinHash edge. The thresholds are the door's constants.
+pub struct TextSigner<'a> {
+    family: &'a Family,
+    hasher: &'a Keyed,
+}
+
+/// Owns the family, for a split that signs many postings under one seed.
+pub struct OwnedSigner {
+    family: Family,
+    hasher: Keyed,
+}
+
+impl OwnedSigner {
+    pub fn from_seed(seed: u64) -> Result<Self, String> {
+        Ok(Self {
+            family: Family::from_seed(NUM_PERM, seed)?,
+            hasher: Keyed::new(&[], 8)?,
+        })
+    }
+
+    pub fn sign(&self, text: &str) -> Result<Option<(u64, Vec<u64>)>, String> {
+        TextSigner {
+            family: &self.family,
+            hasher: &self.hasher,
+        }
+        .sign(text)
+    }
+}
+
+impl TextSigner<'_> {
+    fn sign(&self, text: &str) -> Result<Option<(u64, Vec<u64>)>, String> {
+        if text.len() > MAX_POSTING_BYTES {
+            return Err(format!(
+                "{} bytes of text; the bound is {MAX_POSTING_BYTES}",
+                text.len()
+            ));
+        }
+        pyunicode::check_assigned(text)?;
+        let grams = word_ngrams(text, NGRAM_N, self.hasher)?;
+        if grams.is_empty() {
+            return Ok(None);
+        }
+        let bytes: Vec<[u8; 8]> = grams.iter().map(|g| g.to_be_bytes()).collect();
+        let mut signature = vec![0u64; NUM_PERM];
+        self.family
+            .signature(bytes.iter().map(|b| b.as_slice()), &mut signature)?;
+        Ok(Some((grams.len() as u64, signature)))
+    }
+}
+
+/// True when two signatures are a near-duplicate under the door's Jaccard or containment
+/// rule, either way. `m` and `k` are the distinct 8-gram counts.
+pub fn either_way_hit(m: u64, left: &[u64], k: u64, right: &[u64]) -> bool {
+    if left.len() != NUM_PERM || right.len() != NUM_PERM || m == 0 || k == 0 {
+        return false;
+    }
+    let same = left.iter().zip(right).filter(|(a, b)| a == b).count();
+    let jaccard = same as f64 / NUM_PERM as f64;
+    let shared = jaccard * (m as f64 + k as f64) / (1.0 + jaccard);
+    let contains = |n: u64| shared / n as f64 >= CONTAINMENT_THRESHOLD;
+    jaccard >= JACCARD_THRESHOLD || contains(m) || contains(k)
+}
+
 /// `qd-prep posting-door-build`: `postings` is JSONL, one `{"key", "text"}` per line, the
 /// owner-labelled postings Vani exports; `out` is the signature file (under a held-out path).
 pub fn run_build(postings: &Path, out: &Path, seed: u64) -> Result<String, String> {
@@ -408,4 +486,23 @@ pub fn run_build(postings: &Path, out: &Path, seed: u64) -> Result<String, Strin
         door.len(),
         out.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// hashlib oracle, ASCII, seed 20260919, key `held-1`. The digest covers the whole signature.
+    #[test]
+    fn ascii_signature_matches_the_hashlib_oracle() {
+        let text = "The senior platform engineer builds reliable systems for the team in the city office every week";
+        let door = PostingDoor::build(20260919, &[("held-1".into(), text.into())]).unwrap();
+        let v = door.to_json();
+        assert_eq!(v["entries"][0]["n_ngrams"], 9);
+        assert_eq!(v["entries"][0]["signature"][0], "01c5dece6d155d9f");
+        assert_eq!(
+            v["digest"],
+            "8e55d0f35df37ecc6c88a45abe67073d30bbeaa952233d987e67d8336efe711d"
+        );
+    }
 }

@@ -98,7 +98,7 @@ impl RowRecord {
     }
 }
 
-fn read_text(path: &Path) -> Result<String, String> {
+pub(crate) fn read_text(path: &Path) -> Result<String, String> {
     let at = path.display();
     let len = std::fs::metadata(path)
         .map_err(|e| format!("{at}: {e}"))?
@@ -140,6 +140,10 @@ impl Cache {
     pub fn open(root: &Path) -> Result<Self, String> {
         let layout: Value = serde_json::from_str(&read_text(&root.join(LAYOUT))?)
             .map_err(|e| format!("{}: {e}", root.join(LAYOUT).display()))?;
+        // The posting arm stores one vector per job. It is not a span-row cache.
+        if layout.get("kind").and_then(Value::as_str) == Some(crate::posting::KIND) {
+            return Err("this cache is one posting vector per job, not span rows".into());
+        }
         let order = counts(&layout, "order")?;
         let cand_offsets = counts(&layout, "cand_offsets")?;
         let hidden = layout["hidden"]

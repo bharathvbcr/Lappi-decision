@@ -25,6 +25,8 @@ path = "src/main.rs"
 [dependencies]
 clap.workspace = true
 qd-export = { path = "../qd-export" }
+qd-prep = { path = "../qd-prep" }
+qd-runtime = { path = "../qd-runtime" }
 qd-train = { path = "../qd-train" }
 serde_json.workspace = true
 
@@ -34,3 +36,6 @@ ojas-io = { path = "../../../ojas/ojas-io" }
 ojas-metal = { path = "../../../ojas/ojas-metal" }
 ojas-model = { path = "../../../ojas/ojas-model" }
 ojas-qwen35 = { path = "../../../ojas/ojas-qwen35" }
+# The same pin qd-metal uses. Posting text is encoded with add_special_tokens false,
+# which is QwenTokenizer::encode. Not a new crate: tokenizers 0.22 is already in the lock.
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

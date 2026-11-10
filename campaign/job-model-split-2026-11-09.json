@@ -1,0 +1,63 @@
+{
+  "format": "lappi-job-split-freeze.v1",
+  "name": "job-model-split-2026-11-09",
+  "written_utc": "2026-11-09",
+  "status": "frozen before any audit draw; no teacher reading of the B1-B4 audit exists when this is written",
+  "approved_by": "owner, 2026-11-09: \"Yes, freeze first\" (answer to: freeze the split and snapshot the ledger before any Sonnet batch?)",
+  "plan": "docs/lappi-v2-job-plan-2026-11-09.md section 2.7, section 4.5; AUDIT/job-model-2026-11-09/fable-sonnet-audit.md Q3",
+  "what_was_read_to_set_parameters": "posting keys, first seen_at day, company string, and whether a key has a triaged event. No slot label, teacher reading, agreement figure or owner label was read to choose any parameter below.",
+
+  "snapshot": {
+    "source": "/Users/bharath/Library/Application Support/Vani/state/ledger/events.jsonl",
+    "copy": "build/job-model-2026-11-09/events-snapshot.jsonl (gitignored, mode 0444, APFS clone; never leaves the Mac, ruling 12)",
+    "taken_utc": "2026-11-09T20:53:47Z",
+    "lines": 259958,
+    "bytes": 598584500,
+    "sha256": "c90e875975c98ad56cd15d0b130313bd40e06ae0f5e42ac923c7e2d8309dd8c1",
+    "ends_with_newline": true,
+    "why_a_copy": "the live ledger is truncated on a torn write (internal/ledger/file.go Truncate(goodSize)) and its tests cover a compaction that rewrites it by rename (adv_lean_prop_test.go:214-239), so a byte prefix of the live file is not assumed to be a stable reference"
+  },
+
+  "unit": {
+    "posting": "a ledger key that carries a non-null posting.description; its first event in file order supplies description, company and seen_at",
+    "first_seen": "the first such event's posting.seen_at, else the event's at, truncated to the UTC calendar day",
+    "employer": "posting.company, trimmed and lower-cased (no posting in the snapshot has an empty company)",
+    "counts_at_freeze": {"postings": 61180, "employers": 456, "postings_with_a_triaged_event": 29691}
+  },
+
+  "splits": {
+    "salt": "lappi-job-split-2026-11-09",
+    "employer_bucket": "int(sha256(salt + \"|\" + employer).hexdigest(), 16) mod 10",
+    "rules_in_precedence_order": [
+      {"split": "heldout_owner", "rule": "the key is in Vani's owner-label export (S/export/heldout/owner_labels.jsonl) at snapshot time (28 keys)"},
+      {"split": "test_employer", "rule": "employer_bucket == 0, any date", "counts_at_freeze": {"postings": "9.6% of postings", "triaged": 2843}},
+      {"split": "test_time", "rule": "first_seen >= 2026-11-03 (the snapshot's last 7 calendar days, as the Fable ruling says: 'last week by seen_at')", "counts_at_freeze": {"postings": 22892, "triaged": 10853},
+       "strata": {
+         "known_employer": {"rule": "the employer has a posting first seen before 2026-11-03", "postings": 5053, "triaged": 2240},
+         "new_employer": {"rule": "the employer's first posting is on or after 2026-11-03", "postings": 17839, "triaged": 8613}
+       },
+       "why_strata": "the 2026-11-07 crawl added 134 employers not seen before (19,844 postings first seen that day; only 12% of postings first seen on or after 11-07 belong to an employer with an earlier posting). A pooled test_time number would mix temporal drift with unseen employers, so every test_time figure is reported per stratum as well as pooled. Counts are computed before the employer-bucket and repost-closure precedence is applied."},
+      {"split": "val", "rule": "employer_bucket == 1 and first_seen < 2026-11-03"},
+      {"split": "train", "rule": "everything else"}
+    ],
+    "owner_labels_after_freeze": "a posting owner-labelled after this freeze keeps its split assignment; it is removed from every training pool by the held-out door (rule 3), and it is never reassigned. The assignment is a function of this file and the snapshot alone.",
+    "repost_closure": {
+      "rule": "postings are clustered by the posting_door rule (crates/qd-prep/src/posting_door.rs: lower-cased \\w+ words, 8-grams, MinHash 128 permutations; an edge at Jaccard >= 0.8 or containment >= 0.5 either way), plus identical description sha256 and identical URL. A cluster takes the highest-precedence split any member has, so no repost straddles two splits.",
+      "implementation": "owed in Rust (qd-prep), deterministic from this file and the snapshot alone; GAP-JOB-NO-PAIRS-EXPORTER-OR-SPLIT-CODE-2026-11-09. Assignments are computed after this freeze; they cannot be chosen, because every input is fixed here."
+    },
+    "postings_not_in_snapshot": "excluded from every split and from every analysis that cites this freeze"
+  },
+
+  "audit_draws": {
+    "tool": "vani teacher (cmd/vani/teachercmd.go); never vani jobs retriage; never --max without --sample",
+    "candidate_set_note": "vani teacher sorts candidates by key and draws over the live ledger at run time (internal/eval/teacher.go:363, :424). Keys drawn that are not in the snapshot are dropped from analysis; a uniform draw over a superset restricted to the snapshot keys is uniform over them.",
+    "population": "postings carrying a reading by the --of teacher (default: d1-ultra, the OpenRouter decision model's backend), i.e. d1-triaged postings, not all 61,180",
+    "B1": {"model": "claude-sonnet-5-5", "sample": 1000, "seed": 20261109, "of": "default (d1-ultra)", "may_run": "now, after this file is committed"},
+    "B2": {"model": "claude-haiku-5-5", "with_readings_of": "claude-sonnet-5-5", "note": "--with-readings-of filters on the teacher store (teachercmd.go:285-287, store.Current over teacher readings), which holds no Sonnet rows before B1, so its candidates are B1's keys; the manual-retriage store is a different store. Run without --sample so every B1 key is read; analysis keeps only B1 keys."},
+    "B4": {"model": "claude-sonnet-5-5", "seed": 20261109, "sample": "3000-5000", "waits_for": "the --keys filter (the same owed Vani change as B3). SampleCandidates is a partial Fisher-Yates over the key-sorted candidate list, so B1 is B4's prefix only over an identical candidate list; the live ledger grows, so B4 runs over a frozen key list (the snapshot's d1-triaged keys) passed with --keys, and B1's keys are checked to be its prefix before it spends."},
+    "B3": "needs a --keys or --disagree filter in vani teacher first; its key list is derived from the snapshot and frozen in its own file before it runs",
+    "record_each_batch": "the --json output, vani version (git sha), seed and timestamp, under AUDIT/job-model-2026-11-09/sonnet-audit/"
+  },
+
+  "not_decided_here": "teacher tier rule, pair precedence, thresholds, metrics bars: these go in the J1 pre-registration, written before any held-out agreement is read"
+}

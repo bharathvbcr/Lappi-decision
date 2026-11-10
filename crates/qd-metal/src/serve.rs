@@ -40,6 +40,7 @@ use qd_runtime::runtime::Runtime;
 use qd_runtime::service::RuntimeFactory;
 
 use crate::backend::{MetalBackend, MetalConfig};
+use crate::choice::ServedChoices;
 
 /// Starts a backend that loaded from a release directory.
 pub type BackendStarter =
@@ -78,7 +79,11 @@ pub struct MetalBounds {
 /// The [`MetalConfig`] for `release`: its directory is the snapshot the loader reads
 /// (`config.json`, `model.safetensors`, `tokenizer.json`), and the calibration hash the backend
 /// reports is the hash of the table [`Release::open`] verified.
-pub fn metal_config(release: &Release, bounds: MetalBounds) -> MetalConfig {
+pub fn metal_config(
+    release: &Release,
+    bounds: MetalBounds,
+    choice: Option<ServedChoices>,
+) -> MetalConfig {
     MetalConfig {
         snapshot: Some(release.dir().to_path_buf()),
         calibration_hash: release.calibration().hash(),
@@ -86,21 +91,23 @@ pub fn metal_config(release: &Release, bounds: MetalBounds) -> MetalConfig {
         max_entries: bounds.max_entries,
         max_tokens: bounds.max_tokens,
         job_timeout: bounds.job_timeout,
+        choice,
     }
 }
 
 /// Start [`MetalBackend`] over the release. A load failure is `unavailable`, naming the release:
 /// the model was never asked.
-pub fn metal_starter(bounds: MetalBounds) -> BackendStarter {
+pub fn metal_starter(bounds: MetalBounds, choice: Option<ServedChoices>) -> BackendStarter {
     Arc::new(move |release: &Release| {
-        let backend = MetalBackend::start(metal_config(release, bounds)).map_err(|e| {
-            BackendError::Unavailable {
-                detail: format!(
-                    "the qd-metal backend did not start over release {}: {e}",
-                    release.dir().display()
-                ),
-            }
-        })?;
+        let backend =
+            MetalBackend::start(metal_config(release, bounds, choice.clone())).map_err(|e| {
+                BackendError::Unavailable {
+                    detail: format!(
+                        "the qd-metal backend did not start over release {}: {e}",
+                        release.dir().display()
+                    ),
+                }
+            })?;
         Ok(Arc::new(backend) as Arc<dyn DecisionBackend>)
     })
 }

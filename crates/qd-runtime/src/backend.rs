@@ -32,6 +32,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::choice_head::SlotScore;
 use crate::refusal::BackendError;
 
 /// What a backend is, and what can be checked about it.
@@ -254,7 +255,21 @@ pub trait DecisionBackend: Send + Sync {
     }
 
     /// Pooled features for the registered route's single GEMV. Same prefill, same snapshot.
+    ///
+    /// On qd-metal this is the posting vector: the tower's final-norm hidden state at the last
+    /// real token of the prefill. The four job-choice heads read that same vector.
     fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError>;
+
+    /// Score the four job-choice heads on the posting vector this prefill kept.
+    ///
+    /// The default refuses. A backend that has not loaded the heads leaves letter decode as it
+    /// was. qd-metal overrides this and scales each slot by its own calibration entry.
+    fn score_job_slots(&self, snapshot: &StateSnapshot) -> Result<Vec<SlotScore>, BackendError> {
+        let _ = snapshot;
+        Err(BackendError::Unavailable {
+            detail: "this backend does not serve the four job-choice heads".into(),
+        })
+    }
 }
 
 /// Check a backend's logits before anything reads them as an answer.

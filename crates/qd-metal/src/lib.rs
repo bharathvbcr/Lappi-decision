@@ -23,6 +23,7 @@
 //! as passed.
 
 pub mod backend;
+pub mod choice;
 pub mod config;
 pub mod decision;
 pub mod error;
