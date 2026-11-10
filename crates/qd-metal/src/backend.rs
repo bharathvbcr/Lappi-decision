@@ -33,6 +33,12 @@
 //! "the base weights have no pointer head". Choice and score slots are served either way. With a
 //! `d17.safetensors` the letter rows are `embed[answer ids] + D17` ([`crate::model::Model::set_answer_delta`]).
 //!
+//! The same prefill keeps the final-norm hidden state of the last real token. That vector is the
+//! job posting: [`DecisionBackend::pooled_features`] returns it, and
+//! [`DecisionBackend::score_job_slots`] scores the four full-precision choice heads on it, each
+//! divided by its own calibration entry. A release without those heads leaves letter decode as it
+//! was.
+//!
 //! # Snapshots and the prefix cache
 //!
 //! A prefill is cached by `prompt_digest` (SHA-256 of the prefix): a second request over the
@@ -55,7 +61,9 @@ use qd_runtime::backend::{
     BackendIdentity, DecisionBackend, DecodeMode, Logits, PrefillHandle, QueryKind, SlotQuery,
     StateBuffer, StateSnapshot,
 };
+use qd_runtime::choice_head::{SLOTS, SlotScore};
 
+use crate::choice::ServedChoices;
 use crate::error::{MetalError, Result};
 use crate::model::{Model, PrefixState};
 use crate::span::{SpanCandidates, SpanPrefix, SpanServing};
@@ -84,6 +92,8 @@ pub struct MetalConfig {
     pub max_tokens: usize,
     /// How long a caller waits for one job.
     pub job_timeout: Duration,
+    /// The four job-choice heads, when the release carries them. `None` keeps letter decode.
+    pub choice: Option<ServedChoices>,
 }
 
 /// The 52-byte host record for a device state.
@@ -199,6 +209,14 @@ enum Job {
         queries: Vec<OwnedQuery>,
         mode: DecodeMode,
         reply: SyncSender<std::result::Result<(Vec<Logits>, StateSnapshot), BackendError>>,
+    },
+    Pooled {
+        snapshot: StateSnapshot,
+        reply: SyncSender<std::result::Result<Vec<f32>, BackendError>>,
+    },
+    ScoreChoices {
+        snapshot: StateSnapshot,
+        reply: SyncSender<std::result::Result<Vec<SlotScore>, BackendError>>,
     },
 }
 
@@ -384,28 +402,37 @@ impl DecisionBackend for MetalBackend {
 
     fn pooled_features(
         &self,
-        _snapshot: &StateSnapshot,
+        snapshot: &StateSnapshot,
     ) -> std::result::Result<Vec<f32>, BackendError> {
-        Err(BackendError::Unavailable {
-            detail: "pooled features are not defined for the base weights: docs/schema-api.md \
-                     names a 'single GEMV on pooled features' but not the pooling, and a head \
-                     fitted against an invented one would be bound to a guess. The registered \
-                     route is not served by qd-metal until that is decided."
-                .into(),
-        })
+        let snapshot = snapshot.clone();
+        self.submit(|reply| Job::Pooled { snapshot, reply })
+    }
+
+    fn score_job_slots(
+        &self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Vec<SlotScore>, BackendError> {
+        let snapshot = snapshot.clone();
+        self.submit(|reply| Job::ScoreChoices { snapshot, reply })
     }
 }
 
 // ------------------------------------------------------------------ worker ---
 
 struct Entry {
-    state: Rc<PrefixState>,
+    /// Device state after the tower's prefill. `None` only when this worker has no tower and the
+    /// posting vector was stored for the choice heads; letter decode cannot run on that entry.
+    state: Option<Rc<PrefixState>>,
+    /// Token count `state` covers. Kept beside `state` so a snapshot does not need the device.
+    tokens: u32,
     /// The text `state` covers: the prefill's prefix, extended by any write-back.
     prefix: Rc<str>,
-    /// `prefix`'s tokens; always `state.tokens()` long.
+    /// `prefix`'s tokens; always `tokens` long.
     prefix_ids: Rc<[u32]>,
     /// The span head's per-prefix inputs, computed at the prefill and shared by its snapshots.
     span: Rc<SpanPrefix>,
+    /// Final-norm hidden state of the last real token. The four choice heads read this vector.
+    posting: Rc<[f32]>,
     /// Set for a cached prefill, which decodes never touch (they go through a snapshot).
     is_prefill: bool,
     /// The original prefill's `prompt_digest`, which every handle and snapshot carries.
@@ -414,11 +441,20 @@ struct Entry {
     last_used: u64,
 }
 
-struct Worker {
+/// The loaded Qwen tower. Absent only for the choice-fixture worker, which never runs a forward.
+struct Tower {
     model: Model,
     tok: QwenTokenizer,
+}
+
+struct Worker {
+    tower: Option<Tower>,
+    /// Posting vector stored by a worker with no tower. `None` once a tower is loaded.
+    stored_posting: Option<Rc<[f32]>>,
     /// Whether this release serves a span head, and which.
     span: SpanServing,
+    /// The four job-choice heads, when the release carries them.
+    choice: Option<ServedChoices>,
     entries: HashMap<u64, Entry>,
     /// prompt_digest -> the prefill entry for it (never written back to).
     prefills: HashMap<[u8; 32], u64>,
@@ -454,9 +490,10 @@ impl Worker {
         }
         let span = crate::span::open(snapshot, model.config().hidden);
         Ok(Self {
-            model,
-            tok,
+            tower: Some(Tower { model, tok }),
+            stored_posting: None,
             span,
+            choice: cfg.choice.clone(),
             entries: HashMap::new(),
             prefills: HashMap::new(),
             next_id: 1,
@@ -467,8 +504,35 @@ impl Worker {
         })
     }
 
+    /// The real worker loop, with no GPU tower. Every prefill stores `posting` in the field the
+    /// GPU prefill fills from `final_hidden`. [`Worker::serve`] then scores `Job::ScoreChoices`
+    /// and `Job::Pooled` by the same methods a loaded tower uses.
+    #[cfg(test)]
+    fn choice_fixture(served: ServedChoices, posting: Rc<[f32]>) -> Result<Self> {
+        if posting.is_empty() {
+            return Err(MetalError::Config("the posting vector is empty".into()));
+        }
+        Ok(Self {
+            tower: None,
+            stored_posting: Some(posting),
+            span: SpanServing::Absent,
+            choice: Some(served),
+            entries: HashMap::new(),
+            prefills: HashMap::new(),
+            next_id: 1,
+            clock: 0,
+            max_entries: 4,
+            max_tokens: 4096,
+            poisoned: None,
+        })
+    }
+
     fn identity(&self, calibration_hash: &str) -> BackendIdentity {
-        let letters: Vec<u8> = self
+        let tower = self
+            .tower
+            .as_ref()
+            .expect("the tower is loaded before its identity is read");
+        let letters: Vec<u8> = tower
             .tok
             .letter_ids()
             .iter()
@@ -476,12 +540,12 @@ impl Worker {
             .collect();
         // The head the answers read: the tied embedding's letter rows, plus D17 and the span head
         // when the release carries them. A release with neither hashes exactly as it always did.
-        let mut head = match self.model.answer_delta_digest() {
+        let mut head = match tower.model.answer_delta_digest() {
             None => b"qd-metal.head.tied-embedding-letter-rows.v1\0".to_vec(),
             Some(_) => b"qd-metal.head.tied-embedding-letter-rows-plus-d17.v1\0".to_vec(),
         };
-        head.extend_from_slice(&self.model.embed_digest());
-        if let Some(d17) = self.model.answer_delta_digest() {
+        head.extend_from_slice(&tower.model.embed_digest());
+        if let Some(d17) = tower.model.answer_delta_digest() {
             head.extend_from_slice(&d17);
         }
         head.extend_from_slice(&letters);
@@ -489,12 +553,16 @@ impl Worker {
             head.extend_from_slice(b"qd-metal.span-head.v1\0");
             head.extend_from_slice(&span.file_sha256());
         }
+        if let Some(choice) = &self.choice {
+            head.extend_from_slice(b"qd-metal.choice-heads.f32.v1\0");
+            head.extend_from_slice(&choice.weight_digest());
+        }
         let mut labels = b"qd-metal.label-set.v1\0ABCDEFGHIJKLMNOPZ\0".to_vec();
         labels.extend_from_slice(&letters);
         BackendIdentity {
             name: BACKEND_NAME.to_string(),
-            tokenizer_hash: self.tok.hash().to_string(),
-            weight_hash: self.model.weight_hash().to_string(),
+            tokenizer_hash: tower.tok.hash().to_string(),
+            weight_hash: tower.model.weight_hash().to_string(),
             head_hash: qd_runtime::hex(&qd_runtime::sha256(&head)),
             label_set_hash: qd_runtime::hex(&qd_runtime::sha256(&labels)),
             calibration_hash: calibration_hash.to_string(),
@@ -541,6 +609,14 @@ impl Worker {
                         .and_then(|()| self.decode_batch(snapshot, &queries, mode));
                     let _gone = reply.send(r);
                 }
+                Job::Pooled { snapshot, reply } => {
+                    let r = self.guard().and_then(|()| self.pooled(&snapshot));
+                    let _gone = reply.send(r);
+                }
+                Job::ScoreChoices { snapshot, reply } => {
+                    let r = self.guard().and_then(|()| self.score_choices(&snapshot));
+                    let _gone = reply.send(r);
+                }
             }
         }
     }
@@ -560,6 +636,53 @@ impl Worker {
         if matches!(e, MetalError::Gpu(_)) {
             self.poisoned = Some(e.to_string());
         }
+    }
+
+    fn pooled(&mut self, snapshot: &StateSnapshot) -> std::result::Result<Vec<f32>, BackendError> {
+        let id = self
+            .lookup(&snapshot.backend, &snapshot.state, &snapshot.prompt_digest)
+            .map_err(|detail| BackendError::PrefillFailed { detail })?;
+        let now = self.tick();
+        let e = self
+            .entries
+            .get_mut(&id)
+            .ok_or_else(|| decode_failed("snapshot entry vanished"))?;
+        refuse_prefill_handle(e.is_prefill)?;
+        e.last_used = now;
+        if e.posting.is_empty() {
+            return Err(BackendError::Unavailable {
+                detail: "this prefill kept no posting vector".into(),
+            });
+        }
+        Ok(e.posting.to_vec())
+    }
+
+    fn score_choices(
+        &mut self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Vec<SlotScore>, BackendError> {
+        if self.choice.is_none() {
+            return Err(BackendError::Unavailable {
+                detail: "the four choice heads are not in this release".into(),
+            });
+        }
+        let id = self
+            .lookup(&snapshot.backend, &snapshot.state, &snapshot.prompt_digest)
+            .map_err(decode_failed)?;
+        let (posting, is_prefill) = {
+            let e = self
+                .entries
+                .get(&id)
+                .ok_or_else(|| decode_failed("snapshot entry vanished"))?;
+            (Rc::clone(&e.posting), e.is_prefill)
+        };
+        refuse_prefill_handle(is_prefill)?;
+        let Some(served) = &self.choice else {
+            return Err(BackendError::Unavailable {
+                detail: "the four choice heads are not in this release".into(),
+            });
+        };
+        served.score(&posting).map_err(decode_failed)
     }
 
     fn tick(&mut self) -> u64 {
@@ -588,7 +711,7 @@ impl Worker {
             .ok_or_else(|| format!("entry {id} is gone"))?;
         Ok(StateRecord {
             entry: id,
-            tokens: u64::from(e.state.tokens()),
+            tokens: u64::from(e.tokens),
             digest: e.digest,
         })
     }
@@ -601,7 +724,7 @@ impl Worker {
             && &*e.prefix == prefix
         {
             e.last_used = now;
-            let tokens = e.state.tokens() as usize;
+            let tokens = e.tokens as usize;
             let rec = self
                 .record(id)
                 .map_err(|m| BackendError::PrefillFailed { detail: m })?;
@@ -612,7 +735,13 @@ impl Worker {
                 state: StateBuffer::from_bytes(rec.to_bytes()),
             });
         }
+        if self.tower.is_none() {
+            return self.prefill_stored(prefix, prompt_digest, now);
+        }
         let (ids, offsets) = self
+            .tower
+            .as_ref()
+            .ok_or_else(|| prefill_failed(MetalError::Config("this worker has no model".into())))?
             .tok
             .encode_untrusted_with_offsets(prefix)
             .map_err(prefill_failed)?;
@@ -628,24 +757,45 @@ impl Worker {
                 self.max_tokens
             ))));
         }
-        let result = self.model.prefill(&ids).and_then(|(out, state)| {
+        let n_tokens = ids.len();
+        let prefilled = self
+            .tower
+            .as_mut()
+            .ok_or_else(|| prefill_failed(MetalError::Config("this worker has no model".into())))?
+            .model
+            .prefill(&ids);
+        let result = prefilled.and_then(|(out, state)| {
             let digest = state.digest()?;
             let span = self.span_prefix(prefix, &offsets, &out)?;
-            Ok((state, digest, span))
+            let last = u32::try_from(n_tokens - 1).map_err(|_| {
+                MetalError::Input(format!(
+                    "the prefix's last token index {} does not fit in u32",
+                    n_tokens - 1
+                ))
+            })?;
+            let posting = self
+                .tower
+                .as_mut()
+                .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                .model
+                .final_hidden(&out, &[last])?;
+            Ok((state, digest, span, posting))
         });
-        let (state, digest, span) = match result {
+        let (state, digest, span, posting) = match result {
             Ok(v) => v,
             Err(e) => {
                 self.note(&e);
                 return Err(prefill_failed(e));
             }
         };
-        let tokens = state.tokens() as usize;
+        let tokens = state.tokens();
         let id = self.insert(Entry {
-            state: Rc::new(state),
+            state: Some(Rc::new(state)),
+            tokens,
             prefix: Rc::from(prefix),
             prefix_ids: Rc::from(ids),
             span: Rc::new(span),
+            posting: Rc::from(posting),
             is_prefill: true,
             prompt_digest,
             digest,
@@ -658,7 +808,51 @@ impl Worker {
         Ok(PrefillHandle {
             backend: BACKEND_NAME.to_string(),
             prompt_digest,
-            token_count: tokens,
+            token_count: tokens as usize,
+            state: StateBuffer::from_bytes(rec.to_bytes()),
+        })
+    }
+
+    /// Prefill when this worker has no tower. The posting vector is the one the fixture stored,
+    /// which is the field a GPU prefill fills from `final_hidden` of the last real token.
+    fn prefill_stored(
+        &mut self,
+        prefix: &str,
+        prompt_digest: [u8; 32],
+        now: u64,
+    ) -> std::result::Result<PrefillHandle, BackendError> {
+        let posting = self
+            .stored_posting
+            .clone()
+            .ok_or_else(|| BackendError::PrefillFailed {
+                detail: "this worker has no model".into(),
+            })?;
+        let mut bytes = Vec::with_capacity(posting.len() * 4);
+        for value in posting.iter() {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        let digest = qd_runtime::sha256(&bytes);
+        let tokens = 1u32;
+        let id = self.insert(Entry {
+            state: None,
+            tokens,
+            prefix: Rc::from(prefix),
+            prefix_ids: Rc::from([0u32]),
+            span: Rc::new(SpanPrefix::NotComputed),
+            posting,
+            is_prefill: true,
+            prompt_digest,
+            digest,
+            last_used: now,
+        });
+        self.prefills.insert(prompt_digest, id);
+        let rec = self
+            .record(id)
+            .map_err(|m| BackendError::PrefillFailed { detail: m })?;
+        Ok(PrefillHandle {
+            backend: BACKEND_NAME.to_string(),
+            prompt_digest,
+            token_count: tokens as usize,
             state: StateBuffer::from_bytes(rec.to_bytes()),
         })
     }
@@ -686,7 +880,12 @@ impl Worker {
                             .map_err(|_| MetalError::Input(format!("token {t} exceeds u32")))
                     })
                     .collect::<Result<Vec<u32>>>()?;
-                let hidden = self.model.final_hidden(out, &rows)?;
+                let hidden = self
+                    .tower
+                    .as_ref()
+                    .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                    .model
+                    .final_hidden(out, &rows)?;
                 Ok(SpanPrefix::Ready(SpanCandidates { tokens, hidden }))
             }
         }
@@ -711,7 +910,7 @@ impl Worker {
                 rec.entry, self.max_entries
             )
         })?;
-        if &e.prompt_digest != prompt_digest || u64::from(e.state.tokens()) != rec.tokens {
+        if &e.prompt_digest != prompt_digest || u64::from(e.tokens) != rec.tokens {
             return Err(format!(
                 "state entry {} does not match the handle it came with",
                 rec.entry
@@ -729,17 +928,19 @@ impl Worker {
             .map_err(|detail| BackendError::PrefillFailed { detail })?;
         let now = self.tick();
         let src = &self.entries[&id];
+        let tokens = src.tokens as usize;
         let entry = Entry {
-            state: Rc::clone(&src.state),
+            state: src.state.clone(),
+            tokens: src.tokens,
             prefix: Rc::clone(&src.prefix),
             prefix_ids: Rc::clone(&src.prefix_ids),
             span: Rc::clone(&src.span),
+            posting: Rc::clone(&src.posting),
             is_prefill: false,
             prompt_digest: src.prompt_digest,
             digest: src.digest,
             last_used: now,
         };
-        let tokens = entry.state.tokens() as usize;
         let new_id = self.insert(entry);
         let rec = self
             .record(new_id)
@@ -773,8 +974,34 @@ impl Worker {
         let id = self
             .lookup(&snapshot.backend, &snapshot.state, &snapshot.prompt_digest)
             .map_err(decode_failed)?;
+        if kind == QueryKind::Letters && self.choice.is_some() {
+            let (posting, is_prefill) = {
+                let e = self
+                    .entries
+                    .get(&id)
+                    .ok_or_else(|| decode_failed("snapshot entry vanished"))?;
+                (Rc::clone(&e.posting), e.is_prefill)
+            };
+            let Some(served) = &self.choice else {
+                return Err(decode_failed(
+                    "the four choice heads are not in this release",
+                ));
+            };
+            match served.slot_logits(&posting, slot, rows) {
+                Ok(Some(values)) => {
+                    refuse_prefill_handle(is_prefill)?;
+                    return Ok((Logits { kind, values }, snapshot));
+                }
+                Ok(None) => {}
+                Err(e) => return Err(decode_failed(e)),
+            }
+        }
         let answers = if kind == QueryKind::Letters {
-            self.tok.answer_ids(rows).map_err(decode_failed)?
+            let tower = self
+                .tower
+                .as_ref()
+                .ok_or_else(|| decode_failed("this worker has no model"))?;
+            tower.tok.answer_ids(rows).map_err(decode_failed)?
         } else {
             Vec::new()
         };
@@ -787,12 +1014,13 @@ impl Worker {
             refuse_prefill_handle(e.is_prefill)?;
             e.last_used = now;
             (
-                Rc::clone(&e.state),
+                e.state.clone(),
                 Rc::clone(&e.prefix),
                 Rc::clone(&e.prefix_ids),
                 Rc::clone(&e.span),
             )
         };
+        let state = state.ok_or_else(|| decode_failed("this snapshot has no device state"))?;
         // The context's lines, mapped at the prefill. The runtime asks for `line_count + 1` rows;
         // a head scored over any other count is refused here, not truncated or padded.
         let candidates: Option<&SpanCandidates> = match (&*span_prefix, kind) {
@@ -821,24 +1049,40 @@ impl Worker {
                 )));
             }
         };
-        let (cont, all, whole) = continuation_ids(
-            &self.tok,
-            id,
-            state.tokens(),
-            &prefix,
-            &prefix_ids,
-            suffix,
-            slot,
-            self.max_tokens,
-        )?;
+        let (cont, all, whole) = {
+            let tower = self
+                .tower
+                .as_ref()
+                .ok_or_else(|| decode_failed("this worker has no model"))?;
+            continuation_ids(
+                &tower.tok,
+                id,
+                state.tokens(),
+                &prefix,
+                &prefix_ids,
+                suffix,
+                slot,
+                self.max_tokens,
+            )?
+        };
         let seq = u32::try_from(cont.len()).map_err(decode_failed)?;
         let keep = mode == DecodeMode::WriteBack;
         let result = (|| -> Result<(Vec<f32>, Option<PrefixState>, [u8; 32])> {
-            let mut out = self.model.run(&cont, 1, seq, Some(&state), keep, None)?;
+            let mut out = self
+                .tower
+                .as_mut()
+                .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                .model
+                .run(&cont, 1, seq, Some(&state), keep, None)?;
             let values = match (candidates, &self.span) {
                 (Some(c), SpanServing::Ready(head)) => {
                     // The query is the last token of the suffix: the position the letters read.
-                    let query = self.model.final_hidden(&out, &[seq - 1])?;
+                    let query = self
+                        .tower
+                        .as_mut()
+                        .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                        .model
+                        .final_hidden(&out, &[seq - 1])?;
                     let scores = head.scores(&c.hidden, c.tokens.len(), &query)?;
                     if kind == QueryKind::PointerStart {
                         scores.start
@@ -846,7 +1090,14 @@ impl Worker {
                         scores.end
                     }
                 }
-                _ => self.model.score(&out, &[seq - 1], &answers)?.logits,
+                _ => {
+                    self.tower
+                        .as_mut()
+                        .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                        .model
+                        .score(&out, &[seq - 1], &answers)?
+                        .logits
+                }
             };
             let new_state = out.state.take();
             // The digest is re-read from the device after the decode ran.
@@ -869,17 +1120,18 @@ impl Worker {
             .ok_or_else(|| decode_failed("snapshot entry vanished during the decode"))?;
         if let Some(s) = new_state {
             // Write-back: the state now covers prefix + suffix, and so does the entry's text.
-            e.state = Rc::new(s);
+            e.tokens = s.tokens();
+            e.state = Some(Rc::new(s));
             e.prefix = Rc::from(whole.as_str());
             e.prefix_ids = Rc::from(all);
         }
         e.digest = digest;
         let rec = StateRecord {
             entry: id,
-            tokens: u64::from(e.state.tokens()),
+            tokens: u64::from(e.tokens),
             digest,
         };
-        snapshot.token_count = e.state.tokens() as usize;
+        snapshot.token_count = e.tokens as usize;
         snapshot.state = StateBuffer::from_bytes(rec.to_bytes());
         Ok((Logits { kind, values }, snapshot))
     }
@@ -893,6 +1145,10 @@ impl Worker {
         mode: DecodeMode,
     ) -> std::result::Result<(Vec<Logits>, StateSnapshot), BackendError> {
         let heads: Vec<QueryHead> = queries.iter().map(QueryHead::from_owned).collect();
+        // A job-choice slot is scored from the posting vector, not from a letter-row batch.
+        if self.choice.is_some() && queries.iter().any(|q| SLOTS.contains(&q.slot.as_str())) {
+            return self.decode_each(snapshot, queries, mode);
+        }
         // Same predicate as `decode_slots`. A write-back, a pointer head, one query, three
         // queries, or two letter queries with different row counts never reach `model.run` here.
         if !batchable(mode, &heads) {
@@ -901,10 +1157,16 @@ impl Worker {
         let id = self
             .lookup(&snapshot.backend, &snapshot.state, &snapshot.prompt_digest)
             .map_err(decode_failed)?;
-        let answers = self
-            .tok
-            .answer_ids(queries[0].rows)
-            .map_err(decode_failed)?;
+        let answers = {
+            let tower = self
+                .tower
+                .as_ref()
+                .ok_or_else(|| decode_failed("this worker has no model"))?;
+            tower
+                .tok
+                .answer_ids(queries[0].rows)
+                .map_err(decode_failed)?
+        };
         let now = self.tick();
         let (state, prefix, prefix_ids) = {
             let e = self
@@ -914,33 +1176,41 @@ impl Worker {
             refuse_prefill_handle(e.is_prefill)?;
             e.last_used = now;
             (
-                Rc::clone(&e.state),
+                e.state.clone(),
                 Rc::clone(&e.prefix),
                 Rc::clone(&e.prefix_ids),
             )
         };
+        let state = state.ok_or_else(|| decode_failed("this snapshot has no device state"))?;
         // Both suffixes take the same continuation checks as `decode` (boundary merge, empty
         // suffix, token-count mismatch, max tokens) before any forward.
-        let (c0, _, _) = continuation_ids(
-            &self.tok,
-            id,
-            state.tokens(),
-            &prefix,
-            &prefix_ids,
-            &queries[0].suffix,
-            &queries[0].slot,
-            self.max_tokens,
-        )?;
-        let (c1, _, _) = continuation_ids(
-            &self.tok,
-            id,
-            state.tokens(),
-            &prefix,
-            &prefix_ids,
-            &queries[1].suffix,
-            &queries[1].slot,
-            self.max_tokens,
-        )?;
+        let (c0, c1) = {
+            let tower = self
+                .tower
+                .as_ref()
+                .ok_or_else(|| decode_failed("this worker has no model"))?;
+            let (c0, _, _) = continuation_ids(
+                &tower.tok,
+                id,
+                state.tokens(),
+                &prefix,
+                &prefix_ids,
+                &queries[0].suffix,
+                &queries[0].slot,
+                self.max_tokens,
+            )?;
+            let (c1, _, _) = continuation_ids(
+                &tower.tok,
+                id,
+                state.tokens(),
+                &prefix,
+                &prefix_ids,
+                &queries[1].suffix,
+                &queries[1].slot,
+                self.max_tokens,
+            )?;
+            (c0, c1)
+        };
         // Unequal lengths are two decodes. Nothing is padded: a pad token would attend.
         // `continuation_ids` has already refused an empty suffix, so this is not that check.
         let Some((ids, seq)) = equal_length_batch(&c0, &c1) else {
@@ -953,8 +1223,13 @@ impl Worker {
         };
         let result = (|| -> Result<(Vec<f32>, [u8; 32])> {
             // Read-only: keep_state is batch 1, and `batchable` has already refused write-back.
-            let out = self.model.run(&ids, 2, seq, Some(&state), false, None)?;
-            let scores = self.model.score(&out, &score_at, &answers)?;
+            let model = &mut self
+                .tower
+                .as_mut()
+                .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                .model;
+            let out = model.run(&ids, 2, seq, Some(&state), false, None)?;
+            let scores = model.score(&out, &score_at, &answers)?;
             if scores.logits.len() != answers.len() * 2 {
                 return Err(MetalError::Gpu(format!(
                     "batched decode returned {} logits, want {}",
@@ -980,10 +1255,10 @@ impl Worker {
         e.digest = digest;
         let rec = StateRecord {
             entry: id,
-            tokens: u64::from(e.state.tokens()),
+            tokens: u64::from(e.tokens),
             digest,
         };
-        snapshot.token_count = e.state.tokens() as usize;
+        snapshot.token_count = e.tokens as usize;
         snapshot.state = StateBuffer::from_bytes(rec.to_bytes());
         let n = answers.len();
         let logits = vec![
@@ -1128,6 +1403,55 @@ fn continuation_ids(
         )));
     }
     Ok((cont, all, whole))
+}
+
+/// Spawn the real [`Worker::serve`] loop with no GPU tower. Prefill stores `posting` in the field
+/// a GPU prefill fills from `final_hidden`. `pooled_features` and `score_job_slots` are the
+/// production methods: the worker handles `Job::Pooled` and `Job::ScoreChoices`.
+#[cfg(test)]
+pub(crate) fn start_choice_host(served: ServedChoices, posting: Vec<f32>) -> Result<MetalBackend> {
+    if posting.is_empty() {
+        return Err(MetalError::Config("the posting vector is empty".into()));
+    }
+    let identity = BackendIdentity {
+        name: BACKEND_NAME.to_string(),
+        tokenizer_hash: "choice-fixture".into(),
+        weight_hash: "choice-fixture".into(),
+        head_hash: qd_runtime::hex(&served.weight_digest()),
+        label_set_hash: "choice-fixture".into(),
+        calibration_hash: served.table.hash(),
+        is_model: true,
+        state_host_visible: true,
+    };
+    let (tx, rx) = mpsc::sync_channel::<Job>(4);
+    let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<()>>(1);
+    // The worker is built on the thread that serves it. Its `Rc` fields, and the GPU tower's
+    // Metal objects, are not `Send`. `Worker::new` does the same for a real model.
+    let handle = std::thread::Builder::new()
+        .name("qd-metal-choice-fixture".into())
+        .spawn(move || {
+            let worker = match Worker::choice_fixture(served, Rc::from(posting)) {
+                Ok(worker) => worker,
+                Err(err) => {
+                    let _gone = ready_tx.send(Err(err));
+                    return;
+                }
+            };
+            if ready_tx.send(Ok(())).is_ok() {
+                worker.serve(rx);
+            }
+        })
+        .map_err(|e| MetalError::Gpu(format!("spawn choice fixture: {e}")))?;
+    ready_rx
+        .recv()
+        .map_err(|_| MetalError::Gpu("the choice worker exited before reporting ready".into()))??;
+    Ok(MetalBackend {
+        identity,
+        tx: Some(tx),
+        queue_capacity: 4,
+        job_timeout: Duration::from_secs(30),
+        worker: Some(handle),
+    })
 }
 
 #[cfg(test)]

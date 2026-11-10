@@ -44,6 +44,7 @@ use crate::backend::{
     validate_logits,
 };
 use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate};
+use crate::choice_head::{SLOTS, SlotScore};
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
 use crate::registry::{HeadRegistry, RegisteredHead, gemv};
@@ -232,6 +233,18 @@ pub fn answer(
     check_deadline(ctx.deadline)?;
     let mut snapshot = ctx.backend.snapshot(&handle)?;
 
+    // The four job slots are the heads on the posting vector, not letter rows. A backend that
+    // has not loaded those heads returns `Unavailable` and the letter path below is unchanged.
+    let job_scores = if head.is_none() && plans.iter().any(|p| SLOTS.contains(&p.spec.name())) {
+        match ctx.backend.score_job_slots(&snapshot) {
+            Ok(scores) => Some(scores),
+            Err(BackendError::Unavailable { .. }) => None,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        None
+    };
+
     let pooled = match head {
         Some(_) => {
             check_deadline(ctx.deadline)?;
@@ -246,6 +259,10 @@ pub fn answer(
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
+        if let Some(answer) = job_choice_answer(plan, job_scores.as_deref())? {
+            slots.insert(plan.spec.name().to_string(), answer);
+            continue;
+        }
         let (answer, isolation) = match (head, pooled.as_deref()) {
             (Some(head), Some(features)) => {
                 let registered = answer_registered(plan, head, features)?;
@@ -279,6 +296,85 @@ pub fn answer(
         degraded,
         slots,
     })
+}
+
+/// One job-choice slot from the posting-vector heads.
+///
+/// The question is baked into the head, so there is no permuted letter pass. The logits
+/// [`DecisionBackend::score_job_slots`] returns are already divided by that slot's temperature;
+/// the margin and the conformal set are read at temperature 1 from the same calibration entry.
+/// `Ok(None)` means this slot is not one of those four, or the backend has no such heads.
+fn job_choice_answer(
+    plan: &SlotPlan<'_>,
+    scores: Option<&[SlotScore]>,
+) -> Result<Option<SlotAnswer>, QdError> {
+    let Some(scores) = scores else {
+        return Ok(None);
+    };
+    let name = plan.spec.name();
+    if !SLOTS.contains(&name) {
+        return Ok(None);
+    }
+    let SlotSpec::Choice { options, .. } = plan.spec else {
+        return Err(BackendError::DecodeFailed {
+            detail: format!(
+                "slot `{name}` is served by a job-choice head and is not a choice slot"
+            ),
+        }
+        .into());
+    };
+    let score =
+        scores
+            .iter()
+            .find(|s| s.slot == name)
+            .ok_or_else(|| BackendError::DecodeFailed {
+                detail: format!("the four job-choice heads returned no score for {name}"),
+            })?;
+    if score.temperature != plan.entry.temperature {
+        return Err(BackendError::DecodeFailed {
+            detail: format!(
+                "{name}: head temperature {} is not the release table's {}",
+                score.temperature, plan.entry.temperature
+            ),
+        }
+        .into());
+    }
+    if score.logits.len() != plan.rows {
+        return Err(BackendError::LogitShapeMismatch {
+            slot: name.to_string(),
+            expected: plan.rows,
+            actual: score.logits.len(),
+        }
+        .into());
+    }
+    let entry = CalibrationEntry {
+        temperature: 1.0,
+        conformal_quantile: plan.entry.conformal_quantile,
+        noul_margin: plan.entry.noul_margin,
+    };
+    let cal = calibrate(name, &score.logits, &entry)?;
+    let noul_row = plan.rows - RESERVED_NOUL_ROWS;
+    if cal.top == noul_row || cal.margin < plan.entry.noul_margin {
+        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    }
+    let value = options
+        .get(cal.top)
+        .ok_or_else(|| BackendError::LogitShapeMismatch {
+            slot: name.to_string(),
+            expected: plan.rows,
+            actual: cal.top,
+        })?;
+    let set: Vec<String> = cal
+        .set
+        .iter()
+        .filter(|row| **row != noul_row)
+        .filter_map(|row| options.get(*row).cloned())
+        .collect();
+    Ok(Some(SlotAnswer::answered(
+        SlotValue::Choice(value.clone()),
+        Some(ConformalSet::Choices(set)),
+        cal.margin,
+    )))
 }
 
 /// A slot on the generic route: one or two 1-token queries against the snapshot.

@@ -182,6 +182,7 @@ pub fn start(release: &std::path::Path) -> MetalBackend {
         max_entries: 8,
         max_tokens: 1024,
         job_timeout: Duration::from_secs(120),
+        choice: None,
     })
     .expect("the tiny release starts a backend")
 }

@@ -128,6 +128,10 @@ fn default_socket_path() -> Option<PathBuf> {
 
 fn run(cli: Cli) -> Result<(), String> {
     let release = open_release(&cli.release).map_err(|e| format!("{e}; nothing was served"))?;
+    // Full precision only. A present but unbound head refuses startup; a release with no
+    // choice-head files serves letter slots as before.
+    let choice = qd_metal::choice::load(release.dir(), release.calibration())
+        .map_err(|e| format!("{e}; nothing was served"))?;
     let socket =
         cli.socket.clone().or_else(default_socket_path).ok_or(
             "no --socket given and $HOME is unset, so there is no default path to listen on",
@@ -143,7 +147,7 @@ fn run(cli: Cli) -> Result<(), String> {
         release.clone(),
         HeadRegistry::new(),
         caps,
-        metal_starter(bounds),
+        metal_starter(bounds, choice),
     );
     let cfg = ServiceConfig {
         runtime: RuntimeConfig {
