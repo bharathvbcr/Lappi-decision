@@ -128,6 +128,7 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
             points: vec![(8, 2 << 20), (64, 4 << 20)],
             device_budget_bytes: 1 << 30,
         }),
+        purpose: None,
     }
 }
 

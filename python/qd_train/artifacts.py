@@ -138,6 +138,13 @@ DROPPED: Final[int] = -1
 #: hold a pre-remap id, and `int64` doubles every shard on disk for no reachable value.
 TOKEN_DTYPE: Final[str] = "uint32"
 
+#: What a shard set was written for (Fable's ruling 3, 2026-11-10). ``""`` is a training set,
+#: which is every set written before the field existed; ``"parity"`` is a tool-parity set (two
+#: trainers stepped on identical bytes), built under v6's data rules but outside the v6 training
+#: mixture's R1 bound, so no run that keeps weights may read it. A closed vocabulary: a header
+#: naming another purpose is refused, as an unknown ``span_collapse_policy`` is.
+SHARD_PURPOSES: Final[tuple[str, ...]] = ("", "parity")
+
 #: A shard's padding waste gate. `docs/...` S4: "Padding waste <= 15% measured over one epoch
 #: of the mixture." Read-only here; rule 2 puts moving it out of an agent's reach.
 MAX_PADDING_WASTE: Final[float] = 0.15
@@ -452,16 +459,29 @@ class ShardHeader:
     #: verify (the ``span_collapse_policy`` precedent). :meth:`require_prompt_format` is the
     #: reader's refusal of a set rendered in another format than the code reading it.
     prompt_format: int = 1
+    #: What the set was written for (:data:`SHARD_PURPOSES`). **Empty means a training set**,
+    #: which is every set written before the field existed: it is serialised and hashed only
+    #: when non-empty, so their headers still verify (the ``report_only`` contract), and it is
+    #: covered, so it cannot be edited out to pass a parity set off as a training set.
+    #: :func:`assert_shard_trainable` refuses a marked set unless the reader admits that
+    #: purpose, and refuses an unmarked set to a reader that admits one.
+    purpose: str = ""
 
     def require_gate_population(self, *, where: str) -> None:
-        """Refuse a set that is not a gate population: report-only, or any span rule but
-        refuse-any. Every gate metric reads its val set through this."""
-        if self.report_only or self.span_collapse_policy not in ("", "refuse-any"):
+        """Refuse a set that is not a gate population: report-only, any span rule but
+        refuse-any, or a set written for a purpose other than training. Every gate metric
+        reads its val set through this."""
+        if (
+            self.report_only
+            or self.span_collapse_policy not in ("", "refuse-any")
+            or self.purpose
+        ):
             raise ShardContractViolation(
                 f"{where}: this shard set is not a gate population (report_only="
                 f"{self.report_only}, span_collapse_policy="
-                f"{self.span_collapse_policy or 'refuse-any'}). A gate scores the population "
-                "it was measured on; a report-only set is read by its own scorer only."
+                f"{self.span_collapse_policy or 'refuse-any'}, purpose="
+                f"{self.purpose or 'train'}). A gate scores the population it was measured "
+                "on; a report-only or purpose-marked set is read by its own scorer only."
             )
 
     def require_prompt_format(self, *, where: str) -> None:
@@ -563,6 +583,10 @@ class ShardHeader:
             raise ShardContractViolation(
                 f"prompt_format {self.prompt_format!r} is not a positive int"
             )
+        if not isinstance(self.purpose, str) or self.purpose not in SHARD_PURPOSES:
+            raise ShardContractViolation(
+                f"purpose {self.purpose!r} is not one of {list(SHARD_PURPOSES)}"
+            )
 
     def shard_hash(self) -> str:
         return _sha256_hex(
@@ -644,6 +668,9 @@ class ShardHeader:
                 if self.code_fingerprint_version != 1
                 else ()
             ),
+            # Same contract, tagged and last: a training set (empty) hashes to nothing, so
+            # every header written before the field still verifies.
+            *((b"purpose:" + self.purpose.encode(),) if self.purpose else ()),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -678,6 +705,8 @@ class ShardHeader:
             out["prompt_format"] = self.prompt_format
         if self.code_fingerprint_version != 1:
             out["code_fingerprint_version"] = self.code_fingerprint_version
+        if self.purpose:
+            out["purpose"] = self.purpose
         out["shard_hash"] = self.shard_hash()
         return out
 
@@ -698,6 +727,13 @@ class ShardHeader:
         if isinstance(fp_version, bool) or not isinstance(fp_version, int):
             raise ShardContractViolation(
                 f"code_fingerprint_version is {fp_version!r}; a header states it as a JSON integer"
+            )
+        purpose = raw.get("purpose", "")
+        if not isinstance(purpose, str):
+            # Not coerced: str(None) or str(1) would read a header that states no purpose as
+            # one that does.
+            raise ShardContractViolation(
+                f"purpose is {purpose!r}; a header states it as a JSON string"
             )
         header = cls(
             split=raw["split"],
@@ -726,6 +762,7 @@ class ShardHeader:
             ),
             prompt_format=prompt_format,
             code_fingerprint_version=fp_version,
+            purpose=purpose,
         )
         if "shard_hash" in raw and raw["shard_hash"] != header.shard_hash():
             raise ShardContractViolation(
@@ -1357,8 +1394,15 @@ def assert_shard_trainable(
     allow_stale_code: bool = False,
     expect_rev: str | None = None,
     allow_rev_mismatch: bool = False,
+    admit_purpose: str | None = None,
 ) -> dict[str, TriState]:
     """Rule 3 at the shard boundary. Refuses a held-out split, loudly.
+
+    **The purpose question (Fable's ruling 3).** A set whose header names a ``purpose`` (a
+    parity set) is refused unless ``admit_purpose`` names that purpose, and a training set
+    (no purpose) is refused to a reader that passed ``admit_purpose``: a parity run may not
+    quietly consume the training set, and no reader that keeps weights reaches a parity set by
+    omission. ``None`` is every existing caller, which therefore refuses every marked set.
 
     `open_training_data` guards manifests, but the trainer reads *shards*. Without this the
     held-out check is satisfied on paper and bypassed by indirection: nothing stops a shard set
@@ -1410,7 +1454,27 @@ def assert_shard_trainable(
         raise ShardContractViolation(
             f"{path}: split {header.split!r} is not a trainable split"
         )
+    if admit_purpose is not None and admit_purpose not in SHARD_PURPOSES[1:]:
+        raise ShardContractViolation(
+            f"admit_purpose {admit_purpose!r} is not one of {list(SHARD_PURPOSES[1:])}"
+        )
+    if header.purpose and header.purpose != admit_purpose:
+        raise ShardContractViolation(
+            f"{path}: this shard set was written for purpose {header.purpose!r} (Fable's ruling "
+            "3: built under v6's data rules but outside the v6 training mixture), and this "
+            f"reader admits {admit_purpose!r}. Only a reader that names the purpose opens it."
+        )
+    if admit_purpose is not None and not header.purpose:
+        raise ShardContractViolation(
+            f"{path}: this reader admits only purpose {admit_purpose!r} sets, and this is a "
+            "training set (no purpose); a purpose run does not read the training set"
+        )
     return {
+        "shard_purpose_admitted": Ran(
+            passed=True,
+            value=header.purpose or "train",
+            detail=f"admit_purpose={admit_purpose!r}",
+        ),
         # Recorded, not merely performed: a check whose only trace is the absence of an
         # exception is indistinguishable from a check that was never wired in. That is how
         # this one came to be missing for as long as it was.

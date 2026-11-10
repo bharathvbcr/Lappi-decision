@@ -506,3 +506,27 @@ fn the_checkpoint_recipe_names_epochs_only_above_one_and_a_resume_must_match_it(
     );
     assert!(one.check_resume_recipe(&one.checkpoint_recipe()).is_ok());
 }
+
+/// Fable's ruling 3: `--purpose parity` reaches the shard door as `admit_purpose` and is in both
+/// recipes; a training run's recipes carry no key, so its recipe_hash and checkpoints are as before.
+#[test]
+fn purpose_parity_is_recorded_and_a_training_run_records_no_purpose() {
+    let trained = parse(&base()).expect("a training run parses");
+    assert_eq!(trained.purpose, None);
+    assert!(!trained.recipe_extra(1).contains_key("purpose"));
+    assert!(trained.checkpoint_recipe().get("purpose").is_none());
+    let parity = parse(&with(&["--purpose", "parity"])).expect("a parity run parses");
+    assert_eq!(parity.purpose.as_deref(), Some("parity"));
+    assert_eq!(parity.recipe_extra(1)["purpose"], "parity");
+    assert_eq!(parity.checkpoint_recipe()["purpose"], "parity");
+}
+
+#[test]
+fn an_unknown_purpose_is_refused() {
+    for bad in ["train", "Parity", "eval"] {
+        match parse(&with(&["--purpose", bad])) {
+            Err(ArgsError::Usage(m)) => assert!(m.contains("--purpose"), "{bad}: {m}"),
+            other => panic!("{bad}: --purpose must be refused, got {other:?}"),
+        }
+    }
+}

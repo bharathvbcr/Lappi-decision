@@ -269,6 +269,9 @@ def test_a_trainable_shard_set_reports_its_checks(tmp_path: Path):
         # against it -- the header alone leaves the check NotRun, which is the honest
         # reading of "the set says what it is, and nobody said what it should be".
         "shard_rev_matches",
+        # Fable's ruling 3: what the set was written for, and that this reader admits it (a
+        # training set to a reader that admits no purpose, here).
+        "shard_purpose_admitted",
     }
 
 

@@ -3672,6 +3672,35 @@ def exclusions_then_contrast(
     return PostSplit(report, exclusions, excluded, contrast, status)
 
 
+#: ``--purpose`` (Fable's ruling 3): ``train`` is every set written before the flag, ``parity``
+#: a tool-parity set (``qd_train.artifacts.SHARD_PURPOSES``'s ``parity``).
+PIPELINE_PURPOSES: Final[tuple[str, ...]] = ("train", "parity")
+
+
+def r1_defect_share(
+    defect_share: TriState, tokens_by_family: TriState, *, v6_data_rules: bool, purpose: str
+) -> TriState:
+    """R1, before any shard is written: what the build records as its defect token share, or a
+    refusal. Under v6's rules a training build's share must be ``Ran`` and passed; a share that
+    failed, or could not be measured, is not a v6 shard set. A parity build (Fable's ruling 3)
+    records the share ``NotRun`` and is never refused here: R1 bounds the v6 training mixture,
+    and a parity set trains nothing that is kept. Whatever was measured stays in the reason."""
+    if purpose == "parity":
+        return NotRun(
+            reason=(
+                "purpose parity (Fable's ruling 3): R1 bounds the v6 training mixture and is "
+                f"not applied to a tool-parity set; measured: {json.dumps(defect_share.to_json())}"
+            )
+        )
+    if v6_data_rules and not (isinstance(defect_share, Ran) and defect_share.passed):
+        raise SystemExit(
+            f"v6 data rules: defect_token_share {json.dumps(defect_share.to_json())}; "
+            f"train tokens by family {json.dumps(tokens_by_family.to_json())}. Refusing to "
+            "write a shard set (Fable R1)"
+        )
+    return defect_share
+
+
 def run(
     *,
     out: Path,
@@ -3702,8 +3731,15 @@ def run(
     spancheck_in_qd_prep: bool = False,
     v6_data_rules: bool = True,
     max_candidate_pairs: int | None = None,
+    purpose: str = "train",
 ) -> Measured:
     """Build, measure and write one shard set, and return what was measured.
+
+    With ``purpose="parity"`` (``--purpose parity``, Fable's ruling 3) the set is a tool-parity
+    set: built under v6's data rules from one ``--decisions-pool`` and nothing else, with R1 (the
+    v6 training mixture's defect-share bound) recorded ``not_run`` rather than enforced, and
+    ``purpose: parity`` in every header it writes, so only a reader that admits that purpose
+    opens it. ``DataConfig``, the manifests and their ``data_snapshot_hash`` are unchanged.
 
     With ``report_only_slice`` the run builds a report-only slice instead (Fable G5(ii)):
     its rows are the whole val set, written under ``refuse-gold`` with ``report_only`` in
@@ -3822,6 +3858,33 @@ def run(
             )
     elif gate_set is not None:
         raise SystemExit("--gate-set is read only by --report-only-slice")
+    if purpose not in PIPELINE_PURPOSES:
+        raise SystemExit(f"--purpose must be one of {list(PIPELINE_PURPOSES)}, got {purpose!r}")
+    if purpose == "parity":
+        # A parity set reads exactly one decisions pool under v6's data rules; anything more
+        # would make the flag "R1 off" for a training mixture (Fable's ruling 3).
+        others = [
+            name for name, given in (
+                ("--defect-class", defect_class),
+                ("--defect-noul", defect_noul),
+                ("--general-record", general_record),
+                ("--commitpackft", commitpackft),
+                ("--replay-shards", replay_shards or None),
+                ("--report-only-slice", report_only_slice),
+                ("--legacy-v5-data-rules", None if v6_data_rules else True),
+                ("repository history (pass --no-repo-history)", repo_history or None),
+            ) if given is not None
+        ]
+        if others or decisions_pool is None:
+            raise SystemExit(
+                f"--purpose parity reads one --decisions-pool under v6's data rules and nothing "
+                f"else; this run names {others} and "
+                f"{'no' if decisions_pool is None else 'a'} --decisions-pool"
+            )
+    # What every shard header this run writes says it is for, and what its own read-backs
+    # admit: a training run writes and reads unmarked sets, exactly as before the flag.
+    header_purpose = "" if purpose == "train" else purpose
+    admit_purpose = None if purpose == "train" else purpose
     if defect_class is not None:
         refuse_report_only_corpus(defect_class)
     if not repo_history and commitpackft is None and defect_class is None and (
@@ -4240,17 +4303,12 @@ def run(
     tokens_by_family, defect_share = train_token_share(
         train_rows, cen, defect_source_read=DEFECT_SOURCE_ID in raw
     )
+    defect_share = r1_defect_share(
+        defect_share, tokens_by_family, v6_data_rules=v6_data_rules, purpose=purpose
+    )
     extra_metrics["train_tokens_by_family"] = tokens_by_family
     extra_metrics["defect_token_share"] = defect_share
     print(f"  defect token share: {json.dumps(defect_share.to_json())[:600]}")
-    if v6_data_rules and not (isinstance(defect_share, Ran) and defect_share.passed):
-        # Before any shard is written (R1): a share that failed, or could not be measured, is
-        # not a v6 shard set.
-        raise SystemExit(
-            f"v6 data rules: defect_token_share {json.dumps(defect_share.to_json())}; "
-            f"train tokens by family {json.dumps(tokens_by_family.to_json())}. Refusing to "
-            "write a shard set (Fable R1)"
-        )
 
     print("\n== stage 3b: does the obvious decode= argument work? ==")
     default_decode = _default_decode_survives(train_rows, tok=tok, config=config)
@@ -4454,6 +4512,7 @@ def run(
             span_collapse_policy=span_collapse_policy,
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
+            purpose=header_purpose,
         )
     print(f"  header: n_sequences={header.n_sequences} total_tokens={header.total_tokens} "
           f"max_seq_len={header.max_seq_len} vocab_size={header.vocab_size}")
@@ -4495,8 +4554,11 @@ def run(
                 max_seq_len=max_seq_len,
                 span_collapse_policy=val_policy,
                 report_only=report_slice is not None,
+                purpose=header_purpose,
             )
-        val_reader = ShardReader(val_dir, config=config, repo_root=out)
+        val_reader = ShardReader(
+            val_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+        )
         val_coverage = val_reader.coverage
         val_slot_coverage = val_reader.slot_coverage
         print(f"  header: n_sequences={val_header.n_sequences} "
@@ -4535,7 +4597,7 @@ def run(
               f"{json.dumps(replay_reader.slot_coverage.to_json())[:300]}")
 
     print("\n== stage 7: read back through ShardReader/Batch ==")
-    reader = ShardReader(shard_dir, config=config, repo_root=out)
+    reader = ShardReader(shard_dir, config=config, repo_root=out, admit_purpose=admit_purpose)
     print(f"  checks: {sorted(reader.checks)}")
     print(f"  coverage: {reader.coverage.to_json()}")
     print(f"  padding_waste: {reader.padding_waste().to_json()}")
@@ -4568,6 +4630,7 @@ def run(
             span_collapse_policy=span_collapse_policy,
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
+            purpose=header_purpose,
         )
     if spancheck is not None:
         # Every set above has been written; the table is closed, and refused if nothing read it.
@@ -4578,7 +4641,9 @@ def run(
     differ = sorted(k for k in checked if checked[k] != unchecked[k])
     print(f"  artifacts identical between decode-checked and unchecked writes: {same}")
     print(f"  artifacts that differ: {differ}")
-    r2 = ShardReader(undecoded_dir, config=config, repo_root=out)
+    r2 = ShardReader(
+        undecoded_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+    )
     to_json_identical = _strip_created(reader.to_json()) == _strip_created(r2.to_json())
     print(f"  ShardReader.to_json() identical: {to_json_identical}")
     print(f"  span_check, decode supplied : {json.dumps(reader.span_check.to_json())[:220]}")
@@ -4948,6 +5013,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--purpose", choices=PIPELINE_PURPOSES, default="train",
+        help=(
+            "what the shard set is for. 'train' (the default) is every set before the flag. "
+            "'parity' (Fable's ruling 3) is a tool-parity set from one --decisions-pool under "
+            "v6's data rules: R1 is recorded not_run instead of enforced, every header says "
+            "purpose: parity, and only a reader that admits parity opens it"
+        ),
+    )
+    parser.add_argument(
         "--legacy-v5-data-rules", action="store_true",
         help=(
             "build under v5's data rules, ONLY to reproduce an already-pinned v5 shard set. "
@@ -5027,6 +5101,7 @@ def main(argv: list[str] | None = None) -> int:
         "spancheck_in_qd_prep": args.spancheck_in_qd_prep,
         "v6_data_rules": not args.legacy_v5_data_rules,
         "max_candidate_pairs": args.max_candidate_pairs,
+        "purpose": args.purpose,
     }
     if args.ledger is None:
         run(**run_kwargs)
@@ -5145,6 +5220,10 @@ def main(argv: list[str] | None = None) -> int:
         # Only under v6 (the default): it decides which rows exist and which survive dedupe.
         # A legacy v5 build records no key, so its recipe_hash is what v5's was.
         recipe["v6_data_rules"] = True
+    if args.purpose != "train":
+        # A purpose-marked set's recipe_hash can never equal a training build's; a training
+        # build records no key, so its recipe_hash is what it was (Fable's ruling 3).
+        recipe["purpose"] = args.purpose
     # It decides which rows exist (the contradictory-prompt drop runs only under it).
     recipe["max_consistency_rows"] = PIPELINE_MAX_CONSISTENCY_ROWS
     protocol = Protocol(

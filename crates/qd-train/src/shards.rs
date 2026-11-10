@@ -115,6 +115,10 @@ pub const MIN_ROW_TOKENS: u64 = 2;
 const ORDER_TAG: u64 = 0xB17C;
 /// `artifacts.SPAN_COLLAPSE_POLICIES` plus the empty "written before the field" value.
 const SPAN_COLLAPSE_VALUES: [&str; 3] = ["", "refuse-any", "refuse-gold"];
+/// `artifacts.SHARD_PURPOSES` (Fable's ruling 3, 2026-11-10): `""` is a training set, every set
+/// written before the field existed; `"parity"` is a tool-parity set, built under v6's data
+/// rules but outside the v6 training mixture, which no reader that keeps weights may open.
+pub const SHARD_PURPOSES: [&str; 2] = ["", "parity"];
 
 const MAX_SMALL_JSON_BYTES: u64 = 4 << 20;
 const MAX_SUPERVISION_BYTES: u64 = 8 << 30;
@@ -223,6 +227,9 @@ pub struct ShardHeader {
     /// every `qd_data/*.py`, 2 is [`shard_content_modules`] only. 1 for every header that records
     /// none, which is every set written before 2026-10-18.
     pub code_fingerprint_version: u64,
+    /// What the set was written for ([`SHARD_PURPOSES`]); empty for a training set, which is
+    /// every set written before the field existed. Hashed only when non-empty.
+    pub purpose: String,
 }
 
 /// The fingerprint rules this reader knows
@@ -426,6 +433,8 @@ impl ShardHeader {
                     "code_fingerprint_version is {v}; a header states it as a JSON integer"
                 ))?,
             },
+            // Absent is a training set; a non-string states no purpose and is refused.
+            purpose: opt_str(obj, "purpose")?.unwrap_or_default(),
         };
         header.validate()?;
         let recorded = obj.get("shard_hash").and_then(Value::as_str).ok_or(
@@ -539,6 +548,12 @@ impl ShardHeader {
                 self.code_fingerprint_version
             ));
         }
+        if !SHARD_PURPOSES.contains(&self.purpose.as_str()) {
+            return Err(format!(
+                "purpose {:?} is not one of {SHARD_PURPOSES:?}",
+                self.purpose
+            ));
+        }
         Ok(())
     }
 
@@ -600,21 +615,34 @@ impl ShardHeader {
                 format!("code_fingerprint_version:{}", self.code_fingerprint_version).into_bytes(),
             );
         }
+        // Tagged and last, as in Python: a training set (empty) hashes to nothing.
+        if !self.purpose.is_empty() {
+            parts.push(format!("purpose:{}", self.purpose).into_bytes());
+        }
         let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         Ok(sha256_parts(&refs))
     }
 
     /// `ShardHeader.require_gate_population`: refuse a set that is not a gate population.
     pub fn require_gate_population(&self, at: &str) -> Result<(), String> {
-        if self.report_only || !matches!(self.span_collapse_policy.as_str(), "" | "refuse-any") {
+        if self.report_only
+            || !matches!(self.span_collapse_policy.as_str(), "" | "refuse-any")
+            || !self.purpose.is_empty()
+        {
             return Err(format!(
                 "{at}: this shard set is not a gate population (report_only={}, \
-                 span_collapse_policy={}). A gate scores the population it was measured on.",
+                 span_collapse_policy={}, purpose={}). A gate scores the population it was \
+                 measured on.",
                 self.report_only,
                 if self.span_collapse_policy.is_empty() {
                     "refuse-any"
                 } else {
                     &self.span_collapse_policy
+                },
+                if self.purpose.is_empty() {
+                    "train"
+                } else {
+                    &self.purpose
                 }
             ));
         }
@@ -864,6 +892,9 @@ pub struct ShardOpen {
     pub allow_stale_code: bool,
     /// Admit a manifest whose snapshot status is `not_run`, deliberately.
     pub allow_not_run_snapshot: bool,
+    /// The one purpose-marked set kind this reader opens (Fable's ruling 3): `None` refuses
+    /// every marked set, and `Some` refuses every training (unmarked) set.
+    pub admit_purpose: Option<String>,
     /// Where file contents come from.
     pub files: Arc<dyn ShardFiles>,
 }
@@ -879,6 +910,7 @@ impl ShardOpen {
             allow_rev_mismatch: false,
             allow_stale_code: false,
             allow_not_run_snapshot: false,
+            admit_purpose: None,
             files: Arc::new(OsFiles),
         }
     }
@@ -899,8 +931,10 @@ fn shard_trainable(
     // makes the verdict a `NotRun`, which promotion treats as not covered: never a pass, and
     // never a refusal to open the set (the door's own refusals are `shard_code_current`'s).
     let coverage: Result<Vec<String>, String> = if header.code_fingerprint.is_empty() {
-        Err("the header carries no code_fingerprint, so which modules it covers is unknown"
-            .to_owned())
+        Err(
+            "the header carries no code_fingerprint, so which modules it covers is unknown"
+                .to_owned(),
+        )
     } else {
         uncovered_modules(&header.code_fingerprint, &opts.qd_data_dir)
             .map_err(|e| format!("which modules the header covers could not be decided: {e}"))
@@ -1032,6 +1066,41 @@ fn shard_trainable(
              own scorer. A training reader refuses it.",
         ));
     }
+    // The purpose question, both ways (`assert_shard_trainable`'s, Fable's ruling 3).
+    if let Some(admit) = &opts.admit_purpose
+        && (admit.is_empty() || !SHARD_PURPOSES.contains(&admit.as_str()))
+    {
+        return Err(contract(
+            root,
+            format!(
+                "admit_purpose {admit:?} is not one of {:?}",
+                &SHARD_PURPOSES[1..]
+            ),
+        ));
+    }
+    if !header.purpose.is_empty() && opts.admit_purpose.as_deref() != Some(header.purpose.as_str())
+    {
+        return Err(contract(
+            root,
+            format!(
+                "this shard set was written for purpose {:?} (Fable's ruling 3: built under v6's \
+                 data rules but outside the v6 training mixture), and this reader admits {:?}. \
+                 Only a reader that names the purpose opens it.",
+                header.purpose, opts.admit_purpose
+            ),
+        ));
+    }
+    if let Some(admit) = &opts.admit_purpose
+        && header.purpose.is_empty()
+    {
+        return Err(contract(
+            root,
+            format!(
+                "this reader admits only purpose {admit:?} sets, and this is a training set (no \
+                 purpose); a purpose run does not read the training set"
+            ),
+        ));
+    }
     if header.split != manifest.split || header.data_snapshot_hash != manifest.data_snapshot_hash {
         return Err(contract(
             root,
@@ -1086,6 +1155,17 @@ fn shard_trainable(
         (
             "shard_not_report_only".to_owned(),
             TriState::passed(false, ""),
+        ),
+        (
+            "shard_purpose_admitted".to_owned(),
+            TriState::passed(
+                if header.purpose.is_empty() {
+                    "train".to_owned()
+                } else {
+                    header.purpose.clone()
+                },
+                format!("admit_purpose={:?}", opts.admit_purpose),
+            ),
         ),
         (
             "shard_bound_to_manifest".to_owned(),

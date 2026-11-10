@@ -693,3 +693,74 @@ fn the_door_gives_the_shared_given_path_tables_verdict_on_every_spelling() {
         wrong.join("\n")
     );
 }
+
+/// A copy of the fixture train set re-marked `purpose: parity`, its `shard_hash` re-derived so the
+/// header verifies: the set Fable's ruling 3 builds, at fixture scale.
+fn parity_copy(tag: &str) -> PathBuf {
+    tampered_copy(tag, |d| {
+        let path = d.join("header.json");
+        let mut raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        let mut header = qd_train::shards::ShardHeader::from_json(&raw).expect("fixture header");
+        header.purpose = "parity".to_owned();
+        raw["purpose"] = serde_json::Value::from("parity");
+        raw["shard_hash"] = serde_json::Value::from(header.shard_hash().expect("hash"));
+        std::fs::write(&path, serde_json::to_string(&raw).expect("text")).expect("write");
+    })
+}
+
+/// Fable's ruling 3: a parity set is refused by every reader that does not name the purpose,
+/// before any token byte, so no run that keeps weights reaches it by omission.
+#[test]
+fn a_parity_set_is_refused_by_a_reader_that_does_not_admit_it() {
+    refused_without_token_bytes(&parity_copy("parity-default"), "purpose \"parity\"");
+}
+
+#[test]
+fn a_parity_set_opens_for_a_reader_that_admits_parity_and_the_check_says_so() {
+    let shards = parity_copy("parity-admitted");
+    let mut opts = fixture_open(Arc::new(OsFiles));
+    opts.admit_purpose = Some("parity".to_owned());
+    let reader = ShardReader::open(&shards, &manifest("train"), &opts)
+        .unwrap_or_else(|e| panic!("a parity reader must open the parity set: {e}"));
+    assert_eq!(reader.header().purpose, "parity");
+    match reader.check("shard_purpose_admitted") {
+        Some(TriState::Ran { passed: true, .. }) => {}
+        other => panic!("shard_purpose_admitted must pass, got {other:?}"),
+    }
+    let gate = reader.header().require_gate_population("parity val");
+    assert!(
+        gate.as_ref().is_err_and(|e| e.contains("purpose=parity")),
+        "a parity set is no gate population: {gate:?}"
+    );
+}
+
+/// The other way: a reader that admits parity does not quietly consume the training set.
+#[test]
+fn a_reader_that_admits_parity_refuses_the_training_set_before_any_token_byte() {
+    let files = CountingFiles::new();
+    let mut opts = fixture_open(files.clone());
+    opts.admit_purpose = Some("parity".to_owned());
+    let err = open_and_drain(&train_shards(), &manifest("train"), &opts)
+        .expect_err("a parity reader must refuse the training set");
+    assert_eq!(
+        files.bytes_read(&train_shards().join(TOKENS_NAME)),
+        0,
+        "{err}"
+    );
+    assert!(
+        err.to_string().contains("training set (no purpose)"),
+        "{err}"
+    );
+}
+
+#[test]
+fn an_unknown_or_empty_admitted_purpose_is_refused() {
+    for bad in ["", "train", "Parity"] {
+        let mut opts = fixture_open(Arc::new(OsFiles));
+        opts.admit_purpose = Some(bad.to_owned());
+        let err = ShardReader::open(&train_shards(), &manifest("train"), &opts)
+            .expect_err("an unknown admit_purpose must be refused");
+        assert!(err.to_string().contains("admit_purpose"), "{bad:?}: {err}");
+    }
+}

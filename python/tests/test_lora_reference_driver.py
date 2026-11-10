@@ -40,6 +40,7 @@ from test_real_ft_family_metrics import _tokenizer_json  # noqa: E402
 from qd_data.config import DataConfig  # noqa: E402
 from qd_data.errors import HeldOutViolation  # noqa: E402
 from qd_train import lora  # noqa: E402
+from qd_train.artifacts import ShardContractViolation  # noqa: E402
 from qd_train.ledger import Ledger  # noqa: E402
 from qd_train.run_control import Checkpoint  # noqa: E402
 
@@ -605,3 +606,31 @@ def test_the_prereg_bind_field_beats_the_environment(env, tmp_path, monkeypatch)
     failing = _fake_bind(tmp_path / "bad", code=1, result="FAILED")
     with pytest.raises(drv.PreregBindRefusal, match="FAILED"):
         drv.run(_cfg(env, tmp_path, prereg_bind_bin=failing))
+
+
+# -- --purpose parity (Fable's ruling 3) -------------------------------------------------------
+
+
+def test_a_purpose_is_refused_with_the_campaign_prereg_and_must_be_known(env, tmp_path):
+    with pytest.raises(drv.LoraDriverRefusal, match="never a LoRA-2B registered row"):
+        drv.check_purpose(_cfg(env, tmp_path, purpose="parity"))
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered.json"
+    with pytest.raises(drv.LoraDriverRefusal, match="is not one of"):
+        drv.check_purpose(_cfg(env, tmp_path, purpose="train", prereg=parity))
+    drv.check_purpose(_cfg(env, tmp_path, purpose="parity", prereg=parity))
+    drv.check_purpose(_cfg(env, tmp_path))
+    assert drv.parse_args([*_REQUIRED_ARGV, "--purpose", "parity"]).purpose == "parity"
+    assert drv.parse_args(_REQUIRED_ARGV).purpose is None
+    with pytest.raises(SystemExit):
+        drv.parse_args([*_REQUIRED_ARGV, "--purpose", "train"])
+
+
+def test_a_parity_run_refuses_the_training_shard_set_before_any_tensor(
+    env, tmp_path, monkeypatch
+):
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered.json"
+    with pytest.raises(ShardContractViolation, match=r"training set \(no purpose\)"):
+        drv.run(_cfg(env, tmp_path, purpose="parity", prereg=parity))
+    assert not (tmp_path / "ledger.jsonl").exists(), "refused before any row"

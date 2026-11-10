@@ -54,6 +54,7 @@ use qd_train::ledger::{
 };
 use qd_train::recipe::LowerLayers;
 use qd_train::run_control::WallClockCap;
+use qd_train::shards::SHARD_PURPOSES;
 use qd_train::trainer::EtaRule;
 
 /// The GEMM operand precision (ojas-qwen35's `Numerics`), which the recipe must name.
@@ -219,6 +220,9 @@ pub struct TrainArgs {
     pub lora: Option<LoraArgs>,
     /// The device pre-flight (all four flags, or none; `run` refuses none).
     pub preflight: Option<Preflight>,
+    /// `--purpose parity` (Fable's ruling 3): read a parity shard set, which every other
+    /// reader refuses, and refuse the training set. `None` is a training run.
+    pub purpose: Option<String>,
 }
 
 impl TrainArgs {
@@ -255,6 +259,10 @@ impl TrainArgs {
         // Only a LoRA run names its recipe, so a full fine-tune's recipe.json is unchanged.
         if self.lora.is_some() {
             recipe["optimizer_recipe"] = Value::from(LORA_OPTIMIZER_RECIPE);
+        }
+        // Only a purpose run names it, so a training run's checkpoints still resume.
+        if let Some(purpose) = &self.purpose {
+            recipe["purpose"] = Value::from(purpose.clone());
         }
         recipe
     }
@@ -297,6 +305,10 @@ impl TrainArgs {
         if let Some(floor) = self.min_lr {
             extra.insert("min_lr".to_owned(), Value::from(floor));
         }
+        // Only a purpose run names it, so a training run's recipe_hash is what it was.
+        if let Some(purpose) = &self.purpose {
+            extra.insert("purpose".to_owned(), Value::from(purpose.clone()));
+        }
         extra
     }
 }
@@ -329,12 +341,13 @@ pub const USAGE: &str = "qd-train-metal \
 [--lower-layers-n N --lower-layers-lr-scale X] [--optimizer-recipe f32|lora] \
 [--answer-ids ID,...x17 | --answer-ids-from-tokenizer FILE] \
 [--preflight-label S --preflight-resident-bytes N --preflight-points T:BYTES,T:BYTES --device-budget-bytes N] \
-[--unpinned-ojas]";
+[--unpinned-ojas] [--purpose parity]";
 
 /// The one flag that takes no value: run although ojas is not at the locked commit.
 pub const UNPINNED_OJAS: &str = "--unpinned-ojas";
 
-const TAKES_VALUE: [&str; 34] = [
+const TAKES_VALUE: [&str; 35] = [
+    "--purpose",
     "--optimizer-recipe",
     "--answer-ids",
     "--answer-ids-from-tokenizer",
@@ -446,6 +459,19 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
     };
     let req = |flag: &str| get(flag).ok_or_else(|| ArgsError::Usage(format!("{flag} is required")));
     let path = |flag: &str| req(flag).map(PathBuf::from);
+
+    // The one purpose a reader may admit (`qd_train::shards::SHARD_PURPOSES` past the empty
+    // training one): a closed vocabulary, as the header's.
+    let purpose = match get("--purpose") {
+        None => None,
+        Some(p) if p != "train" && SHARD_PURPOSES.contains(&p) => Some(p.to_owned()),
+        Some(other) => {
+            return Err(ArgsError::Usage(format!(
+                "--purpose {other:?} is not one of {:?}",
+                &SHARD_PURPOSES[1..]
+            )));
+        }
+    };
 
     let lora = match get("--optimizer-recipe") {
         None | Some(METAL_FULL_FT_OPTIMIZER_RECIPE) => {
@@ -668,6 +694,7 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
         unpinned_ojas,
         lora,
         preflight,
+        purpose,
     })
 }
 

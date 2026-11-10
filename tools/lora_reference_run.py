@@ -103,6 +103,7 @@ from qd_train.ledger import (
 )
 from qd_train.memory import ADAMW_BF16, ADAMW_FP32, CheckpointRefused, spec_from_checkpoint
 from qd_train.run_control import RunControl, WallClockCap
+from qd_train.artifacts import SHARD_PURPOSES
 from qd_train.shards import ShardReader, assert_shard_files_trainable
 from qd_train.trainer import train_ft
 from qd_train.tristate import NotRun, Ran
@@ -171,6 +172,10 @@ class LoraRunConfig:
     prereg_bind_bin: Path | None = None
     #: The pre-registration ``qd-prereg-bind`` binds the run to (default :data:`PREREG_PATH`).
     prereg: Path = PREREG_PATH
+    #: ``--purpose parity`` (Fable's ruling 3): read a parity shard set, which every other
+    #: reader refuses, and refuse the training set. ``None`` is a training-set run. Refused with
+    #: the campaign pre-registration: a parity set is never a LoRA-2B registered row's data.
+    purpose: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -205,6 +210,24 @@ def check_bounds(cfg: LoraRunConfig) -> None:
         # create its target, a write outside every validated path.
         if os.path.lexists(path) or os.path.lexists(f"{path}.partial"):
             raise LoraDriverRefusal(f"{what} {path} already exists: refusing to overwrite a result")
+
+
+def check_purpose(cfg: LoraRunConfig) -> None:
+    """A purpose is one the shard header knows past the training one, and never with the
+    campaign pre-registration: a parity set is not the registered LoRA-2B data (Fable's
+    ruling 3)."""
+    if cfg.purpose is None:
+        return
+    if cfg.purpose not in SHARD_PURPOSES[1:]:
+        raise LoraDriverRefusal(
+            f"--purpose {cfg.purpose!r} is not one of {list(SHARD_PURPOSES[1:])}"
+        )
+    if Path(cfg.prereg).resolve() == PREREG_PATH.resolve():
+        raise LoraDriverRefusal(
+            f"--purpose {cfg.purpose} with {_prereg_label(PREREG_PATH)}: a {cfg.purpose} set "
+            "is never a LoRA-2B registered row's data; bind the run to its own "
+            "pre-registration with --prereg"
+        )
 
 
 def check_not_held_out(cfg: LoraRunConfig, config: DataConfig) -> None:
@@ -378,6 +401,7 @@ def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
     check that spawns a process). Returns the v6 ``DataConfig`` it checked with."""
     check_device_dtype(cfg.device, cfg.dtype)
     check_bounds(cfg)
+    check_purpose(cfg)
     config = check_data_rules(cfg.data_config if cfg.data_config is not None else DataConfig())
     check_not_held_out(cfg, config)
     check_prereg_bound(cfg)
@@ -398,7 +422,7 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
             open_training_data(cfg.manifest, config=config, repo_root=cfg.out),
             ShardReader(
                 cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
-                expect_rev=cfg.expect_rev,
+                expect_rev=cfg.expect_rev, admit_purpose=cfg.purpose,
             ),
         ),
     )
@@ -531,6 +555,9 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
     }
     if reader.header.prompt_format != 1:
         recipe["prompt_format"] = reader.header.prompt_format
+    if cfg.purpose is not None:
+        # Only a purpose run names it, so a training run's recipe_hash is what it was.
+        recipe["purpose"] = cfg.purpose
     cost = _cost(device=cfg.device, cap_s=cap_s)
     recorder = RunRecorder(
         Ledger(cfg.ledger),
@@ -651,6 +678,9 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
     p.add_argument("--prereg", type=Path, default=PREREG_PATH,
                    help="the pre-registration qd-prereg-bind binds the run to "
                         "(default: campaign/lora-2b-preregistered.json)")
+    p.add_argument("--purpose", choices=list(SHARD_PURPOSES[1:]), default=None,
+                   help="read a purpose-marked shard set (Fable's ruling 3), which every other "
+                        "reader refuses; refused with the campaign pre-registration")
     a = p.parse_args(argv)
     return LoraRunConfig(
         out=a.out, backbone=a.backbone, tokenizer_json=a.tokenizer_json,
@@ -660,7 +690,7 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
         device=a.device, dtype=a.dtype, max_steps=a.max_steps,
         wall_clock_cap_s=a.wall_clock_cap_s, batch_tokens=a.batch_tokens,
         expect_rev=a.expect_rev, expect_base_sha256=a.expect_base_sha256, tag=a.tag,
-        prereg_bind_bin=a.prereg_bind_bin, prereg=a.prereg,
+        prereg_bind_bin=a.prereg_bind_bin, prereg=a.prereg, purpose=a.purpose,
     )
 
 

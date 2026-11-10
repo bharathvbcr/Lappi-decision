@@ -304,6 +304,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     let data_seed = a.data_seed();
     let mut opts = ShardOpen::new(config, a.data_root.clone(), a.qd_data.clone());
     opts.expect_rev = a.expect_rev.clone();
+    opts.admit_purpose = a.purpose.clone();
     opts.files = Arc::new(OsFiles);
     let (reader, manifest_sha256) = read_with_manifest_sha256(&a.manifest, || {
         ShardReader::open(&a.shards, &a.manifest, &opts)

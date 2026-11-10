@@ -135,10 +135,105 @@ its Rust cap.
 * A diagnostic run listed all 68 (`rebuild/offenders-2026-11-10.json`). Each pair is a composed **train** row
   against one of 3 val rows. All 68 composed rows are on the L3 exclusion list (37b84644), which the pipeline
   applies after split.
-* None of the 68 is in the registered train shards. Their sequence index lists 453,987 sequences, 17,657 of them
-  composed, and none of the 68.
+* None of the 68 is in the registered train shards. Their sequence index lists 525,274 sequences from 453,987
+  distinct rows (17,657 composed rows), and none of the 68. (This said "453,987 sequences" until ruling 4 caught
+  it.)
 * So the failure comes from the order of check and exclusion, not a leak into the trained data.
 * Your second "wrong if" (offenders > 0) happened literally; the first and third did not. Whether it forces (c)
   given that every offender is excluded is the open question. The choices are (c) new hashes, re-evaluating the
   check after the exclusion, or admitting the set on this record.
 * Evidence: `rebuild/verdict-2026-11-10.md`; the gap's latest 2026-11-10 record.
+
+## Ruling 3 (2026-11-10): the parity set is not a training mixture, so R1 does not bind it
+
+Asked after the parity build (ruling (d)) produced a train manifest `ran, passed=true` (data_snapshot_hash 23bca908..., 203,022 train / 5,937 val rows) and then stopped: "v6 data rules: defect_token_share not_run ... Refusing to write a shard set (Fable R1)".
+
+**Ruling.** R1 (code.defect_class >= 55.8% of train tokens) is the dilution bound on the v6 *training mixture*, not a data rule. `DataConfig.with_rules(v6=True)` carries no defect-share key. The parity set is built under v6's data rules and trains nothing that is kept. So the refusal is a category error.
+
+* Mechanism: a narrow, header-pinned *purpose mark*, not a third rule set. `DataConfig`, the fingerprint, the manifest and `data_snapshot_hash` stay v6's.
+* Rejected: `--legacy-v5-data-rules`. It is reproduction-only, it changes the rows, and the doors would admit the result silently.
+* Rejected: adding a defect corpus. It recreates a v6-shaped mixture, and composed-v2 carries the 68 offenders.
+* Rejected: reusing `report_only`. It is val-only by both headers' rules.
+
+**What to build.**
+
+1. Pipeline: `--purpose parity` (default `train`, today's behaviour).
+   * It refuses every input but `--decisions-pool`: `--defect-class`, `--general-record`, repo history, replay, report-only slices and `--legacy-v5-data-rules`.
+   * R2 still runs. `defect_token_share` is recorded `not_run` with the purpose as its reason, and the R1 raise is skipped only for `parity`.
+   * The header gets `purpose: "parity"`, and `recipe["purpose"]` keeps its `recipe_hash` apart from any train build's.
+2. `ShardHeader` (Python and Rust): `purpose: str = ""`.
+   * It is hash-covered only when non-empty, as a tagged part (the `report_only` contract), so old headers hash unchanged.
+   * `from_json` refuses a non-string. `shard_header_parity.rs` gets a parity header.
+3. Doors (Rust `ShardOpen`/`shard_trainable`; Python `assert_shard_trainable`/`ShardReader`): `admit_purpose`, default none.
+   * A purpose-marked header is refused unless `admit_purpose` equals it.
+   * An unmarked header is refused when `admit_purpose` is set.
+4. Trainers: `qd-train-metal --purpose parity` and `lora_reference_run.py --purpose parity`.
+   * Each is recorded in the row's recipe.
+   * The torch leg refuses a purpose with the campaign prereg. `real_ft_run.py` passes nothing, so it refuses the set.
+5. Tests that fail on the pre-fix code.
+
+**Admission condition.** The `--purpose parity` rerun on identical inputs must reproduce `data_snapshot_hash 23bca908...`. If it moves, the flag changed the data and the ruling is void.
+
+**Prereg.** Amendment 1 to `parity-preregistered.json` records the 12:52Z outcome and supersedes the file before any step 0. A new `parity-preregistered-v2.json`, committed before step 0, restates the plan with the purpose mark, the R1 reasoning, both legs' opt-in and the span-sequence count. If that count is 0, it must say the span head's loss term is unexercised.
+
+**Gap to record (owner's).** The torch leg's `check_data_rules` checks the caller's config, not the shard manifest's fingerprint, and Rust `DataConfig` has no notion of a rule set.
+
+**Wrong if:**
+
+* a ruling makes the 55.8% floor bind every v6 shard set whatever its use;
+* a trainer reaches train shards without `assert_shard_trainable`;
+* the rerun's snapshot hash moves;
+* the set has 0 span sequences and the lane still calls the span head covered.
+
+## Ruling 4 (2026-11-10): offenders that the same build excludes before writing
+
+**Ruling.** Offenders > 0 does not force (c) on this fact pattern, but it does not admit the set either.
+
+* The 68 are real near-duplicates in the *pre-exclusion* population. None can exist in what the manifest and shards hold, because every offender's composed end is a train row the registered recipe itself excluded before writing.
+* The failure is a pipeline defect: the manifest's `split` status is computed over rows the manifest does not contain.
+* Ranking: (b') at the exclusions seam > (c) > (b') in `split.py` > (a').
+
+**Each option.**
+
+* **(a') refused.** No door admits `ran, passed=false`, deliberately. The snapshot `status` is outside the hashed body and no door compares it, so a hand-edited `passed: true` would pass both doors undetected. That is a gap of the owner's.
+* **(c) via `--drop-before-dedupe` collides with the pinned L3 list.** `apply_exclusions` refuses a key that names no train row. So (c) also means a new exclusions list, a new header `exclusions_sha256` and a full re-tokenisation: it treats a status-ordering defect as a data problem.
+* **(b') in `split.py` strands the registered set.** `split.py` is in both fingerprint lists, so the registered header (`code_fingerprint_version` 2, c172ab7e's bytes) would read as drifted at both doors.
+* **(b') at the exclusions seam keeps every pin.** `qd_train/exclusions.py` is in neither list, and `data_snapshot_hash` does not cover status.
+
+**Rule 2 applies: the owner rules; the lane does not self-apply.** The fix corrects a gate's population after the result is known. If the owner approves:
+
+1. After `apply_exclusions` and the contrast rows (exactly the rows `build_manifests` receives), re-derive *every* split post-condition.
+   * Not only the composed check, and not only the checks that failed.
+   * Cleanest: run `split` again on the reduced kept set, with a guard that no surviving row moves and that only train shrank.
+2. Run it inside the native seam with `--max-candidate-pairs 268435456`.
+3. Put it in `qd_train` (the exclusions seam) or `tools/`, never `qd_data`.
+4. Tests that fail on the pre-fix code:
+   * an excluded offender gives `ran, passed`;
+   * a non-excluded offender still gives `passed=false`;
+   * a contrast-row offender gives `passed=false`;
+   * the guard refuses a moved row.
+5. Rerun on identical inputs. Pre-stated admission conditions:
+   * train 1d33e7da and val 3743996d, `ran, passed`;
+   * every shard file byte-identical to `build/shards-v6-lora2b-6bf4abfc` (header without `created_at`);
+   * all 68 row ids absent from the registered index, and all 68 identity keys in exclusions 37b84644.
+6. Amendment 6 records the recovery (no new hashes), the fix commit, the 68, defect (i), the owner's choice on (ii) and the `status`-unprotected gap.
+
+If any admission condition fails, (c) with new hashes, as ruling 2 said.
+
+**Two defects, two owners.**
+
+* (i) The manifest's split status describes a population it does not hold. It is the pipeline/data lane's, for every future build with an exclusion list.
+* (ii) Plan item 5 (`HANDOFF/data-clean-v6-plan-2026-10-06.md:62`) says a composed train row holding a val file's near-duplicate "is excluded". The code refuses the build and drops nothing. The campaign owner chooses which to keep.
+
+**Wrong if:**
+
+* the post-exclusion, post-contrast re-derivation finds any offender (the live risk: a contrast mutant's file block);
+* the rerun's snapshot or any shard byte differs;
+* any of the 68 row ids is in the registered index, or any key is missing from the list;
+* a ruling says a crossing pair must fail the build regardless of exclusion.
+
+*Lane:*
+
+* All 68 row ids are absent from the registered index, and all 68 identity keys are in exclusions 37b84644. Both were checked by set operations over the full 68 in `offenders_diag.py`, not a sample [V].
+* Correction: the index holds 525,274 sequences from 453,987 rows. The lane's earlier "453,987 sequences" is fixed above.
+* The lane has not built the fix: it awaits the owner.

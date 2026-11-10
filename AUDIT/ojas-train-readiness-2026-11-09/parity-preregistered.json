@@ -79,5 +79,33 @@
   ],
   "ledger": "Every leg writes its row with quick = true to a new ledger file of this lane, never to a file this record cites.",
   "amendments_rule": "An amendment may only fill a pending_before_step_0 value or record the build's outcome. It is committed before any leg's step 0. Anything written after a loss is read is void.",
-  "amendments": []
+  "amendments": [
+    {
+      "n": 1,
+      "written_at": "2026-11-10",
+      "kind": "records the build's outcome (amendments_rule); no leg has run and no loss exists",
+      "build": {
+        "run": "tools/mac_heavy.sh ojas-train-readiness-parity-build, 2026-11-10 12:52:04Z, Lappi ecdd4a8a (clean), --memo-limit 0, --rev <HEAD>",
+        "train_manifest": {
+          "path": "build/parity-0p8b-decisions-2026-11-09/data/pool/train.json",
+          "status": {
+            "state": "ran",
+            "passed": true,
+            "n": 3,
+            "n_total": 3
+          },
+          "data_snapshot_hash": "23bca9080a24e37c779e152f4027c9a8702b735d8936dd093d853fa9381a94fe",
+          "rows": {
+            "train": 203022,
+            "val": 5937
+          }
+        },
+        "census": "200,828 of 203,022 train rows encoded (2,194 over max_seq_len 2,048); span sequences: 0",
+        "outcome": "no shard set written. The pipeline refused: 'v6 data rules: defect_token_share not_run (this build read no --defect-class) ... Refusing to write a shard set (Fable R1)'. No ledger row: the pipeline writes its row only after the shards."
+      },
+      "ruling": "Fable's ruling 3 (AUDIT/ojas-train-readiness-2026-11-09/fable-rulings-2026-11-09.md): R1 bounds the v6 training mixture and does not bind a tool-parity set; the set is built with --purpose parity (header purpose: parity, hash-covered, refused by every reader that does not admit it), DataConfig and the snapshot unchanged.",
+      "supersedes_this_file": "parity-preregistered-v2.json, committed before any leg's step 0, restates this plan with the purpose mark and replaces it. This file admits no leg.",
+      "found": "span sequences: 0. The span head's loss term (weight 1.0 in the objective) is unexercised on a decisions-only set; v2 states this as a weakness, not a share difference."
+    }
+  ]
 }
