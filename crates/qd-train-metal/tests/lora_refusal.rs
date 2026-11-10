@@ -121,6 +121,35 @@ fn answer_ids_must_be_seventeen_distinct_ids_and_only_under_lora() {
     ));
 }
 
+/// D6's schedule cools to 0 (`python/qd_train/lora.py` `lora_schedule`, min_lr 0.0). Without
+/// `--min-lr` this binary's floor is lr / 10 (`LrSchedule::real_ft`), so a LoRA run takes 0, says
+/// so in its recipe, and refuses any other floor; the f32 recipe keeps real_ft's default.
+#[test]
+fn the_lora_recipe_runs_its_cosine_to_zero_and_refuses_another_floor() {
+    let lora = ["--optimizer-recipe", "lora", "--answer-ids", IDS];
+    let a = parse(&with(&lora)).expect("a LoRA run parses");
+    assert_eq!(a.min_lr, Some(0.0));
+    assert_eq!(a.recipe_extra(1)["min_lr"], json!(0.0));
+    let mut zero = lora.to_vec();
+    zero.extend_from_slice(&["--min-lr", "0"]);
+    assert_eq!(
+        parse(&with(&zero)).expect("--min-lr 0 parses").min_lr,
+        Some(0.0)
+    );
+    let mut floor = lora.to_vec();
+    floor.extend_from_slice(&["--min-lr", "1e-6"]);
+    match parse(&with(&floor)) {
+        Err(ArgsError::Refused(m)) => {
+            assert!(
+                m.contains("--min-lr") && m.contains("cosine runs to 0"),
+                "{m}"
+            );
+        }
+        other => panic!("a LoRA run with a floor above 0 must be Refused, got {other:?}"),
+    }
+    assert_eq!(parse(&base()).expect("the f32 recipe parses").min_lr, None);
+}
+
 #[test]
 fn the_lora_recipe_refuses_the_lower_layer_split_and_checkpoints() {
     for extra in [

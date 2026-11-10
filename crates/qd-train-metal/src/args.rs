@@ -627,6 +627,22 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
             Some(floor)
         }
     };
+    // The LoRA recipe's schedule is D6's: warmup max(1, steps / 20), cosine to 0
+    // (`python/qd_train/lora.py` `lora_schedule`, which the torch arm trains under). Without a
+    // floor this binary's schedule is `LrSchedule::real_ft`, whose floor is lr / 10, so a LoRA
+    // run takes 0 and refuses any other floor rather than training another schedule.
+    let min_lr = match (lora.is_some(), min_lr) {
+        (false, given) => given,
+        (true, None) => Some(0.0),
+        (true, Some(0.0)) => Some(0.0),
+        (true, Some(floor)) => {
+            return Err(ArgsError::Refused(format!(
+                "--min-lr {floor} under --optimizer-recipe {LORA_OPTIMIZER_RECIPE}: the LoRA \
+                 recipe's cosine runs to 0 (python/qd_train/lora.py lora_schedule), so a floor \
+                 above 0 would train another schedule than the torch reference arm's"
+            )));
+        }
+    };
     let lower_layers = match (get("--lower-layers-n"), get("--lower-layers-lr-scale")) {
         (None, None) => None,
         (Some(n), Some(scale)) => {
