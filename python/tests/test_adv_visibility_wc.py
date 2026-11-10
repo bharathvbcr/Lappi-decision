@@ -26,8 +26,8 @@ def _build(**kw: object) -> dict[str, Manifest]:
     )
 
 
-BAD = ["Private", " private", "private\n", "PRIVATE", "рrivate", "privatе", "", "true",
-       True, False, 1, ["private"], {"v": "private"}, "private​", "public ", "Public"]
+BAD = ["Private", " private", "private\n", "PRIVATE", "\u0440rivate", "privat\u0435", "", "true",
+       True, False, 1, ["private"], {"v": "private"}, "private\u200b", "public ", "Public"]
 
 
 @pytest.mark.parametrize("bad", BAD, ids=repr)
@@ -59,12 +59,12 @@ def test_null_reads_public(tmp_path: Path) -> None:
 def test_duplicate_key_python_last_wins(tmp_path: Path) -> None:
     p = tmp_path / "t.json"
     _build(adapter_visibility="public")["train"].write(p, allow_not_run=True)
-    text = p.read_text().replace('"adapter_visibility": "public"',
-                                 '"adapter_visibility": "private",\n  "adapter_visibility": "public"')
-    p.write_text(text)
+    key = '"adapter_visibility": '
+    private_then_public = f'{key}"private",\n  {key}"public"'
+    public_then_private = f'{key}"public",\n  {key}"private"'
+    p.write_text(p.read_text().replace(f'{key}"public"', private_then_public))
     assert Manifest.read(p).adapter_visibility == "public"
-    p.write_text(p.read_text().replace('"adapter_visibility": "private",\n  "adapter_visibility": "public"',
-                                       '"adapter_visibility": "public",\n  "adapter_visibility": "private"'))
+    p.write_text(p.read_text().replace(private_then_public, public_then_private))
     assert Manifest.read(p).adapter_visibility == "private"
 
 
