@@ -280,7 +280,10 @@ mod tests {
             cache.slot_vector(0, "span").is_err(),
             "a span name is not a choice slot"
         );
-        let span_err = Cache::open(&posting_root).unwrap_err();
+        let span_err = match Cache::open(&posting_root) {
+            Err(e) => e,
+            Ok(_) => panic!("a posting directory opened as span rows"),
+        };
         assert!(
             span_err.contains("one posting vector per job, not span rows"),
             "{span_err}"
@@ -303,7 +306,10 @@ mod tests {
         assert_eq!(span.hq(0).unwrap(), vec![1.0, 2.0]);
         assert_eq!(span.cands(0).unwrap(), vec![3.0, 4.0, 5.0, 6.0]);
         assert_eq!(span.rows.len(), 1);
-        let as_posting = PostingCache::open(&span_root).unwrap_err();
+        let as_posting = match PostingCache::open(&span_root) {
+            Err(e) => e,
+            Ok(_) => panic!("span rows opened as one posting vector"),
+        };
         assert!(
             as_posting.contains("span rows, not one posting vector"),
             "{as_posting}"

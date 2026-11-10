@@ -249,7 +249,7 @@ mod tests {
             "--min-agreement",
             "--min-rows",
         ] {
-            let err = Cli::try_parse_from([
+            let err = match Cli::try_parse_from([
                 "qd-span-extract",
                 "ready",
                 flag,
@@ -266,8 +266,10 @@ mod tests {
                 "e",
                 "--out",
                 "f",
-            ])
-            .unwrap_err();
+            ]) {
+                Err(e) => e,
+                Ok(_) => panic!("{flag} was accepted"),
+            };
             let text = err.to_string();
             assert!(
                 text.contains("unexpected") || text.contains("unrecognized"),
