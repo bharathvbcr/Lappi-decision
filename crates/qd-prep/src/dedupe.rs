@@ -254,6 +254,7 @@ impl Request<'_> {
             keys: self.keys.clone(),
             values: banded,
             min_agreement_permille: self.min_agreement_permille,
+            crossing: None,
         };
         let (pairs, truncated) = banding.candidate_pairs(threads)?;
         let sets: Vec<HashSet<&[u8]>> = self
