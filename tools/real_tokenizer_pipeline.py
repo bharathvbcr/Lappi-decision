@@ -2777,11 +2777,13 @@ def native_minhash(
             "the shingle table was installed and never read: qd_data no longer shingles "
             "through the name it replaced, so its texts were shingled a second time unseen"
         )
-    if asked and not banded:
+    # A crossing request is a banding by qd-prep lsh too (QDPLSIN3, with its own canaries): a
+    # run whose only searches were split's cross-split ones banded every signature it read.
+    if asked and not (banded or crossed):
         raise SystemExit(
-            "signatures were read from the native table and never banded by qd-prep lsh: "
-            "qd_data no longer bands through the name it replaced, so its pairs were found in "
-            "Python unseen"
+            "signatures were read from the native table and never banded by qd-prep lsh "
+            "(neither a candidate-pair search nor a crossing request): qd_data no longer bands "
+            "through the names it replaced, so its pairs were found in Python unseen"
         )
     print(
         f"minhash: {n_sets} distinct sets signed by {named} in {signed_s:.1f} s "
@@ -2790,7 +2792,8 @@ def native_minhash(
         file=sys.stderr, flush=True,
     )
     canaries_said = (
-        "every canary equal to the reference" if banded else "no canary ran: nothing was banded"
+        "every canary equal to the reference" if banded or crossed
+        else "no canary ran: nothing was banded"
     )
     print(
         f"lsh: {banded} candidate-pair searches banded by {named} in {banded_s:.1f} s "
