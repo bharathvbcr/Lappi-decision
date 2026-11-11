@@ -62,7 +62,12 @@ use qd_train::trainer::EtaRule;
 pub enum Operands {
     /// Exact f32 products: the tight arm.
     ExactF32,
-    /// bf16 operands, f32 accumulation: the analogue of torch's bf16 training.
+    /// The frozen base stored bf16 (linears and table). It is not bf16 arithmetic: the Tape's
+    /// activations are f32, and ojas-metal takes its bf16 TensorOps lane only when both operands
+    /// are bf16-exact (`Lane::of`), so the base's GEMMs run on the exact-f32 lane over bf16
+    /// values widened exactly, as torch's CPU fp32 arm widens the same bf16 checkpoint. It is
+    /// not the analogue of torch's MPS bf16 arm, which runs bf16 activations through the tower
+    /// (Fable's ruling on the 0.8B parity check, 2026-11-10).
     Bf16,
 }
 

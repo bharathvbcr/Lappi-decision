@@ -21,7 +21,7 @@
 //! of torch fp32) has no Tape counterpart. A Tape full fine-tune updates the base in place and
 //! opens only an f32 base, so `open_full` refuses `Operands::Bf16`. The CPU test below holds that
 //! refusal. The bf16 path the Tape does have is LoRA over a frozen bf16 base, and the 0.8B parity
-//! check measures it (`AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json`).
+//! check measures it (`AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered-v2.json`).
 //!
 //! **The pre-flight here is nominal.** The provider refuses to open without a calibration
 //! (`provider::open_full`). The tiny fixture's step is a few hundred kilobytes, so the points

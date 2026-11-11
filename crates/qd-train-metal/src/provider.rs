@@ -70,6 +70,12 @@ pub struct LoraOpened {
     pub base_sha256: String,
     /// The number of adapted linears.
     pub targets: usize,
+    /// `MetalBackend::has_tensorops` of the device the provider opened on. ojas-metal runs a
+    /// linear on its bf16 TensorOps lane only when the device has TensorOps and both operands are
+    /// bf16-exact (ojas-metal `Lane::of`); the Tape's activations are f32, so with or without
+    /// TensorOps a LoRA run's GEMMs take the exact-f32 lane over the stored base. Recorded so a
+    /// row says which device it was, never inferred.
+    pub has_tensorops: bool,
 }
 
 /// The name the torch reference arm gives an adapted linear: `Qwen3_5TextModel`'s own
@@ -276,6 +282,7 @@ pub fn open_lora(
     let backend = MetalBackend::new(Budget::new(plan.device_budget_bytes))
         .map_err(backend_err("MetalBackend::new"))?;
     let n_targets = targets.len();
+    let has_tensorops = backend.has_tensorops();
     let mut provider = TapeStepProvider::open_lora(
         backend,
         hooks(),
@@ -294,6 +301,7 @@ pub fn open_lora(
             base_path,
             base_sha256,
             targets: n_targets,
+            has_tensorops,
         },
     ))
 }

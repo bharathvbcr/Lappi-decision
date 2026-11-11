@@ -773,6 +773,14 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
             if n < epoch_batches {
                 reasons.push(LoraQuickReason::TruncatedSchedule);
             }
+            let mut row = row;
+            row.notes.push_str(&format!(
+                " GEMM lane: the frozen base is stored {} and the Tape's activations are f32, so \
+                 the base's linears ran on ojas-metal's exact-f32 lane (its bf16 TensorOps lane \
+                 needs both operands bf16-exact); device TensorOps: {}.",
+                a.operands.as_str(),
+                o.has_tensorops
+            ));
             lora_ft_row(
                 row,
                 &LoraInit {

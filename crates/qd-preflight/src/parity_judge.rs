@@ -1,6 +1,6 @@
 //! `qd-parity-judge`: judge the 0.8B LoRA smoke's three loss logs against bound d', read as
-//! `AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json` fixes it (written before any
-//! loss existed).
+//! [`REGISTRATION`] fixes it (written before any loss existed). That is v2, which superseded v1
+//! (`parity-preregistered.json`) by v1's amendment 1 and restates v1's reading unchanged.
 //!
 //! Bound d' (`campaign/lora-2b-preregistered.json` `bounds.d_prime`, verbatim):
 //! "|delta loss| <= 0.02 nats steps 1-50, EMA(0.9) <= 0.05 after".
@@ -23,6 +23,11 @@
 use std::path::Path;
 
 use serde_json::{Value, json};
+
+/// The registration whose `bound.reading_fixed_here` this judge implements, cited in every report.
+/// Until 2026-11-10 the report cited v1, which v2 had superseded (Fable's ruling on the parity
+/// check named it).
+pub const REGISTRATION: &str = "AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered-v2.json";
 
 /// Steps every leg must log.
 pub const STEPS: usize = 60;
@@ -204,7 +209,7 @@ pub fn verdict(ojas: &Path, mps: &Path, cpu: &Path) -> (Value, &'static str) {
     let loaded: Vec<Result<Vec<Step>, String>> = legs.iter().map(|(_, p)| load(p)).collect();
     let mut report = json!({
         "bound": "|delta loss| <= 0.02 nats steps 1-50, EMA(0.9) <= 0.05 after",
-        "reading": "AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json bound.reading_fixed_here",
+        "reading": format!("{REGISTRATION} bound.reading_fixed_here"),
         "logs": {"ojas": ojas, "torch_mps": mps, "torch_cpu": cpu},
     });
     let missing: Vec<&String> = loaded.iter().filter_map(|r| r.as_ref().err()).collect();
@@ -367,6 +372,48 @@ mod tests {
         let (_, v) = verdict(&good, &good, &good);
         assert_eq!(v, "pass");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_report_cites_the_registration_nothing_supersedes() {
+        // The judge's reading is the registration's; a superseded one would be cited by a report
+        // that no leg bound to. Read from the repository, so the test fails if v3 supersedes v2
+        // without the judge moving with it.
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let cited = repo.join(REGISTRATION);
+        let text = std::fs::read_to_string(&cited).expect("the cited registration exists");
+        let reg: Value = serde_json::from_str(&text).expect("the cited registration is JSON");
+        assert_eq!(
+            reg["bound"]["text_verbatim"],
+            json!("|delta loss| <= 0.02 nats steps 1-50, EMA(0.9) <= 0.05 after")
+        );
+        let dir = cited.parent().expect("the registration has a directory");
+        for entry in std::fs::read_dir(dir).expect("the registration directory reads") {
+            let path = entry.expect("a directory entry").path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(other) =
+                serde_json::from_str::<Value>(&std::fs::read_to_string(&path).unwrap_or_default())
+            else {
+                continue;
+            };
+            let supersedes = other["supersedes"].as_str().unwrap_or("");
+            assert!(
+                !supersedes.starts_with(REGISTRATION),
+                "{} supersedes the registration the judge cites",
+                path.display()
+            );
+        }
+        let (report, _) = verdict(
+            Path::new("/nonexistent/a"),
+            Path::new("/nonexistent/b"),
+            Path::new("/nonexistent/c"),
+        );
+        assert_eq!(
+            report["reading"],
+            json!(format!("{REGISTRATION} bound.reading_fixed_here"))
+        );
     }
 
     #[test]
