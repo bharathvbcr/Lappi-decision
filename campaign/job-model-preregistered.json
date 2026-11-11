@@ -1,0 +1,147 @@
+{
+  "format": "lappi-job-preregistration.v1",
+  "name": "job-model-j1-2026-11-11",
+  "written_utc": "2026-11-11",
+  "status": "Binding from its commit. Written before any teacher agreement, class balance, label distribution or held-out feature-derived metric was read by this lane; reviewed by Fable on 2026-11-11 (AUDIT/job-model-2026-11-09/fable-ruling-2026-11-11-j1.md), whose 19 field edits are applied.",
+  "plan": [
+    "docs/lappi-v2-job-plan-2026-11-09.md (J1 row, sections 2-5)",
+    "AUDIT/job-model-2026-11-09/fable-ruling.md",
+    "AUDIT/job-model-2026-11-09/fable-sonnet-audit.md",
+    "AUDIT/job-model-2026-11-09/fable-ruling-2026-11-10.md (size, ojas, arms c' and c'', role_fit prompt-hash binding, staged-draw ratification)",
+    "AUDIT/job-model-2026-11-09/fable-ruling-2026-11-10b-kb-ranking.md (kb_match lane, ranking refuter)",
+    "AUDIT/job-model-2026-11-09/fable-ruling-2026-11-11-j1.md (this file's review; field edits applied)"
+  ],
+  "what_was_read_before_writing": {
+    "allowed_and_done": [
+      "teacher store row counts by task, model, prompt hash, fixture sha and KB digest sha (no slot value read): career.jd_triage Sonnet 20,017 and Haiku 22,682 under prompt b0c029e6 / fixture 0cf04ad7; career.kb_match Sonnet 1,000 and Haiku 1,000 under prompt 86a5fa7b / fixture fad7c2ca / digest 211ca31a",
+      "run records: asked, stored, unusable and settled USD per batch (AUDIT/job-model-2026-11-09/sonnet-audit/)",
+      "the frozen split file and its counts_at_freeze (computed before any audit draw)",
+      "the plan section 1 agreement figures, which come from the biased retriage and census samples before the freeze; they are not the held-out agreement this file governs"
+    ],
+    "not_read": "no agreement between any two readers, no class balance, no per-class count and no slot value from any audit batch (B1-B6, K1, K2); no held-out feature, head output or metric",
+    "peer_lane_note": "cf5f6223 compared 500 Qwen3.5-0.8B posting vectors (ojas da2e81e vs torch fp32). The rows were an even stride over every snapshot posting of 1..=4,096 tokens (posting_forward.rs:90-118, strided_ids); no split, door or label was consulted [V, graph-confirmed callers/callees], so held-out rows were among them. The tops are argmaxes of a fixed pseudo-random probe (posting_arm::probe_weight), not heads; no head has been trained or evaluated. The two caches are quarantined from every head fit, threshold and calibration map; their row-id list's sha256 and per-split counts are recorded on the Mac before J4 (GAP-JOB-READY-CHECK-ROWS-NOT-SPLIT-RESTRICTED-2026-11-11, GAP-JOB-READY-CHECK-CACHES-AND-ROW-IDS-NOT-LOCATED-2026-11-11). So this file cannot claim that held-out features were first computed under J1; it claims only that no label, agreement, class count or head metric was read."
+  },
+  "owner_answers": {
+    "answered_utc": "2026-11-11",
+    "answer_text": "Yes to both (answer to: accept rulings 1a and 9 as Fable recommended?)",
+    "ruling_1a": {
+      "answer": "yes",
+      "wording": "For career.jd_* only, agreed real rows are uncapped in share and carry loss weight 1.0 when the teacher pair meets the tier rule. Synthetic-by-rule rows stay as a hard-case floor at a pre-registered per-class count. The synthetic-only vs synthetic+real arm is still reported. Ruling 1 is unchanged for every other family."
+    },
+    "ruling_9_teacher_tier": {
+      "answer": "yes",
+      "wording": "An admitted pair must include at least one of {Opus, Sonnet, Haiku}."
+    },
+    "relabel_spend": "answered batch by batch (B1, B2, B4, B5, B6, K1, K2), each with the owner's yes recorded in its pre-registration",
+    "promotion_hazard": "report only (rule 2): Verdict() needs >= 10 discordant of >= 30; unchanged",
+    "gh200": "$0, Fable's recommendation, unchanged; no GPU spend is asked by this file"
+  },
+  "bindings": {
+    "split_freeze": {
+      "file": "campaign/job-model-split-2026-11-09.json",
+      "sha256": "7ee7e2114239d37031b72dae52776f34c51d10ff7848a89456c145d9c75c10b4",
+      "snapshot_sha256": "c90e875975c98ad56cd15d0b130313bd40e06ae0f5e42ac923c7e2d8309dd8c1"
+    },
+    "jd_fixture_sha256": "0cf04ad791d67fb04bf4e1c5be9b3206f61cf356dddf0a3054c9a8b5a13be47d",
+    "jd_prompt_hash": "b0c029e66b55436fe080c47e0e6e2c1aa4757782cc3c3ca9347be92c499c1bea",
+    "kbmatch_fixture_sha256": "fad7c2ca8fb437aeaf96a1e432768106dd7e1cb9aba0bf7147cf2b914f40e0b3",
+    "kbmatch_prompt_hash": "86a5fa7b82330f11e8e21c09aaf7e4cbd50b425afae408dd5eff166a0ec2d4aa",
+    "kb_digest_sha256": "211ca31a0feea4a43b521920d81d1aabd93634c07d0bac80e2a04669b28ee1bb",
+    "heads": "every jd_* head binds to jd_fixture_sha256 and refuses any other; the role_fit head also binds to jd_prompt_hash (it carries the target summary) and refuses on mismatch; the kb_match head binds to kbmatch_prompt_hash, the target-summary prompt hash and kb_digest_sha256 and refuses with kb_digest_stale on a digest mismatch",
+    "reading_admission": "a teacher reading enters any pool or metric only if its prompt hash and fixture sha equal the bindings above (and, for kb_match, its digest sha); any other reading is excluded and counted. A ledger reading with no recorded prompt hash (d1 primary, escalate shadow) is admitted iff its event time is in [2026-10-22, 2026-11-09] (prompt hash constant and fixture byte-identical over that window for the hashed readers [V-script]; same render for d1 [I]); 2026-10-18..21 readings are excluded and counted (GAP-JOB-HASHLESS-LEDGER-READINGS-ADMISSION-2026-11-11). A key with two readings by one model: teacher store > manual-retriage store > ledger event; retriage-store readings may train, never enter a metric; a same-model disagreement is counted, not resolved. A key triaged more than once by d1 uses its latest event with a usable slot."
+  },
+  "splits_and_reporting": {
+    "assignment": "as frozen; computed by crates/qd-prep/src/job_split.rs (8da600ed: assign, admit_train) from the freeze and snapshot alone; the pairs exporter and a production caller of admit_train are owed (narrowed GAP-JOB-NO-PAIRS-EXPORTER-OR-SPLIT-CODE-2026-11-09)",
+    "model_selection": "val only. Every hyperparameter, threshold, calibration map and early stop is chosen on val. Test is read once per arm, after that arm's configuration is frozen in a ledger row.",
+    "test_sets": "test_time (pooled and per stratum known_employer / new_employer) and test_employer, each reported separately; heldout_owner rows are owner-label ground truth only",
+    "teacher_sample_restriction": "teacher-referenced metrics use only held-out keys from the staged uniform Sonnet sample (B1 + B4 + B5); B1's keys are also reported alone as the clean reference (staged-draw condition ii); every analysed key carries its batch and seed (condition i); B4 day 1's spend-gate stop is recorded, not reweighted (condition iii)",
+    "stratify_by": [
+      "split and stratum",
+      "teacher pair of the training label",
+      "batch (B1 alone vs all)",
+      "for kb_match: production-eligible subset (non-mismatch role_fit by the reference reader, >= 30 words) vs the rest"
+    ]
+  },
+  "labels": {
+    "tier_order": [
+      "claude-opus-*",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5",
+      "d1-ultra",
+      "any other reader"
+    ],
+    "pair_rule": "for each key and slot, the pair is the two highest-tier readers present (tier_order) whose readings pass reading_admission; the pair is admitted only if it includes at least one Claude-tier reader (ruling 9 as amended). A row is an agreed row when that pair gives the same option. A third or later reader never changes the pair, and its reading is not consulted for admission. Opus-tier readings are the escalate-shadow readings in the Vani ledger (model id recorded per reading; tier by id, not role; whether the shadow is an Opus checkpoint is [U]); they enter training labels only, never the reference or the ceiling, and are a primary-confidence-selected subset, carried by the teacher-pair stratum. A (Sonnet, Haiku) disagreement is not rescued by a d1 or other agreement.",
+    "abstention": "a reading with an unusable slot or an abstention is absent for that slot; the not_stated option is a valid answer and is never treated as abstention",
+    "reference_label_for_metrics": "Sonnet's reading on held-out uniform-sample keys (the reference comparator, plan 2.3) under reading_admission; a key whose Sonnet reading has an unusable slot is absent for that slot and counted",
+    "synthetic_floor": "The synth_career generator, seed 20261111, runs until every (slot, class) cell holds >= 200 distinct rendered texts; the resulting total is recorded; synthetic rows never enter val or test; they are their own teacher_pair stratum (synthetic); loss weight 1.0; c_synth trains on exactly this pool; arm c trains on agreed real rows (uncapped, weight 1.0, ruling 1a) plus this pool."
+  },
+  "arms": {
+    "a": "floors: per-slot majority class and the regex floor, per class",
+    "b": "EmbeddingGemma vectors + heads (tessl text forward correctness is GAP-TESSL-EMBEDGEMMA2-TEXT-FORWARD-UNVERIFIED-FOR-ARM-B-2026-11-10; arm b runs only after a parity row closes it, else it is reported not_run); if arm b is not_run, the encoder_signal clause is not_run, not 'no signal'",
+    "c": "frozen Qwen3.5-0.8B-Base and Qwen3.5-2B-Base final-norm features at the last real token of the bare rendered posting + heads; trained on agreed rows (pair_rule); primary arm",
+    "c_prime": "as c, trained on Sonnet-single labels",
+    "c_double_prime": "as c, trained on d1-ultra-single labels",
+    "c_synth": "as c, trained on synthetic-by-rule rows only (ruling 1a's still-reported arm)",
+    "d": "zero-shot option logits on Qwen3.5-2B-Base (the current Lappi read); the strongest baseline with d1-ultra; scored with the same val-fit temperature as the heads; no grid",
+    "e": "LoRA, only where the refuter fires; 0.8B first, Mac only",
+    "comparators": "d1-ultra and Haiku readings on the same held-out keys, scored against the same reference; Sonnet is the reference",
+    "head_family": "linear softmax head and a one-hidden-layer MLP (width 256), both in every head arm's grid",
+    "grid": "Features standardized by train-split mean/std per dimension (val and test use train statistics). Linear head: multinomial logistic regression by full-batch L-BFGS to tolerance 1e-6 or 1,000 iterations (deterministic: its 3-seed spread is zero by construction and its noise floor is the bootstrap term, reported as such). MLP-256: AdamW, lr in {1e-3, 3e-4}, batch 256, <= 100 epochs, early stop on val macro-F1 with patience 10. Both: L2 in {1e-4, 1e-3, 1e-2, 1e-1}, class weighting in {none, inverse-frequency}. The same grid and recipe for every head arm (b, c, c', c'', c_synth, c-kb) at both bases; best on val macro-F1; a best at a grid edge extends that axis at most two steps, each extension a ledger row; a best still at the edge after two is reported as edge-best and used as is.",
+    "seeds": "3 per arm configuration (seeds 0, 1, 2), full schedule, all postings in the pool; fewer is quick (rule 8) and promotes nothing",
+    "context": "jd_* model-side truncation at 4,096 tokens after the fixture's byte-identical render; truncated rows counted per split"
+  },
+  "metrics": {
+    "headline": [
+      "per-class recall at fixed precision on the decision-bearing classes: sponsorship no_sponsorship, sponsorship citizenship_or_clearance_required, role_fit strong_fit (kb_match: core and unrelated)",
+      "macro-F1 per slot",
+      "ECE per slot"
+    ],
+    "fixed_precision": "precision 0.90 is the primary operating point; the threshold is chosen on val and applied unchanged to test; test precision is reported beside the recall. If no val threshold reaches precision 0.90 for a class, recall is reported as 0 with the flag precision_unattainable_on_val and the highest val precision reached; never omitted. Precision 0.80 is reported as a secondary point for every class and is not a bar. The ceiling reader's (P, R) point per class is printed beside it.",
+    "ece": "15 equal-mass bins on the top-1 probability over answered rows, coverage beside; calibration map = temperature scaling, one scalar per head, fit on val by NLL; ECE reported before and after the map; the same map applied to arm d.",
+    "never_headline": "accuracy",
+    "decidability": "a headline class with fewer than 100 Sonnet-reference positives (admitted readings) in a test set or stratum is undecidable for that cell, printed with its n, and excluded from the refuter and the size pick; a class needs >= 100 val positives to fit its threshold, else precision_unattainable_on_val. Order: this file committed -> J2 per-class counts read -> decidability declared per cell -> any metric.",
+    "abstention": "coverage is reported beside every metric; abstention is never folded into not_stated or kb_match none"
+  },
+  "noise_floor_and_comparisons": {
+    "noise_floor": "For a slot and metric, the larger of (i) the max-min range of that metric across the 3 seeds of each arm being compared, and (ii) the half-width of the 95% paired bootstrap interval of the difference: 2,000 resamples of repost clusters, bootstrap seed 20261111, the per-resample statistic being each arm's seed-mean metric on the resampled clusters. Sign consistency across the three seed pairs is reported beside every difference. Cap: a floor above 3.0 macro-F1 points, 5.0 recall points or 0.02 ECE makes the comparison underpowered, and the pre-stated default holds: 2B for the size pick, LoRA not pursued, two passes for c_kb_one_pass_test, the encoder question not reopened, trained_vs_zero_shot undetermined (not 'learned nothing').",
+    "within_floor": "|mean difference| <= noise floor",
+    "ceiling": "Haiku scored against the Sonnet reference on the held-out uniform-sample keys, 95% paired bootstrap; defined on agreement, macro-F1 and per-class F1 only; recall@0.90 and ECE have no ceiling value and are reported against the fixed bar with Haiku's (P, R) point beside. d1 is never in the ceiling pair. A head above the ceiling means LoRA is unneeded, never that it exceeds Claude-tier quality (heads train on Sonnet-containing pairs and are scored against Sonnet) (GAP-JOB-CEILING-UNDEFINED-FOR-RECALL-AT-P-AND-ECE-2026-11-11).",
+    "lora_refuter": "for a slot, LoRA (arm e) is not pursued if the best head arm is within the noise floor of the ceiling on macro-F1 and per-class F1 of the decidable headline classes; LoRA is pursued only if the best head arm's gap to the ceiling exceeds the noise floor and arm d is also below the ceiling by more than the noise floor; underpowered -> not pursued",
+    "trained_vs_zero_shot": "a head arm that is not better than arm d beyond the noise floor on a slot learned nothing on that slot (v1's lesson) and is reported so",
+    "size_pick": "0.8B is served and 2B refuted if 0.8B heads are within the paired noise floor of 2B heads on every slot's decidable headline metrics and ECE; else 2B. 4B is reconsidered only if 2B plus refuter-triggered LoRA still misses on an extractive slot (day-2 ruling); it then needs a streaming loader and a 4B parity row; underpowered on any metric -> 2B",
+    "label_source_report": "c vs c' vs c'' on the same test rows, per slot: what the Sonnet spend bought; reported, not a gate",
+    "encoder_signal": "if arm b beats arm c at 2B beyond the noise floor on a slot, the encoder question is reopened (day-2 pre-stated signal)"
+  },
+  "role_fit_and_promotion": {
+    "role_fit": "owner-specific by construction: teachers train it, owner labels gate it; no teacher-referenced number promotes role_fit",
+    "promotion": "per-slot Verdict() in two disjoint owner-label windows (ruling 14), unchanged; Sonnet never stands in for owner labels at Verdict(); the discordant-count hazard is reported, not changed",
+    "serving_gates": "Q8 and Q4 are measured for top-1 flips and ECE against bf16 on held-out before any quantised serve; per-head calibration entries with calibration_hash covering the heads; one measured latency row per base at 2k and 4k tokens (6k for kb_match) before any 'optimised for the Mac' claim (GAP-JOB-QDMETAL-LATENCY-FIGURES-UNSOURCED-2026-11-10)"
+  },
+  "kb_match": {
+    "scope": "a fifth head in its own lane (Fable 2026-11-10b); it never blocks the four jd_* heads",
+    "architecture": "two passes: pass A bare posting -> jd_* heads; pass B KB prefix (target summary + full digest, Vani's head-first render) prefilled once per digest sha into a cached PrefixState, posting as the continuation, the kb_match head on the final-norm state at the end of the posting",
+    "full_digest_only": "focused mode (compact digest + embedding-picked lines) is refused for training and serving; rows are rendered with --no-retrieve semantics",
+    "window": "6,144 tokens model-side for kb_match, adopted only after the p99 rendered length is measured on the snapshot (GAP-JOB-KBMATCH-CONTEXT-EXCEEDS-4K-AT-P99-2026-11-10); jd_* stays at 4,096",
+    "arms": "a floors; b EmbeddingGemma + head (Vani's Semantic shape; it must lose to justify the head); c 0.8B and 2B KB-prefixed features + head; c-kb (below); d zero-shot; e by the refuter only",
+    "c_kb_one_pass_test": "jd_* heads fit on KB-prefixed features vs bare features, same held-out, 3 seeds; if within the noise floor on every jd_* slot's decidable headline metrics and ECE, J6 may collapse to one pass; otherwise two passes",
+    "labels_and_reference": "K1 (Sonnet) and K2 (Haiku) on B1's 1,000 keys under digest 211ca31a; Sonnet is the reference; the ceiling is Haiku against Sonnet on the held-out subset of those keys; the pair_rule applies with kbmatch bindings; the kb_match ceiling is defined on agreement, macro-F1 and per-class F1 of core/unrelated, as for jd_*",
+    "metrics": "per-class recall at fixed precision on core and unrelated, macro-F1, ECE; abstention is not the none option; every number stratified by the production-eligible subset",
+    "decidability_note": "B1's 1,000 keys put roughly 430 in held-out splits [I from the freeze shares]; under the decidability rule above, a kb_match class may be undecidable until more kb_match readings exist; that is reported, never padded",
+    "rebind_rule": "N val keys from the production-eligible subset, drawn once by seed 20261111 and reused for every re-bind; N = the smallest count giving >= 100 Sonnet-reference positives of each kb_match headline class by K1's class rates (read only after this file is committed), floor 300; Sonnet re-reads those N under the new digest; the head is scored under both digests on the same keys against Sonnet under the matching digest; re-bind without refit only if the 95% paired bootstrap CI of (validated - new) on macro-F1 and per-class F1 of core/unrelated lies within the noise-floor cap; otherwise, and whenever underpowered, refit. The digest change frequency (GAP-JOB-KB-DIGEST-CHANGE-FREQUENCY-UNKNOWN-2026-11-10) is measured before the first re-bind.",
+    "promotion": "none possible until Vani has a kb_match label mode, a kbmatch shadow and a KBMatchLappi backend (GAP-VANI-KBMATCH-NO-LABEL-SHADOW-VERDICT-OR-LAPPI-BACKEND-2026-11-10)",
+    "gates_before_features": "the long-suffix continuation in qd-metal (GAP-QDMETAL-LONG-SUFFIX-CONTINUATION-UNVERIFIED-2026-11-10) is closed by a parity row on >= 500 job rows under the inference-readiness bound, or kb_match features are not extracted"
+  },
+  "ranking": {
+    "ruling": "no Lappi rank head; Lappi emits calibrated slot probabilities into Vani's jobinsight.ScoreWith as parts with per-backend Platt calibration; rankfit re-fits the shares",
+    "refuter": "at >= 150 judged would_apply labels in two disjoint audit windows: if rankfit with Lappi's kb_match and role_fit as parts fails Beats (bootstrap lower bound <= 0) against the hand weights while a pairwise head on Lappi's hidden features passes Beats on the same held-out pairs and on vani relevance precision@10, slots-plus-ranker is refuted and a Lappi rank head is reconsidered; below 150 labels the comparison is undecidable and the default holds (GAP-JOB-RANKFIT-BELOW-MINJUDGED-28-OF-150-2026-11-10)",
+    "rankeval": "regression-only; not a gate"
+  },
+  "inference_readiness": {
+    "jd_star": "AUDIT/job-model-2026-11-09/ojas-ready-ledger.json (cf5f6223): Qwen3.5-0.8B, 500 rows, ojas da2e81e = lock, max row rel-L2 0.001, worst 4.81e-6, 0 fixed-probe top-1 flips, verdict pass. The bound is checks.tower_features.max_row_rel_l2 of AUDIT/ojas-span-extract-2026-11-08/parity-preregistered.json (2a81f05c, 2026-11-08), pre-registered for the span tensor and borrowed by ready.rs, which refuses any other source; ratified here with that file's rationale as the bound for every later readiness row. 2B: not_run; the 2B row is owed before any 2B feature is read by J4. Every later readiness row draws rows from train and val only, and the trained-head flip check (0 flips, >= 500 train-or-val rows, bf16 vs torch) is owed before J6 serves. A ledger row citing this file is written, or this file is declared the row (GAP-JOB-READY-ROW-0-8B-ONLY-2B-NOT-RUN-2026-11-11, GAP-JOB-READY-BOUND-BORROWED-FROM-SPAN-PREREG-2026-11-11, GAP-JOB-READY-FLIPS-ARE-FIXED-PROBE-NOT-HEADS-2026-11-11, GAP-JOB-READY-ROW-IN-AUDIT-NOT-LEDGER-2026-11-11).",
+    "kb_match": "the same bound and >= 500 rows for the KB-prefixed vector, at a sha upstream.lock.json names; rows drawn from train and val only"
+  },
+  "kill_and_stop": {
+    "rule_2": "no threshold, seed count, held-out set or bar in this file is moved after it is committed; a failed gate is reported as failed",
+    "amendments": "an amendment is a new committed section dated before the data it governs is read, with the reason; it never edits a committed value; an amendment that changes a comparison's default, metric or operating point after any related metric is read is refused"
+  }
+}

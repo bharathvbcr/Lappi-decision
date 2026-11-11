@@ -37,13 +37,25 @@ Lane: "Lappi V2 job model training plan" [61ae80]. This handoff supersedes the "
   scratch configs were never installed, and they raised the daily cap to $100/$150 on the owner's instruction.
 - Posting key lists stay in gitignored `build/job-model-2026-11-09/`. The repo is public.
 
+- 2026-11-11, **J1 committed**: `campaign/job-model-preregistered.json`. The owner said "Yes to both" to rulings
+  1a and 9. Fable reviewed the draft and its 19 field edits are applied
+  (`AUDIT/job-model-2026-11-09/fable-ruling-2026-11-11-j1.md`). Nine `GAP-JOB-…-2026-11-11` records are appended.
+  Two readiness-lane gap records, `GAP-QD-TRAIN-METAL-TAPE-FULL-FT-AND-RUNG-AB-GPU-TESTS-2026-11-09` and
+  `GAP-V6-TRAIN-MANIFEST-1D33E7DA-MISSING-2026-11-09`, are copied verbatim from `claude/exciting-mccarthy-46bdc5`.
+  The 11-10 ruling cites them, and without them `test_gaps_ledger.py` failed.
+- The ojas readiness row is weaker than it reads. cf5f6223's 500 rows were an even stride over the whole snapshot,
+  so held-out postings were among them; no label was read. Its "0 flips" are of a fixed pseudo-random probe, not
+  of trained heads. It covered 0.8B only. J1 quarantines those caches, makes every later readiness row draw from
+  train and val only, and owes a 2B row before J4.
+
 ## Open
 
-- **J1 is blocked on the owner.** Its entry condition is "§4 answered", and two answers are outstanding:
-  - ruling 1a: agreed real rows uncapped and given weight 1.0, for career.jd_* only;
-  - ruling 9's teacher tier: an admitted pair must include Opus, Sonnet or Haiku.
-
-  Fable's recommendation on both is yes.
+- `test_gaps_ledger.py` still fails on one id, `GAP-WSP-MPS-FOOTPRINT-CREEP`. Another lane cites that short form in
+  `HANDOFF/wc-writers-2026-11-08.md` and `tools/span_refit_extract.py`. It was not introduced here, and this lane
+  left it alone.
+- **J2 is next.** It runs the pool build and reads the per-class counts after J1's commit and before any metric.
+  It needs the Vani `qd-posting-heldout.v1` MinHash export, the pairs exporter and a production caller of
+  `admit_train`. The J1 gaps owed before J4 are the ready-check row-id list and the 2B readiness row.
 - Owner decisions (cost or merge):
   - merge Vani `f1906c0`;
   - B3: Sonnet on the d1-vs-Opus role_fit disagreement keys. It is possible now with `--keys`, and about $35
@@ -52,18 +64,10 @@ Lane: "Lappi V2 job model training plan" [61ae80]. This handoff supersedes the "
 - Gaps opened by this lane: the 16 `GAP-…-2026-11-10` records in 90a147cf, plus the five
   `GAP-JOB-…-2026-11-09` records in 984bacee (four ids; the target-summary gap has a second, narrowing record). `GAP-JOB-PLAN-RULING-15-MISCITED-FOR-KBMATCH-2026-11-10` is
   answered by the §2.9 correction.
-- J1 must also pre-register the following, all before any agreement is read:
-  - the kb_match section: a 6K window, the digest-sha binding and the `kb_digest_stale` refusal;
-  - the three-reader pair-precedence rule (plan §5, the J2 note);
-  - eligible-subset stratification for kb_match.
-
 ## First command for the next lane
 
-After the owner answers rulings 1a and 9, draft the pre-registration from the plan and the two
-2026-11-10 rulings:
+J2 (the pool build) reads J1 first. No agreement, class count or metric is read before J2's per-class counts:
 
 ```bash
-cat /Users/bharath/Code/research/Lappi-decision/docs/lappi-v2-job-plan-2026-11-09.md /Users/bharath/Code/research/Lappi-decision/AUDIT/job-model-2026-11-09/fable-ruling-2026-11-10.md /Users/bharath/Code/research/Lappi-decision/AUDIT/job-model-2026-11-09/fable-ruling-2026-11-10b-kb-ranking.md
+cat /Users/bharath/Code/research/Lappi-decision/campaign/job-model-preregistered.json
 ```
-
-It goes in `campaign/job-model-preregistered.json` and is committed before any teacher agreement or held-out feature is read.
