@@ -93,7 +93,13 @@ Vani's posting ledger, the only job data on disk [V].
    - Per-head calibration entries (today `calibration.rs` keys by `(SlotKind, rows)`, so slots share tables), with `calibration_hash` covering the heads.
    - Q8 and Q4 measured for decision flips and ECE against bf16 on held-out before any quantised serve.
    - The base stays on qd-metal/tessl. Serving heads is a new qd-metal path, not free.
-9. **Out of scope:** `category` (not in the fixture), kb_match, jd_reasons, form_field (ruling 15).
+9. **Out of scope:** `category` (not in the fixture); jd_reasons and form_field (ruling 15).
+   - Correction (2026-11-11): this line first listed kb_match under ruling 15 too. Ruling 15 covers
+     only form_field and jd_reasons (`lappi-v2-plan-2026-10-20.md:87-90`); kb_match was out of scope
+     on 11-09 because no kb_match reading existed. Fable re-admitted it on 2026-11-10 as a fifth head
+     in its own lane (`AUDIT/job-model-2026-11-09/fable-ruling-2026-11-10b-kb-ranking.md`), and K1/K2
+     stored 1,000 Sonnet and 1,000 Haiku readings under one KB digest (`sonnet-audit/K-prereg.md`).
+     Gap: `GAP-JOB-PLAN-RULING-15-MISCITED-FOR-KBMATCH-2026-11-10`.
 
 ## 3. ojas readiness: two criteria the owner will see
 
