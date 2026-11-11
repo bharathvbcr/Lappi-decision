@@ -77,18 +77,18 @@ pub struct LoraOpened {
 /// tower as a `Qwen3_5TextModel`, `qd_train.backbone.load_text_tower`). ojas names the target by
 /// its tensor in the snapshot, which carries the tower prefix (`model.language_model.`); the
 /// LoRA-A digest hashes the names, so the two legs' digests agree only under one naming
-/// (`GAP-LORA-A-DIGEST-NAMES-DIFFER-OJAS-VS-TORCH-2026-11-09`). A module outside the prefix, or
-/// not under `layers.`, is refused rather than renamed.
+/// (`GAP-LORA-A-DIGEST-NAMES-DIFFER-OJAS-VS-TORCH-2026-11-09`). The stripping is
+/// [`qd_train::lora_init::digest_module_name`], which `lora_ft_row` re-verifies the digest
+/// through; a module outside the prefix, or not under `layers.`, is refused rather than renamed.
 pub fn torch_text_module_name(module: &str, tower_prefix: &str) -> Result<String, StepError> {
-    module
-        .strip_prefix(tower_prefix)
-        .filter(|m| m.starts_with("layers."))
-        .map(str::to_owned)
-        .ok_or_else(|| {
-            contract(format!(
-                "{module}: not a decoder-layer module under the tower prefix {tower_prefix:?}"
-            ))
-        })
+    let name = qd_train::lora_init::digest_module_name(module, tower_prefix)
+        .map_err(|e| contract(e.to_string()))?;
+    if !name.starts_with("layers.") {
+        return Err(contract(format!(
+            "{module}: not a decoder-layer module under the tower prefix {tower_prefix:?}"
+        )));
+    }
+    Ok(name)
 }
 
 fn contract(m: impl Into<String>) -> StepError {

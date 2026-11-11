@@ -1167,6 +1167,12 @@ pub struct LoraInit<'a> {
     pub dtype_map_sha256: &'a str,
     /// `corpus.plan_seed`: the seed the batch order was drawn at.
     pub plan_seed: u64,
+    /// The tower prefix the trained entries' names carry (`model.language_model.` for a Qwen3.5
+    /// snapshot); stripped from each adapted module before the LoRA-A digest is re-verified, so
+    /// the recomputation names modules as the claim does
+    /// ([`crate::lora_init::digest_module_name`]). `""` when the entries already carry the
+    /// digest's names.
+    pub module_prefix: &'a str,
 }
 
 fn is_hex64(s: &str) -> bool {
@@ -1530,6 +1536,13 @@ pub fn lora_ft_row(
         .map_err(|e| LedgerError::Refused(format!("the lora plan: {e}")))?;
     let (rank, modules) = lora_adapter_layout(entries)
         .map_err(|e| LedgerError::Refused(format!("the lora plan: {e}")))?;
+    let modules = modules
+        .into_iter()
+        .map(|(module, width)| {
+            crate::lora_init::digest_module_name(&module, init.module_prefix).map(|m| (m, width))
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| LedgerError::Refused(e.to_string()))?;
     let a_digest = crate::lora_init::verify_lora_a_digest(
         row.protocol.seed,
         rank,

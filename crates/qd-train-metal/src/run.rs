@@ -781,6 +781,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
                     base_safetensors_sha256: &o.base_sha256,
                     dtype_map_sha256: &dtype_map,
                     plan_seed: data_seed,
+                    module_prefix: &snapshot.config.tower_prefix,
                 },
                 &entries,
                 &host,
