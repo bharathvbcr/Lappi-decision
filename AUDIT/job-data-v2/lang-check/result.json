@@ -1,0 +1,32 @@
+{
+ "check": "Fable ruling 2026-11-12c C, language check",
+ "population": "live-ledger postings whose primary triage backend is d1-ultra (45,237 at the draw; 884 flagged by stopword share < 0.08)",
+ "draw": "50 flagged + 50 unflagged, ordered by sha256(\"20261112-lang|\"+key), first 1,500 chars shown, presented in hash order",
+ "judge": "one fresh-context general-purpose agent, given only blind.jsonl (title + text), not the key, not this lane (12c: a fresh agent)",
+ "counts": {
+  "flagged:english": 2,
+  "flagged:not_english": 44,
+  "flagged:undecidable": 4,
+  "unflagged:english": 50
+ },
+ "languages_named_for_flagged": {
+  "Portuguese": 19,
+  "German": 9,
+  "French": 6,
+  "Spanish": 5,
+  "(none)": 4,
+  "English": 2,
+  "Chinese": 2,
+  "Italian": 1,
+  "Korean": 1,
+  "Japanese": 1
+ },
+ "bar": "drop only if >= 45 of 50 flagged are non-English and <= 2 of 50 unflagged are",
+ "result": "FAILED by one: 44 of 50 flagged non-English (4 undecidable, 2 English); 0 of 50 unflagged non-English. Per 12c: flag only, no train drop.",
+ "files_sha256": {
+  "blind.jsonl": "a0c51f7e13b49bc3814f04f2ea0f5f71efbb073fa80bee6d20d4c15e9204aae4",
+  "key.jsonl": "8294ae6b2fd26025c4eaaadde93fc17979c43745345b0a40924ca37fba6b90d8",
+  "judge-1.jsonl": "aae91ca496497086b258224b72d44c7c69f4ef6d334ab66bd5bf44eaa01ef849"
+ },
+ "files_location": "build/job-data-v2/heldout/lang-check/ (gitignored, held-out path; holds keys and text)"
+}
