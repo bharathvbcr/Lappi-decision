@@ -199,5 +199,31 @@
     ],
     "scope": "This ruling accepts exactly the one closure stop above, for exactly the split report and placements named by sha256. job-pairs accepts it only when the report bytes hash to split_report_sha256, the report's stop list equals accepted_stops exactly, and every accepted stop is a closure stop. The unsignable stop is never accepted by this section. The closure rule, its thresholds and the frozen split are unchanged; job-split is not re-run. Any other split report, or any change to the stop list, is refused and needs a new ruling.",
     "recorded_consequences": "Export under the frozen rule: train 6,935, val 325, test_time 36,964, test_employer 5,966, heldout_owner 10,755 (28 owner-labelled). test_time holds pre-cutoff postings after closure. The kb_match rebind floor of 300 production-eligible val keys is read from the pairs report and is not adjusted. The alternative routes (a Fable amendment to the closure rule, or measuring the exact containment share first) close once readings are joined."
+  },
+  "amendment_2026_11_11_j2_kbmatch_floor": {
+    "kind": "failed_gate_consequence",
+    "ruled_by": "Fable (advisor lane), at the owner request; the owner has not yet accepted it",
+    "reason": "kb_match.rebind_rule cannot draw its N on the J2 split, and kb_match val holds 9 lines. This section records what the committed rules already imply and removes kb_match head arms from this campaign. It edits no committed value, threshold, floor, seed, bar, split or held-out set. It must be committed before any kb_match per-class count, agreement, label or metric is read.",
+    "read_before_writing": "line, pair-presence, reader and production_eligible counts from the J2 pairs reports (ledger row job-model-j2-pairs); the key names, not the values, of the held-out report sonnet_reference_class_counts cells for career.kb_match. No kb_match slot value, class count, class rate or agreement.",
+    "gate_result": "kb_match.rebind_rule: FAILED as pre-registered on this split and recorded as failed. N is at least the floor of 300 whatever K1 class rates are, and Sonnet has a jd reading of the row version on 91 val keys, so N cannot be drawn. The floor, the eligibility rule, the seed and the split stand.",
+    "class_rates_not_needed": "The failure is decided by the floor alone. K1 class rates are not read to decide it. The J2 kb_match per-class counts are first read after this section is committed, for the decidability declaration only.",
+    "rebind_consequence": "Re-bind without refit requires a passing CI on N drawn keys. No N can be drawn, so that condition cannot be met and the rule default holds: refit. A check that could not run is never reported as a check that passed. For every kb_match head bound to this split, any digest other than the one it was fit under is refused with kb_digest_stale until the head is refit on readings made under the new digest. This is the committed default, not a new rule, and the gate stays FAILED.",
+    "rebind_population_alternatives_refused": {
+      "test_or_heldout_owner_keys": "refused: test is read once per arm (J1 ruling item 8); heldout_owner is owner-label ground truth only",
+      "train_keys": "refused: in-sample for the head under the validated digest, so the paired difference is biased",
+      "val_keys_below_300": "refused: lowers a committed floor (rule 2)",
+      "more_sonnet_jd_reads_on_val": "not signed: val exports 325 keys, so the floor needs at least 300 of them production-eligible; a cost question for the owner with no expectation of success",
+      "post_snapshot_postings": "not signed here: a pool of postings first seen after the snapshot, passed through the posting door against every split, read by Sonnet under both digests, is the only route that neither reuses val nor touches held-out data; it needs its own pre-registration, a measured digest-change frequency and owner-approved spend"
+    },
+    "kb_match_in_this_campaign": {
+      "head_arms": "No kb_match head (arms b, c at 0.8B and 2B, e) and no kb_match arm d is fit, selected, calibrated or scored in this campaign. Each is recorded not_run with reason kb_match_val_below_floor. Cause: 9 val lines against the 100 val positives per class that metrics.decidability requires for a threshold, and against any honest grid selection or temperature fit. No model arm reads a held-out kb_match line in this campaign.",
+      "what_still_runs": "J2 Sonnet-reference per-class counts for test_time and test_employer; the decidability declaration per cell; arm a floors; the Haiku-against-Sonnet ceiling (agreement, macro-F1, per-class F1 of core and unrelated, 95% paired bootstrap) on test_time and test_employer, pooled and by production-eligible stratum. A cell with fewer than 100 Sonnet-reference positives is printed with its n as undecidable.",
+      "decided_by_counts_already": "test_employer (91 lines) and the production-eligible stratum of every test set (70 and 24 lines) are undecidable for every kb_match headline class. The pooled and not-eligible test_time cells are declared from the per-class counts.",
+      "heldout_owner": "its 187 kb_match lines are not a teacher-referenced metric set (splits_and_reporting.test_sets); no kb_match number is computed on them",
+      "descriptive_only": "every kb_match number of this campaign is descriptive: it enters no refuter, size pick, promotion or ranking decision",
+      "unaffected": "the four jd_* heads; c_kb_one_pass_test, which fits jd_* heads on KB-prefixed features and depends on jd labels only, still under gates_before_features, default two passes"
+    },
+    "reentry": "A kb_match head needs a later pre-registration with a split whose val can hold the rebind N and at least 100 val positives per headline class, and more K readings. The J2 held-out kb_match lines stay unread by any model arm so that campaign can use them. New teacher reads are a cost question for the owner.",
+    "order_of_operations": "1 this section is committed alone. 2 the kb_match per-class counts are read and decidability declared in a ledger row. 3 floors and the ceiling are computed. No step fits or scores a kb_match head."
   }
 }
