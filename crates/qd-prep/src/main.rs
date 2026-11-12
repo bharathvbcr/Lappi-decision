@@ -55,7 +55,8 @@
 //! - `qd-prep job-pairs --snapshot S --freeze F --prereg J1 --jd-fixture FX --teacher-store T
 //!   --retriage-store R --split-dir HDIR --batches B --b1-keys K --out-dir DIR
 //!   --heldout-out-dir HDIR2`: one line per key, readings admitted and paired by J1 and its J2
-//!   amendment, refused while the split report names a stop -> `DIR/{train,val}.jsonl`,
+//!   amendment, refused while the split report names a stop no owner ruling in the
+//!   pre-registration accepts -> `DIR/{train,val}.jsonl`,
 //!   `HDIR2/{test_time,test_employer,heldout_owner}.jsonl`, each with a `kb_match/` beside.
 //! - `qd-prep convert --config C --view-record VR --pool NAME [--licence-cache F] --out-dir DIR`:
 //!   one downloaded v6 dataset as a decision pool (see `qd_prep::convert`), the same pool shape

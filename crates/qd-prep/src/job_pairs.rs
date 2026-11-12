@@ -10,8 +10,11 @@
 //! (closure edges by cause, component sizes, split counts before and after closure, short and
 //! unsignable counts, and the amendment's two stop conditions) under a held-out path.
 //!
-//! **`qd-prep job-pairs`** ([`run`]) refuses unless that report names no stop and its placements
-//! file hashes to what the report records. It then joins readings and writes one line per key:
+//! **`qd-prep job-pairs`** ([`run`]) refuses unless its placements file hashes to what that
+//! report records, and the report names no stop or exactly the stops the owner's ruling
+//! ([`PROCEED_AMENDMENT`], [`stop_ruling`]) accepts for that report and those placements by
+//! sha256. Only the closure stop can be ruled on. It then joins readings and writes one line per
+//! key:
 //!
 //! - **Readers.** Teacher-store rows (Sonnet, Haiku) admitted at record level when their prompt
 //!   hash and fixture sha (and, for `career.kb_match`, digest sha) equal J1's bindings and their
@@ -635,7 +638,65 @@ pub struct Bindings {
     pub kb_digest_sha256: String,
 }
 
-pub fn load_bindings(path: &Path) -> Result<(Bindings, String), String> {
+/// The owner's ruling on a split's stop, as the pre-registration records it: the one split
+/// report and placements it covers, by sha256, and the exact stops it accepts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StopRuling {
+    pub amendment: &'static str,
+    pub split_report_sha256: String,
+    pub placements_sha256: String,
+    pub accepted_stops: Vec<String>,
+}
+
+/// The pre-registration section that records the owner's "Proceed" on the J2 closure stop.
+/// Named, not discovered: a later ruling is a new section and a code change.
+pub const PROCEED_AMENDMENT: &str = "amendment_2026_11_11_j2_closure_proceed";
+
+/// [`PROCEED_AMENDMENT`] if the pre-registration has it. Present but malformed is an error, and
+/// so is a ruling that is not "proceed" or that names any stop other than a closure stop: the
+/// unsignable stop is never accepted.
+pub fn stop_ruling(prereg: &Value) -> Result<Option<StopRuling>, String> {
+    let Some(a) = prereg.get(PROCEED_AMENDMENT) else {
+        return Ok(None);
+    };
+    let bad = |what: &str| format!("--prereg {PROCEED_AMENDMENT}: {what}");
+    if a["kind"].as_str() != Some("closure_stop_ruling") || a["ruling"].as_str() != Some("proceed")
+    {
+        return Err(bad("is not a closure_stop_ruling of proceed"));
+    }
+    let hex = |k: &str| {
+        a[k].as_str()
+            .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+            .map(str::to_owned)
+            .ok_or_else(|| bad(&format!("has no 64-hex {k}")))
+    };
+    let accepted_stops: Vec<String> = a["accepted_stops"]
+        .as_array()
+        .ok_or_else(|| bad("has no accepted_stops list"))?
+        .iter()
+        .map(|s| s.as_str().map(str::to_owned))
+        .collect::<Option<_>>()
+        .ok_or_else(|| bad("accepted_stops holds a non-string"))?;
+    if accepted_stops.is_empty() {
+        return Err(bad("accepts no stop"));
+    }
+    if let Some(s) = accepted_stops
+        .iter()
+        .find(|s| !s.starts_with(job_split::CLOSURE_STOP_PREFIX))
+    {
+        return Err(bad(&format!(
+            "names a stop that is not the closure stop: {s}"
+        )));
+    }
+    Ok(Some(StopRuling {
+        amendment: PROCEED_AMENDMENT,
+        split_report_sha256: hex("split_report_sha256")?,
+        placements_sha256: hex("placements_sha256")?,
+        accepted_stops,
+    }))
+}
+
+pub fn load_bindings(path: &Path) -> Result<(Bindings, String, Option<StopRuling>), String> {
     let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "--prereg")?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("--prereg: {e}"))?;
     if v["format"].as_str() != Some("lappi-job-preregistration.v1") {
@@ -664,7 +725,8 @@ pub fn load_bindings(path: &Path) -> Result<(Bindings, String), String> {
             b.kb_fixture_sha256
         ));
     }
-    Ok((b, sha256_hex(&bytes)))
+    let ruling = stop_ruling(&v)?;
+    Ok((b, sha256_hex(&bytes), ruling))
 }
 
 /// The bound jd fixture's options per slot. Refused unless the file hashes to the binding and
@@ -1125,26 +1187,55 @@ struct SplitDir {
     export: HashMap<String, String>,
     report_sha256: String,
     placements_sha256: String,
+    /// The ruling that accepted the report's stops, when it named any.
+    accepted: Option<StopRuling>,
 }
 
-fn read_split_dir(dir: &Path, snapshot_sha: &str) -> Result<SplitDir, String> {
+fn read_split_dir(
+    dir: &Path,
+    snapshot_sha: &str,
+    ruling: Option<&StopRuling>,
+) -> Result<SplitDir, String> {
     check_held_out_path(dir).map_err(|e| format!("--split-dir: {e}"))?;
     let report_bytes =
         files::read_bounded(&dir.join("report.json"), MAX_SMALL_BYTES, "split report")?;
+    let report_sha256 = sha256_hex(&report_bytes);
     let report: Value =
         serde_json::from_slice(&report_bytes).map_err(|e| format!("split report: {e}"))?;
     if report["format"].as_str() != Some("qd-job-split.v1") {
         return Err("--split-dir/report.json is not qd-job-split.v1".into());
     }
-    let stops = report["stops"]
+    let stops: Vec<String> = report["stops"]
         .as_array()
-        .ok_or("the split report has no stops list")?;
-    if !stops.is_empty() {
-        return Err(format!(
-            "the split report names a stop condition; nothing is joined until the owner rules: {}",
-            json!(stops)
-        ));
-    }
+        .ok_or("the split report has no stops list")?
+        .iter()
+        .map(|s| s.as_str().map(str::to_owned))
+        .collect::<Option<_>>()
+        .ok_or("the split report's stops list holds a non-string")?;
+    let accepted = if stops.is_empty() {
+        None
+    } else {
+        let refuse = |why: &str| {
+            format!(
+                "the split report names a stop condition and {why}; nothing is joined: {}",
+                json!(stops)
+            )
+        };
+        let r = ruling.ok_or_else(|| refuse("no owner ruling accepts it"))?;
+        if r.split_report_sha256 != report_sha256 {
+            return Err(refuse(&format!(
+                "{} rules on split report {}, not this one ({report_sha256})",
+                r.amendment, r.split_report_sha256
+            )));
+        }
+        if r.accepted_stops != stops {
+            return Err(refuse(&format!(
+                "{} accepts a different stop list",
+                r.amendment
+            )));
+        }
+        Some(r.clone())
+    };
     if report["inputs"]["snapshot_sha256"].as_str() != Some(snapshot_sha) {
         return Err("the split was computed from another snapshot".into());
     }
@@ -1153,6 +1244,14 @@ fn read_split_dir(dir: &Path, snapshot_sha: &str) -> Result<SplitDir, String> {
     let placements_sha = sha256_hex(&placements);
     if report["placements_sha256"].as_str() != Some(placements_sha.as_str()) {
         return Err("placements.jsonl does not hash to what the split report records".into());
+    }
+    if let Some(r) = &accepted
+        && r.placements_sha256 != placements_sha
+    {
+        return Err(format!(
+            "{} rules on placements {}, not these ({placements_sha})",
+            r.amendment, r.placements_sha256
+        ));
     }
     let text = std::str::from_utf8(&placements).map_err(|e| format!("placements: {e}"))?;
     let mut export = HashMap::new();
@@ -1171,8 +1270,9 @@ fn read_split_dir(dir: &Path, snapshot_sha: &str) -> Result<SplitDir, String> {
     }
     Ok(SplitDir {
         export,
-        report_sha256: sha256_hex(&report_bytes),
+        report_sha256,
         placements_sha256: placements_sha,
+        accepted,
     })
 }
 
@@ -1395,8 +1495,8 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     }
     let facts = freeze_facts(io.freeze)?;
     let (snapshot, snapshot_sha) = frozen_snapshot(io.snapshot, &facts)?;
-    let split = read_split_dir(io.split_dir, &snapshot_sha)?;
-    let (bindings, prereg_sha) = load_bindings(io.prereg)?;
+    let (bindings, prereg_sha, ruling) = load_bindings(io.prereg)?;
+    let split = read_split_dir(io.split_dir, &snapshot_sha, ruling.as_ref())?;
     let jd_options = load_jd_options(io.jd_fixture, &bindings.jd_fixture_sha256)?;
     let batches = load_batches(io.batches)?;
     let batch_bytes = files::read_bounded(io.batches, MAX_SMALL_BYTES, "--batches")?;
@@ -1610,6 +1710,9 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         "b1_keys": b1.len(),
         "split_report_sha256": split.report_sha256,
         "placements_sha256": split.placements_sha256,
+        "split_stops_accepted": split.accepted.as_ref().map(|r| json!({
+            "amendment": r.amendment, "stops": r.accepted_stops,
+        })),
         "hashless_window": [HASHLESS_FROM, HASHLESS_TO],
         "d1_ctx": ledger.ctx,
     });

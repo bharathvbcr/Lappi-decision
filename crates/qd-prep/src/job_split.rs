@@ -56,6 +56,9 @@ pub const SPLIT_UNSIGNABLE: &str = "excluded_unsignable";
 /// The held-out splits, which the 0.5% unsignable stop is measured against.
 pub const HELD_OUT_SPLITS: [&str; 3] = ["test_time", "test_employer", "heldout_owner"];
 
+/// How the 10% closure stop's message begins; an owner's proceed ruling can accept only these.
+pub const CLOSURE_STOP_PREFIX: &str = "closure moved ";
+
 /// The date the frozen `test_time` rule names. A file that does not name it is not this split.
 const FROZEN_TIME_CUTOFF: &str = "2026-11-03";
 
@@ -387,7 +390,7 @@ impl ClosureReport {
         let mut stops = Vec::new();
         if self.moved_out_of_train * 10 > self.initially_train {
             stops.push(format!(
-                "closure moved {} of {} initially-train postings out of train (over 10%): \
+                "{CLOSURE_STOP_PREFIX}{} of {} initially-train postings out of train (over 10%): \
                  tell the owner; the options are proceed or stop",
                 self.moved_out_of_train, self.initially_train
             ));

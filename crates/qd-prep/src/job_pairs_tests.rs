@@ -898,6 +898,17 @@ impl Fixture {
                 &sha(&words("va", 20)),
                 json!({"role_fit": answered("strong_fit")}),
             ),
+            // va's last Sonnet jd row of the version skips role_fit: its kb_match flag is unknown.
+            store_row(
+                &b,
+                "va",
+                SONNET,
+                "2026-11-09T21:20:00Z",
+                &sha(&words("va", 20)),
+                json!({"seniority": answered("senior")}),
+            ),
+            kb_row(&b, "va", SONNET, &sha(&words("va", 20)), "core"),
+            kb_row(&b, "va", HAIKU, &sha(&words("va", 20)), "partial"),
             store_row(
                 &b,
                 "te",
@@ -1062,6 +1073,14 @@ fn the_pairs_run_writes_one_line_per_key_and_no_held_out_key_reaches_train() {
         kb_row["production_eligible"], true,
         "strong_fit and 40 words"
     );
+    let kb_val = read(&out.join("kb_match").join("val.jsonl"));
+    let kb_va: Value = serde_json::from_str(kb_val.lines().next().unwrap()).unwrap();
+    assert_eq!(kb_va["posting_key"], "va");
+    assert_eq!(
+        kb_va["production_eligible"],
+        Value::Null,
+        "Sonnet's last jd row of the version skipped role_fit"
+    );
     // Files are read-only.
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(out.join("train.jsonl"))
@@ -1122,6 +1141,109 @@ fn a_stop_in_the_split_report_or_a_changed_placement_refuses_the_pairs_run() {
     let err = run(&fx.inputs(&split_dir, &out, &held)).unwrap_err();
     assert!(err.contains("does not hash"), "{err}");
     assert!(!out.exists() && !held.exists());
+    fx.remove();
+}
+
+fn rule(fx: &Fixture, ruling: Value) {
+    let mut p: Value = serde_json::from_str(&read(&fx.prereg)).unwrap();
+    p[PROCEED_AMENDMENT] = ruling;
+    std::fs::write(&fx.prereg, p.to_string()).unwrap();
+}
+
+fn proceed(report_sha: &str, placements_sha: &str, stops: Value) -> Value {
+    json!({"kind": "closure_stop_ruling", "ruling": "proceed",
+           "split_report_sha256": report_sha, "placements_sha256": placements_sha,
+           "accepted_stops": stops})
+}
+
+#[test]
+fn only_the_owners_ruling_on_exactly_this_report_and_its_closure_stop_lets_the_pairs_run() {
+    let fx = Fixture::new("ruled-stop");
+    let split_dir = fx.dir.join("heldout").join("split");
+    run_split(&fx.split_inputs(&split_dir)).unwrap();
+    make_writable(&split_dir);
+    let report_path = split_dir.join("report.json");
+    let pl_sha = sha256_hex(read(&split_dir.join("placements.jsonl")).as_bytes());
+    let attempt = |name: &str| {
+        let out = fx.dir.join(format!("pairs-{name}"));
+        let held = fx.dir.join("heldout").join(format!("pairs-{name}"));
+        let got = run(&fx.inputs(&split_dir, &out, &held));
+        if got.is_err() {
+            assert!(!out.exists() && !held.exists(), "{name} wrote output");
+        }
+        (got, held)
+    };
+
+    // A ruling on a report with no stop changes nothing, and the reports say no stop was accepted.
+    let clean_sha = sha256_hex(read(&report_path).as_bytes());
+    rule(
+        &fx,
+        proceed(&clean_sha, &pl_sha, json!(["closure moved 1 of 1"])),
+    );
+    let (got, held) = attempt("clean");
+    got.unwrap();
+    let held_report: Value = serde_json::from_str(&read(&held.join("report.json"))).unwrap();
+    assert_eq!(held_report["inputs"]["split_stops_accepted"], Value::Null);
+
+    let closure = format!(
+        "{}9 of 10 initially-train postings out of train (over 10%): tell the owner; the options \
+         are proceed or stop",
+        job_split::CLOSURE_STOP_PREFIX
+    );
+    let unsignable = "3 unsignable postings in test_time of 10 (over 0.5%): ask the owner";
+    let mut report: Value = serde_json::from_str(&read(&report_path)).unwrap();
+    report["stops"] = json!([closure]);
+    std::fs::write(&report_path, report.to_string()).unwrap();
+    let sha = sha256_hex(read(&report_path).as_bytes());
+
+    // Refused: no ruling at all.
+    let mut p: Value = serde_json::from_str(&read(&fx.prereg)).unwrap();
+    p.as_object_mut().unwrap().remove(PROCEED_AMENDMENT);
+    std::fs::write(&fx.prereg, p.to_string()).unwrap();
+    let err = attempt("none").0.unwrap_err();
+    assert!(err.contains("no owner ruling"), "{err}");
+    // Refused: a ruling on another report, on other placements, or on another stop list.
+    rule(&fx, proceed(&clean_sha, &pl_sha, json!([closure])));
+    let err = attempt("other-report").0.unwrap_err();
+    assert!(err.contains("not this one"), "{err}");
+    rule(&fx, proceed(&sha, &"0".repeat(64), json!([closure])));
+    let err = attempt("other-placements").0.unwrap_err();
+    assert!(err.contains("rules on placements"), "{err}");
+    let other = format!("{}8 of 10", job_split::CLOSURE_STOP_PREFIX);
+    rule(&fx, proceed(&sha, &pl_sha, json!([closure, other])));
+    let err = attempt("other-stops").0.unwrap_err();
+    assert!(err.contains("different stop list"), "{err}");
+    // Refused: a ruling that names the unsignable stop, or that is not "proceed".
+    rule(&fx, proceed(&sha, &pl_sha, json!([closure, unsignable])));
+    let err = attempt("unsignable-ruled").0.unwrap_err();
+    assert!(err.contains("not the closure stop"), "{err}");
+    let mut stop_ruling = proceed(&sha, &pl_sha, json!([closure]));
+    stop_ruling["ruling"] = json!("stop");
+    rule(&fx, stop_ruling);
+    let err = attempt("ruled-stop").0.unwrap_err();
+    assert!(
+        err.contains("not a closure_stop_ruling of proceed"),
+        "{err}"
+    );
+
+    // Accepted: exactly this report, these placements and this one closure stop.
+    rule(&fx, proceed(&sha, &pl_sha, json!([closure])));
+    let (got, held) = attempt("ruled");
+    got.unwrap();
+    let want = json!({"amendment": PROCEED_AMENDMENT, "stops": [closure]});
+    let held_report: Value = serde_json::from_str(&read(&held.join("report.json"))).unwrap();
+    assert_eq!(held_report["inputs"]["split_stops_accepted"], want);
+    let main_report: Value =
+        serde_json::from_str(&read(&fx.dir.join("pairs-ruled").join("report.json"))).unwrap();
+    assert_eq!(main_report["inputs"]["split_stops_accepted"], want);
+
+    // Refused: the unsignable stop in the report, even beside a ruled closure stop.
+    report["stops"] = json!([closure, unsignable]);
+    std::fs::write(&report_path, report.to_string()).unwrap();
+    let sha2 = sha256_hex(read(&report_path).as_bytes());
+    rule(&fx, proceed(&sha2, &pl_sha, json!([closure])));
+    let err = attempt("unsignable-in-report").0.unwrap_err();
+    assert!(err.contains("different stop list"), "{err}");
     fx.remove();
 }
 
