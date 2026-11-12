@@ -147,7 +147,7 @@ fn first_date(text: &str) -> Option<String> {
     None
 }
 
-fn rank(split: &str) -> u8 {
+pub(crate) fn rank(split: &str) -> u8 {
     match split {
         "heldout_owner" => 4,
         "test_employer" => 3,
@@ -176,7 +176,7 @@ fn initial(
     }
 }
 
-fn find(parent: &mut [usize], mut x: usize) -> usize {
+pub(crate) fn find(parent: &mut [usize], mut x: usize) -> usize {
     while parent[x] != x {
         parent[x] = parent[parent[x]];
         x = parent[x];
@@ -184,7 +184,7 @@ fn find(parent: &mut [usize], mut x: usize) -> usize {
     x
 }
 
-fn union(parent: &mut [usize], a: usize, b: usize) {
+pub(crate) fn union(parent: &mut [usize], a: usize, b: usize) {
     let (a, b) = (find(parent, a), find(parent, b));
     if a != b {
         parent[b] = a;
@@ -325,7 +325,7 @@ fn near_closure(signed: &Signed, threads: usize) -> (Vec<usize>, u64, u64) {
 
 /// Joins every group of postings sharing a non-empty value; returns how many postings were
 /// joined to an earlier one (the group's size less one, summed).
-fn union_equal<'a>(parent: &mut [usize], values: impl Iterator<Item = &'a str>) -> u64 {
+pub(crate) fn union_equal<'a>(parent: &mut [usize], values: impl Iterator<Item = &'a str>) -> u64 {
     let mut first: HashMap<&str, usize> = HashMap::new();
     let mut links = 0;
     for (i, v) in values.enumerate() {
@@ -376,7 +376,7 @@ pub struct ClosureReport {
     pub moved_out_of_train: u64,
 }
 
-fn size_bucket(size: u64) -> String {
+pub(crate) fn size_bucket(size: u64) -> String {
     if size <= 2 {
         return size.to_string();
     }

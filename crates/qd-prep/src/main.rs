@@ -58,6 +58,11 @@
 //!   amendment, refused while the split report names a stop no owner ruling in the
 //!   pre-registration accepts -> `DIR/{train,val}.jsonl`,
 //!   `HDIR2/{test_time,test_employer,heldout_owner}.jsonl`, each with a `kb_match/` beside.
+//! - `qd-prep job-dedupe-audit --snapshot S --freeze F --split-dir HDIR --out-dir HDIR2`: the
+//!   frozen split's repost closure re-run (it must reproduce the placements) beside exact and
+//!   boilerplate-free variants, and the pre-registered blind audit draw (see
+//!   `qd_prep::job_dedupe_audit`) -> `HDIR2/{report.json, audit_*_pairs.jsonl,
+//!   audit_*_key.jsonl}`; `HDIR2` must carry a held-out marker.
 //! - `qd-prep convert --config C --view-record VR --pool NAME [--licence-cache F] --out-dir DIR`:
 //!   one downloaded v6 dataset as a decision pool (see `qd_prep::convert`), the same pool shape
 //!   `decisions` writes; `swe-rebench-filter` and `injections` write a view and a corpus.
@@ -157,6 +162,26 @@ enum Command {
     /// The job model's lines: Vani readings admitted and paired by J1 and its J2 amendment,
     /// placed by `job-split` (`qd_prep::job_pairs::run`).
     JobPairs(JobPairsIo),
+    /// Why the job split's repost closure emptied train: the frozen rule re-run beside exact
+    /// and boilerplate-free variants (`qd_prep::job_dedupe_audit::run`).
+    JobDedupeAudit(JobDedupeAuditIo),
+}
+
+/// `qd-prep job-dedupe-audit`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobDedupeAuditIo {
+    /// The frozen ledger snapshot; its sha256 and line count must equal the freeze's.
+    #[arg(long)]
+    snapshot: PathBuf,
+    /// `campaign/job-model-split-2026-11-09.json`.
+    #[arg(long)]
+    freeze: PathBuf,
+    /// `job-split`'s output directory; its `report.json` must be the frozen one.
+    #[arg(long)]
+    split_dir: PathBuf,
+    /// The directory to create; refused unless it carries a held-out marker.
+    #[arg(long)]
+    out_dir: PathBuf,
 }
 
 /// `qd-prep job-split`'s inputs. Every one is required; none has a default.
@@ -662,6 +687,14 @@ fn main() -> ExitCode {
             labels: &io.labels,
             out_dir: &io.out_dir,
         }),
+        Command::JobDedupeAudit(io) => {
+            qd_prep::job_dedupe_audit::run(&qd_prep::job_dedupe_audit::Inputs {
+                snapshot: &io.snapshot,
+                freeze: &io.freeze,
+                split_dir: &io.split_dir,
+                out_dir: &io.out_dir,
+            })
+        }
         Command::JobPairs(io) => qd_prep::job_pairs::run(&qd_prep::job_pairs::Inputs {
             snapshot: &io.snapshot,
             freeze: &io.freeze,
