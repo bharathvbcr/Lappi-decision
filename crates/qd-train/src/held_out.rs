@@ -1576,6 +1576,32 @@ mod tests {
         }
     }
 
+    /// The job model's held-out outputs (`qd_prep::job_pairs`: `job-split`'s door and
+    /// placements, `job-pairs`' test and owner lines) sit under a `heldout` path segment, so the
+    /// training process's path door refuses every one, however the path is spelled. Amendment
+    /// `amendment_2026_11_11_j2_admission` export.paths; spelled out here because `qd-train`
+    /// does not depend on `qd-prep`.
+    #[test]
+    fn the_job_model_held_out_outputs_are_behind_the_path_door() {
+        let repo = Path::new("/definitely-missing-qd-repo");
+        let config = DataConfig::default();
+        for spelling in [
+            "build/job-model-2026-11-09/heldout/split/signatures.json",
+            "build/job-model-2026-11-09/heldout/split/placements.jsonl",
+            "build/job-model-2026-11-09/heldout/pairs/test_time.jsonl",
+            "build/job-model-2026-11-09/heldout/pairs/test_employer.jsonl",
+            "build/job-model-2026-11-09/heldout/pairs/heldout_owner.jsonl",
+            "build/job-model-2026-11-09/heldout/pairs/kb_match/test_time.jsonl",
+            "/definitely-missing-qd-repo/build/job-model-2026-11-09/pairs/../heldout/pairs/test_time.jsonl",
+        ] {
+            let got = assert_path_not_held_out(Path::new(spelling), &config, repo);
+            assert!(
+                matches!(got, Err(DoorError::HeldOut(_))),
+                "{spelling}: the training door must refuse it, got {got:?}"
+            );
+        }
+    }
+
     #[test]
     fn resolve_normalises_dotdot_and_keeps_a_missing_tail() {
         let base = resolve(Path::new("/")).unwrap();

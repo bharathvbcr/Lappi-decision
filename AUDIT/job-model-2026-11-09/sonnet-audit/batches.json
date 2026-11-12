@@ -1,0 +1,18 @@
+{
+  "format": "lappi-job-teacher-batches.v1",
+  "written_utc": "2026-11-11",
+  "what": "Which batch every teacher-store reading belongs to. Batches of one task and model ran one after another, never concurrently (each pre-registration's rule), so a reading belongs to the batch of its task and model whose start is the latest start at or before the reading's `at`. A reading before the first start of its task and model belongs to `before_audit`. `qd-prep job-pairs` checks every `started_utc` here against the batch's `*-started-utc.txt` file and refuses the run if one differs.",
+  "uniform_sample": "true for the batches whose keys are a seeded uniform draw over the d1-triaged snapshot keys (staged-draw ratification, fable-ruling-2026-11-10.md); B2 and B6 read every key Sonnet had read (--with-readings-of), so their keys are uniform only through Sonnet's draw; K1/K2 read B1's keys",
+  "batches": [
+    {"name": "census-2026-10-22", "task": "career.jd_triage", "model": "claude-haiku-5-5", "started_utc": null, "started_file": null, "seed": null, "uniform_sample": false, "note": "the one-day Haiku census of week-3 postings on 2026-10-22 (plan section 1); not an audit draw; recorded as before_audit"},
+    {"name": "B1", "task": "career.jd_triage", "model": "claude-sonnet-5-5", "started_utc": "2026-11-09T21:10:19Z", "started_file": "B1-started-utc.txt", "seed": 20261109, "uniform_sample": true},
+    {"name": "B2", "task": "career.jd_triage", "model": "claude-haiku-5-5", "started_utc": "2026-11-09T21:16:10Z", "started_file": "B2-started-utc.txt", "seed": null, "uniform_sample": false, "note": "Haiku on B1's keys"},
+    {"name": "B4-day1", "task": "career.jd_triage", "model": "claude-sonnet-5-5", "started_utc": "2026-11-09T21:24:26Z", "started_file": "B4-day1-started-utc.txt", "seed": 20261109, "uniform_sample": true, "note": "stopped by the spend gate (staged-draw condition iii)"},
+    {"name": "B4-stage2", "task": "career.jd_triage", "model": "claude-sonnet-5-5", "started_utc": "2026-11-09T22:00:03Z", "started_file": "B4-stage2-started-utc.txt", "seed": 20261110, "uniform_sample": true},
+    {"name": "B5-s1", "task": "career.jd_triage", "model": "claude-sonnet-5-5", "started_utc": "2026-11-10T00:21:02Z", "started_file": "B5-s1-started-utc.txt", "seed": 20261111, "uniform_sample": true},
+    {"name": "B5-s2", "task": "career.jd_triage", "model": "claude-sonnet-5-5", "started_utc": "2026-11-10T00:49:02Z", "started_file": "B5-s2-started-utc.txt", "seed": 20261112, "uniform_sample": true},
+    {"name": "B6", "task": "career.jd_triage", "model": "claude-haiku-5-5", "started_utc": "2026-11-10T01:23:54Z", "started_file": "B6-started-utc.txt", "seed": null, "uniform_sample": false, "note": "Haiku on every Sonnet-read key"},
+    {"name": "K1", "task": "career.kb_match", "model": "claude-sonnet-5-5", "started_utc": "2026-11-10T03:05:16Z", "started_file": "K1-started-utc.txt", "seed": null, "uniform_sample": false, "note": "B1's keys"},
+    {"name": "K2", "task": "career.kb_match", "model": "claude-haiku-5-5", "started_utc": "2026-11-10T03:10:23Z", "started_file": "K2-started-utc.txt", "seed": null, "uniform_sample": false, "note": "B1's keys"}
+  ]
+}

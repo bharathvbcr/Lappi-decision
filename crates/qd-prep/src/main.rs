@@ -47,6 +47,16 @@
 //! - `qd-prep vani-pool --pairs P --signatures SIGNATURES --out-dir DIR`: real Vani teacher
 //!   readings as `vani-agreed` rows (see `qd_prep::vani_pool`) ->
 //!   `DIR/{rows.jsonl, refusals.jsonl, report.json}`.
+//! - `qd-prep job-split --snapshot S --freeze F --labels L --out-dir HDIR`: the job model's
+//!   placements before any reading is joined: the held-out door built from the owner's labels,
+//!   every posting placed through `admit_train`, the version door, and the closure report with
+//!   its stop conditions (see `qd_prep::job_pairs`) -> `HDIR/{signatures.json,
+//!   placements.jsonl, report.json}`; `HDIR` must carry a held-out marker.
+//! - `qd-prep job-pairs --snapshot S --freeze F --prereg J1 --jd-fixture FX --teacher-store T
+//!   --retriage-store R --split-dir HDIR --batches B --b1-keys K --out-dir DIR
+//!   --heldout-out-dir HDIR2`: one line per key, readings admitted and paired by J1 and its J2
+//!   amendment, refused while the split report names a stop -> `DIR/{train,val}.jsonl`,
+//!   `HDIR2/{test_time,test_employer,heldout_owner}.jsonl`, each with a `kb_match/` beside.
 //! - `qd-prep convert --config C --view-record VR --pool NAME [--licence-cache F] --out-dir DIR`:
 //!   one downloaded v6 dataset as a decision pool (see `qd_prep::convert`), the same pool shape
 //!   `decisions` writes; `swe-rebench-filter` and `injections` write a view and a corpus.
@@ -139,6 +149,68 @@ enum Command {
     /// Real Vani teacher readings as training rows: two teachers agree, no row near a held-out
     /// posting, no email, phone number or name left (`qd_prep::vani_pool`).
     VaniPool(VaniPoolIo),
+    /// The job model's placements, before any reading is joined: the held-out door, every
+    /// posting through `admit_train`, the version door and the closure report
+    /// (`qd_prep::job_pairs::run_split`).
+    JobSplit(JobSplitIo),
+    /// The job model's lines: Vani readings admitted and paired by J1 and its J2 amendment,
+    /// placed by `job-split` (`qd_prep::job_pairs::run`).
+    JobPairs(JobPairsIo),
+}
+
+/// `qd-prep job-split`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobSplitIo {
+    /// The frozen ledger snapshot; its sha256 and line count must equal the freeze's.
+    #[arg(long)]
+    snapshot: PathBuf,
+    /// `campaign/job-model-split-2026-11-09.json`.
+    #[arg(long)]
+    freeze: PathBuf,
+    /// A read-only copy of Vani's `eval/labels/labels.jsonl` (dated owner labels).
+    #[arg(long)]
+    labels: PathBuf,
+    /// The directory to create; refused unless it carries a held-out marker.
+    #[arg(long)]
+    out_dir: PathBuf,
+}
+
+/// `qd-prep job-pairs`' inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobPairsIo {
+    /// The frozen ledger snapshot; its sha256 and line count must equal the freeze's.
+    #[arg(long)]
+    snapshot: PathBuf,
+    /// `campaign/job-model-split-2026-11-09.json`.
+    #[arg(long)]
+    freeze: PathBuf,
+    /// `campaign/job-model-preregistered.json` (J1 and its J2 amendment).
+    #[arg(long)]
+    prereg: PathBuf,
+    /// The jd fixture whose sha256 J1 binds (`fixtures/caller/career-jd-triage-fixture.json`).
+    #[arg(long)]
+    jd_fixture: PathBuf,
+    /// A read-only copy of Vani's `teacher_readings.jsonl`.
+    #[arg(long)]
+    teacher_store: PathBuf,
+    /// A read-only copy of Vani's `retriage/readings.jsonl`.
+    #[arg(long)]
+    retriage_store: PathBuf,
+    /// `job-split`'s output directory.
+    #[arg(long)]
+    split_dir: PathBuf,
+    /// `AUDIT/job-model-2026-11-09/sonnet-audit/batches.json`.
+    #[arg(long)]
+    batches: PathBuf,
+    /// B1's drawn keys, one per line (gitignored).
+    #[arg(long)]
+    b1_keys: PathBuf,
+    /// The train and val directory to create; refused if it carries a held-out marker.
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// The held-out directory to create; refused unless it carries a held-out marker.
+    #[arg(long)]
+    heldout_out_dir: PathBuf,
 }
 
 /// `qd-prep allocate`'s inputs.
@@ -583,6 +655,25 @@ fn main() -> ExitCode {
             qd_prep::posting_door::run_build(&io.postings, &io.out, io.seed)
         }
         Command::VaniPool(io) => qd_prep::vani_pool::run(&io.pairs, &io.signatures, &io.out_dir),
+        Command::JobSplit(io) => qd_prep::job_pairs::run_split(&qd_prep::job_pairs::SplitInputs {
+            snapshot: &io.snapshot,
+            freeze: &io.freeze,
+            labels: &io.labels,
+            out_dir: &io.out_dir,
+        }),
+        Command::JobPairs(io) => qd_prep::job_pairs::run(&qd_prep::job_pairs::Inputs {
+            snapshot: &io.snapshot,
+            freeze: &io.freeze,
+            prereg: &io.prereg,
+            jd_fixture: &io.jd_fixture,
+            teacher_store: &io.teacher_store,
+            retriage_store: &io.retriage_store,
+            split_dir: &io.split_dir,
+            batches: &io.batches,
+            b1_keys: &io.b1_keys,
+            out_dir: &io.out_dir,
+            heldout_out_dir: &io.heldout_out_dir,
+        }),
     };
     match result {
         Ok(line) => {

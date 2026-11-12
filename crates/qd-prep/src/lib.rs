@@ -71,6 +71,7 @@ pub mod exact_short;
 pub mod files;
 pub mod gitcli;
 pub mod heldout;
+pub mod job_pairs;
 pub mod job_split;
 pub mod linfit;
 pub mod linwire;

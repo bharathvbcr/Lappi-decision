@@ -448,17 +448,36 @@ impl TextSigner<'_> {
     }
 }
 
-/// True when two signatures are a near-duplicate under the door's Jaccard or containment
-/// rule, either way. `m` and `k` are the distinct 8-gram counts.
-pub fn either_way_hit(m: u64, left: &[u64], k: u64, right: &[u64]) -> bool {
+/// Which half of the door's rule a near-duplicate pair meets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// Estimated Jaccard at or above [`JACCARD_THRESHOLD`].
+    Jaccard,
+    /// Below the Jaccard threshold, but one side contains at least [`CONTAINMENT_THRESHOLD`]
+    /// of the other's n-grams.
+    ContainmentOnly,
+}
+
+/// The door's rule on two signatures, either way, and which half it met. `m` and `k` are the
+/// distinct 8-gram counts.
+pub fn hit_kind(m: u64, left: &[u64], k: u64, right: &[u64]) -> Option<Hit> {
     if left.len() != NUM_PERM || right.len() != NUM_PERM || m == 0 || k == 0 {
-        return false;
+        return None;
     }
     let same = left.iter().zip(right).filter(|(a, b)| a == b).count();
     let jaccard = same as f64 / NUM_PERM as f64;
+    if jaccard >= JACCARD_THRESHOLD {
+        return Some(Hit::Jaccard);
+    }
     let shared = jaccard * (m as f64 + k as f64) / (1.0 + jaccard);
     let contains = |n: u64| shared / n as f64 >= CONTAINMENT_THRESHOLD;
-    jaccard >= JACCARD_THRESHOLD || contains(m) || contains(k)
+    (contains(m) || contains(k)).then_some(Hit::ContainmentOnly)
+}
+
+/// True when two signatures are a near-duplicate under the door's Jaccard or containment
+/// rule, either way. `m` and `k` are the distinct 8-gram counts.
+pub fn either_way_hit(m: u64, left: &[u64], k: u64, right: &[u64]) -> bool {
+    hit_kind(m, left, k, right).is_some()
 }
 
 /// `qd-prep posting-door-build`: `postings` is JSONL, one `{"key", "text"}` per line, the
