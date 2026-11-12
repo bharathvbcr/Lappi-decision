@@ -179,6 +179,75 @@ fn one_model_from_two_sources_keeps_the_higher_source_only() {
 }
 
 #[test]
+fn production_eligible_reads_sonnets_last_row_of_the_version_whole() {
+    // A later Sonnet row of v1 that did not answer role_fit makes the flag unknown, even though
+    // an earlier row of v1 answered it. Haiku, retriage and the other version do not enter.
+    let rs = vec![
+        rec(
+            SONNET,
+            Source::Teacher,
+            1,
+            "v1",
+            &[("role_fit", "strong_fit")],
+        ),
+        rec(SONNET, Source::Teacher, 4, "v1", &[("seniority", "mid")]),
+        rec(
+            HAIKU,
+            Source::Teacher,
+            6,
+            "v1",
+            &[("role_fit", "strong_fit")],
+        ),
+        rec(
+            SONNET,
+            Source::Retriage,
+            9,
+            "v1",
+            &[("role_fit", "strong_fit")],
+        ),
+        rec(
+            SONNET,
+            Source::Teacher,
+            2,
+            "v2",
+            &[("role_fit", "partial_fit")],
+        ),
+        rec(
+            SONNET,
+            Source::Teacher,
+            7,
+            "v2",
+            &[("role_fit", "mismatch_domain")],
+        ),
+        rec(
+            SONNET,
+            Source::Teacher,
+            3,
+            "v3",
+            &[("role_fit", "partial_fit")],
+        ),
+    ];
+    let got = sonnet_role_fit(&rs);
+    assert_eq!(got.get(&("k", "v1")), Some(&None));
+    assert_eq!(got.get(&("k", "v2")), Some(&Some("mismatch_domain")));
+    assert_eq!(got.get(&("k", "v3")), Some(&Some("partial_fit")));
+    assert_eq!(got.len(), 3);
+
+    let long = "word ".repeat(KB_MIN_WORDS);
+    let short = "word ".repeat(KB_MIN_WORDS - 1);
+    assert_eq!(production_eligible(None, &long), None);
+    assert_eq!(
+        production_eligible(Some("mismatch_domain"), &long),
+        Some(false)
+    );
+    assert_eq!(
+        production_eligible(Some("partial_fit"), &short),
+        Some(false)
+    );
+    assert_eq!(production_eligible(Some("partial_fit"), &long), Some(true));
+}
+
+#[test]
 fn timestamps_with_offsets_and_fractions_land_on_the_utc_day() {
     assert_eq!(utc_day("2026-10-21T23:00:00-05:00").unwrap(), "2026-10-22");
     assert_eq!(

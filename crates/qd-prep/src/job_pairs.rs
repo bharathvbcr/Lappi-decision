@@ -1280,6 +1280,34 @@ pub enum PairOutcome {
 
 /// The two highest-tier readers with the slot present (by tier, then source, then model id).
 /// No value is compared.
+/// Sonnet's current jd role_fit per (key, version), for the kb_match production-eligible flag.
+/// The current reading is Sonnet's last admitted jd teacher row of that version in file order,
+/// taken whole: when that row did not answer role_fit, the value is `None` (unknown), even if an
+/// earlier row of the version answered it.
+pub fn sonnet_role_fit(records: &[Record]) -> HashMap<(&str, &str), Option<&str>> {
+    let mut last: HashMap<(&str, &str), (u64, Option<&str>)> = HashMap::new();
+    for r in records {
+        if r.task != JD_TASK || r.source != Source::Teacher || Tier::of(&r.model) != Tier::Sonnet {
+            continue;
+        }
+        let value = r.slots.get("role_fit").map(String::as_str);
+        let slot = last
+            .entry((r.key.as_str(), r.version.as_str()))
+            .or_insert((r.order, value));
+        if r.order >= slot.0 {
+            *slot = (r.order, value);
+        }
+    }
+    last.into_iter().map(|(k, (_, v))| (k, v)).collect()
+}
+
+/// The kb_match production-eligible flag: Sonnet's current role_fit is not a `mismatch_` value
+/// and the description has at least `KB_MIN_WORDS` whitespace-separated words. `None` (unknown)
+/// when there is no current role_fit.
+pub fn production_eligible(role_fit: Option<&str>, text: &str) -> Option<bool> {
+    role_fit.map(|v| !v.starts_with("mismatch_") && text.split_whitespace().count() >= KB_MIN_WORDS)
+}
+
 pub fn pair_for(readers: &[LineReader], slot: &str) -> PairOutcome {
     let mut with: Vec<usize> = (0..readers.len())
         .filter(|&i| readers[i].slots.contains_key(slot))
@@ -1425,22 +1453,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             .or_default()
             .push(r.clone());
     }
-    // Sonnet's jd role_fit per (key, version): the kb_match production-eligible flag.
-    let mut sonnet_role_fit: HashMap<(&str, &str), (u64, &str)> = HashMap::new();
-    for r in &records {
-        if r.task == JD_TASK
-            && r.source == Source::Teacher
-            && Tier::of(&r.model) == Tier::Sonnet
-            && let Some(v) = r.slots.get("role_fit")
-        {
-            let slot = sonnet_role_fit
-                .entry((r.key.as_str(), r.version.as_str()))
-                .or_insert((r.order, v.as_str()));
-            if r.order >= slot.0 {
-                *slot = (r.order, v.as_str());
-            }
-        }
-    }
+    let sonnet_role_fit = sonnet_role_fit(&records);
 
     let mut counts = Counts::default();
     let mut reference: BTreeMap<String, u64> = BTreeMap::new();
@@ -1565,12 +1578,11 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             "no_pair": no_pair, "uniform_sample": uniform, "in_b1": in_b1,
         });
         if task == KB_TASK {
-            let eligible = sonnet_role_fit
+            let role_fit = sonnet_role_fit
                 .get(&(*key, version.as_str()))
-                .map(|(_, v)| {
-                    !v.starts_with("mismatch_")
-                        && info.text.split_whitespace().count() >= KB_MIN_WORDS
-                });
+                .copied()
+                .flatten();
+            let eligible = production_eligible(role_fit, &info.text);
             counts.add(
                 task,
                 export,
