@@ -184,5 +184,20 @@
       "report": "counts only; never a key, text, value or option. For test_time and test_employer the J2 report prints pair presence and Sonnet-reference per-class counts and no agreed or disagreed count."
     },
     "consequences_stated_now": "No Opus-tier training label exists. Pairs are (Sonnet, Haiku), (Sonnet, d1) and (Haiku, d1). d1 answers role_fit and seniority only where the title rule did not; that selection is carried by the teacher-pair stratum."
+  },
+  "amendment_2026_11_11_j2_closure_proceed": {
+    "kind": "closure_stop_ruling",
+    "ruled_utc": "2026-11-12T04:49:42Z",
+    "ruled_by": "owner",
+    "question_as_asked": "Closure stop: proceed with the frozen rule, or stop?",
+    "owner_answer_verbatim": "Proceed",
+    "ruling": "proceed",
+    "split_report_sha256": "fd3e9d92d6e15f78ea0d20df98e2416e254b8eb5ebb6e3ab0827e934cc6b7807",
+    "placements_sha256": "dee48c9577a70ef3994c832a1e227935ae2e052393e5592d588a303601479f26",
+    "accepted_stops": [
+      "closure moved 23398 of 30564 initially-train postings out of train (over 10%): tell the owner; the options are proceed or stop"
+    ],
+    "scope": "This ruling accepts exactly the one closure stop above, for exactly the split report and placements named by sha256. job-pairs accepts it only when the report bytes hash to split_report_sha256, the report's stop list equals accepted_stops exactly, and every accepted stop is a closure stop. The unsignable stop is never accepted by this section. The closure rule, its thresholds and the frozen split are unchanged; job-split is not re-run. Any other split report, or any change to the stop list, is refused and needs a new ruling.",
+    "recorded_consequences": "Export under the frozen rule: train 6,935, val 325, test_time 36,964, test_employer 5,966, heldout_owner 10,755 (28 owner-labelled). test_time holds pre-cutoff postings after closure. The kb_match rebind floor of 300 production-eligible val keys is read from the pairs report and is not adjusted. The alternative routes (a Fable amendment to the closure rule, or measuring the exact containment share first) close once readings are joined."
   }
 }
