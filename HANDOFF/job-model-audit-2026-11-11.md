@@ -50,9 +50,9 @@ Lane: "Lappi V2 job model training plan" [61ae80]. This handoff supersedes the "
 
 ## Open
 
-- `test_gaps_ledger.py` still fails on one id, `GAP-WSP-MPS-FOOTPRINT-CREEP`. Another lane cites that short form in
-  `HANDOFF/wc-writers-2026-11-08.md` and `tools/span_refit_extract.py`. It was not introduced here, and this lane
-  left it alone.
+- `test_gaps_ledger.py` still fails on one id: the WSP MPS footprint-creep short form, which another lane cites in
+  `HANDOFF/wc-writers-2026-11-08.md` and `tools/span_refit_extract.py` with no record behind it. It was not
+  introduced here, and this lane left it alone.
 - **J2 is next.** It runs the pool build and reads the per-class counts after J1's commit and before any metric.
   It needs the Vani `qd-posting-heldout.v1` MinHash export, the pairs exporter and a production caller of
   `admit_train`. The J1 gaps owed before J4 are the ready-check row-id list and the 2B readiness row.
