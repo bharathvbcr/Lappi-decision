@@ -1,0 +1,25 @@
+{
+ "format": "qd-preregistration/v1",
+ "name": "job-data-v2-dedupe-audit",
+ "written_utc": "2026-11-12",
+ "status": "Binding from its commit. Written before the audit below is built or run. Decides which repost-dedupe rule a successor job split (job data v2) proposes to the owner; it changes nothing in campaign/job-model-preregistered.json, its split, its amendments or its held-out sets.",
+ "owner_words": "2026-11-12, in chat: 'Improve the training data and pipeline first ... Data first.' Read as authority to measure and fix the data pipeline. Adopting a successor split that supersedes the J2 split is a separate owner yes, asked with this audit's result.",
+ "why": "The J2 closure moved 23,398 of 30,564 initially-train postings out of train (ledger row job-model-j2-split, report fd3e9d92d6e15f78ea0d20df98e2416e254b8eb5ebb6e3ab0827e934cc6b7807): 418,175 Jaccard edges and 10,076,355 containment-only edges, largest component 4,036. The cause is inferred, not measured (GAP-JOB-CLOSURE-CONTAINMENT-ONLY-EDGES-DOMINATE-2026-11-11). Two explanations predict different fixes: (a) estimator noise and shared boilerplate (equal-opportunity, benefits, legal text) make unrelated postings look contained, which an exact, boilerplate-aware check removes; (b) the edges are real same-employer templates, in which case removing them leaks and the split design, not the estimator, is the question.",
+ "what_is_read": "The frozen snapshot's posting text, company and URL (sha256 c90e875975c98ad56cd15d0b130313bd40e06ae0f5e42ac923c7e2d8309dd8c1) and the frozen split's placements.jsonl (initial and closed split per key) and report.json. No teacher reading, label, slot value, class count or agreement is read. Outputs are counts only, except the audit sample (posting keys and texts, written under a held-out path).",
+ "variants": {
+  "V0": "The frozen rule, exactly as job_split::assign: MinHash (128 perm, door seed 20260919) estimated Jaccard >= 0.8, or estimated containment >= 0.5 either way, plus identical description sha256 and identical URL links. The run is void unless V0's cluster_split counts equal report fd3e9d92's exactly.",
+  "V1": "Exact 8-gram rule on V0's candidate pairs: exact Jaccard >= 0.8, or exact containment (shared distinct 8-grams over the smaller set) >= 0.5; plus sha and URL links.",
+  "V2": "As V1, but containment counts only non-boilerplate 8-grams. A boilerplate 8-gram is one that occurs in postings of at least T distinct employers (company string, trimmed and lower-cased). Primary T = 5. The Jaccard half uses all 8-grams. A posting with no non-boilerplate 8-gram gets no containment edge (counted). Plus sha and URL links.",
+  "V2_T3_T20": "V2 at T = 3 and T = 20: sensitivity, report only, never chosen.",
+  "V3": "Estimated Jaccard >= 0.8 plus sha and URL links only: report only, never chosen."
+ },
+ "candidate_limit": "V1 and V2 are judged on V0's candidate pairs only, so they can only remove V0 edges. A pair the frozen estimator missed stays missed; that is no worse than V0 and is stated, not measured.",
+ "reported": "Edges by kind (Jaccard / containment-only), same vs cross employer, size ratio of the two 8-gram sets, exact containment and boilerplate-free containment buckets. For the initially-train postings V0 moved out of train: how many had a direct V0 edge to an initially held-out or val posting, and how many were pulled by a chain. Per variant: split counts after closure, moved out of train, largest component, component size buckets.",
+ "selection_rule": {
+  "audit_sample": "Drawn by a fixed seed (20261112) before anything is judged: 40 pairs that are V0 edges but not V2 (T = 5) edges, 20 same-employer and 20 cross-employer (fewer if a stratum has fewer, counted); 20 pairs that are V2 edges (control). If V2 is chosen out, the same draw shape is taken for V0 minus V1.",
+  "judgement": "Each pair is judged 'same job' (the same role at the same employer, or the same posting reposted: title and responsibilities substantially the same) or 'different job'. The judge reads the two texts with the pair's stratum hidden. The judge is the owner, or an agent the owner names; the record says which.",
+  "choice": "V2 (T = 5) is proposed if at least 36 of the 40 removed pairs are 'different job' and at least 18 of the 20 control pairs are 'same job'. If the removed pairs fail only because of the same-employer stratum (cross-employer at least 18 of 20 'different job'), V2 is proposed with same-employer containment edges kept as in V1. Otherwise V1 is audited the same way and proposed under the same bars; otherwise V0 stays.",
+  "not_a_criterion": "How many postings a variant returns to train. It is computed in the same run and reported, and it does not enter the choice."
+ },
+ "successor_split_not_decided_here": "Time cutoff, val size, the 7,584 postings Vani added after the snapshot, the owner-label door and any relabel spend belong to the job data v2 pre-registration, written after this audit and before any teacher reading is joined to the successor split."
+}
