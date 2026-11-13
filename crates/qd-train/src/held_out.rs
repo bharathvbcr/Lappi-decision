@@ -421,7 +421,7 @@ fn top_level_record(json: &[u8]) -> bool {
 /// A line that merely contains both strings (source code, prose) is not one.
 fn damaged_record_line(line: &[u8]) -> bool {
     const BOM: &[u8] = &[0xef, 0xbb, 0xbf];
-    let head = line.strip_prefix(BOM).unwrap_or(line);
+    let head = line.trim_prefix(BOM);
     if !matches!(head.first(), Some(b'{' | b'[')) {
         return false;
     }
@@ -449,7 +449,7 @@ fn damaged_record_line(line: &[u8]) -> bool {
 /// line that does not parse is read by [`damaged_record_line`]. The line bound is not applied
 /// here: [`assert_no_caller_records`] refuses a line over it before this is asked.
 fn is_caller_record_line(line: &[u8]) -> bool {
-    let line = line.strip_suffix(b"\r").unwrap_or(line);
+    let line = line.trim_suffix(b"\r");
     match serde_json::from_slice::<serde_json::Value>(line) {
         Ok(_) => top_level_record(line),
         Err(_) => damaged_record_line(line),
@@ -491,7 +491,7 @@ impl BreakScan {
             } else if b == b'\\' {
                 self.escaped = true;
             } else if b == b'"' {
-                self.in_string = !self.in_string;
+                self.in_string.toggle();
             }
             self.tail = [self.tail[1], b];
             self.seen = self.seen.saturating_add(1);
@@ -590,7 +590,7 @@ pub fn assert_no_caller_records(
             ));
         }
         // The line without its CRLF's '\r'.
-        let content = line.strip_suffix(b"\r").unwrap_or(line);
+        let content = line.trim_suffix(b"\r");
         // The bound is on the content in BYTES (not characters), without its '\n' or '\r\n'.
         if content.len() > limits.line_bytes {
             return Err(over_long(label));

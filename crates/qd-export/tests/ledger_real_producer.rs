@@ -79,7 +79,7 @@ fn main_checkout(repo: &Path) -> Option<PathBuf> {
         return None;
     }
     let text = String::from_utf8(out.stdout).ok()?;
-    let common = PathBuf::from(text.strip_suffix('\n').unwrap_or(&text));
+    let common = PathBuf::from(text.trim_suffix('\n'));
     if common.file_name()? != ".git" {
         return None;
     }

@@ -79,8 +79,7 @@ fn a_shard_member_hardlinked_to_held_out_data_is_refused_by_the_sweep() {
     opts.config = config;
     let manifest = fixture().join("data").join("pool").join("train.json");
     let err = ShardReader::open(&dir, &manifest, &opts)
-        .err()
-        .expect("a member that is a held-out file's other name is refused");
+        .expect_err("a member that is a held-out file's other name is refused");
     let v = err.held_out().expect("a rule-3 refusal");
     assert!(v.actual.contains("st_nlink = 2"), "{v}");
 }

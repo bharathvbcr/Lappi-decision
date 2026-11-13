@@ -3902,7 +3902,7 @@ fn noulw_rule(p: &Map<String, Value>, noul: &Map<String, Value>) -> Result<Noulw
             "arm_noul_weight.targets: {name} is read as {form:?}; this checker reads targets as \
              seed_holds on counts"
         );
-        let category = name.strip_prefix("ood_abstain.").unwrap_or(name);
+        let category = name.trim_prefix("ood_abstain.");
         ensure!(
             f2.contains(category),
             "arm_noul_weight.targets: {name}'s category is not among the F2 bar's {f2:?}"

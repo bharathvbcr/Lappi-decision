@@ -170,7 +170,7 @@ fn hash_tree(root: &Path) -> Result<(String, u64)> {
     files.sort();
     let (mut acc, mut bytes, mut newest) = (String::new(), 0u64, 0u64);
     for f in &files {
-        let rel = f.strip_prefix(root).unwrap_or(f).display().to_string();
+        let rel = f.trim_prefix(root).display().to_string();
         let meta = std::fs::symlink_metadata(f)
             .map_err(|e| MetalError::Ledger(format!("{}: {e}", f.display())))?;
         newest = newest.max(mtime_s(f).unwrap_or(0));

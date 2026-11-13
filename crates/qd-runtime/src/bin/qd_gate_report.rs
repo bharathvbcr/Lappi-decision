@@ -1582,7 +1582,7 @@ fn read_exclusion(path: &Path, allow_empty: bool, allow_absent: bool) -> Result<
     let mut keys: Vec<String> = Vec::new();
     let mut line_of: BTreeMap<&str, usize> = BTreeMap::new();
     if !text.is_empty() {
-        let body = text.strip_suffix('\n').unwrap_or(text);
+        let body = text.trim_suffix('\n');
         for (i, key) in body.split('\n').enumerate() {
             let at = format!("--exclude-rows {shown} line {}", i + 1);
             ensure!(

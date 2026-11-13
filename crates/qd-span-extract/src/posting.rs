@@ -131,6 +131,10 @@ impl PostingCache {
     pub fn len(&self) -> usize {
         (self.vec.metadata().map(|m| m.len()).unwrap_or(0) as usize) / (self.hidden * 4)
     }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 fn read_records(path: &Path, n: usize) -> Result<Vec<PostingRecord>, String> {
@@ -273,7 +277,7 @@ mod tests {
         let bytes = std::fs::metadata(posting_root.join(VEC)).unwrap().len();
         assert_eq!(
             bytes,
-            (1 * 4 * 4) as u64,
+            (4 * 4) as u64,
             "one vector on disk, not one copy per slot"
         );
         assert!(

@@ -121,6 +121,8 @@ mod tests {
     use crate::posting::{self, SLOTS};
     use std::path::PathBuf;
 
+    type NamedRows = Vec<(String, Vec<f32>, [usize; 4])>;
+
     fn scratch(name: &str) -> PathBuf {
         let p = std::env::temp_dir().join(format!("qd-ready-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&p);
@@ -141,14 +143,7 @@ mod tests {
         v
     }
 
-    fn rows(
-        n: usize,
-        alter: Option<usize>,
-        flip: bool,
-    ) -> (
-        Vec<(String, Vec<f32>, [usize; 4])>,
-        Vec<(String, Vec<f32>, [usize; 4])>,
-    ) {
+    fn rows(n: usize, alter: Option<usize>, flip: bool) -> (NamedRows, NamedRows) {
         let mut ours = Vec::new();
         let mut theirs = Vec::new();
         for i in 0..n {

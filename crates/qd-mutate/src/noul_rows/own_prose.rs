@@ -323,7 +323,7 @@ fn is_link_only(t: &str) -> bool {
     }
     let mut any = false;
     while !rest.is_empty() {
-        let s = rest.strip_prefix('!').unwrap_or(rest);
+        let s = rest.trim_prefix('!');
         let Some(s) = s.strip_prefix('[') else {
             return false;
         };

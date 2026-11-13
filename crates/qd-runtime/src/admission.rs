@@ -338,7 +338,7 @@ fn hunk_counts(line: &[u8]) -> Option<(u64, u64)> {
 /// The trained `code.defect_class` context shape. See the module docs for every rule.
 pub fn admit_defect_context(context: &Context) -> Result<(), Refusal> {
     let bytes = context.as_bytes();
-    let body = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+    let body = bytes.trim_suffix(b"\n");
     let mut lines = body.split(|b| *b == b'\n').zip(1usize..);
 
     // Line 1: `file: <path>`.

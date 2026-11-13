@@ -199,7 +199,7 @@ pub fn slug(url: &str) -> Option<String> {
     let rest = url.split_once("github.com").map(|(_, r)| r)?;
     let rest = rest.strip_prefix(':').or_else(|| rest.strip_prefix('/'))?;
     let rest = rest.trim_end_matches('/');
-    let rest = rest.strip_suffix(".git").unwrap_or(rest);
+    let rest = rest.trim_suffix(".git");
     let mut parts = rest.split('/');
     let (owner, name) = (parts.next()?, parts.next()?);
     if owner.is_empty() || name.is_empty() || parts.next().is_some() {

@@ -233,17 +233,6 @@ impl Team<'_> {
     }
 }
 
-/// Tells the workers to stop when the leader leaves, by return or by panic: the scope joins
-/// them before it returns, so a worker left waiting for a phase would hang the scope.
-struct StopOnDrop<'s>(&'s Shared);
-
-impl Drop for StopOnDrop<'_> {
-    fn drop(&mut self) {
-        lock(&self.0.phase).stop = true;
-        self.0.published.notify_all();
-    }
-}
-
 /// Start `threads - 1` workers for `jobs` and run `body` as their leader. `threads` of 0 or 1
 /// starts none: the leader runs every item itself.
 pub fn with_team<R>(threads: usize, jobs: &[Job<'_>], body: impl FnOnce(&mut Team<'_>) -> R) -> R {
@@ -268,7 +257,12 @@ pub fn with_team<R>(threads: usize, jobs: &[Job<'_>], body: impl FnOnce(&mut Tea
         }
         #[cfg(test)]
         STARTED.with(|s| s.set(s.get() + threads.max(1) - 1));
-        let _stop = StopOnDrop(shared);
+        // Tells the workers to stop when the leader leaves, by return or by panic: the scope
+        // joins them before it returns, so a worker left waiting for a phase would hang the scope.
+        let _stop = std::mem::DropGuard::new(shared, |shared: &Shared| {
+            lock(&shared.phase).stop = true;
+            shared.published.notify_all();
+        });
         let mut team = Team {
             shared,
             jobs,

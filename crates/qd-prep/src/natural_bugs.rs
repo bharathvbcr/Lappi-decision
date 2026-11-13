@@ -167,7 +167,7 @@ pub fn is_comment_line(lang: LangId, line: &str) -> bool {
 /// line) is whitespace only. Composed rows ending so merge that line with the delimiter's
 /// newline under BPE (`HANDOFF/needle-span-mac-2026-10-06.md` §2 note 2).
 pub fn last_line_is_whitespace_only(content: &str) -> bool {
-    let body = content.strip_suffix('\n').unwrap_or(content);
+    let body = content.trim_suffix('\n');
     if content.is_empty() {
         return false;
     }

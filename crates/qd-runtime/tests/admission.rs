@@ -362,7 +362,7 @@ fn every_trained_defect_context_in_the_named_corpora_is_admitted() {
                 no_diff += 1;
                 continue;
             }
-            let body = diff.strip_suffix('\n').unwrap_or(diff);
+            let body = diff.trim_suffix('\n');
             let context = format!("file: {file}\n\n{body}");
             match qd_runtime::admission::admit_defect_context(
                 &qd_runtime::context::Context::from_bytes(context.into_bytes()),

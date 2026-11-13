@@ -487,7 +487,7 @@ fn units(text: &str) -> Vec<(usize, Vec<&str>)> {
         let t = line.trim_start();
         if t.starts_with("```") || t.starts_with("~~~") {
             flush(&mut cur, &mut out);
-            fenced = !fenced;
+            fenced.toggle();
             continue;
         }
         if fenced {

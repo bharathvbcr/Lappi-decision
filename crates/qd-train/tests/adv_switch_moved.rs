@@ -64,10 +64,12 @@ fn old_draw_position(module: &str, suffixes: &[&str]) -> Option<(u64, usize)> {
             continue;
         };
         let named_layers = before == "layers" || before.ends_with(".layers");
-        if named_layers && !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit()) {
-            if let Ok(n) = index.parse::<u64>() {
-                return Some((n, position));
-            }
+        if named_layers
+            && !index.is_empty()
+            && index.bytes().all(|b| b.is_ascii_digit())
+            && let Ok(n) = index.parse::<u64>()
+        {
+            return Some((n, position));
         }
     }
     None
@@ -150,7 +152,7 @@ fn the_checkpoint_reader_differs_from_the_old_one_only_where_it_is_stricter() {
     }
     for c in [r#"{"a":1.0}"#, r#"{"a":1e2}"#, r#"{"a":-0}"#, r#"{"a":18446744073709551615}"#] {
         let o = parse_json(c).ok().and_then(|v| v.field_opt("a").ok().flatten().and_then(|x| x.as_u64().ok()));
-        if as_u64_serde(&format!("{}", c)).is_some() || o.is_some() {
+        if as_u64_serde(c).is_some() || o.is_some() {
             let s = serde_json::from_str::<serde_json::Value>(c).ok().and_then(|v| v["a"].as_u64());
             if s != o {
                 diffs.push(format!("{c:?}: as_u64 serde={s:?}, ojas={o:?}"));

@@ -118,7 +118,7 @@ pub fn prefix_of(message: &str) -> Prefix {
             _ => return Prefix::None,
         }
     }
-    let rest = rest.strip_prefix('!').unwrap_or(rest);
+    let rest = rest.trim_prefix('!');
     if !rest.starts_with(": ") {
         return Prefix::None;
     }

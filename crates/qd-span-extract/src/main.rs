@@ -303,6 +303,17 @@ fn run(cli: Cli) -> Result<bool, String> {
     }
 }
 
+fn main() -> ExitCode {
+    match run(Cli::parse()) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(e) => {
+            eprintln!("qd-span-extract: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,17 +387,6 @@ mod tests {
                 text.contains("unexpected") || text.contains("unrecognized"),
                 "{flag}: {text}"
             );
-        }
-    }
-}
-
-fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(true) => ExitCode::SUCCESS,
-        Ok(false) => ExitCode::from(1),
-        Err(e) => {
-            eprintln!("qd-span-extract: {e}");
-            ExitCode::from(2)
         }
     }
 }

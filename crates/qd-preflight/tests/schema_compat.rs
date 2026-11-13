@@ -35,11 +35,11 @@ fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-/// Interpreters this suite will try, in order.
-///
-/// `qd_train.tristate` imports nothing outside the standard library, so the training
-/// venv is not required to answer -- any CPython >= 3.11 (for `typing.Self`) will do.
-/// Insisting on `<repo>/.venv` was not a stricter check, only a check that never ran.
+// Interpreters this suite will try, in order.
+//
+// `qd_train.tristate` imports nothing outside the standard library, so the training
+// venv is not required to answer -- any CPython >= 3.11 (for `typing.Self`) will do.
+// Insisting on `<repo>/.venv` was not a stricter check, only a check that never ran.
 // BEGIN qd-python-resolver
 // The same text sits in qd-prep/tests/convert_licence_parity.rs, qd-metal/tests/ledger_rows.rs,
 // qd-preflight/tests/schema_compat.rs and qd-export/tests/ledger_real_producer.rs;
@@ -87,7 +87,7 @@ fn main_checkout(repo: &Path) -> Option<PathBuf> {
         return None;
     }
     let text = String::from_utf8(out.stdout).ok()?;
-    let common = PathBuf::from(text.strip_suffix('\n').unwrap_or(&text));
+    let common = PathBuf::from(text.trim_suffix('\n'));
     if common.file_name()? != ".git" {
         return None;
     }

@@ -121,10 +121,10 @@ impl CalibrationTable {
         kind: SlotKind,
         rows: usize,
     ) -> Result<&CalibrationEntry, Refusal> {
-        if kind != SlotKind::Span {
-            if let Some(entry) = self.by_slot.get(slot) {
-                return Ok(entry);
-            }
+        if kind != SlotKind::Span
+            && let Some(entry) = self.by_slot.get(slot)
+        {
+            return Ok(entry);
         }
         let found = match kind {
             SlotKind::Span => self.span.as_ref(),

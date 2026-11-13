@@ -52,7 +52,7 @@ const DECL_KINDS: &[&str] = &[
 /// empty type is not a resolved type.
 fn annotation_type(node: Node<'_>, src: &str) -> Option<String> {
     let raw = text(node, src).trim();
-    let stripped = raw.strip_prefix(':').unwrap_or(raw).trim();
+    let stripped = raw.trim_prefix(':').trim();
     (!stripped.is_empty()).then(|| stripped.to_string())
 }
 

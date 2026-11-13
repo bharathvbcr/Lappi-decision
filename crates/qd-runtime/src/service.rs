@@ -310,18 +310,14 @@ impl Service {
     }
 
     fn build_outside_lock(&self, degraded: bool) -> Result<Arc<Runtime>, BackendError> {
-        struct ClearBuilding<'a>(&'a Service);
-        impl Drop for ClearBuilding<'_> {
-            fn drop(&mut self) {
-                let mut st = self.0.lock();
-                if st.building {
-                    st.building = false;
-                    drop(st);
-                    self.0.wake.notify_all();
-                }
+        let _clear = std::mem::DropGuard::new(self, |service: &Service| {
+            let mut st = service.lock();
+            if st.building {
+                st.building = false;
+                drop(st);
+                service.wake.notify_all();
             }
-        }
-        let _clear = ClearBuilding(self);
+        });
         let started = Instant::now();
         let built = (self.factory)();
         let runtime = {
