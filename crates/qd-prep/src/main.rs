@@ -67,6 +67,11 @@
 //!   Sonnet-reference counts per cell, slot and option on the held-out lines, and each headline
 //!   class declared decidable or not (see `qd_prep::job_decidability`) -> `HDIR2/report.json`;
 //!   `HDIR2` must carry a held-out marker.
+//! - `qd-prep job-heldout-redaction --pairs-dir DIR --pairs-report-sha256 H --heldout-pairs-dir
+//!   HDIR --heldout-report-sha256 H2 --out-dir HDIR2`: per cell, the val and held-out jd lines
+//!   the pools' own screens would have changed or refused, counts only (see
+//!   `qd_prep::job_heldout_redaction`) -> `HDIR2/report.json`; `HDIR2` must carry a held-out
+//!   marker.
 //! - `qd-prep convert --config C --view-record VR --pool NAME [--licence-cache F] --out-dir DIR`:
 //!   one downloaded v6 dataset as a decision pool (see `qd_prep::convert`), the same pool shape
 //!   `decisions` writes; `swe-rebench-filter` and `injections` write a view and a corpus.
@@ -172,6 +177,29 @@ enum Command {
     /// The job model's decidability step: Sonnet-reference counts per cell and each headline
     /// class declared decidable or not (`qd_prep::job_decidability::run`).
     JobDecidability(JobDecidabilityIo),
+    /// The held-out redaction count: per cell, the val and held-out jd lines the pools' own
+    /// screens would have changed or refused (`qd_prep::job_heldout_redaction::run`).
+    JobHeldoutRedaction(JobHeldoutRedactionIo),
+}
+
+/// `qd-prep job-heldout-redaction`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobHeldoutRedactionIo {
+    /// `job-pairs`' main output directory (its `val.jsonl`).
+    #[arg(long)]
+    pairs_dir: PathBuf,
+    /// The sha256 its `report.json` must hash to (the `job-model-j2-pairs` ledger row's).
+    #[arg(long)]
+    pairs_report_sha256: String,
+    /// `job-pairs`' held-out output directory.
+    #[arg(long)]
+    heldout_pairs_dir: PathBuf,
+    /// The sha256 its `report.json` must hash to.
+    #[arg(long)]
+    heldout_report_sha256: String,
+    /// The directory to create; refused unless it carries a held-out marker.
+    #[arg(long)]
+    out_dir: PathBuf,
 }
 
 /// `qd-prep job-decidability`'s inputs. Every one is required; none has a default.
@@ -733,6 +761,15 @@ fn main() -> ExitCode {
         }),
         Command::JobDecidability(io) => {
             qd_prep::job_decidability::run(&qd_prep::job_decidability::Inputs {
+                heldout_pairs_dir: &io.heldout_pairs_dir,
+                heldout_report_sha256: &io.heldout_report_sha256,
+                out_dir: &io.out_dir,
+            })
+        }
+        Command::JobHeldoutRedaction(io) => {
+            qd_prep::job_heldout_redaction::run(&qd_prep::job_heldout_redaction::Inputs {
+                pairs_dir: &io.pairs_dir,
+                pairs_report_sha256: &io.pairs_report_sha256,
                 heldout_pairs_dir: &io.heldout_pairs_dir,
                 heldout_report_sha256: &io.heldout_report_sha256,
                 out_dir: &io.out_dir,

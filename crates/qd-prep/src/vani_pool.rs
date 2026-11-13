@@ -223,6 +223,22 @@ fn screen_kinds(
     }
 }
 
+/// The text part of [`gate`], after the door: redaction with at least
+/// [`redact::MIN_WORDS_AFTER`] words left, then the residual-PII and secret screens over the
+/// redacted text (field `context`) and the key (field `posting_key`, read by
+/// [`residual_identifier`]). Returns the redacted text. `qd-prep job-heldout-redaction` counts
+/// held-out lines with this same function, so its counts are what the pools would have done.
+pub fn text_screen(posting_key: &str, text: &str) -> Result<redact::Redacted, Refusal> {
+    let redacted = redact(text);
+    let words_left = content_words(&redacted.text);
+    if words_left < redact::MIN_WORDS_AFTER {
+        return Err(Refusal::EmptiedByRedaction { words_left });
+    }
+    screen("context", &redacted.text)?;
+    screen_identifier("posting_key", posting_key)?;
+    Ok(redacted)
+}
+
 /// The gates every real Vani row passes after its label is settled, agreed or single-reader:
 /// the held-out door on the text as Vani holds it, redaction with at least
 /// [`redact::MIN_WORDS_AFTER`] words left, and the residual-PII and secret screens over the
@@ -249,13 +265,7 @@ pub fn gate(
         nonempty(t, "teacher")?;
     }
     door.check(posting_key, text).map_err(Refusal::Door)?;
-    let redacted = redact(text);
-    let words_left = content_words(&redacted.text);
-    if words_left < redact::MIN_WORDS_AFTER {
-        return Err(Refusal::EmptiedByRedaction { words_left });
-    }
-    screen("context", &redacted.text)?;
-    screen_identifier("posting_key", posting_key)?;
+    let redacted = text_screen(posting_key, text)?;
     screen("slot", slot)?;
     for (field, t) in TEACHER_FIELDS.iter().zip(teachers) {
         screen(field, t)?;

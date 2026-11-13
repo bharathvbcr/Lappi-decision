@@ -201,7 +201,12 @@ fn parse_line(n: usize, raw: &str) -> Result<Line, String> {
 /// Title and location screened, never rewritten: the first field that carries PII or a
 /// credential-shaped string refuses the line, as `field:kind`.
 fn screen_render(line: &Line) -> Result<(), String> {
-    for (field, value) in [("title", &line.title), ("location", &line.location)] {
+    screen_title_location(&line.title, &line.location)
+}
+
+/// [`screen_render`] on bare strings, shared with `qd-prep job-heldout-redaction`.
+pub(crate) fn screen_title_location(title: &str, location: &str) -> Result<(), String> {
+    for (field, value) in [("title", title), ("location", location)] {
         if !residual(value).is_empty() {
             return Err(format!("{field}_residual_pii"));
         }
@@ -215,8 +220,13 @@ fn screen_render(line: &Line) -> Result<(), String> {
 /// Every title and location finding on a line, as `field:kind` (residual kinds, and `secret`):
 /// the breakdown of a title/location refusal, which [`screen_render`] names by its first hit.
 fn render_field_kinds(line: &Line) -> Vec<String> {
+    title_location_field_kinds(&line.title, &line.location)
+}
+
+/// [`render_field_kinds`] on bare strings, shared with `qd-prep job-heldout-redaction`.
+pub(crate) fn title_location_field_kinds(title: &str, location: &str) -> Vec<String> {
     let mut out = Vec::new();
-    for (field, value) in [("title", &line.title), ("location", &line.location)] {
+    for (field, value) in [("title", title), ("location", location)] {
         out.extend(residual(value).iter().map(|k| format!("{field}:{k}")));
         if qd_runtime::caller_record::secret_like_prefix(value).is_some() {
             out.push(format!("{field}:secret"));
