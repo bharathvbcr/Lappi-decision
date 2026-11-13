@@ -207,6 +207,23 @@ promotable Mac LoRA trainer exists (same file, `:155`).
 
 **Amendment:** none.
 
+## Review of the amendment draft (same day)
+
+The lead drafted `amendment_2026_11_13_j4_features_and_heads` filling every Q4 knob and sent it
+back. Fable's verdict: "do not commit as is". None of the nine checked choices (objective
+normalisation and unpenalised bias, absent options, inverse-frequency N/(K·n_c), standardization
+over real plus floor rows, the L-BFGS stop, the MLP recipe, val macro-F1 support, tie order, the
+floor in c′, c″ and the matched-rows control) moves a committed value, threshold, grid value or
+bar. But one sentence was false (the reason said no agreement had been read; the J4 amendment
+records that train agreement was), three knobs were open (MLP schedule, RNG and seed collapse;
+line-search bounds and what a non-converged fit does; what a grid-edge step is) and six passages
+read two ways. Twelve exact edits were given. All were applied, and the result was committed
+alone as 910733f8.
+
+Fable's one check owed before any fit: the floor's ledger row must show every fixture option of
+every slot with rows. An option the generator has no template for leaves the absent-option rule
+live for that cell in every arm.
+
 ## Not verified by Fable
 
 - `held_out.rs` from line 1348 on, and `job_heldout_redaction.rs`.
