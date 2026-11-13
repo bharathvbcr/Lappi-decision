@@ -260,5 +260,35 @@
     "rebuild_checks": "The rebuilt pool is reported and not used until ruled on unless all hold: per-slot disagree counts equal the first report (role_fit 466, seniority 329, sponsorship 15, work_mode 489); door refusals 0; emptied_by_redaction 0; title_location_refused_lines identical; every row id of the first pool is in the rebuilt pool; posting_key residual refusals on at most 1 percent of train lines.",
     "q1_branch": "If q1 is yes, the pre-stated rebuild of amendment_2026_11_11_j3_pool text runs from the same fixed code. The key screen applies in both branches.",
     "consequences_stated_now": "The agreed and single-reader pools grow by roughly the 1,463 key-refused lines. Every J4 number cites the rebuilt pool. No number from the first pool enters a decision."
+  },
+  "amendment_2026_11_13_j4_answers_and_pins": {
+    "dated_utc": "2026-11-13",
+    "reason": "Records the answers to amendment_2026_11_11_j3_pool owner_questions q1 and q2 and pins the rebuilt pool before any J4 feature is computed, as j3_pool order_of_operations step 4 and amendment_2026_11_13_j3_key_screen step 5 require.",
+    "scope": "Record only. This section changes no default, metric, operating point, threshold, arm, grid, seed or comparison. Every branch it selects was pre-stated in amendment_2026_11_11_j3_pool or amendment_2026_11_13_j3_key_screen.",
+    "read_before_writing": "The first pool report (ledger job-model-j3-pool, a78e2513255945954db839248f8c98e3bf341a9e1bc70bbf1193d931aa4eff1e) and the rebuilt pool report (ledger job-model-j3-pool-v2, c146051022d5b05305ffb673cc1e4f5cb6ba15aa5aabc2316f4839d39f81988d): per pool and slot admitted, refused by kind and by field:kind, redaction_changed and teacher-pair counts, which include the agreed pool's train agreement counts. The decidability report (cfa7078a03297ac77e5d7d46b6ee4141969df60a2bf7c9006a178668df1eeaf3). The single-reader pools' row counts were read before q2 was answered; q2 is a branch pre-stated in amendment_2026_11_11_j3_pool. No feature, head number, val line or test line has been read. 1c5b85d9 sits on 812f77af (Rust 1.100 migration); its qd-prep door diff (heldout.rs, team.rs) is mechanical (strip_prefix/suffix(..).unwrap_or to trim_prefix/suffix, bool toggle, DropGuard), and every row present in both pools has an identical row_version_sha256.",
+    "q1": {
+      "answer": "Default stands: head arms train on the redacted description; val and test stay raw; amendment_2026_11_11_j3_pool text applies unchanged and its q1-yes rebuild does not run.",
+      "by": "The owner delegated q1 to Fable on 2026-11-13 in this lane's chat; Fable ruled in the Vani session that the default stands. That ruling is in the Vani repository's build directory and is not citable from this repository; its conditions are restated here.",
+      "conditions_in_force": "Screens on (door, redaction, residual, secret, title and location). Rows mode 0444 under build/, never off the Mac. No row text, key, label or option in any log, ledger row or report. Readiness rows use the text the pool row carries. Every head number is labelled redacted-train, raw-eval and printed with its pool's per-slot redaction_changed and refused counts beside it.",
+      "superseded": "The Vani-side ruling's conditions on no rebuild, the refusal-kind pass and fixing the redactor were written before the posting-key finding and are superseded by amendment_2026_11_13_j3_key_screen where they differ."
+    },
+    "q2": {
+      "answer": "Yes. c_prime, c_double_prime and the matched_rows_control train as amendment_2026_11_11_j3_pool states: report-only, never merged into arm c, never promote or serve.",
+      "by": "The owner, in this lane's chat, 2026-11-13.",
+      "no_power_estimate": "No power estimate was run for c_prime, c_double_prime or the matched_rows_control. Their numbers carry n and per-arm spread and make no power claim."
+    },
+    "pins": {
+      "ledger_row": "ledger/job-model-j3-2026-11-12.jsonl kind job-model-j3-pool-v2, code_commit 1c5b85d92277e139a5089bb7ad64966fb2c4f227",
+      "pool_report_sha256": "c146051022d5b05305ffb673cc1e4f5cb6ba15aa5aabc2316f4839d39f81988d",
+      "agreed_rows_sha256": "4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148",
+      "sonnet_single_rows_sha256": "89311735e419977653eee833bb5117e025e10f10294075c6170516ed46b9c34f",
+      "d1_single_rows_sha256": "d34f82baa01646d7e0b5b4eaaa41b930a6105c11a0a3be7817056be619e19f14",
+      "decidability_report_sha256": "cfa7078a03297ac77e5d7d46b6ee4141969df60a2bf7c9006a178668df1eeaf3",
+      "rule": "J4 refuses to read a pool whose report or rows.jsonl sha256 differs from these. The first pool is not a J4 input."
+    },
+    "held_out_redaction_count": "Owed by amendment_2026_11_11_j3_pool text: held-out lines redaction would have changed, counts only. It needs code, a test that fails without it and a ledger row, runs in no training process, and its row exists before any head number is read. Features may be computed before it.",
+    "d1_single_slot_counts": "The rebuilt d1_single pool has 4,396 rows in each slot (2,977 in the first pool), while amendment_2026_11_11_j3_pool says d1 answered role_fit and seniority only where the title rule did not. Unreconciled (GAP-JOB-D1-SINGLE-EQUAL-ROWS-PER-SLOT-VS-TITLE-RULE-SUBSET-2026-11-13). No c_double_prime number is read until a counts-only check reconciles it; per-slot row counts are printed beside every c_double_prime number either way.",
+    "key_screen_veto": "The owner may veto the narrowed posting-key screen (amendment_2026_11_13_j3_key_screen accepted_edge). On a veto these pins are void, every feature computed from pool-v2 is discarded, the pools are rebuilt with the key screen of e16d29d7 at a new commit, and new pins are recorded by amendment before any feature.",
+    "order_of_operations": "1 this section is committed alone. 2 J4 verifies the five sha256 pins before reading any pool. 3 features are computed. 4 the held-out redaction count's ledger row is written before any head number is read. 5 c_double_prime numbers wait on d1_single_slot_counts."
   }
 }
