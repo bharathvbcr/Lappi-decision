@@ -485,6 +485,25 @@ pub fn residual(text: &str) -> Vec<&'static str> {
     kinds
 }
 
+/// [`residual`] read for an identifier such as a posting key (`gh:acme:4012345678`): a phone
+/// span made of digits alone (one unbroken run, no `+`, `(` or separator) is a numeric id, not a
+/// phone number. Every other finding stands: any at sign or email, a name-rule hit, and a phone
+/// span with a `+`, a parenthesis or a separator (amendment_2026_11_13_j3_key_screen). Free text
+/// is never read this way: it keeps [`residual`].
+pub fn residual_identifier(text: &str) -> Vec<&'static str> {
+    let mut kinds = residual(text);
+    if kinds.contains(&"phone") {
+        let chars: Vec<char> = text.chars().collect();
+        let formatted = phone_spans(&chars)
+            .iter()
+            .any(|&(s, e)| chars[s..e].iter().any(|c| digit(*c).is_none()));
+        if !formatted {
+            kinds.retain(|k| *k != "phone");
+        }
+    }
+    kinds
+}
+
 /// Words of `text` that are not placeholders.
 pub fn content_words(text: &str) -> usize {
     let stripped = text
@@ -511,6 +530,22 @@ mod tests {
         assert_eq!(red("jane (AT) example (dot) org please"), "[EMAIL] please");
         assert_eq!(red("jane at example dot com"), "[EMAIL]");
         assert_eq!(red("jane{ at }example.com"), "[EMAIL]");
+    }
+
+    #[test]
+    fn an_identifier_reads_a_bare_digit_run_as_an_id_and_everything_else_as_residual_does() {
+        // Free text is unchanged: a bare ten-digit run is a phone number.
+        assert_eq!(residual("ring 4155551234"), vec!["phone"]);
+        assert_eq!(residual("gh:acme:4012345678"), vec!["phone"]);
+        // An identifier: the same run is a job id.
+        assert!(residual_identifier("gh:acme:4012345678").is_empty());
+        assert!(residual_identifier("lever:acme:9876543210123").is_empty());
+        // Formatted numbers, emails and at signs still count.
+        assert_eq!(residual_identifier("gh:acme:+1 415 555 1234"), vec!["phone"]);
+        assert_eq!(residual_identifier("gh:acme:415-555-1234"), vec!["phone"]);
+        assert_eq!(residual_identifier("gh:acme:(415)5551234"), vec!["phone"]);
+        assert_eq!(residual_identifier("gh:jobs@acme.com:1"), vec!["email"]);
+        assert_eq!(residual_identifier("gh:acme:4012345678@x"), vec!["email"]);
     }
 
     #[test]

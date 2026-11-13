@@ -373,6 +373,112 @@ fn unpinned_reports_edited_lines_another_door_or_a_held_out_output_are_refused()
 }
 
 #[test]
+fn a_numeric_job_id_in_the_key_is_not_a_phone_number_and_gives_rows_in_all_three_pools() {
+    // amendment_2026_11_13_j3_key_screen: a digits-only run in a posting key is an identifier.
+    let mut d = Dir::new("numeric-key");
+    d.write_lines(&[line("gh:acme:4012345678", &text("n"))]);
+    let (got, out) = d.run("pool");
+    let summary = got.unwrap();
+    assert!(
+        summary.contains("rows agreed 1, sonnet_single 2, d1_single 2; stops none"),
+        "{summary}"
+    );
+    assert_eq!(report(&out)["format"], "qd-job-pool.v2");
+    let door = PostingDoor::build(20260919, &[("held".to_owned(), text("held"))]).unwrap();
+    let got = vani_pool::gate("gh:acme:4012345678", "role_fit", &text("n"), &["a"], "x", &door);
+    assert!(got.is_ok(), "{got:?}");
+}
+
+#[test]
+fn a_key_with_an_email_a_formatted_phone_or_a_secret_is_still_refused_by_field_and_kind() {
+    let mut d = Dir::new("bad-keys");
+    d.write_lines(&[
+        line("gh:jobs@acme.com:1", &text("e")),
+        line("gh:acme:+1 415 555 1234", &text("p")),
+        line("gh:acme:415-555-1234", &text("q")),
+        line("gh:acme:ghp_abcdefghijklmnopqrstuvwxyz0123", &text("s")),
+    ]);
+    let (got, out) = d.run("pool");
+    let summary = got.unwrap();
+    assert!(
+        summary.contains("rows agreed 0, sonnet_single 0, d1_single 0"),
+        "{summary}"
+    );
+    let refused = rows(&out, "sonnet_single", "refusals.jsonl");
+    let residual_fields: Vec<(&str, Vec<&str>)> = refused
+        .iter()
+        .filter(|r| r["kind"] == "residual_pii")
+        .map(|r| {
+            let kinds = r["residual_kinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|k| k.as_str().unwrap())
+                .collect();
+            (r["field"].as_str().unwrap(), kinds)
+        })
+        .collect();
+    // Two slots per line: email key, +1 key, dashed key; the secret key is kind `secret`.
+    assert_eq!(residual_fields.len(), 6, "{refused:?}");
+    assert!(residual_fields.iter().all(|(f, _)| *f == "posting_key"));
+    assert_eq!(
+        residual_fields.iter().filter(|(_, k)| *k == ["email"]).count(),
+        2
+    );
+    assert_eq!(
+        residual_fields.iter().filter(|(_, k)| *k == ["phone"]).count(),
+        4
+    );
+    let secrets = refused.iter().filter(|r| r["kind"] == "secret").count();
+    assert_eq!(secrets, 2, "{refused:?}");
+    let role = &report(&out)["pools"]["sonnet_single"]["slots"]["role_fit"];
+    assert_eq!(role["refused_by_field_kind"]["posting_key:email"], 1);
+    assert_eq!(role["refused_by_field_kind"]["posting_key:phone"], 2);
+    assert_eq!(role["refused_by_field_kind"]["posting_key:secret"], 1);
+}
+
+#[test]
+fn a_residual_refusal_record_names_its_field_and_kinds_and_nothing_else() {
+    let mut d = Dir::new("record");
+    let mut stray = line("k1", &text("a"));
+    stray["description"] = json!(format!("{} ping @ the team", text("a")));
+    let mut titled = line("k2", &text("b"));
+    titled["title"] = json!("Engineer 4155551234");
+    d.write_lines(&[stray, titled]);
+    let (got, out) = d.run("pool");
+    got.unwrap();
+    let refused = rows(&out, "agreed", "refusals.jsonl");
+    let rec = refused
+        .iter()
+        .find(|r| r["kind"] == "residual_pii")
+        .expect("a residual refusal");
+    let keys: std::collections::BTreeSet<&str> =
+        rec.as_object().unwrap().keys().map(String::as_str).collect();
+    assert_eq!(
+        keys,
+        ["field", "id", "kind", "residual_kinds"].into_iter().collect()
+    );
+    assert_eq!(rec["field"], "context");
+    assert_eq!(rec["residual_kinds"], json!(["email"]));
+    let rep = report(&out);
+    assert_eq!(
+        rep["pools"]["agreed"]["slots"]["role_fit"]["refused_by_field_kind"]["context:email"],
+        1
+    );
+    // A ten-digit run in a title is still refused: free text keeps the full screen.
+    assert_eq!(rep["title_location_refused_lines"]["title_residual_pii"], 1);
+    assert_eq!(
+        rep["title_location_refused_by_field_kind"]["title:phone"],
+        1
+    );
+    for r in &refused {
+        if r["kind"] != "residual_pii" {
+            assert_eq!(r.as_object().unwrap().len(), 2, "{r}");
+        }
+    }
+}
+
+#[test]
 fn the_shared_gate_refuses_no_teacher_and_three_teachers() {
     let door = PostingDoor::build(20260919, &[("held".to_owned(), text("held"))]).unwrap();
     for teachers in [&[][..], &["a", "b", "c"][..]] {

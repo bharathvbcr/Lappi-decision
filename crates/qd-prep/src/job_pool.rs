@@ -31,8 +31,12 @@
 //! never rewritten: a line whose title or location carries an email, a phone number, a name-rule
 //! hit or a credential-shaped string gives no row, counted by field and kind.
 //!
-//! The report is counts only: per pool and slot, rows admitted, refused by kind, admitted by
-//! teacher pair, and rows redaction changed. Its admitted and `disagree` counts are train
+//! The report (`qd-job-pool.v2`) is counts only: per pool and slot, rows admitted, refused by
+//! kind and by `field:kind` (residual and secret refusals), admitted by teacher pair, and rows
+//! redaction changed; and title/location refusals by kind and by `field:kind`. A residual
+//! refusal's record carries its `field` and `residual_kinds`; every other record is `id` and
+//! `kind` only. The posting key is screened as an identifier: a digits-only run in it is a job
+//! id, not a phone number (amendment_2026_11_13_j3_key_screen). Its admitted and `disagree` counts are train
 //! agreement, which the amendment lets be read only after the decidability step. Two stops,
 //! recorded in the report and printed, mean "reported, not used until ruled on": title/location
 //! refusals on more than 1% of train lines, and any door refusal (closure and the version door
@@ -67,6 +71,9 @@ pub const POOLS: [(&str, &str); 3] = [
 /// Every row's loss weight (ruling 1a; the amendment's single-reader pools).
 pub const LOSS_WEIGHT: f64 = 1.0;
 const PAIRS_FORMAT: &str = "qd-job-pairs.v2";
+/// v2 (amendment_2026_11_13_j3_key_screen): refusals by `field:kind`, residual refusal records
+/// carry `field` and `residual_kinds`, and the title/location breakdown.
+const POOL_FORMAT: &str = "qd-job-pool.v2";
 const SPLIT_FORMAT: &str = "qd-job-split.v1";
 const MAX_REPORT_BYTES: u64 = 16 << 20;
 const MAX_SIGNATURES_BYTES: u64 = 64 << 20;
@@ -205,12 +212,27 @@ fn screen_render(line: &Line) -> Result<(), String> {
     Ok(())
 }
 
+/// Every title and location finding on a line, as `field:kind` (residual kinds, and `secret`):
+/// the breakdown of a title/location refusal, which [`screen_render`] names by its first hit.
+fn render_field_kinds(line: &Line) -> Vec<String> {
+    let mut out = Vec::new();
+    for (field, value) in [("title", &line.title), ("location", &line.location)] {
+        out.extend(residual(value).iter().map(|k| format!("{field}:{k}")));
+        if qd_runtime::caller_record::secret_like_prefix(value).is_some() {
+            out.push(format!("{field}:secret"));
+        }
+    }
+    out
+}
+
 /// One slot's counts in one pool.
 #[derive(Default)]
 struct SlotCounts {
     admitted: u64,
     redaction_changed: u64,
     refused: BTreeMap<String, u64>,
+    /// Residual and secret refusals by `field:kind`, from the refusal's own fields.
+    refused_by_field_kind: BTreeMap<String, u64>,
     by_teacher_pair: BTreeMap<String, u64>,
 }
 
@@ -225,13 +247,35 @@ struct PoolOut {
 }
 
 impl PoolOut {
-    /// A gate refusal: counted by kind, and as a door refusal when the door gave it.
+    /// A gate refusal: counted by kind, and as a door refusal when the door gave it. A residual
+    /// refusal's record also carries its field and kinds, and residual and secret refusals are
+    /// counted by `field:kind`, all taken from the refusal's own fields, never from its message
+    /// (which can name a label or a key).
     fn refuse_gated(&mut self, source: &str, slot: &str, key: &str, r: &Refusal) {
         self.door_refused += u64::from(matches!(r, Refusal::Door(_)));
-        self.refuse(source, slot, key, r.kind());
+        let mut record = json!({"id": row_id_in(source, slot, key), "kind": r.kind()});
+        let field_kinds: Vec<String> = match r {
+            Refusal::Residual { field, kinds } => {
+                record["field"] = json!(field);
+                record["residual_kinds"] = json!(kinds);
+                kinds.iter().map(|k| format!("{field}:{k}")).collect()
+            }
+            Refusal::Secret { field, .. } => vec![format!("{field}:secret")],
+            _ => Vec::new(),
+        };
+        let c = self.slots.entry(slot.to_owned()).or_default();
+        for fk in field_kinds {
+            *c.refused_by_field_kind.entry(fk).or_default() += 1;
+        }
+        self.push_refusal(slot, r.kind(), record);
     }
 
     fn refuse(&mut self, source: &str, slot: &str, key: &str, kind: &str) {
+        let record = json!({"id": row_id_in(source, slot, key), "kind": kind});
+        self.push_refusal(slot, kind, record);
+    }
+
+    fn push_refusal(&mut self, slot: &str, kind: &str, record: Value) {
         *self
             .slots
             .entry(slot.to_owned())
@@ -239,8 +283,7 @@ impl PoolOut {
             .refused
             .entry(kind.to_owned())
             .or_default() += 1;
-        self.refusals
-            .push(json!({"id": row_id_in(source, slot, key), "kind": kind}).to_string());
+        self.refusals.push(record.to_string());
     }
 
     fn admit(&mut self, slot: &str, mut row: Value, line: &Line, pair: &str) {
@@ -449,12 +492,16 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     let mut out: [PoolOut; 3] = Default::default();
     let mut lines = 0u64;
     let mut render_refused: BTreeMap<String, u64> = BTreeMap::new();
+    let mut render_by_field_kind: BTreeMap<String, u64> = BTreeMap::new();
     for (i, raw) in text.lines().enumerate() {
         let line = parse_line(i + 1, raw)?;
         let render = pool_line(&line, &door, &mut out)
             .map_err(|e| format!("train.jsonl line {}: {e}", i + 1))?;
         if let Some(kind) = render {
             *render_refused.entry(kind).or_default() += 1;
+            for fk in render_field_kinds(&line) {
+                *render_by_field_kind.entry(fk).or_default() += 1;
+            }
         }
         lines += 1;
     }
@@ -514,6 +561,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                         slot.clone(),
                         json!({"admitted": c.admitted, "redaction_changed": c.redaction_changed,
                                "refused_by_kind": c.refused,
+                               "refused_by_field_kind": c.refused_by_field_kind,
                                "admitted_by_teacher_pair": c.by_teacher_pair}),
                     )
                 })
@@ -526,7 +574,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             summary.push(format!("{name} {}", p.rows.len()));
         }
         let report = json!({
-            "format": "qd-job-pool.v1",
+            "format": POOL_FORMAT,
             "inputs": {
                 "pairs_report_sha256": io.pairs_report_sha256,
                 "split_report_sha256": io.split_report_sha256,
@@ -536,13 +584,16 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                 "train_lines": lines,
             },
             "title_location_refused_lines": render_refused,
+            "title_location_refused_by_field_kind": render_by_field_kind,
             "loss_weight": LOSS_WEIGHT,
             "pools": pools,
             "stops": stops,
             "note": "counts only: no key, text, value, option or per-class count. The agreed \
                      pool's admitted and disagree counts are train agreement \
                      (amendment_2026_11_11_j3_pool train_agreement): read only after the \
-                     decidability step. The single-reader pools are report-only until owner q2.",
+                     decidability step. The posting key is screened as an identifier \
+                     (amendment_2026_11_13_j3_key_screen). The single-reader pools may train \
+                     only as the pre-registration's owner questions allow.",
         });
         let rp = dir.join("report.json");
         files::write_synced_new(&rp, report.to_string().as_bytes())?;

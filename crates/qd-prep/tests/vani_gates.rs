@@ -410,6 +410,27 @@ fn a_row_that_still_carries_one_after_redaction_is_refused() {
 }
 
 #[test]
+fn a_numeric_job_id_in_the_key_is_admitted_and_a_formatted_number_in_the_key_is_not() {
+    // amendment_2026_11_13_j3_key_screen: a digits-only run in a posting key is a job id.
+    let d = scratch("numeric-key");
+    let door = build_door(&d);
+    let other = other_text();
+    let p = pool(
+        &d,
+        &door,
+        &[
+            agreed("gh:acme:4012345678", &other),
+            agreed("gh:acme:415-555-1234", &other.replace("Harbourlight", "Harbourlight Two")),
+        ],
+    );
+    assert_eq!(p.code, Some(0), "{}", p.stderr);
+    let rows = p.rows();
+    assert_eq!(rows.len(), 1, "refusals: {:?}", p.refusals());
+    assert_eq!(rows[0]["posting_key"], "gh:acme:4012345678");
+    assert_eq!(p.kinds(), vec!["residual_pii"]);
+}
+
+#[test]
 fn a_secret_in_a_row_is_refused_not_redacted() {
     let d = scratch("secret");
     let door = build_door(&d);

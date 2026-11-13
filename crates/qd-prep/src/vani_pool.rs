@@ -15,7 +15,8 @@
 //!    Vani exported it, before redaction.
 //! 3. **The text is redacted** ([`redact`]) and nothing is left: [`residual`] finds no email,
 //!    phone number or signature-block name in the text, the key, the teacher ids, the slot or the
-//!    labels; the repository's one secret screen (`secret_like_prefix`) finds no credential; and
+//!    labels (the key is an identifier: a digits-only run in it is a job id, not a phone number,
+//!    [`residual_identifier`]); the repository's one secret screen (`secret_like_prefix`) finds no credential; and
 //!    at least [`redact::MIN_WORDS_AFTER`] words survive. Otherwise the row is refused, never
 //!    passed on partly cleaned.
 //!
@@ -35,7 +36,7 @@ use serde_json::{Value, json};
 use crate::files;
 use crate::heldout::refuse_training_input;
 use crate::posting_door::{self, PostingDoor};
-use crate::redact::{self, content_words, redact, residual};
+use crate::redact::{self, content_words, redact, residual, residual_identifier};
 use crate::sha256::sha256_hex;
 
 /// The source of a real Vani row. `qd_preflight::pool_policy` reads the same string.
@@ -199,7 +200,20 @@ pub fn row_id_in(source: &str, slot: &str, posting_key: &str) -> String {
 }
 
 fn screen(field: &'static str, value: &str) -> Result<(), Refusal> {
-    let kinds = residual(value);
+    screen_kinds(field, value, residual(value))
+}
+
+/// [`screen`] for an identifier: the posting key is read by [`residual_identifier`], so a
+/// numeric job id is not a phone number (amendment_2026_11_13_j3_key_screen).
+fn screen_identifier(field: &'static str, value: &str) -> Result<(), Refusal> {
+    screen_kinds(field, value, residual_identifier(value))
+}
+
+fn screen_kinds(
+    field: &'static str,
+    value: &str,
+    kinds: Vec<&'static str>,
+) -> Result<(), Refusal> {
     if !kinds.is_empty() {
         return Err(Refusal::Residual { field, kinds });
     }
@@ -212,7 +226,9 @@ fn screen(field: &'static str, value: &str) -> Result<(), Refusal> {
 /// The gates every real Vani row passes after its label is settled, agreed or single-reader:
 /// the held-out door on the text as Vani holds it, redaction with at least
 /// [`redact::MIN_WORDS_AFTER`] words left, and the residual-PII and secret screens over the
-/// redacted text, the key, the slot, each teacher id and the label. Returns the redacted text.
+/// redacted text, the key, the slot, each teacher id and the label. The key is an identifier and
+/// is read by [`residual_identifier`]; every other field by [`residual`]. Returns the redacted
+/// text.
 pub fn gate(
     posting_key: &str,
     slot: &str,
@@ -239,7 +255,7 @@ pub fn gate(
         return Err(Refusal::EmptiedByRedaction { words_left });
     }
     screen("context", &redacted.text)?;
-    screen("posting_key", posting_key)?;
+    screen_identifier("posting_key", posting_key)?;
     screen("slot", slot)?;
     for (field, t) in TEACHER_FIELDS.iter().zip(teachers) {
         screen(field, t)?;
