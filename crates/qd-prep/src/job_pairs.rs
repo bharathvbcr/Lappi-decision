@@ -1012,7 +1012,7 @@ fn read_postings_checked(bytes: &[u8], facts: &FreezeFacts) -> Result<Postings, 
     Ok(postings)
 }
 
-fn set_read_only(path: &Path) -> Result<(), String> {
+pub(crate) fn set_read_only(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))
         .map_err(|e| format!("{}: {e}", path.display()))

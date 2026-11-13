@@ -224,9 +224,9 @@ fn a_manifest_with_no_entries_or_an_unreadable_entry_is_refused() {
 // qd-train-data: the mac_only tier
 
 /// An examples.jsonl of one `vani-agreed` row and one synthetic row, and a target no row holds.
-fn train_set(dir: &Path) -> (PathBuf, PathBuf) {
+fn train_set(dir: &Path, source: &str) -> (PathBuf, PathBuf) {
     let rows = [
-        json!({"id": "v0", "source_id": "vani-agreed", "family_id": "career.jd_seniority",
+        json!({"id": "v0", "source_id": source, "family_id": "career.jd_seniority",
                "context": "a posting about a senior platform role", "options": ["senior", "mid"]}),
         json!({"id": "s0", "source_id": "lappi/synth-career", "family_id": "career.jd_seniority",
                "context": "a synthetic posting about an intern role", "options": ["senior", "mid"]}),
@@ -247,8 +247,12 @@ fn train_set(dir: &Path) -> (PathBuf, PathBuf) {
 }
 
 fn mac_only_line(extra: &[&str]) -> String {
+    mac_only_line_for("vani-agreed", extra)
+}
+
+fn mac_only_line_for(source: &str, extra: &[&str]) -> String {
     let d = tmp();
-    let (examples, targets) = train_set(&d);
+    let (examples, targets) = train_set(&d, source);
     let out = Command::new(TRAIN_DATA_BIN)
         .arg("--train")
         .arg(&examples)
@@ -287,7 +291,7 @@ fn vani_agreed_rows_in_a_run_stated_to_be_on_the_mac_pass_this_tier() {
 #[test]
 fn an_unknown_run_target_is_a_usage_error() {
     let d = tmp();
-    let (examples, targets) = train_set(&d);
+    let (examples, targets) = train_set(&d, "vani-agreed");
     let out = Command::new(TRAIN_DATA_BIN)
         .arg("--train")
         .arg(&examples)
@@ -297,4 +301,35 @@ fn an_unknown_run_target_is_a_usage_error() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(2));
+}
+
+#[test]
+fn the_job_pools_single_reader_sources_are_fenced_to_the_mac_like_agreed_rows() {
+    // qd-prep job-pool's arm c' and c'' rows each carry one real reading: Mac only (ruling 12).
+    for source in [
+        qd_prep::job_pool::SONNET_SINGLE_SOURCE,
+        qd_prep::job_pool::D1_SINGLE_SOURCE,
+    ] {
+        let cloud = mac_only_line_for(source, &["--run-target", "cloud"]);
+        assert!(
+            cloud.starts_with("tier mac_only: FAILED hits=1"),
+            "{source}: {cloud:?}"
+        );
+        let unstated = mac_only_line_for(source, &[]);
+        assert!(
+            unstated.starts_with("tier mac_only: FAILED hits=1"),
+            "{source}: {unstated:?}"
+        );
+        let mac = mac_only_line_for(source, &["--run-target", "mac"]);
+        assert!(
+            mac.starts_with("tier mac_only: PASS hits=0"),
+            "{source}: {mac:?}"
+        );
+        let train = manifest(Some("public"), vec![entry("r0", source, "mit")]);
+        let line = line_for(&train, None);
+        assert!(
+            line.starts_with("Fail adapter_visibility"),
+            "{source}: {line:?}"
+        );
+    }
 }

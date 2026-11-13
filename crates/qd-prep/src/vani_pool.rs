@@ -187,8 +187,13 @@ pub fn agree(pair: &Pair) -> Result<Agreed, Refusal> {
 
 /// The row id: slot and a digest of the key, so the row names its posting without echoing the key.
 fn row_id(slot: &str, posting_key: &str) -> String {
+    row_id_in(VANI_AGREED_SOURCE, slot, posting_key)
+}
+
+/// The row id under `source`: rows of two pools for one posting and slot never share an id.
+pub fn row_id_in(source: &str, slot: &str, posting_key: &str) -> String {
     format!(
-        "{VANI_AGREED_SOURCE}:{slot}:{}",
+        "{source}:{slot}:{}",
         &sha256_hex(posting_key.as_bytes())[..16]
     )
 }
@@ -204,36 +209,92 @@ fn screen(field: &'static str, value: &str) -> Result<(), Refusal> {
     }
 }
 
-/// Admit one pair as a row, or say why not.
-pub fn admit(pair: &Pair, door: &PostingDoor) -> Result<Value, Refusal> {
-    let agreed = agree(pair)?;
-    door.check(&pair.posting_key, &pair.text)
-        .map_err(Refusal::Door)?;
-    let redacted = redact(&pair.text);
+/// The gates every real Vani row passes after its label is settled, agreed or single-reader:
+/// the held-out door on the text as Vani holds it, redaction with at least
+/// [`redact::MIN_WORDS_AFTER`] words left, and the residual-PII and secret screens over the
+/// redacted text, the key, the slot, each teacher id and the label. Returns the redacted text.
+pub fn gate(
+    posting_key: &str,
+    slot: &str,
+    text: &str,
+    teachers: &[&str],
+    label: &str,
+    door: &PostingDoor,
+) -> Result<redact::Redacted, Refusal> {
+    const TEACHER_FIELDS: [&str; 2] = ["teacher[0]", "teacher[1]"];
+    if teachers.is_empty() || teachers.len() > TEACHER_FIELDS.len() {
+        return Err(Refusal::ReadingCount(teachers.len()));
+    }
+    nonempty(posting_key, "posting_key")?;
+    nonempty(slot, "slot")?;
+    nonempty(text, "text")?;
+    nonempty(label, "label")?;
+    for t in teachers {
+        nonempty(t, "teacher")?;
+    }
+    door.check(posting_key, text).map_err(Refusal::Door)?;
+    let redacted = redact(text);
     let words_left = content_words(&redacted.text);
     if words_left < redact::MIN_WORDS_AFTER {
         return Err(Refusal::EmptiedByRedaction { words_left });
     }
     screen("context", &redacted.text)?;
-    screen("posting_key", &pair.posting_key)?;
-    screen("slot", &pair.slot)?;
-    screen("teacher[0]", &agreed.teachers[0])?;
-    screen("teacher[1]", &agreed.teachers[1])?;
-    screen("label", &agreed.label)?;
-    Ok(json!({
-        "id": row_id(&pair.slot, &pair.posting_key),
-        "source": VANI_AGREED_SOURCE,
-        "source_id": VANI_AGREED_SOURCE,
-        "posting_key": pair.posting_key,
-        "slot": pair.slot,
-        "label": agreed.label,
-        "teachers": agreed.teachers,
-        "readings": agreed.readings,
+    screen("posting_key", posting_key)?;
+    screen("slot", slot)?;
+    for (field, t) in TEACHER_FIELDS.iter().zip(teachers) {
+        screen(field, t)?;
+    }
+    screen("label", label)?;
+    Ok(redacted)
+}
+
+/// A row of `source`: the label, who read it, and the redacted text.
+pub fn row(
+    source: &str,
+    posting_key: &str,
+    slot: &str,
+    label: &str,
+    teachers: &[String],
+    readings: &[String],
+    redacted: &redact::Redacted,
+) -> Value {
+    json!({
+        "id": row_id_in(source, slot, posting_key),
+        "source": source,
+        "source_id": source,
+        "posting_key": posting_key,
+        "slot": slot,
+        "label": label,
+        "teachers": teachers,
+        "readings": readings,
         "context": redacted.text,
         "redaction": {
             "emails": redacted.emails, "phones": redacted.phones, "names": redacted.names,
         },
-    }))
+    })
+}
+
+/// Admit one pair as a row, or say why not.
+pub fn admit(pair: &Pair, door: &PostingDoor) -> Result<Value, Refusal> {
+    let agreed = agree(pair)?;
+    let teachers = [agreed.teachers[0].as_str(), agreed.teachers[1].as_str()];
+    let redacted = gate(
+        &pair.posting_key,
+        &pair.slot,
+        &pair.text,
+        &teachers,
+        &agreed.label,
+        door,
+    )?;
+    Ok(row(
+        VANI_AGREED_SOURCE,
+        &pair.posting_key,
+        &pair.slot,
+        &agreed.label,
+        &agreed.teachers,
+        &agreed.readings,
+        &redacted,
+    ))
 }
 
 fn parse_pair(line_no: usize, line: &str) -> Result<Pair, String> {

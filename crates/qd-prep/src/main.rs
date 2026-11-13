@@ -58,6 +58,15 @@
 //!   amendment, refused while the split report names a stop no owner ruling in the
 //!   pre-registration accepts -> `DIR/{train,val}.jsonl`,
 //!   `HDIR2/{test_time,test_employer,heldout_owner}.jsonl`, each with a `kb_match/` beside.
+//! - `qd-prep job-pool --pairs-dir DIR --pairs-report-sha256 H --split-dir HDIR
+//!   --split-report-sha256 H2 --out-dir OUT`: the
+//!   job model's train lines (jd only) as per-(posting, slot) rows through the vani-pool gates
+//!   (see `qd_prep::job_pool`) -> `OUT/{agreed,sonnet_single,d1_single}/{rows.jsonl,
+//!   refusals.jsonl}` and `OUT/report.json`, counts only.
+//! - `qd-prep job-decidability --heldout-pairs-dir HDIR --heldout-report-sha256 H --out-dir HDIR2`:
+//!   Sonnet-reference counts per cell, slot and option on the held-out lines, and each headline
+//!   class declared decidable or not (see `qd_prep::job_decidability`) -> `HDIR2/report.json`;
+//!   `HDIR2` must carry a held-out marker.
 //! - `qd-prep convert --config C --view-record VR --pool NAME [--licence-cache F] --out-dir DIR`:
 //!   one downloaded v6 dataset as a decision pool (see `qd_prep::convert`), the same pool shape
 //!   `decisions` writes; `swe-rebench-filter` and `injections` write a view and a corpus.
@@ -157,6 +166,46 @@ enum Command {
     /// The job model's lines: Vani readings admitted and paired by J1 and its J2 amendment,
     /// placed by `job-split` (`qd_prep::job_pairs::run`).
     JobPairs(JobPairsIo),
+    /// The job model's train lines as per-(posting, slot) rows through the vani-pool gates:
+    /// the agreed pool and the Sonnet- and d1-single pools (`qd_prep::job_pool::run`).
+    JobPool(JobPoolIo),
+    /// The job model's decidability step: Sonnet-reference counts per cell and each headline
+    /// class declared decidable or not (`qd_prep::job_decidability::run`).
+    JobDecidability(JobDecidabilityIo),
+}
+
+/// `qd-prep job-decidability`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobDecidabilityIo {
+    /// `job-pairs`' held-out output directory.
+    #[arg(long)]
+    heldout_pairs_dir: PathBuf,
+    /// The sha256 its `report.json` must hash to (the `job-model-j2-pairs` ledger row's).
+    #[arg(long)]
+    heldout_report_sha256: String,
+    /// The directory to create; refused unless it carries a held-out marker.
+    #[arg(long)]
+    out_dir: PathBuf,
+}
+
+/// `qd-prep job-pool`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobPoolIo {
+    /// `job-pairs`' main output directory; its `train.jsonl` must hash to its `report.json`.
+    #[arg(long)]
+    pairs_dir: PathBuf,
+    /// The sha256 the pairs `report.json` must hash to (the `job-model-j2-pairs` ledger row's).
+    #[arg(long)]
+    pairs_report_sha256: String,
+    /// `job-split`'s output directory; its `signatures.json` is the held-out posting door.
+    #[arg(long)]
+    split_dir: PathBuf,
+    /// The sha256 the split `report.json` must hash to.
+    #[arg(long)]
+    split_report_sha256: String,
+    /// The directory to create; refused if it carries a held-out marker, or exists.
+    #[arg(long)]
+    out_dir: PathBuf,
 }
 
 /// `qd-prep job-split`'s inputs. Every one is required; none has a default.
@@ -675,6 +724,20 @@ fn main() -> ExitCode {
             out_dir: &io.out_dir,
             heldout_out_dir: &io.heldout_out_dir,
         }),
+        Command::JobPool(io) => qd_prep::job_pool::run(&qd_prep::job_pool::Inputs {
+            pairs_dir: &io.pairs_dir,
+            pairs_report_sha256: &io.pairs_report_sha256,
+            split_dir: &io.split_dir,
+            split_report_sha256: &io.split_report_sha256,
+            out_dir: &io.out_dir,
+        }),
+        Command::JobDecidability(io) => {
+            qd_prep::job_decidability::run(&qd_prep::job_decidability::Inputs {
+                heldout_pairs_dir: &io.heldout_pairs_dir,
+                heldout_report_sha256: &io.heldout_report_sha256,
+                out_dir: &io.out_dir,
+            })
+        }
     };
     match result {
         Ok(line) => {
