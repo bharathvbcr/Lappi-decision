@@ -31,4 +31,6 @@ pub mod extract;
 #[cfg(target_os = "macos")]
 pub mod posting_forward;
 #[cfg(target_os = "macos")]
+pub mod ready_rows;
+#[cfg(target_os = "macos")]
 pub mod tower;

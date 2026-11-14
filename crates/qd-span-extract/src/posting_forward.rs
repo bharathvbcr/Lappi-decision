@@ -38,9 +38,68 @@ pub struct PostingExtractArgs {
     pub ojas_checkout: PathBuf,
 }
 
-struct Encoded {
-    id: String,
-    tokens: Vec<u32>,
+/// One drawn posting: its key and token ids.
+pub struct Encoded {
+    pub id: String,
+    pub tokens: Vec<u32>,
+}
+
+/// The rows a posting extract reads: every rendered posting of the snapshot, tokenized, those
+/// of 1..=[`posting_arm::MAX_TOKENS`] tokens kept, then an even stride down to `limit`.
+pub struct Draw {
+    /// Postings [`posting_arm::read_postings`] rendered.
+    pub rendered: usize,
+    /// Of those, rows within the token cap.
+    pub within_cap: usize,
+    /// The stride [`strided_ids`] took over the kept rows.
+    pub stride: usize,
+    pub selected: Vec<Encoded>,
+}
+
+/// The draw `run` forwards, with no tower: `posting-ready-rows` regenerates a ready check's
+/// rows with this same function.
+pub fn draw(snapshot: &Path, tokenizer: &Path, limit: usize) -> Result<Draw, String> {
+    let postings = posting_arm::read_postings(snapshot)?;
+    if postings.is_empty() {
+        return Err(format!("{}: no rendered posting", snapshot.display()));
+    }
+    let bytes = std::fs::read(tokenizer).map_err(|e| format!("{}: {e}", tokenizer.display()))?;
+    let tokenizer = tokenizers::Tokenizer::from_bytes(&bytes)
+        .map_err(|e| format!("{}: {e}", tokenizer.display()))?;
+    let rendered = postings.len();
+    let mut kept: Vec<Encoded> = Vec::new();
+    for (n, posting) in postings.into_iter().enumerate() {
+        let tokens = encode(&tokenizer, &posting.text)?;
+        if keep_token_length(tokens.len()) {
+            kept.push(Encoded {
+                id: posting.id,
+                tokens,
+            });
+        }
+        if n % 10_000 == 0 {
+            println!("tokenized {n}/{rendered} kept {}", kept.len());
+        }
+    }
+    if kept.is_empty() {
+        return Err(format!(
+            "no posting tokenized within 1..={} tokens",
+            posting_arm::MAX_TOKENS
+        ));
+    }
+    let within_cap = kept.len();
+    let pick = strided_ids(within_cap, limit)?;
+    let stride = posting_arm::stride(within_cap, limit);
+    let mut slots: Vec<Option<Encoded>> = kept.into_iter().map(Some).collect();
+    let selected = pick
+        .iter()
+        .map(|&i| slots[i].take().ok_or("the stride picked a row twice"))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(Draw {
+        rendered,
+        within_cap,
+        stride,
+        selected,
+    })
 }
 
 fn git_head(dir: &Path) -> Result<(String, usize), String> {
@@ -87,35 +146,8 @@ fn encode(tok: &tokenizers::Tokenizer, text: &str) -> Result<Vec<u32>, String> {
 pub fn run(a: &PostingExtractArgs) -> Result<(), String> {
     let t0 = Instant::now();
     let (ojas_head, dirty_paths) = git_head(&a.ojas_checkout)?;
-    let postings = posting_arm::read_postings(&a.snapshot)?;
-    if postings.is_empty() {
-        return Err(format!("{}: no rendered posting", a.snapshot.display()));
-    }
-    let bytes =
-        std::fs::read(&a.tokenizer).map_err(|e| format!("{}: {e}", a.tokenizer.display()))?;
-    let tokenizer = tokenizers::Tokenizer::from_bytes(&bytes)
-        .map_err(|e| format!("{}: {e}", a.tokenizer.display()))?;
-    let mut kept: Vec<Encoded> = Vec::new();
-    for (n, posting) in postings.iter().enumerate() {
-        let tokens = encode(&tokenizer, &posting.text)?;
-        if keep_token_length(tokens.len()) {
-            kept.push(Encoded {
-                id: posting.id.clone(),
-                tokens,
-            });
-        }
-        if n % 10_000 == 0 {
-            println!("tokenized {n}/{} kept {}", postings.len(), kept.len());
-        }
-    }
-    if kept.is_empty() {
-        return Err(format!(
-            "no posting tokenized within 1..={} tokens",
-            posting_arm::MAX_TOKENS
-        ));
-    }
-    let pick = strided_ids(kept.len(), a.limit)?;
-    let selected: Vec<&Encoded> = pick.iter().map(|&i| &kept[i]).collect();
+    let drawn = draw(&a.snapshot, &a.tokenizer, a.limit)?;
+    let selected: Vec<&Encoded> = drawn.selected.iter().collect();
     let lengths: Vec<u64> = selected.iter().map(|row| row.tokens.len() as u64).collect();
     let pending: Vec<usize> = (0..selected.len()).collect();
     let groups = plan_batches(&pending, &lengths, a.batch_tokens, a.max_rows)?;
@@ -216,8 +248,8 @@ pub fn run(a: &PostingExtractArgs) -> Result<(), String> {
         "tower_prefix": cfg.tower_prefix,
         "hidden": hidden,
         "max_tokens": posting_arm::MAX_TOKENS,
-        "rendered": postings.len(),
-        "within_cap": kept.len(),
+        "rendered": drawn.rendered,
+        "within_cap": drawn.within_cap,
         "written": selected.len(),
         "limit": a.limit,
     });

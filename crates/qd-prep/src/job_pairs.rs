@@ -1012,7 +1012,7 @@ fn read_postings_checked(bytes: &[u8], facts: &FreezeFacts) -> Result<Postings, 
     Ok(postings)
 }
 
-pub(crate) fn set_read_only(path: &Path) -> Result<(), String> {
+pub fn set_read_only(path: &Path) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o444))
         .map_err(|e| format!("{}: {e}", path.display()))
@@ -1191,6 +1191,37 @@ struct SplitDir {
     accepted: Option<StopRuling>,
 }
 
+/// `placements.jsonl` beside a split report: it must hash to the report's `placements_sha256`.
+/// Returns each key's `export` (the split its pairs lines carry) and that sha256. Errors name a
+/// line number, never a key.
+pub fn placements_export(
+    dir: &Path,
+    report: &Value,
+) -> Result<(HashMap<String, String>, String), String> {
+    let placements =
+        files::read_bounded(&dir.join("placements.jsonl"), MAX_STORE_BYTES, "placements")?;
+    let placements_sha = sha256_hex(&placements);
+    if report["placements_sha256"].as_str() != Some(placements_sha.as_str()) {
+        return Err("placements.jsonl does not hash to what the split report records".into());
+    }
+    let text = std::str::from_utf8(&placements).map_err(|e| format!("placements: {e}"))?;
+    let mut export = HashMap::new();
+    for (i, line) in text.lines().enumerate() {
+        let v: Value =
+            serde_json::from_str(line).map_err(|e| format!("placements line {}: {e}", i + 1))?;
+        let (Some(k), Some(e)) = (v["posting_key"].as_str(), v["export"].as_str()) else {
+            return Err(format!(
+                "placements line {}: no posting_key or export",
+                i + 1
+            ));
+        };
+        if export.insert(k.to_owned(), e.to_owned()).is_some() {
+            return Err(format!("placements line {}: a key placed twice", i + 1));
+        }
+    }
+    Ok((export, placements_sha))
+}
+
 fn read_split_dir(
     dir: &Path,
     snapshot_sha: &str,
@@ -1239,12 +1270,7 @@ fn read_split_dir(
     if report["inputs"]["snapshot_sha256"].as_str() != Some(snapshot_sha) {
         return Err("the split was computed from another snapshot".into());
     }
-    let placements =
-        files::read_bounded(&dir.join("placements.jsonl"), MAX_STORE_BYTES, "placements")?;
-    let placements_sha = sha256_hex(&placements);
-    if report["placements_sha256"].as_str() != Some(placements_sha.as_str()) {
-        return Err("placements.jsonl does not hash to what the split report records".into());
-    }
+    let (export, placements_sha) = placements_export(dir, &report)?;
     if let Some(r) = &accepted
         && r.placements_sha256 != placements_sha
     {
@@ -1252,21 +1278,6 @@ fn read_split_dir(
             "{} rules on placements {}, not these ({placements_sha})",
             r.amendment, r.placements_sha256
         ));
-    }
-    let text = std::str::from_utf8(&placements).map_err(|e| format!("placements: {e}"))?;
-    let mut export = HashMap::new();
-    for (i, line) in text.lines().enumerate() {
-        let v: Value =
-            serde_json::from_str(line).map_err(|e| format!("placements line {}: {e}", i + 1))?;
-        let (Some(k), Some(e)) = (v["posting_key"].as_str(), v["export"].as_str()) else {
-            return Err(format!(
-                "placements line {}: no posting_key or export",
-                i + 1
-            ));
-        };
-        if export.insert(k.to_owned(), e.to_owned()).is_some() {
-            return Err(format!("placements line {}: a key placed twice", i + 1));
-        }
     }
     Ok(SplitDir {
         export,

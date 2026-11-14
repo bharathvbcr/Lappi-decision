@@ -49,8 +49,12 @@ pub fn strided_ids(n: usize, limit: usize) -> Result<Vec<usize>, String> {
     if limit == 0 {
         return Err("limit is 0".into());
     }
-    let stride = (n / limit).max(1);
-    Ok((0..n).step_by(stride).take(limit).collect())
+    Ok((0..n).step_by(stride(n, limit)).take(limit).collect())
+}
+
+/// The step [`strided_ids`] takes over `n` rows for `limit` (`limit` above 0).
+pub fn stride(n: usize, limit: usize) -> usize {
+    (n / limit).max(1)
 }
 
 /// Probe weight, bit-exact with the posting oracle.
