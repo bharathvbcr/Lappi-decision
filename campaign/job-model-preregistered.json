@@ -349,5 +349,39 @@
     "two_b": "the 2B readiness row owed by inference_readiness.jd_star is this row at 2B, same draw and path",
     "split_restriction": "this draw closes GAP-JOB-READY-CHECK-ROWS-NOT-SPLIT-RESTRICTED-2026-11-11 for the J4 path; posting_forward::draw itself stays unrestricted and is not a J4 feature path",
     "optional_cap_check": "if no compared row reaches 4,096 tokens, one non-posting text of exactly 4,096 tokens may be compared ojas against torch as a tool check marked quick; it enters no decision"
+  },
+  "amendment_2026_11_14_j4_cap_parity": {
+    "dated_utc": "2026-11-14",
+    "ruled_by": "Fable (AUDIT/job-model-2026-11-09/fable-ruling-2026-11-14-j4-tessl-and-cap.md, item 2); rows, path and verdict rule drafted by the J4 lane from that ruling; reviewed and amended by Fable before commit (six text changes, 2026-11-14)",
+    "reason": "The 0.8B readiness supplement (ledger job-model-j4-ready-supplement-0.8b) passed as registered with one compared row over 2,681 tokens and none of exactly 4,096 tokens, and no real J4 row has a byte or token cut. Zero-padding parity at the widest width and the forward on cut rows has not been compared against torch. Written before any vector of these rows is computed.",
+    "scope": "record only: adds one cap-parity row per base under the unchanged bound (checks.tower_features.max_row_rel_l2 of AUDIT/ojas-span-extract-2026-11-08/parity-preregistered.json), the lock sha and zero fixed-probe flips. Moves nothing; the supplement rows are not re-judged and its 'cap length not exercised' wording stays beside every number of a base whose supplement had no 4,096-token row.",
+    "read_before_writing": "the counts of ledger rows job-model-j4-features-0.8b and job-model-j4-ready-supplement-0.8b, and two dry runs of the generator (counts and sha256 values only); no vector of these rows",
+    "rows": {
+      "generator": "AUDIT/job-model-2026-11-09/cap_rows.py (fixture generator, house Python policy category 1) at f5a083c8d652373d85acf4547ef1e1e2e931181d, run with --commit b9a7688f13139fe1ea623264e46cc4a12872e9b8 --seed 20261114 and the tokenizer below; two runs gave byte-identical files",
+      "source": "the repository's committed docs/*.md at b9a7688f13139fe1ea623264e46cc4a12872e9b8, paragraphs on blank lines, whitespace collapsed; non-posting and non-held-out. No job posting, pool row, held-out file or KB is read.",
+      "seed": 20261114,
+      "tokenizer_sha256": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927 (byte-identical for Qwen3.5-0.8B-Base and Qwen3.5-2B-Base, so one set of rows serves both bases)",
+      "kinds": {
+        "exact": "16 rows whose rendered text is exactly 4,096 tokens: no byte cut, no token cut, zero padding at the widest width",
+        "token_cut": "8 rows rendered to 4,600-6,000 tokens within 24,576 bytes: token cut only",
+        "byte_cut": "8 rows whose description is over 30,000 bytes: byte cut by render, then token cut"
+      },
+      "fixture_dir": "build/job-model-2026-11-09/cap-rows (gitignored), all 32 rows under agreed/rows.jsonl, sonnet_single and d1_single empty, report format qd-job-pool.v2 with kind j4-cap-parity-fixture",
+      "pins": {
+        "report_json_sha256": "4d5ca6c1862dbbfb67d706ff63882f458641c40f38335784b5fa96b04b2c8392",
+        "agreed_rows_jsonl_sha256": "31dcf604e102b8e11c9c990fb779c7a5d354c06709adc9b111da78349d728432",
+        "rendered_sha256_list_sha256": "04ce159032162bfe27bea9e4aee4cbc8ce968c88fd856864bb49b0b9e86cba34"
+      }
+    },
+    "path": "qd-span-extract posting-features --split train --input-dir build/job-model-2026-11-09/cap-rows --report-sha256 <report_json_sha256>, run by the J4 features binary itself (sha256 cb35302e241b3a70a421f09f5b44d740888568729033c828dc635570056e97a6, built at 8d1a72f9 in ~/Code/research/lappi-j4-pin: ojas da2e81e, tessl 31f81446), re-hashed before the run, with both checkouts clean. Output: build/job-model-2026-11-09/features/<base>/cap-parity. Every row is over 2,681 tokens, so the supplement draw writes all 32 to supplement/inputs.jsonl. These features are fixture vectors: no head reads them. The binary writes layout.j4.source \"real\" and a render string naming redacted pool context for this cache (posting_features.rs:391-394). Both are wrong for a fixture and are noted in the ledger row. The step-6 head trainer refuses any cache whose j4.report_sha256 is rows.pins.report_json_sha256.",
+    "precondition": "Before the oracle runs, the binary's own outputs (index.jsonl flags and supplement/inputs.jsonl token counts, counts only) must show: 32 distinct texts, all 32 at 4,096 tokens; the 16 exact rows with neither cut; the 8 token_cut rows with a token cut and no byte cut; the 8 byte_cut rows with both. If any differs (a Python/Rust tokenizer mismatch), the check is reported not_run, no comparison is read, and a new amendment is owed. The posting_id values of supplement/inputs.jsonl, 'sha256:' stripped, sorted, newline-joined with a trailing newline, hash to rows.pins.rendered_sha256_list_sha256. Rows map by line of agreed/rows.jsonl: 1-16 exact, 17-24 token_cut, 25-32 byte_cut. The base's tokenizer.json hashes to rows.tokenizer_sha256 at run time.",
+    "comparison": "AUDIT/job-model-2026-11-09/posting_oracle.py on CPU in fp32 forwards supplement/inputs.jsonl's token ids; ready.rs judges the binary's vectors against it with no flag. The oracle forwards the binary's own token ids, so torch checks the forward at the cap on cut-path ids, not the cut. The byte cut rests on the precondition's posting_id equality; the token cut rests on the precondition's flags and counts and the pinned build's unit tests.",
+    "verdict": "cap_parity pass iff the precondition held and ready.rs's report shows compared = 32, rows_over_bound = 0, top1_flips = 0, sha_matches_lock = true. ready.rs's own verdict reads fail on 32 rows (MIN_ROWS 500) and its exit code is 1; both are recorded verbatim as ready_rs_verdict and are not this check's verdict. Exit 2, a signal or a missing report is not_run. Anything else is fail. The ledger kind is job-model-j4-cap-parity-<base>, never cited as a readiness row.",
+    "gate": "(a) no head fit of a base reads a row with a token cut or with more rendered tokens than that base's supplement longest_selected (3,984 at 0.8B) until that base's cap-parity row is pass; (b) no held-out feature of that base is extracted (order step 11) until it is pass. Real-row head fits within the compared range are not gated by it.",
+    "on_fail": "that base's cut and over-longest_selected (3,984 at 0.8B) features are discarded, gates (a) and (b) stay shut, and nothing is moved or redrawn; a fix needs its own amendment",
+    "order": "committed alone before any synthetic-floor feature is extracted; the 0.8B row runs alongside order step 5, the 2B row alongside step 8, on the same fixture and the same binary",
+    "report": "counts only: compared, by kind, worst rel-L2, rows over bound, flips, verdict, binary and fixture sha256",
+    "relation_to_optional_cap_check": "amendment_2026_11_13_j4_ready_supplement.optional_cap_check stays quick and decision-free; this row does not substitute for it and it does not substitute for this row",
+    "two_b": "the 2B run's supplement.inputs_sha256 must equal the 0.8B run's (same fixture, binary and tokenizer); otherwise not_run"
   }
 }
