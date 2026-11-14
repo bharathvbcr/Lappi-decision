@@ -224,6 +224,40 @@ Fable's one check owed before any fit: the floor's ledger row must show every fi
 every slot with rows. An option the generator has no template for leaves the absent-option rule
 live for that cell in every arm.
 
+## Readiness supplement (same day, after order steps 2 and 3)
+
+The lead reported:
+- **Pins:** all five match.
+- **Regenerated rows:** the 0.8B ready check's 500 rows were regenerated (ledger
+  `job-model-j4-ready-0.8b`, code 4572c84d). They split as train 58, val 2, held-out 439 and
+  excluded 1. The longest is 2,681 tokens and none is at 4,096.
+
+It then asked whether a 0.8B readiness supplement is owed.
+
+**Ruling:** a 0.8B supplement is owed before any 0.8B head is fit, not before extraction. The
+ratified row stands and is not re-judged; it just does not cover what J4 now reads.
+
+**Reason:** the ratified row compared at most 2,681 tokens through `posting_forward::run` on
+snapshot text. J4 features come from a new extraction path (pool reader, truncation) at lengths
+up to 4,096. A pass on the old path and shorter rows must not be reported as a pass on the new one.
+
+**Amendment:** yes, record-only, committed alone before any 0.8B feature is computed. It adds a
+gate under the same bound and moves nothing. It was committed as
+`amendment_2026_11_13_j4_ready_supplement` (92549d8f), with Fable's text and the bound's file
+named. It covers five things:
+- **The draw:** train pool postings, deduped by rendered-text sha256 and sorted by it. Every
+  posting over 2,681 tokens is taken (stride down to 250 if more), then an even stride over the
+  rest to at least 500.
+- **The vectors compared:** the J4 train extraction's own output.
+- **The judge:** `ready.rs`, unchanged.
+- **The report:** counts only.
+- **The gate:** on fail, no head of that base is fit, its features are discarded and nothing is
+  moved.
+
+The same row at 2B is the owed 2B readiness row. This draw closes ROWS-NOT-SPLIT-RESTRICTED for
+the J4 path. One optional check is allowed outside the gate: a single non-posting text of exactly
+4,096 tokens, marked `quick`. Fable took the lead's counts as reported, without verifying them.
+
 ## Not verified by Fable
 
 - `held_out.rs` from line 1348 on, and `job_heldout_redaction.rs`.
