@@ -77,6 +77,39 @@ impl Split {
     }
 }
 
+/// Where a train run's texts come from (`amendment_2026_11_14_j4_synthetic_floor.reader`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TextSource {
+    /// Pool or pairs rows, rendered from title, location and text.
+    Real,
+    /// The synthetic floor (`qd-job-floor.v1`): each row's context is already the rendered
+    /// posting, header included, and is taken verbatim.
+    Synthetic,
+}
+
+impl TextSource {
+    pub fn parse(s: &str) -> Result<TextSource, String> {
+        match s {
+            "real" => Ok(TextSource::Real),
+            "synthetic" => Ok(TextSource::Synthetic),
+            other => Err(format!("--source {other:?}: real or synthetic")),
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            TextSource::Real => "real",
+            TextSource::Synthetic => "synthetic",
+        }
+    }
+}
+
+/// The floor's format, from the entry that writes it.
+pub const FLOOR_FORMAT: &str = qd_prep::job_floor::FORMAT;
+/// The 0.8B readiness supplement's longest compared row (ledger job-model-j4-ready-supplement-0.8b
+/// `longest_selected`): the floor's length counts report rows over it.
+pub const LONGEST_SELECTED_0_8B: usize = 3_984;
+
 /// One input file, held to its report's sha256.
 pub struct Source {
     /// The file's name as its report records it (`agreed/rows.jsonl`, `val.jsonl`).
@@ -310,9 +343,152 @@ pub fn read_sources(
     Ok((sources, got))
 }
 
+/// A floor context taken verbatim (no render), refused over the render's 24,576-byte cap,
+/// tokenized and cut head-first to [`MAX_TOKENS`] exactly as [`render_and_cut`] cuts a rendered
+/// real row. `byte_cut` is always false: the generator refuses a cut draft.
+pub fn cut_verbatim(tok: &tokenizers::Tokenizer, context: &str) -> Result<Text, String> {
+    if context.len() > synth_career::MAX_CONTEXT_BYTES {
+        return Err(format!(
+            "a floor context is {} bytes, over the render's {}",
+            context.len(),
+            synth_career::MAX_CONTEXT_BYTES
+        ));
+    }
+    let mut tokens = encode(tok, context)?;
+    let full_tokens = tokens.len();
+    if full_tokens == 0 {
+        return Err("a floor context has no token".into());
+    }
+    let token_cut = full_tokens > MAX_TOKENS;
+    tokens.truncate(MAX_TOKENS);
+    Ok(Text {
+        sha256: sha256_hex(context.as_bytes()),
+        tokens,
+        byte_cut: false,
+        token_cut,
+        full_tokens,
+    })
+}
+
+/// Read a pinned floor report and its `rows.jsonl`. A pool or pairs directory is refused by its
+/// report's format, as [`read_sources`] refuses a floor directory.
+pub fn read_floor(dir: &Path, report_sha256: &str) -> Result<(Vec<Source>, String), String> {
+    refuse_training_input(dir, "the input directory")?;
+    let bytes = files::read_bounded(&dir.join("report.json"), MAX_REPORT_BYTES, "floor report")?;
+    let got = sha256_hex(&bytes);
+    if got != report_sha256 {
+        return Err(format!(
+            "the floor report hashes to {got}, not the pinned {report_sha256}"
+        ));
+    }
+    let report: Value = serde_json::from_slice(&bytes).map_err(|e| format!("floor report: {e}"))?;
+    if report["format"].as_str() != Some(FLOOR_FORMAT) {
+        return Err(format!("the floor report is not {FLOOR_FORMAT}"));
+    }
+    let want = report["files"]["rows.jsonl"]["sha256"]
+        .as_str()
+        .ok_or("the floor report records no sha256 for rows.jsonl")?;
+    let path = dir.join("rows.jsonl");
+    refuse_training_input(&path, "an input file")?;
+    let rows = files::read_bounded(&path, MAX_ROWS_BYTES, "rows.jsonl")?;
+    let sha = sha256_hex(&rows);
+    if sha != want {
+        return Err(format!(
+            "rows.jsonl hashes to {sha}, not its report's {want}"
+        ));
+    }
+    Ok((
+        vec![Source {
+            rel: "rows.jsonl".to_owned(),
+            bytes: rows,
+            sha256: sha,
+        }],
+        got,
+    ))
+}
+
+/// Every floor row cut verbatim and deduplicated in first-seen order. A row whose
+/// `context_sha256` is not its context's is refused by line.
+pub fn prepare_floor(sources: &[Source], tok: &tokenizers::Tokenizer) -> Result<Prepared, String> {
+    let mut texts: Vec<Text> = Vec::new();
+    let mut at: HashMap<String, usize> = HashMap::new();
+    let mut index = Vec::new();
+    for src in sources {
+        let body = std::str::from_utf8(&src.bytes).map_err(|e| format!("{}: {e}", src.rel))?;
+        for (i, raw) in body.lines().enumerate() {
+            let where_ = format!("{} line {}", src.rel, i + 1);
+            let v: Value = serde_json::from_str(raw).map_err(|e| format!("{where_}: {e}"))?;
+            let context = str_of(&v, "context", &where_)?;
+            let t = cut_verbatim(tok, context).map_err(|e| format!("{where_}: {e}"))?;
+            if v["context_sha256"].as_str() != Some(t.sha256.as_str()) {
+                return Err(format!("{where_}: context_sha256 is not its context's"));
+            }
+            let feature = match at.get(&t.sha256) {
+                Some(&f) => f,
+                None => {
+                    at.insert(t.sha256.clone(), texts.len());
+                    texts.push(t.clone());
+                    texts.len() - 1
+                }
+            };
+            index.push(IndexLine {
+                source: src.rel.clone(),
+                line: i + 1,
+                feature,
+                byte_cut: t.byte_cut,
+                token_cut: t.token_cut,
+            });
+        }
+    }
+    if texts.is_empty() {
+        return Err("no floor row to extract".into());
+    }
+    Ok(Prepared { texts, index })
+}
+
+/// The floor's tokenizer-only length counts per slot (no forward): rows, the longest row's
+/// tokens, rows over [`LONGEST_SELECTED_0_8B`] and rows over [`MAX_TOKENS`].
+pub fn floor_lengths(sources: &[Source], tok: &tokenizers::Tokenizer) -> Result<Value, String> {
+    #[derive(Default)]
+    struct Per {
+        rows: u64,
+        max_tokens: usize,
+        over_longest_selected: u64,
+        over_cap: u64,
+    }
+    let mut per: BTreeMap<String, Per> = BTreeMap::new();
+    for src in sources {
+        let body = std::str::from_utf8(&src.bytes).map_err(|e| format!("{}: {e}", src.rel))?;
+        for (i, raw) in body.lines().enumerate() {
+            let where_ = format!("{} line {}", src.rel, i + 1);
+            let v: Value = serde_json::from_str(raw).map_err(|e| format!("{where_}: {e}"))?;
+            let slot = str_of(&v, "slot", &where_)?;
+            let t = cut_verbatim(tok, str_of(&v, "context", &where_)?)
+                .map_err(|e| format!("{where_}: {e}"))?;
+            let p = per.entry(slot.to_owned()).or_default();
+            p.rows += 1;
+            p.max_tokens = p.max_tokens.max(t.full_tokens);
+            p.over_longest_selected += u64::from(t.full_tokens > LONGEST_SELECTED_0_8B);
+            p.over_cap += u64::from(t.full_tokens > MAX_TOKENS);
+        }
+    }
+    let by_slot: serde_json::Map<String, Value> = per
+        .into_iter()
+        .map(|(s, p)| {
+            (
+                s,
+                json!({"rows": p.rows, "max_tokens": p.max_tokens,
+                       "over_3984": p.over_longest_selected, "over_4096": p.over_cap}),
+            )
+        })
+        .collect();
+    Ok(json!({"byte_cut_rows": 0, "by_slot": by_slot}))
+}
+
 /// What a run read and ran on, recorded in `layout.json`.
 pub struct Identity {
     pub split: Split,
+    pub source: TextSource,
     pub report_sha256: String,
     pub tokenizer_sha256: String,
     pub config_sha256: String,
@@ -385,13 +561,21 @@ pub fn write_outputs(
         .iter()
         .map(|s| (s.rel.clone(), json!(s.sha256)))
         .collect();
+    let render = match identity.source {
+        TextSource::Real => {
+            "synth_career::render(title, location, text, \"\"); train text = pool row context (redacted), val text = line description (raw)"
+        }
+        TextSource::Synthetic => {
+            "none: the floor row's context is the generator's rendered posting (Target roles header included), taken verbatim"
+        }
+    };
     layout["j4"] = json!({
         "format": FORMAT,
         "split": identity.split.name(),
-        "source": "real",
+        "source": identity.source.name(),
         "report_sha256": identity.report_sha256,
         "inputs": inputs,
-        "render": "synth_career::render(title, location, text, \"\"); train text = pool row context (redacted), val text = line description (raw)",
+        "render": render,
         "cut": "tokenizer.json add_special_tokens false, first 4,096 tokens kept; feature at the last kept token",
         "tokenizer_sha256": identity.tokenizer_sha256,
         "config_sha256": identity.config_sha256,
@@ -421,7 +605,7 @@ pub fn write_outputs(
         "ojas_head": identity.ojas_head,
         "tessl_head": identity.tessl_head,
     });
-    if identity.split == Split::Train {
+    if identity.split == Split::Train && identity.source == TextSource::Real {
         let lengths: Vec<(String, usize)> = prepared
             .texts
             .iter()
@@ -472,6 +656,8 @@ fn file_sha256(path: &Path) -> Result<String, String> {
 
 pub struct FeaturesArgs<'a> {
     pub split: Split,
+    /// Synthetic is train only and reads a `qd-job-floor.v1` directory.
+    pub source: TextSource,
     /// Train: the pool-v2 directory. Val: the train-side pairs directory.
     pub input_dir: &'a Path,
     pub report_sha256: &'a str,
@@ -499,12 +685,21 @@ pub fn run(a: &FeaturesArgs<'_>) -> Result<String, String> {
              are extracted from clean checkouts only"
         ));
     }
-    let (sources, report_sha256) = read_sources(a.split, a.input_dir, a.report_sha256)?;
+    if a.source == TextSource::Synthetic && a.split != Split::Train {
+        return Err("--source synthetic is train only: the floor never enters val or test".into());
+    }
+    let (sources, report_sha256) = match a.source {
+        TextSource::Real => read_sources(a.split, a.input_dir, a.report_sha256)?,
+        TextSource::Synthetic => read_floor(a.input_dir, a.report_sha256)?,
+    };
     let tok_bytes =
         std::fs::read(a.tokenizer).map_err(|e| format!("{}: {e}", a.tokenizer.display()))?;
     let tok = tokenizers::Tokenizer::from_bytes(&tok_bytes)
         .map_err(|e| format!("{}: {e}", a.tokenizer.display()))?;
-    let prepared = prepare(a.split, &sources, &tok)?;
+    let prepared = match a.source {
+        TextSource::Real => prepare(a.split, &sources, &tok)?,
+        TextSource::Synthetic => prepare_floor(&sources, &tok)?,
+    };
     println!(
         "prepared {} rows, {} distinct texts",
         prepared.index.len(),
@@ -514,6 +709,7 @@ pub fn run(a: &FeaturesArgs<'_>) -> Result<String, String> {
     let (vectors, hidden, tower_prefix) = forward_last(&a.tower, &rows)?;
     let identity = Identity {
         split: a.split,
+        source: a.source,
         report_sha256,
         tokenizer_sha256: sha256_hex(&tok_bytes),
         config_sha256: file_sha256(a.tower.config)?,

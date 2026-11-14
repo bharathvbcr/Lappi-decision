@@ -265,6 +265,7 @@ fn the_cache_opens_as_a_posting_cache_indexes_every_row_and_carries_no_key() {
         .collect();
     let identity = Identity {
         split: Split::Train,
+        source: TextSource::Real,
         report_sha256: "r".repeat(64),
         tokenizer_sha256: "t".repeat(64),
         config_sha256: "c".repeat(64),
@@ -315,4 +316,158 @@ fn the_cache_opens_as_a_posting_cache_indexes_every_row_and_carries_no_key() {
         );
     }
     assert!(!supplement.contains("zeta"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// The synthetic floor (amendment_2026_11_14_j4_synthetic_floor.reader and .tests).
+
+const HEADERED: &str = "Target roles: early-career ML engineer\n\nTitle: Data Engineer\nLocation: London, UK\n\nWe sponsor visas.";
+
+fn floor_row(slot: &str, context: &str) -> Value {
+    json!({"family": "career.jd_sponsorship", "slot": slot, "class_index": 0,
+           "class": "sponsors_visa", "template": "visa-uk", "r": 0, "context": context,
+           "context_sha256": sha256_hex(context.as_bytes())})
+}
+
+fn write_floor(dir: &Path, lines: &[Value]) -> String {
+    let s = source("rows.jsonl", lines);
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("rows.jsonl"), &s.bytes).unwrap();
+    let report = json!({"format": FLOOR_FORMAT,
+                        "files": {"rows.jsonl": {"sha256": s.sha256, "lines": lines.len()}}})
+    .to_string();
+    std::fs::write(dir.join("report.json"), &report).unwrap();
+    sha256_hex(report.as_bytes())
+}
+
+#[test]
+fn a_headered_floor_row_is_wrapped_again_by_the_pool_path_and_kept_verbatim_by_the_floor_path() {
+    // 8d1a72f9's train path renders title, location and context: a floor context, already
+    // rendered, would be wrapped a second time and its feature would not be its text's.
+    let row = floor_row("sponsorship", HEADERED);
+    let twice = render_and_cut(&tok(), "Data Engineer", "London, UK", HEADERED).unwrap();
+    assert_ne!(twice.sha256, row["context_sha256"].as_str().unwrap());
+    let once = cut_verbatim(&tok(), HEADERED).unwrap();
+    assert_eq!(once.sha256, row["context_sha256"].as_str().unwrap());
+    assert_eq!(once.tokens, encode(&tok(), HEADERED).unwrap());
+    assert!(!once.byte_cut && !once.token_cut);
+
+    let p = prepare_floor(&[source("rows.jsonl", &[row.clone(), row])], &tok()).unwrap();
+    assert_eq!(p.texts.len(), 1);
+    assert_eq!(p.index.len(), 2);
+    assert_eq!(p.index[1].feature, 0);
+}
+
+#[test]
+fn a_floor_context_is_cut_at_4096_tokens_and_refused_over_the_byte_cap() {
+    let t = cut_verbatim(&tok(), &long_text()).unwrap();
+    assert_eq!(t.tokens.len(), MAX_TOKENS);
+    assert!(t.token_cut && !t.byte_cut);
+    let over = "a".repeat(synth_career::MAX_CONTEXT_BYTES + 1);
+    assert!(
+        cut_verbatim(&tok(), &over)
+            .unwrap_err()
+            .contains("over the render's")
+    );
+}
+
+#[test]
+fn a_floor_row_whose_sha_is_not_its_contexts_is_refused_by_line() {
+    let mut row = floor_row("sponsorship", HEADERED);
+    row["context_sha256"] = json!("0".repeat(64));
+    let e = prepare_floor(&[source("rows.jsonl", &[row])], &tok())
+        .err()
+        .unwrap();
+    assert!(
+        e.contains("rows.jsonl line 1") && e.contains("context_sha256"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_floor_directory_is_refused_on_the_pool_path_and_a_pool_directory_on_the_floor_path() {
+    let root = temp("floor-paths");
+    let floor = root.join("floor");
+    let floor_pin = write_floor(&floor, &[floor_row("sponsorship", HEADERED)]);
+    let (sources, got) = read_floor(&floor, &floor_pin).unwrap();
+    assert_eq!((sources.len(), got.as_str()), (1, floor_pin.as_str()));
+    let e = read_sources(Split::Train, &floor, &floor_pin)
+        .err()
+        .unwrap();
+    assert!(e.contains("is not qd-job-pool.v2"), "{e}");
+
+    let pool = root.join("pool-v2");
+    let pool_pin = write_pool(
+        &pool,
+        &[("agreed", &[pool_row(KEY_A, "work_mode", "text")])],
+    );
+    let e = read_floor(&pool, &pool_pin).err().unwrap();
+    assert!(e.contains("is not qd-job-floor.v1"), "{e}");
+
+    let held = root.join("heldout").join("floor");
+    let held_pin = write_floor(&held, &[floor_row("sponsorship", HEADERED)]);
+    assert!(
+        read_floor(&held, &held_pin)
+            .err()
+            .unwrap()
+            .contains("held-out")
+    );
+}
+
+#[test]
+fn a_floor_cache_says_synthetic_and_writes_no_supplement() {
+    let root = temp("floor-cache");
+    let sources = [source("rows.jsonl", &[floor_row("sponsorship", HEADERED)])];
+    let p = prepare_floor(&sources, &tok()).unwrap();
+    let vectors = vec![vec![0.25_f32; 4]];
+    let identity = Identity {
+        split: Split::Train,
+        source: TextSource::Synthetic,
+        report_sha256: "r".repeat(64),
+        tokenizer_sha256: "t".repeat(64),
+        config_sha256: "c".repeat(64),
+        weights_sha256: "w".repeat(64),
+        ojas_head: "a".repeat(40),
+        tessl_head: "b".repeat(40),
+        tower_prefix: "model.language_model".to_owned(),
+    };
+    let out = root.join("features");
+    let mut report = Value::Null;
+    files::write_new_dir(&out, |dir| {
+        report = write_outputs(dir, &p, &vectors, 4, &sources, &identity)?;
+        Ok(())
+    })
+    .unwrap();
+    let layout: Value =
+        serde_json::from_slice(&std::fs::read(out.join("layout.json")).unwrap()).unwrap();
+    assert_eq!(layout["j4"]["source"], "synthetic");
+    assert!(
+        layout["j4"]["render"]
+            .as_str()
+            .unwrap()
+            .starts_with("none:")
+    );
+    assert!(!out.join("supplement").exists());
+    assert!(report.get("supplement").is_none());
+    assert_eq!(
+        TextSource::parse("synthetic").unwrap(),
+        TextSource::Synthetic
+    );
+    assert!(TextSource::parse("floor").is_err());
+}
+
+#[test]
+fn floor_lengths_count_per_slot_with_no_forward() {
+    let rows = [
+        floor_row("sponsorship", HEADERED),
+        floor_row("sponsorship", &long_text()),
+        floor_row("work_mode", "Title: X\nLocation: Y\n\nRemote."),
+    ];
+    let v = floor_lengths(&[source("rows.jsonl", &rows)], &tok()).unwrap();
+    assert_eq!(v["byte_cut_rows"], 0);
+    assert_eq!(v["by_slot"]["sponsorship"]["rows"], 2);
+    assert_eq!(v["by_slot"]["sponsorship"]["over_4096"], 1);
+    assert_eq!(v["by_slot"]["sponsorship"]["over_3984"], 1);
+    assert_eq!(v["by_slot"]["work_mode"]["over_4096"], 0);
+    assert!(v["by_slot"]["sponsorship"]["max_tokens"].as_u64().unwrap() > 4096);
 }

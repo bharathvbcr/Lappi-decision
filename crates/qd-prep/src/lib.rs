@@ -72,6 +72,7 @@ pub mod files;
 pub mod gitcli;
 pub mod heldout;
 pub mod job_decidability;
+pub mod job_floor;
 pub mod job_heldout_redaction;
 pub mod job_pairs;
 pub mod job_pool;

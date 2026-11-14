@@ -180,6 +180,23 @@ enum Command {
     /// The held-out redaction count: per cell, the val and held-out jd lines the pools' own
     /// screens would have changed or refused (`qd_prep::job_heldout_redaction::run`).
     JobHeldoutRedaction(JobHeldoutRedactionIo),
+    /// The J4 synthetic floor: the career generator at the smallest rows_per_template where
+    /// every (slot, class) cell holds the config's distinct minimum (`qd_prep::job_floor::run`).
+    JobFloor(JobFloorIo),
+}
+
+/// `qd-prep job-floor`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobFloorIo {
+    /// The floor config (`data/synth/career-floor-j4-2026-11-14.json`).
+    #[arg(long)]
+    config: PathBuf,
+    /// The sha256 the config must hash to (the floor amendment's).
+    #[arg(long)]
+    config_sha256: String,
+    /// The directory to create.
+    #[arg(long)]
+    out_dir: PathBuf,
 }
 
 /// `qd-prep job-heldout-redaction`'s inputs. Every one is required; none has a default.
@@ -775,6 +792,11 @@ fn main() -> ExitCode {
                 out_dir: &io.out_dir,
             })
         }
+        Command::JobFloor(io) => qd_prep::job_floor::run(&qd_prep::job_floor::Inputs {
+            config: &io.config,
+            config_sha256: &io.config_sha256,
+            out_dir: &io.out_dir,
+        }),
     };
     match result {
         Ok(line) => {
