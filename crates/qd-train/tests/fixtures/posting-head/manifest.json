@@ -1,0 +1,22 @@
+{
+ "files": {
+  "dcsrch.json": "fbdb75af5d97cd7f19d2894b76c8a0d060459cc7258ee5fda6ed683e984d71a5",
+  "linear.json": "5c9e7b922417a88b4259238ad28df3d74c86a6aa510c5315ac1e45363cf3599e",
+  "mlp.json": "6f27529462c45a553972de8e37c90a4ef14f53977c4f49faa09ca87b12746529"
+ },
+ "generator": {
+  "numpy": "2.5.0",
+  "python": "3.14.10",
+  "scipy": "1.18.0",
+  "script": "tools/posting_head_oracle.py",
+  "script_sha256": "584ba177118453fe8a43006342eb790ee949e95e62d5142ee34d5517a279fd0a",
+  "seed": 20261114,
+  "torch": "2.12.1",
+  "torch_threads": 1
+ },
+ "preregistration": {
+  "file": "preregistration.json",
+  "sha256": "056ef1a32956aeb59e532785bc7a86d11c39b7963566a036202fb0cbeed41382"
+ },
+ "what": "J4 posting-head oracle fixtures (amendment_2026_11_14_j4_head_trainer.oracle)"
+}

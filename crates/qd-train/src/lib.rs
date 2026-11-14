@@ -26,6 +26,7 @@ pub mod np_random;
 pub mod npy;
 pub mod npz;
 pub mod objective;
+pub mod posting_head;
 pub mod pyjson;
 pub mod remap;
 pub mod shards;

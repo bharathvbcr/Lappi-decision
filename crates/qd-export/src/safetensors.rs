@@ -429,7 +429,29 @@ pub type DataOffsets = Vec<(u64, u64)>;
 ///
 /// Returned with the [`DataOffsets`] of each tensor, in the same order.
 pub fn header_bytes(plan: &[PlannedTensor]) -> std::result::Result<(Vec<u8>, DataOffsets), String> {
-    let mut s = String::from("{\"__metadata__\":{\"format\":\"pt\"}");
+    header_bytes_with_metadata(plan, &BTreeMap::new())
+}
+
+/// [`header_bytes`] with string metadata beside `"format": "pt"`, in key order. An empty map
+/// gives exactly [`header_bytes`]'s bytes. A `format` key is refused: the format entry is the
+/// writer's, not the caller's.
+pub fn header_bytes_with_metadata(
+    plan: &[PlannedTensor],
+    metadata: &BTreeMap<String, String>,
+) -> std::result::Result<(Vec<u8>, DataOffsets), String> {
+    let mut s = String::from("{\"__metadata__\":{\"format\":\"pt\"");
+    for (k, v) in metadata {
+        if k == "format" {
+            return Err("metadata key \"format\" is the writer's".into());
+        }
+        let k = serde_json::to_string(k).map_err(|e| format!("metadata key: {e}"))?;
+        let v = serde_json::to_string(v).map_err(|e| format!("metadata value: {e}"))?;
+        s.push(',');
+        s.push_str(&k);
+        s.push(':');
+        s.push_str(&v);
+    }
+    s.push('}');
     let mut offsets = Vec::with_capacity(plan.len());
     let mut at = 0u64;
     for t in plan {
@@ -486,14 +508,24 @@ fn werr(path: &Path, msg: impl std::fmt::Display) -> Refusal {
 
 impl Writer {
     /// Create `path` (which must not exist) and write the header for `tensors`.
-    pub fn create(path: &Path, mut tensors: Vec<PlannedTensor>) -> Result<Self> {
+    pub fn create(path: &Path, tensors: Vec<PlannedTensor>) -> Result<Self> {
+        Self::create_with_metadata(path, tensors, &BTreeMap::new())
+    }
+
+    /// [`Writer::create`] with string metadata in the header ([`header_bytes_with_metadata`]).
+    pub fn create_with_metadata(
+        path: &Path,
+        mut tensors: Vec<PlannedTensor>,
+        metadata: &BTreeMap<String, String>,
+    ) -> Result<Self> {
         tensors.sort_by(|a, b| a.name.cmp(&b.name));
         for w in tensors.windows(2) {
             if w[0].name == w[1].name {
                 return Err(werr(path, format!("tensor {} planned twice", w[0].name)));
             }
         }
-        let (header, offsets) = header_bytes(&tensors).map_err(|m| werr(path, m))?;
+        let (header, offsets) =
+            header_bytes_with_metadata(&tensors, metadata).map_err(|m| werr(path, m))?;
         let file = File::options()
             .write(true)
             .create_new(true)
@@ -682,6 +714,35 @@ pub(crate) mod tests {
         assert_eq!(json["__metadata__"]["format"], "pt");
         assert_eq!(json["b"]["data_offsets"], serde_json::json!([6, 14]));
         assert_eq!(json["a"]["dtype"], "BF16");
+    }
+
+    #[test]
+    fn metadata_is_written_in_key_order_and_an_empty_map_changes_no_byte() {
+        let plan = vec![PlannedTensor {
+            name: "w".into(),
+            dtype: Dtype::F64,
+            shape: vec![2],
+        }];
+        let (plain, _) = header_bytes(&plan).unwrap();
+        let (empty, _) = header_bytes_with_metadata(&plan, &BTreeMap::new()).unwrap();
+        assert_eq!(plain, empty);
+        assert!(
+            String::from_utf8_lossy(&plain[8..])
+                .starts_with("{\"__metadata__\":{\"format\":\"pt\"},\"w\":")
+        );
+        let mut meta = BTreeMap::new();
+        meta.insert("seed".to_owned(), "2".to_owned());
+        meta.insert("arm".to_owned(), "c \"q\"".to_owned());
+        let (h, offs) = header_bytes_with_metadata(&plan, &meta).unwrap();
+        assert_eq!(h.len() % 8, 0);
+        assert_eq!(offs, [(0, 16)]);
+        let text = String::from_utf8_lossy(&h[8..]).into_owned();
+        assert!(text.starts_with(
+            "{\"__metadata__\":{\"format\":\"pt\",\"arm\":\"c \\\"q\\\"\",\"seed\":\"2\"},\"w\":"
+        ));
+        let mut bad = BTreeMap::new();
+        bad.insert("format".to_owned(), "x".to_owned());
+        assert!(header_bytes_with_metadata(&plan, &bad).is_err());
     }
 
     #[test]
