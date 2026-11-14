@@ -102,7 +102,7 @@ pub fn draw(snapshot: &Path, tokenizer: &Path, limit: usize) -> Result<Draw, Str
     })
 }
 
-fn git_head(dir: &Path) -> Result<(String, usize), String> {
+pub(crate) fn git_head(dir: &Path) -> Result<(String, usize), String> {
     let run = |args: &[&str]| {
         Command::new("git")
             .arg("-C")
@@ -135,65 +135,84 @@ fn git_head(dir: &Path) -> Result<(String, usize), String> {
     Ok((sha, dirty))
 }
 
-fn encode(tok: &tokenizers::Tokenizer, text: &str) -> Result<Vec<u32>, String> {
+pub(crate) fn encode(tok: &tokenizers::Tokenizer, text: &str) -> Result<Vec<u32>, String> {
     let encoding = tok
         .encode(text, false)
         .map_err(|e| format!("encode: {e}"))?;
     Ok(encoding.get_ids().to_vec())
 }
 
-/// Render, tokenize, stride, forward, and write the posting cache plus `inputs.jsonl`.
-pub fn run(a: &PostingExtractArgs) -> Result<(), String> {
+/// The tower a posting pass forwards on, and its batch and memory bounds.
+pub struct TowerArgs<'a> {
+    pub config: &'a Path,
+    pub weights: &'a Path,
+    pub batch_tokens: usize,
+    pub max_rows: usize,
+    pub device_bytes: u64,
+    pub host_bytes: u64,
+}
+
+/// Row indices ordered by padded width, widest first, input order within a width. Batches
+/// share one padded width, so input order would cut a batch at almost every row; widest first
+/// also runs the largest prefill before any smaller one, so a width the device cannot hold
+/// fails in the first batch, not after hours. Each row keeps its own padded width; only its
+/// batch-mates change.
+pub fn widest_first(rows: &[&[u32]]) -> Result<Vec<usize>, String> {
+    let widths = rows
+        .iter()
+        .map(|row| padded_width(row.len()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut order: Vec<usize> = (0..rows.len()).collect();
+    order.sort_by(|&a, &b| widths[b].cmp(&widths[a]).then(a.cmp(&b)));
+    Ok(order)
+}
+
+/// The post-final-norm row at the last token of each token row, in input order: one prefill
+/// per planned batch. Returns the vectors, the hidden width and the tower prefix. Errors name
+/// batch indices, never a posting.
+pub fn forward_last(
+    t: &TowerArgs<'_>,
+    rows: &[&[u32]],
+) -> Result<(Vec<Vec<f32>>, usize, String), String> {
     let t0 = Instant::now();
-    let (ojas_head, dirty_paths) = git_head(&a.ojas_checkout)?;
-    let drawn = draw(&a.snapshot, &a.tokenizer, a.limit)?;
-    let selected: Vec<&Encoded> = drawn.selected.iter().collect();
-    let lengths: Vec<u64> = selected.iter().map(|row| row.tokens.len() as u64).collect();
-    let pending: Vec<usize> = (0..selected.len()).collect();
-    let groups = plan_batches(&pending, &lengths, a.batch_tokens, a.max_rows)?;
+    if rows.iter().any(|r| r.is_empty()) {
+        return Err("a token row is empty".into());
+    }
+    let lengths: Vec<u64> = rows.iter().map(|row| row.len() as u64).collect();
+    let pending = widest_first(rows)?;
+    let groups = plan_batches(&pending, &lengths, t.batch_tokens, t.max_rows)?;
     let widest = groups
         .iter()
-        .map(|g| {
-            g.iter()
-                .map(|&i| selected[i].tokens.len())
-                .max()
-                .unwrap_or(1)
-        })
+        .map(|g| g.iter().map(|&i| rows[i].len()).max().unwrap_or(1))
         .map(padded_width)
         .collect::<Result<Vec<_>, _>>()?
         .into_iter()
         .max()
         .unwrap_or(1);
 
-    let cfg = Qwen35TextConfig::from_file(&a.config)
-        .map_err(|e| format!("{}: {e:?}", a.config.display()))?;
+    let cfg = Qwen35TextConfig::from_file(t.config)
+        .map_err(|e| format!("{}: {e:?}", t.config.display()))?;
     let tower = Tower::load(
-        &a.config,
-        &a.weights,
+        t.config,
+        t.weights,
         &cfg.tower_prefix,
         widest,
-        a.device_bytes,
-        a.host_bytes,
+        t.device_bytes,
+        t.host_bytes,
     )?;
     let hidden = tower.hidden();
     println!(
-        "tower loaded in {:.0}s; {} postings, widest {widest}, hidden {hidden}, prefix {}",
+        "tower loaded in {:.0}s; {} rows, widest {widest}, hidden {hidden}, prefix {}",
         t0.elapsed().as_secs_f64(),
-        selected.len(),
+        rows.len(),
         cfg.tower_prefix
     );
 
-    let mut vectors = vec![Vec::new(); selected.len()];
+    let mut vectors = vec![Vec::new(); rows.len()];
     let t_loop = Instant::now();
     for (b, group) in groups.iter().enumerate() {
-        let width = padded_width(
-            group
-                .iter()
-                .map(|&i| selected[i].tokens.len())
-                .max()
-                .unwrap_or(1),
-        )?;
-        let tokens: Vec<Vec<u32>> = group.iter().map(|&i| selected[i].tokens.clone()).collect();
+        let width = padded_width(group.iter().map(|&i| rows[i].len()).max().unwrap_or(1))?;
+        let tokens: Vec<Vec<u32>> = group.iter().map(|&i| rows[i].to_vec()).collect();
         let reads: Vec<Vec<u32>> = tokens
             .iter()
             .map(|row| {
@@ -223,11 +242,29 @@ pub fn run(a: &PostingExtractArgs) -> Result<(), String> {
         }
     }
     if vectors.iter().any(|v| v.len() != hidden) {
-        return Err(format!(
-            "forward left a hole in {} postings",
-            selected.len()
-        ));
+        return Err(format!("forward left a hole in {} rows", rows.len()));
     }
+    Ok((vectors, hidden, cfg.tower_prefix))
+}
+
+/// Render, tokenize, stride, forward, and write the posting cache plus `inputs.jsonl`.
+pub fn run(a: &PostingExtractArgs) -> Result<(), String> {
+    let t0 = Instant::now();
+    let (ojas_head, dirty_paths) = git_head(&a.ojas_checkout)?;
+    let drawn = draw(&a.snapshot, &a.tokenizer, a.limit)?;
+    let selected: Vec<&Encoded> = drawn.selected.iter().collect();
+    let token_rows: Vec<&[u32]> = selected.iter().map(|row| row.tokens.as_slice()).collect();
+    let (vectors, hidden, tower_prefix) = forward_last(
+        &TowerArgs {
+            config: &a.config,
+            weights: &a.weights,
+            batch_tokens: a.batch_tokens,
+            max_rows: a.max_rows,
+            device_bytes: a.device_bytes,
+            host_bytes: a.host_bytes,
+        },
+        &token_rows,
+    )?;
     let ids: Vec<String> = selected.iter().map(|row| row.id.clone()).collect();
     posting_arm::write_features(&a.out, &ids, &vectors)?;
     let input_rows: Vec<(&str, &[u32])> = selected
@@ -245,7 +282,7 @@ pub fn run(a: &PostingExtractArgs) -> Result<(), String> {
         "config": a.config.display().to_string(),
         "weights": a.weights.display().to_string(),
         "tokenizer": a.tokenizer.display().to_string(),
-        "tower_prefix": cfg.tower_prefix,
+        "tower_prefix": tower_prefix,
         "hidden": hidden,
         "max_tokens": posting_arm::MAX_TOKENS,
         "rendered": drawn.rendered,
@@ -261,4 +298,30 @@ pub fn run(a: &PostingExtractArgs) -> Result<(), String> {
         t0.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::widest_first;
+
+    #[test]
+    fn widest_first_orders_by_padded_width_then_input_order() {
+        let a = vec![1u32; 10];
+        let b = vec![1u32; 4096];
+        let c = vec![1u32; 300];
+        let d = vec![1u32; 256];
+        let e = vec![1u32; 3900];
+        let rows: Vec<&[u32]> = vec![&a, &b, &c, &d, &e];
+        // Widths 256, 4096, 512, 256, 4096: the two 4096 rows first in input order, then 512,
+        // then the two 256 rows in input order.
+        assert_eq!(widest_first(&rows).unwrap(), vec![1, 4, 2, 0, 3]);
+    }
+
+    #[test]
+    fn widest_first_refuses_an_empty_row() {
+        let a = vec![1u32; 10];
+        let empty: Vec<u32> = Vec::new();
+        let rows: Vec<&[u32]> = vec![&a, &empty];
+        assert!(widest_first(&rows).is_err());
+    }
 }
