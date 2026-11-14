@@ -514,5 +514,30 @@
     "tolerances_unchanged": "at the tightened stop of 1e-10 the sup-norm parameter error is at most sqrt(28) * 1e-10 / lambda_min, which is 5.3e-8 at the restated floor and inside the registered 1e-7; the registered-stop objective gap bound 28 * 1e-12 / lambda_min + 1e-12 uses the measured lambda_min and is unchanged",
     "refused_alternatives": "a floor of 0.5 * L2 or 5e-3 (the parameter bound becomes 1.06e-7, above 1e-7); a floor relative to L2 (at L2 = 1e-1 the minimum may sit in a bias direction below L2); dropping the L2 = 1e-2 case (removes the harder half of the oracle)",
     "order": "1 this section committed alone. 2 the linear fixture generated and committed with the trainer and its tests, as amendment_2026_11_14_j4_head_trainer.order step 2 states."
+  },
+  "amendment_2026_11_14_j4_oracle_tight_stop": {
+    "dated_utc": "2026-11-14",
+    "ruled_by": "Fable (inline ruling to the J4 lane, 2026-11-14); text given by Fable",
+    "reason": "amendment_2026_11_14_j4_head_trainer.oracle.1_scipy_toy asserts parameter and objective tolerances 'at a tightened stop of 1e-10'. On the toy the 1e-10 gradient stop is not reached in f64: near max-abs gradient 1e-9 the available decrease (about g^2 / lambda_min, 1e-16 to 1e-18) is below the resolution of the objective, and the More-Thuente search ends in a line-search failure. The registered tolerances were met in all four cases. What fails is the supporting claim in Fable's ruling that the stop guarantees them, and the lane's test, which asserted converged there (never registered) and was then relaxed with a value chosen after the results were read.",
+    "scope": "record only: the registered tolerances (W and mean-centred b within 1e-7 absolute, objective within 1e-12 * max(1, |f|)) are unchanged and remain the pass criteria. No toy size, L2 value, weighting, registered stop, line-search constant, campaign threshold, grid value, seed or held-out set changes. Synthetic toy only; no real feature, label or head number was read.",
+    "read_before_writing": {
+      "results_were_read": "yes, before this section was written, and the tolerances were not changed in response",
+      "rust_tight_runs": "trainer and tests at 6860e381, fixtures under amendment_2026_11_14_j4_oracle_lambda_floor (2f074610): all four cases ended in line_search_failure; updates 28, 27, 17, 18; final max-abs gradient 9.25e-10, 5.96e-10, 7.77e-10, 1.68e-9; max |W| error 2.6e-8, 1.2e-8, 5.0e-9, 3.3e-9; max |b| error 5.3e-8, 8.7e-9, 2.6e-9, 1.8e-9; objective differences 0 or a few ULP",
+      "rust_registered_stop": "all four cases converged at 1e-6 and the registered gap bound held",
+      "discrimination_run": "throwaway Python, never shipped, same toy: an L-BFGS loop on scipy 1.18.0's own DCSRCH at the registered constants converged in two cases (5.7e-11, 3.8e-11) and failed its line search in two (1.24e-10; 1.6766223479e-9 against the Rust run's 1.6766223895e-9). Report only; it enters no check",
+      "lane_slip": "the committed test first asserted converged at the tight stop, which was not registered, and was then relaxed to 'converged, or line_search_failure with max-abs gradient <= 1e-8'. The 1e-8 was chosen after reading the four gradients above"
+    },
+    "clarifies": "in amendment_2026_11_14_j4_head_trainer.oracle.1_scipy_toy, 'At a tightened stop of 1e-10' means a run with the stop configured at 1e-10 and an update cap of 10,000, compared at whatever iterate it returns. Reaching the 1e-10 stop is not asserted. The tolerances are required as observed against the fixture; they are not claimed to follow from the stop reached",
+    "withdrawn_claim": "Fable's ruling (fable-ruling-2026-11-14-j4-head-trainer.md, section 6) that a correct implementation provably meets 1e-7 at the tight stop. At the gradients reached, sqrt(28) * g / lambda_min is up to about 9e-7, so the pass is observed, not guaranteed",
+    "added_assertions": {
+      "stop_reason": "the tight run ends with stop reason gradient or line_search_failure, never iteration_cap",
+      "objective_order": "the tight run's final objective is <= the registered-stop run's final objective on the same case, exactly",
+      "update_count": "the tight run's update count is >= the registered-stop run's",
+      "status": "derived from the algorithm (a shared trajectory up to the 1e-6 stop, sufficient decrease on every accepted step); not evaluated when this section was written"
+    },
+    "post_hoc_guard": "the test may keep 'final max-abs gradient <= 1e-8 at the tight stop' as a regression guard. It is labelled post hoc in the test and here, it is stricter than anything registered, and it is never cited as oracle evidence",
+    "refused_alternatives": "a parameter bound re-derived from the gradient reached (loosens 1e-7 to about 9e-7 after the results were read); asserting converged at the tight stop (not registered, not reachable); a different reference (the scipy optimum is polished to 1e-13 and is not at fault)",
+    "if_it_later_fails": "a change that moves the stall point (for example the summation chunking) may push a case past 1e-7. That is reported with its numbers and needs its own amendment; the tolerance is not adjusted in the test",
+    "order": "1 this section committed alone. 2 the test changed to match in a separate commit: the relaxed converged-or assertion removed, the three added assertions in, the 1e-8 guard labelled post hoc. 3 the test suite rerun in the main checkout and the pin layout before qd-heads is built"
   }
 }
