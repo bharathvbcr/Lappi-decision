@@ -123,3 +123,17 @@ fields:
 - tests and order.
 
 **Ruling:** amendment first, then code, then the build.
+
+## Review of the floor amendment draft (2026-11-14, later)
+
+Fable reviewed the draft of `amendment_2026_11_14_j4_synthetic_floor` read-only at 98fb87a1. The verdict was not "approve as is": seven text changes, all applied before the amendment was committed alone (fef32a6c).
+
+1. **Slot names.** "the four jd_* slots" became the four slot names: role_fit, sponsorship, work_mode, seniority. No jd_* slot exists (posting.rs:26, synth_career.rs:68-71). [V]
+2. **Bridge equality.** Defined as sha256 equality of eleven files across the two caches: vec.f32, rows.jsonl, index.jsonl, layout.json and report.json for each, plus the cap-rows supplement/inputs.jsonl. layout.json and report.json are included because they carry no time, path or binary name (posting.rs:215-222, posting_features.rs:388-423). [V]
+3. **Order.** Step 4 is tokenizer-only. On the unequal branch, re-qualification precedes step 6, and the bridge outputs are never read by a head.
+4. **Config.** The entry refuses unknown config keys and builds the generator Config from seed and R only. generate reads only seed and rows_per_template. [V]
+5. **Head trainer.** A new `head_trainer_refusals` field. Binary identity is read from ledger rows, never from layout.json, because a binary field on the real path would break the bridge.
+6. **Ledger.** The ledger_row field names the bridge kind (job-model-j4-binary-bridge-0.8b). Every features ledger row must name its binary sha256.
+7. **two_b.** Rescoped to replace, for 2B only, the cap-parity binary and its "same binary" wording.
+
+Accepted additions: "the failure is ledgered" and rows.jsonl in the bridge. Still open: whether the Metal forward is bit-reproducible is [U], so budget for the unequal branch. Neither ruling could cite the code graph (GAP-DEVMAP-MCP-BINARY-REPLACED-J4-RULINGS-2026-11-14).
