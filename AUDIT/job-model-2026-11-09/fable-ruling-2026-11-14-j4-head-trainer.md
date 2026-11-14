@@ -269,3 +269,17 @@ never val.
   `heldout/` (names and sizes only, no contents, by a read-only agent, not a training process); a
   `shasum` of `pairs/report.json`; a read of `features/0.8b/train/report.json` (counts and shas);
   reads in both ojas checkouts.
+
+## Corrections (2026-11-14, appended; the sections above are left as ruled)
+
+- **Section 6, item (1), λ floor.** "The generator refuses to write if λ_min < 1e-2" could not
+  pass at L2 = 1e-2. A shared shift of every class row of W is softmax-invariant and lies in the
+  sum(b) = 0 subspace, so λ_min ≤ L2 for any data. Restated as λ_min < 1e-2·(1 − 1e-9) by
+  `amendment_2026_11_14_j4_oracle_lambda_floor` (2f074610), before any fixture was written.
+- **Section 6, item (1), tight stop: claim withdrawn.** The claim that a correct implementation
+  provably meets 1e-7 at the 1e-10 stop is withdrawn. The 1e-10 stop is not reached in f64 on
+  the toy: the line search fails between 6e-10 and 1.7e-9, and scipy's own DCSRCH stalls in two
+  of four cases. The registered tolerances were met as observed and stay unchanged.
+  `amendment_2026_11_14_j4_oracle_tight_stop` (86ff75ef) records this, adds three
+  algorithm-derived assertions, and labels the lane's 1e-8 guard post hoc. Results were read
+  before that amendment was written.

@@ -182,42 +182,15 @@ fn the_linear_head_reaches_scipys_optimum() {
         let b_ref = f64s(&c["b_centred_bits"]);
         let lam = c["lambda_min"].as_f64().unwrap();
 
+        // "At a tightened stop of 1e-10" is a run configured at 1e-10 with an update cap of
+        // 10,000, compared at whatever iterate it returns; reaching the stop is not asserted
+        // (amendment_2026_11_14_j4_oracle_tight_stop.clarifies).
         let tight = StopConfig {
             grad_tol: TIGHT_STOP,
-            max_updates: 100_000,
+            max_updates: 10_000,
             ..StopConfig::REGISTERED
         };
         let fit = linear::fit(&toy.design, &rw, l2, tight, 2).unwrap();
-        eprintln!(
-            "l2 {l2} {:?}: tight stop {:?} after {} updates, max-abs gradient {:e}, f - f_ref {:e}",
-            wt,
-            fit.minimum.reason,
-            fit.minimum.updates,
-            fit.minimum.max_abs_grad,
-            fit.minimum.f - f_ref
-        );
-        let wmax = fit
-            .w
-            .iter()
-            .zip(&w_ref)
-            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
-        let bmax = centred(&fit.b)
-            .iter()
-            .zip(&b_ref)
-            .fold(0.0f64, |m, (a, b)| m.max((a - b).abs()));
-        eprintln!("  max |W - W_ref| {wmax:e}, max |b - b_ref| {bmax:e}");
-        // The registered tight-stop item fixes the parameter and objective bounds below, not a
-        // stop reason. Near 1e-10 the objective's decrease (~ g^2 / lambda) is below f64's
-        // resolution of f, so the line search may end the fit first; that is accepted only
-        // once the gradient is already under 1e-8, so an early failure cannot pass.
-        assert!(
-            fit.minimum.reason == StopReason::Converged
-                || (fit.minimum.reason == StopReason::LineSearchFailure
-                    && fit.minimum.max_abs_grad <= 1e-8),
-            "l2 {l2}: {:?} at max-abs gradient {:e}",
-            fit.minimum.reason,
-            fit.minimum.max_abs_grad
-        );
         for (a, b) in fit.w.iter().zip(&w_ref) {
             assert!((a - b).abs() <= PARAM_TOL, "W {a} vs {b} (l2 {l2})");
         }
@@ -228,6 +201,32 @@ fn the_linear_head_reaches_scipys_optimum() {
 
         let reg = linear::fit(&toy.design, &rw, l2, StopConfig::REGISTERED, 2).unwrap();
         assert_eq!(reg.minimum.reason, StopReason::Converged);
+
+        // The three assertions amendment_2026_11_14_j4_oracle_tight_stop.added_assertions
+        // registers, derived from the algorithm.
+        assert_ne!(
+            fit.minimum.reason,
+            StopReason::IterationCap,
+            "l2 {l2}: the tight run hit its cap"
+        );
+        assert!(
+            fit.minimum.f <= reg.minimum.f,
+            "l2 {l2}: tight objective {} above the registered-stop run's {}",
+            fit.minimum.f,
+            reg.minimum.f
+        );
+        assert!(
+            fit.minimum.updates >= reg.minimum.updates,
+            "l2 {l2}: update count"
+        );
+        // POST HOC regression guard (amendment_2026_11_14_j4_oracle_tight_stop.post_hoc_guard):
+        // 1e-8 was chosen after reading the four tight-run gradients. Stricter than anything
+        // registered; never cited as oracle evidence.
+        assert!(
+            fit.minimum.max_abs_grad <= 1e-8,
+            "l2 {l2}: tight run stopped at max-abs gradient {:e}",
+            fit.minimum.max_abs_grad
+        );
         let gap = reg.minimum.f - f_ref;
         assert!(
             gap <= 28.0 * 1e-12 / lam + 1e-12,
