@@ -106,3 +106,19 @@ The registered `order_of_operations` stands and is not reordered:
 
 **Ruling:** tests-at-pin and the cap amendment go first, then steps 5, 6, the arm d amendment, 7
 and 8.
+
+## Review of the cap-parity amendment draft (2026-11-14, later)
+
+Fable reviewed the J4 lane's draft of `amendment_2026_11_14_j4_cap_parity` read-only and approved it with six text changes, all applied before the amendment was committed alone (9819ec10). The fixture generator is `AUDIT/job-model-2026-11-09/cap_rows.py` (f5a083c8).
+
+- **Verdict rule is legitimate.** ready.rs can never read pass on 32 rows (MIN_ROWS 500, `ready.rs:14,91`). Defining cap_parity pass from its report fields (compared 32, 0 over, 0 flips, sha matches lock) moves no threshold. MIN_ROWS still governs every readiness row. ready.rs's own verdict and exit code are recorded verbatim as `ready_rs_verdict`. [V]
+- **Supporting reads.** ready.rs writes its report before exiting 1 (`main.rs:321-333`). Non-finite vectors are refused on both sides (`posting.rs:203`; the oracle). Empty pool files read as zero lines. [V by read]
+- **Changes applied:**
+  1. A posting_id list-hash precondition, the row-to-kind line map, and a run-time tokenizer hash.
+  2. Torch checks the forward on cut-path ids, not the cut itself; the reason field is reworded to match.
+  3. The cache's layout `source "real"` and render string are wrong for a fixture and are noted in the ledger. The head trainer refuses this cache by report sha.
+  4. A full verdict text with not_run cases and a ledger kind that is never a readiness row.
+  5. Gate and on_fail use each base's supplement longest_selected (3,984 at 0.8B).
+  6. A `two_b` field: the 2B supplement inputs_sha256 must equal the 0.8B one.
+- **Answers.** The pool label for fixture rows is acceptable. The docs source is suitable; that no doc quotes posting text is [I]. The "cap length not exercised" wording stays, printed beside the cap result. 3,984 is correct [V].
+- **Fable's disclosures.** DevMap returned binary_replaced. GitPulse collisions came back ok:false. Fable's own slips: one heredoc and two `git -C` reads. Nothing under build/ was opened.
