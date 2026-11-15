@@ -431,6 +431,92 @@ fn a_label_outside_the_fixture_refuses_without_naming_it() {
 }
 
 #[test]
+fn the_binn_export_is_c_or_c_synth_read_only_written_once_and_the_heads_standardisation() {
+    use qd_train::posting_head::data::{Outputs, Standardizer, Weighting, class_weights};
+    let w = world("binn", false);
+    let out = w.root.join("binn");
+    // c_synth: floor rows only and no val file.
+    let synth = admitted(&w, Arm::CSynth);
+    let ls = load(&synth).unwrap();
+    for s in &ls.slots {
+        let dir = qd_heads::run::binn_export(&synth, s, ls.hidden, &out).unwrap();
+        assert_eq!(dir, out.join("0.8b/c_synth").join(&s.slot));
+        assert!(!dir.join("val.f32").exists() && !dir.join("val.refs.u32").exists());
+        let meta: Value =
+            serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["n_val"], 0);
+        assert_eq!(meta["rows_real"], 0);
+        assert_eq!(meta["n_train"], s.n_floor);
+        assert!(qd_heads::run::binn_export(&synth, s, ls.hidden, &out).is_err());
+    }
+    // c: train and val, bytes equal to the heads' standardiser and class weights.
+    let adm = admitted(&w, Arm::C);
+    let loaded = load(&adm).unwrap();
+    let slot = &loaded.slots[0];
+    let dir = qd_heads::run::binn_export(&adm, slot, loaded.hidden, &out).unwrap();
+    let meta: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
+    assert_eq!(meta["format"], "qd-j4-binn-export.v1");
+    let mut names: Vec<&String> = meta["files"].as_object().unwrap().keys().collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "class_weights_inverse.f64",
+            "mean.f64",
+            "std.f64",
+            "train.f32",
+            "train.y.u32",
+            "val.f32",
+            "val.refs.u32"
+        ]
+    );
+    for (name, want) in meta["files"].as_object().unwrap() {
+        assert_eq!(sha(&dir.join(name)), want.as_str().unwrap(), "{name}");
+        let mode = std::fs::metadata(dir.join(name))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o444, "{name}");
+    }
+    let st = Standardizer::fit(&slot.x, loaded.hidden).unwrap();
+    let le32 =
+        |v: Vec<f64>| -> Vec<u8> { v.iter().flat_map(|&x| (x as f32).to_le_bytes()).collect() };
+    assert_eq!(
+        std::fs::read(dir.join("train.f32")).unwrap(),
+        le32(st.apply(&slot.x).unwrap())
+    );
+    assert_eq!(
+        std::fs::read(dir.join("val.f32")).unwrap(),
+        le32(st.apply(&slot.val_x).unwrap())
+    );
+    let (outputs, y) = Outputs::from_labels(&slot.labels, slot.n_options).unwrap();
+    let cw = class_weights(&y, outputs.options.len(), Weighting::InverseFrequency).unwrap();
+    let cw_bytes: Vec<u8> = cw.iter().flat_map(|x| x.to_le_bytes()).collect();
+    assert_eq!(
+        std::fs::read(dir.join("class_weights_inverse.f64")).unwrap(),
+        cw_bytes
+    );
+    let refs: Vec<u8> = slot
+        .val_refs
+        .iter()
+        .flat_map(|&r| (r as u32).to_le_bytes())
+        .collect();
+    assert_eq!(std::fs::read(dir.join("val.refs.u32")).unwrap(), refs);
+    assert_eq!(meta["n_train"], slot.n_real + slot.n_floor);
+    assert_eq!(meta["n_val"], slot.val_refs.len());
+    assert!(qd_heads::run::binn_export(&adm, slot, loaded.hidden, &out).is_err());
+    // Any other arm refuses.
+    let cprime = admitted(&w, Arm::CPrime);
+    let l2 = load(&cprime).unwrap();
+    let err = qd_heads::run::binn_export(&cprime, &l2.slots[0], l2.hidden, &w.root.join("b2"))
+        .expect_err("refused");
+    assert!(err.contains("c_prime"), "{err}");
+    assert!(!w.root.join("b2").exists());
+}
+
+#[test]
 fn the_crosscheck_export_is_arm_c_role_fit_only_written_once_and_read_only() {
     let w = world("xcheck", false);
     let adm = admitted(&w, Arm::C);

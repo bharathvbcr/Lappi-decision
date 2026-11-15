@@ -32,6 +32,24 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Export standardised feature matrices for the BINN readout arm through the same gate, every
+    /// slot: `--arm c_synth` (floor only, no val; development) or `--arm c` (train and val; refused
+    /// until amendment_2026_11_15_j4_binn_arm is in the pre-registration). Never a held-out row.
+    /// Prints the export directories only.
+    BinnExport {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Run the gate only (layouts, reports, ledgers, pre-registration): no vector, row or label
     /// is read and no number is printed. Prints the admitted roles and binaries, or the refusal.
     Check {
@@ -794,6 +812,47 @@ fn main() -> ExitCode {
         })(),
         #[cfg(not(target_os = "macos"))]
         Cmd::CrosscheckExport { .. } => Err("qd-heads runs on macOS only".into()),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnExport {
+            base,
+            arm,
+            build_root,
+            ledger,
+            prereg,
+            out,
+        } => (|| {
+            use qd_heads::gate::{Arm, Inputs, admit};
+            qd_prep::heldout::refuse_training_input(&out, "--out")?;
+            let arm = Arm::parse(&arm)?;
+            if arm == Arm::C {
+                let text = std::fs::read_to_string(&prereg)
+                    .map_err(|e| format!("{}: {e}", prereg.display()))?;
+                let pre: serde_json::Value = serde_json::from_str(&text)
+                    .map_err(|e| format!("{}: {e}", prereg.display()))?;
+                if !pre[qd_heads::run::BINN_AMENDMENT].is_object() {
+                    return Err(format!(
+                        "refused: arm c's BINN export carries val rows and waits for {} in the pre-registration",
+                        qd_heads::run::BINN_AMENDMENT
+                    ));
+                }
+            }
+            let adm = admit(&Inputs {
+                build_root: &build_root,
+                ledger: &ledger,
+                prereg: &prereg,
+                base: &base,
+                arm,
+            })
+            .map_err(|r| format!("refused: {r}"))?;
+            let loaded = qd_heads::load::load(&adm)?;
+            for slot in &loaded.slots {
+                let dir = qd_heads::run::binn_export(&adm, slot, loaded.hidden, &out)?;
+                println!("exported {}", dir.display());
+            }
+            Ok(())
+        })(),
+        #[cfg(not(target_os = "macos"))]
+        Cmd::BinnExport { .. } => Err("qd-heads runs on macOS only".into()),
         #[cfg(target_os = "macos")]
         Cmd::Check {
             base,
