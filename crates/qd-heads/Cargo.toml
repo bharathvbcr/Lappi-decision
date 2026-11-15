@@ -11,7 +11,10 @@ description = "J4's head trainer: the gate that admits feature caches by their l
 # (iv) and (v), so the trainer does not live in that binary, and the gate needs qd-span-extract's
 # readers, which already depend on qd-train, so it does not live in qd-train either. macOS only,
 # because qd-span-extract's posting-features readers are; the trainer runs on the Mac by the
-# privacy rule. No third-party crate beyond the workspace's clap, serde_json and sha2.
+# privacy rule. Arm d (amendment_2026_11_14_j4_arm_d_context) adds qd-export (its safetensors
+# reader, Fable's ruling of 2026-11-15 Q4), qd-runtime (wire::validate and render) and tokenizers
+# with qd-span-extract's exact spec: all three were already in Cargo.lock, so no package is added
+# and no version changes; only this crate's dependency list does.
 
 [lib]
 name = "qd_heads"
@@ -23,8 +26,11 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+qd-export = { path = "../qd-export" }
 qd-prep = { path = "../qd-prep" }
+qd-runtime = { path = "../qd-runtime" }
 qd-span-extract = { path = "../qd-span-extract" }
 qd-train = { path = "../qd-train" }
 serde_json.workspace = true
 sha2.workspace = true
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

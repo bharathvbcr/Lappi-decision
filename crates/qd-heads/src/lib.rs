@@ -7,14 +7,21 @@
 //! * [`run`]: the per-slot grid, extension, selection, temperature, thresholds, head files and
 //!   ledger rows, over `qd_train::posting_head`.
 //!
+//! * [`zero_shot`] and [`arm_d`]: arm d (`amendment_2026_11_14_j4_arm_d_context`), zero-shot
+//!   first-letter option logits on Qwen3.5-2B-Base, its bridge and its frozen row.
+//!
 //! macOS only (qd-span-extract's posting-features readers are).
 
+#[cfg(target_os = "macos")]
+pub mod arm_d;
 #[cfg(target_os = "macos")]
 pub mod gate;
 #[cfg(target_os = "macos")]
 pub mod load;
 #[cfg(target_os = "macos")]
 pub mod run;
+#[cfg(target_os = "macos")]
+pub mod zero_shot;
 
 /// The commit the trainer runs from, refusing a tree with uncommitted changes to tracked files:
 /// a head row must name the code that wrote it.

@@ -769,11 +769,14 @@ name = "qd-heads"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "qd-export",
  "qd-prep",
+ "qd-runtime",
  "qd-span-extract",
  "qd-train",
  "serde_json",
  "sha2",
+ "tokenizers",
 ]
 
 [[package]]
