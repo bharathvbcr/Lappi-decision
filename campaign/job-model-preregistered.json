@@ -691,5 +691,17 @@
     "strata": "test_time/known_employer and test_time/new_employer carry intervals for every printed value and difference, from their own draws in the registered order. They are report only; no decision reads them",
     "per_class_in_rows": "the decisions row carries each verdict with the macro-F1 and ECE numbers it read. For a per-class number it carries the report sha256 and the field path, not the value, unless the owner has said per-class numbers may enter a committed row (amendment_2026_11_14_j4_head_trainer.ledger_level)",
     "order": "1 this section committed alone. 2 the metrics, bootstrap and decisions code, committed before the first scoring pass"
+  },
+  "amendment_2026_11_15_j4_size_pick_flag": {
+    "dated_utc": "2026-11-15",
+    "ruled_by": "Fable (inline ruling to the J4 lane, 2026-11-15); text given by Fable",
+    "reason": "amendment_2026_11_15_j4_decisions.size_pick.verdict prints 0.8b_above_floor when 0.8B is above 2B by more than the floor, but does not say which metrics count, whether an underpowered comparison can raise it, or what 'above' means for ECE. A synthetic test showed the label firing on a slot where 0.8B was far worse on macro-F1. Fixed before the step-3 build and before any held-out line is read.",
+    "scope": "record only: a printed label is defined. No verdict, value, threshold, cap, default, bar, seed, split or held-out set is changed; the slot still reads 2B.",
+    "read_before_writing": "amendment_2026_11_15_j4_decisions and its addendum; a synthetic test's output. Val numbers as those amendments record; no held-out line, class count or test number was read.",
+    "better": "higher macro-F1, higher recall at fixed precision, lower ECE after the frozen temperature",
+    "above_floor": "0.8b_above_floor is printed for a slot, and flagged for the owner, when on the primary set at least one comparison that is not underpowered has 0.8B better than 2B by more than the floor and no such comparison has it worse by more than the floor",
+    "mixed": "0.8b_mixed is printed, and not flagged, when one comparison that is not underpowered has 0.8B better by more than the floor and another has it worse by more than the floor",
+    "underpowered": "an underpowered comparison neither raises nor blocks either label; a not_evaluable recall comparison is not read",
+    "order": "1 this section committed alone. 2 the fix, with a test that fails on the pre-fix code, before the step-3 build"
   }
 }
