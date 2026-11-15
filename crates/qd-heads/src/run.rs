@@ -594,6 +594,69 @@ pub fn run_slot(
     Ok(out)
 }
 
+/// The quick scipy cross-check's fixed configuration (`amendment_2026_11_14_j4_head_trainer.
+/// oracle.quick_real_crosscheck`): arm c, role_fit, L2 1e-2, no class weights, train plus floor.
+pub const CROSSCHECK_SLOT: &str = "role_fit";
+pub const CROSSCHECK_L2: f64 = 1e-2;
+
+/// Fit the cross-check configuration and export, mode 0444, what the scipy script needs: the
+/// standardised train matrix (`x.f64`, `n x d` little-endian), output indices (`y.u32`), the
+/// fitted `w.f64` and `b.f64`, and `meta.json`. Val is never exported. Returns the directory.
+pub fn crosscheck_export(
+    adm: &Admitted,
+    slot: &SlotRows,
+    hidden: usize,
+    out: &Path,
+    threads: usize,
+) -> Result<PathBuf, String> {
+    if adm.arm != crate::gate::Arm::C || slot.slot != CROSSCHECK_SLOT {
+        return Err("the cross-check is registered for arm c, role_fit only".into());
+    }
+    let dir = out.join(&adm.base).join("crosscheck-c-role_fit");
+    if dir.exists() {
+        return Err(format!("{} exists; it is written once", dir.display()));
+    }
+    let p = prepare(slot, hidden)?;
+    let cw = class_weights(&p.y, p.outputs.options.len(), Weighting::None)?;
+    let rw = row_weights(&p.y, &cw);
+    let fit = linear::fit(
+        &p.design,
+        &rw,
+        CROSSCHECK_L2,
+        StopConfig::REGISTERED,
+        threads,
+    )?;
+    let partial = PathBuf::from(format!("{}.partial", dir.display()));
+    std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let f64s = |v: &[f64]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let y32: Vec<u8> = p.y.iter().flat_map(|&v| (v as u32).to_le_bytes()).collect();
+    let mut files = serde_json::Map::new();
+    for (name, bytes) in [
+        ("x.f64", f64s(&p.design.x)),
+        ("y.u32", y32),
+        ("w.f64", f64s(&fit.w)),
+        ("b.f64", f64s(&fit.b)),
+    ] {
+        let path = partial.join(name);
+        std::fs::write(&path, &bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        files.insert(name.to_owned(), json!(sha256_hex(&bytes)));
+    }
+    let m = &fit.minimum;
+    let meta = json!({"format": "qd-j4-head-crosscheck-export.v1", "arm": "c", "slot": slot.slot,
+        "base": adm.base, "l2": CROSSCHECK_L2, "weighting": "none", "n": p.design.n, "d": p.design.d,
+        "k": p.design.k, "rows_real": slot.n_real, "rows_floor": slot.n_floor,
+        "objective": m.f, "stop_reason": m.reason.name(), "iterations": m.updates,
+        "final_max_abs_gradient": m.max_abs_grad, "files": files,
+        "note": "train plus floor only; no val row; quick, enters no decision"});
+    std::fs::write(partial.join("meta.json"), format!("{meta}\n")).map_err(|e| e.to_string())?;
+    for name in ["x.f64", "y.u32", "w.f64", "b.f64", "meta.json"] {
+        std::fs::set_permissions(partial.join(name), std::fs::Permissions::from_mode(0o444))
+            .map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&partial, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 /// The sha256 of the running binary, read at run time.
 pub fn current_exe_sha256() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;

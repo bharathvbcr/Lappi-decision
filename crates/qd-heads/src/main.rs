@@ -18,6 +18,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Export the quick scipy cross-check (arm c, role_fit, L2 1e-2, no class weights, train plus
+    /// floor; never val) through the same gate. Prints the export directory only.
+    CrosscheckExport {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Run the gate only (layouts, reports, ledgers, pre-registration): no vector, row or label
     /// is read and no number is printed. Prints the admitted roles and binaries, or the refusal.
     Check {
@@ -136,6 +150,39 @@ fn fit(
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let r: Result<(), String> = match cli.cmd {
+        #[cfg(target_os = "macos")]
+        Cmd::CrosscheckExport {
+            base,
+            build_root,
+            ledger,
+            prereg,
+            out,
+        } => (|| {
+            use qd_heads::gate::{Arm, Inputs, admit};
+            qd_prep::heldout::refuse_training_input(&out, "--out")?;
+            let adm = admit(&Inputs {
+                build_root: &build_root,
+                ledger: &ledger,
+                prereg: &prereg,
+                base: &base,
+                arm: Arm::C,
+            })
+            .map_err(|r| format!("refused: {r}"))?;
+            let loaded = qd_heads::load::load(&adm)?;
+            let slot = loaded
+                .slots
+                .iter()
+                .find(|s| s.slot == qd_heads::run::CROSSCHECK_SLOT)
+                .ok_or("no role_fit slot")?;
+            let threads = std::thread::available_parallelism()
+                .map(|n| n.get().saturating_sub(1).clamp(1, 8))
+                .unwrap_or(1);
+            let dir = qd_heads::run::crosscheck_export(&adm, slot, loaded.hidden, &out, threads)?;
+            println!("exported {}", dir.display());
+            Ok(())
+        })(),
+        #[cfg(not(target_os = "macos"))]
+        Cmd::CrosscheckExport { .. } => Err("qd-heads runs on macOS only".into()),
         #[cfg(target_os = "macos")]
         Cmd::Check {
             base,
