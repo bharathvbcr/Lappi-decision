@@ -79,6 +79,21 @@ enum Cmd {
         #[arg(long)]
         prereg: PathBuf,
     },
+    /// Arm a on val, once: the agreed pool's majority floor per slot (the regex floor is
+    /// not_run). Reads no feature cache. Prints the ledger row kinds only.
+    Floors {
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+    },
+    /// Arm a's frozen row (step 11), from this binary's four val rows.
+    FloorsFreeze {
+        #[arg(long)]
+        ledger: PathBuf,
+    },
     /// Arm d's frozen row (step 11), from this binary's four val rows.
     ZeroShotFreeze {
         #[arg(long)]
@@ -524,6 +539,41 @@ fn main() -> ExitCode {
             ledger,
             out,
         } => letter_rows_export(&snapshot, &ledger, &out),
+        #[cfg(target_os = "macos")]
+        Cmd::Floors {
+            build_root,
+            ledger,
+            prereg,
+        } => (|| {
+            let repo = prereg
+                .parent()
+                .and_then(std::path::Path::parent)
+                .ok_or("--prereg is not campaign/<file> in a repo")?;
+            let code_commit = qd_heads::clean_head(repo)?;
+            let exe = qd_heads::run::current_exe_sha256()?;
+            let rows = qd_heads::floors::run_val(
+                &qd_heads::floors::Inputs {
+                    build_root: &build_root,
+                    ledger: &ledger,
+                    prereg: &prereg,
+                },
+                &exe,
+                &code_commit,
+            )?;
+            println!(
+                "arm a val: wrote {} {} rows; {}",
+                rows.len(),
+                qd_heads::floors::VAL_KIND,
+                qd_heads::floors::REGEX_FLOOR
+            );
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::FloorsFreeze { ledger } => qd_heads::run::current_exe_sha256()
+            .and_then(|exe| qd_heads::floors::freeze(&ledger, &exe))
+            .map(|_| println!("arm a frozen row written")),
+        #[cfg(not(target_os = "macos"))]
+        Cmd::Floors { .. } | Cmd::FloorsFreeze { .. } => Err("qd-heads runs on macOS only".into()),
         #[cfg(not(target_os = "macos"))]
         Cmd::ZeroShot { .. }
         | Cmd::ZeroShotFreeze { .. }
