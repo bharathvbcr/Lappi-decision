@@ -539,5 +539,43 @@
     "refused_alternatives": "a parameter bound re-derived from the gradient reached (loosens 1e-7 to about 9e-7 after the results were read); asserting converged at the tight stop (not registered, not reachable); a different reference (the scipy optimum is polished to 1e-13 and is not at fault)",
     "if_it_later_fails": "a change that moves the stall point (for example the summation chunking) may push a case past 1e-7. That is reported with its numbers and needs its own amendment; the tolerance is not adjusted in the test",
     "order": "1 this section committed alone. 2 the test changed to match in a separate commit: the relaxed converged-or assertion removed, the three added assertions in, the 1e-8 guard labelled post hoc. 3 the test suite rerun in the main checkout and the pin layout before qd-heads is built"
+  },
+  "amendment_2026_11_14_j4_arm_d_context": {
+    "dated_utc": "2026-11-14",
+    "ruled_by": "Fable (inline ruling to the J4 lane, 2026-11-14); text given by Fable",
+    "reason": "arms.d names zero-shot option logits on Qwen3.5-2B-Base (the current Lappi read) but not its context, its prompt, how option logits are taken, or what 'the same val-fit temperature' means. amendment_2026_11_13_j4_features_and_heads.render.arm_d_context and .truncation.rule leave the context and the rest of the prompt to this section, committed alone before any head number, val included, is read.",
+    "scope": "record only: no committed value, threshold, operating point, bar, seed, split, grid value or held-out set is changed. Arm d stays 2B only, with no grid. Every item fills a hole.",
+    "read_before_writing": "arms.d, metrics.ece, metrics.fixed_precision, noise_floor_and_comparisons, bindings.jd_prompt_hash, amendment_2026_11_13_j4_features_and_heads, amendment_2026_11_14_j4_head_trainer; code only: crates/qd-runtime/src/render.rs, crates/qd-metal/src/backend.rs, crates/qd-span-extract/src/posting_forward.rs, crates/qd-prep/src/synth_career.rs, fixtures/caller/career-jd-triage-fixture.json, and Vani's internal/decide/jdtriage/jdtriage.go and internal/eval/teacher.go. No head has been fit and no head number exists. No Vani config, target summary, row, label or val reading was read.",
+    "context": {
+      "rule": "arm d reads the context Vani sends: synth_career::render(title, location, description, summary) with the normalized target summary, the Target roles header included, the same bytes for all four slots",
+      "why": "the Sonnet reference read role_fit under the summary (every teacher reading carries prompt hash b0c029e6, which includes it); arm d has no labels to carry it, so a baseline without it is weakened on role_fit",
+      "verification": "by hash only. A Vani-rooted session computes eval.PromptHash(NormalizeSummary(config target_summary)) and compares it with bindings.jd_prompt_hash. At most two attempts: Vani HEAD, then the Vani commit of the last teacher batch on or before 2026-11-09. It prints only match or no match, the hash and the Vani commit. On a match it writes the normalized summary to a mode-0400 file under build/job-model-2026-11-09/arm-d/ with a local sidecar holding the file's sha256; neither is committed or leaves the Mac. The summary is never printed and no ledger row carries a digest of the summary alone",
+      "branch_verified": "label vani_header_verified; the ledger row carries prompt_hash, prompt_hash_match true and the Vani commit",
+      "branch_unverified": "arm d reads the bare render (empty summary) for all four slots; every arm d number is labelled bare_unverified. For role_fit only, trained_vs_zero_shot is reported undetermined and the lora_refuter's arm d clause reads not pursued; the other three slots are compared as registered",
+      "when": "any time before arm d runs; it reads no head number and both branches are stated here"
+    },
+    "prompt": {
+      "render": "qd_runtime::render::render (prompt format 2) and RenderedPrompt::prompt_for(slot), one request per slot: task career.jd_<slot>, the family's question and option values in fixture order from fixtures/caller/career-jd-triage-fixture.json (sha256 0cf04ad791d67fb04bf4e1c5be9b3206f61cf356dddf0a3054c9a8b5a13be47d), schema_version 1, route generic",
+      "option_logits": "first token only: the final-norm state at the prompt's last token dotted with the tied embedding row of each option's letter, the letter ids taken as qd-metal's letter decode takes them; a letter that is not one token refuses. Not a full-sequence log-probability",
+      "left_out": "the reserved noul row, the permuted second pass and D17. Softmax over the K option letters; top-1 by head_recipe.prediction_and_ties; coverage 1.0",
+      "tokenization": "three encodes with add_special_tokens false, concatenated: the prefix through the context-begin line, the escaped context region, the rest",
+      "cut": "the context is first cut by render at 24,576 bytes; its token ids are then cut to the first 4,096 minus the frame's token count for that slot, so the whole prompt is at most 4,096 tokens. Rows cut at each stage are counted per split and printed beside every arm d number. No row is dropped",
+      "base": "Qwen3.5-2B-Base with the weights and config sha256 of the 2B features ledger rows; tokenizer fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927",
+      "rows": "val and test lines as the heads' eval rows: the line's own title, location and raw description"
+    },
+    "forward": {
+      "path": "a qd-heads zero-shot subcommand calling qd_span_extract::posting_forward::forward_last as a library; git diff 1cf80684 -- crates/qd-span-extract stays empty",
+      "bridge": "the qd-heads binary built at the pin must reproduce B2's vec.f32 by sha256 on the cap-rows fixture and the 2B val cache; if equal it inherits B2's 2B readiness and cap-parity evidence; if not, it owes its own supplement and cap-parity rows before any arm d number",
+      "gate": "arm d runs only when the 2B readiness supplement and job-model-j4-cap-parity-2b rows read pass",
+      "privacy": "prompts are built in memory; no prompt, context or summary byte is written to disk, a log, an error or a report. Only logits are kept, mode 0444 under build/job-model-2026-11-09/arm-d/2b/"
+    },
+    "temperature": "arm d's own scalar per slot, fit on its own val logits by amendment_2026_11_14_j4_head_trainer.temperature on the same val rows; thresholds by that amendment's thresholds. 'The same val-fit temperature' in arms.d and 'the same map' in metrics.ece mean the same procedure, not a head's value",
+    "ledger": {
+      "val": "kind job-model-j4-arm-d-val-2b, one row per slot: context branch, prompt_hash, prompt_hash_match, Vani commit, fixture sha256, prompt format, weights, config and tokenizer sha256, letter ids, val row count, byte-cut and frame-cut counts, val macro-F1, temperature and its flag, logits file sha256, binary sha256, code commit, caveats",
+      "frozen": "kind job-model-j4-arm-d-frozen-2b at step 11, with every other arm: the context branch, letter ids, temperatures, thresholds, binary sha256 and logits code commit",
+      "level": "amendment_2026_11_14_j4_head_trainer.ledger_level applies: per-class numbers in a mode-0444 report under build/, cited by sha256",
+      "caveats": "the context branch; cap length not exercised if the 2B supplement has no 4,096-token row; the cut counts; raw-eval, no training; single pass, no noul, no permutation"
+    },
+    "order": "1 this section committed alone, before the quick real-feature cross-check and before step 7. 2 summary verification, any time before arm d runs. 3 arm d runs at step 9, after step 8's 2B readiness and cap-parity rows. 4 its configuration is frozen at step 11 and each test set is scored once"
   }
 }
