@@ -1,0 +1,14 @@
+vani: warning: the Mac app's settings could not be read, so whether it uses this config and state dir was not checked: open /Users/bharath/Library/Group Containers/HAUHVD8M37.dev.vbcr.vani/apply/draft-settings.json: operation not permitted
+teacher: sampled 500 of 44931 postings (seed 20261112)
+teacher: 500 postings read by d1-ultra (left out: 0 with no text, 250 copied readings); 223 already stored for this model, fixture and prompt; 277 to ask
+teacher: each question carries the triage prompt, your target summary and one posting framed as untrusted content, sent to anthropic claude-haiku-5-5
+teacher: input tokens per posting (estimated with Manvi's prompt.EstimateTokens over the exact messages): mean 1919, min 976, max 3787, total 531655
+teacher: price from Anthropic's published rate table (Manvi llm/anthropic) for claude-haiku-5-5: input $0.1000 and output $0.5000 per million tokens; above 100000 prompt tokens input $0.5000 and output $2.5000 (0 postings are that long)
+teacher: typically about $0.0739 (replies of 150 tokens), at most $0.4582 counting every reply at its full budget and every prompt at its physical ceiling (one token per byte, plus 256 for the envelope), the bound the spend gate reserves
+teacher: the daily llm cap is $50.00: at most 1 day(s) at the worst case if nothing else spends from it
+teacher: the 500 drawn keys, in the order they are asked, are saved to /Users/bharath/Library/Application Support/Vani/state/teacher_draws/20261112T184941Z-jd_triage-claude-haiku-5-5-cfc0509b87eb.keys (resume this sample with --keys)
+teacher: spending at most $5.0000 (the lesser of --budget-usd and the $50.00 daily cap's headroom)
+teacher: asked 6, stored 0 (0 with an unusable slot), no reading 6, already stored 223
+teacher: settled spend $0.0000 (ledger delta, provider-reported usage), plus $0.0000 of reservations kept unproven; budget remaining today $32.3792 of $50.0000
+teacher: stopped: the last 3 questions got no reading (llmbackend: anthropic: http 400 (request req_011CgyY13UFERxboKYpg9jvz): {"type":"error","error":{"type":"invalid_request); 277 of the 277 planned postings were not asked; run again to resume
+vani: failed (reported on stdout as JSON)

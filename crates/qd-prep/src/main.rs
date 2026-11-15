@@ -73,6 +73,11 @@
 //!   the pools' own screens would have changed or refused, counts only (see
 //!   `qd_prep::job_heldout_redaction`) -> `HDIR2/report.json`; `HDIR2` must carry a held-out
 //!   marker.
+//! - `qd-prep job-dedupe-audit --snapshot S --freeze F --split-dir HDIR --out-dir HDIR2`: the
+//!   frozen split's repost closure re-run (it must reproduce the placements) beside exact and
+//!   boilerplate-free variants, and the pre-registered blind audit draw (see
+//!   `qd_prep::job_dedupe_audit`) -> `HDIR2/{report.json, audit_*_pairs.jsonl,
+//!   audit_*_key.jsonl}`; `HDIR2` must carry a held-out marker.
 //! - `qd-prep convert --config C --view-record VR --pool NAME [--licence-cache F] --out-dir DIR`:
 //!   one downloaded v6 dataset as a decision pool (see `qd_prep::convert`), the same pool shape
 //!   `decisions` writes; `swe-rebench-filter` and `injections` write a view and a corpus.
@@ -188,6 +193,9 @@ enum Command {
     /// The J4 synthetic floor: the career generator at the smallest rows_per_template where
     /// every (slot, class) cell holds the config's distinct minimum (`qd_prep::job_floor::run`).
     JobFloor(JobFloorIo),
+    /// Why the job split's repost closure emptied train: the frozen rule re-run beside exact
+    /// and boilerplate-free variants (`qd_prep::job_dedupe_audit::run`).
+    JobDedupeAudit(JobDedupeAuditIo),
 }
 
 /// `qd-prep job-floor`'s inputs. Every one is required; none has a default.
@@ -254,6 +262,23 @@ struct JobPoolIo {
     #[arg(long)]
     split_report_sha256: String,
     /// The directory to create; refused if it carries a held-out marker, or exists.
+    #[arg(long)]
+    out_dir: PathBuf,
+}
+
+/// `qd-prep job-dedupe-audit`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobDedupeAuditIo {
+    /// The frozen ledger snapshot; its sha256 and line count must equal the freeze's.
+    #[arg(long)]
+    snapshot: PathBuf,
+    /// `campaign/job-model-split-2026-11-09.json`.
+    #[arg(long)]
+    freeze: PathBuf,
+    /// `job-split`'s output directory; its `report.json` must be the frozen one.
+    #[arg(long)]
+    split_dir: PathBuf,
+    /// The directory to create; refused unless it carries a held-out marker.
     #[arg(long)]
     out_dir: PathBuf,
 }
@@ -783,6 +808,14 @@ fn main() -> ExitCode {
                 snapshot: &io.snapshot,
                 freeze: &io.freeze,
                 labels: &io.labels,
+                split_dir: &io.split_dir,
+                out_dir: &io.out_dir,
+            })
+        }
+        Command::JobDedupeAudit(io) => {
+            qd_prep::job_dedupe_audit::run(&qd_prep::job_dedupe_audit::Inputs {
+                snapshot: &io.snapshot,
+                freeze: &io.freeze,
                 split_dir: &io.split_dir,
                 out_dir: &io.out_dir,
             })

@@ -39,7 +39,9 @@ Vani's posting ledger, the only job data on disk [V].
 
 **ojas, as an inference engine: close to ready [V].**
 - The ojas Metal forward matched torch on 7,243 rows (median rel-L2 1.5e-6, 15.2 GB peak).
-- qd-metal Qwen3.5-2B: ~217 ms per decision at 200 tokens, 2.0 s prefill at 8,192 tokens.
+- qd-metal Qwen3.5-2B: ~217 ms per decision at 200 tokens, 2.0 s prefill at 8,192 tokens. **[U]: no ledger
+  row or bench record backs either figure (Fable, 2026-11-10); they are not cited anywhere, and J6 owes a measured
+  latency row** (`GAP-JOB-QDMETAL-LATENCY-FIGURES-UNSOURCED-2026-11-10`).
 
 **torch on the Mac.** `tools/lora_reference_run.py` is a LoRA driver for MPS bf16 / CPU fp32. It writes `quick` rows only, by design, and has never run on a real model (`GAP-L3-LORA-DRIVER-BUILT-2026-10-17`).
 

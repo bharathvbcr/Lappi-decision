@@ -1,0 +1,8 @@
+{
+ "rows_after": 44976,
+ "sha256_after": "f1cc0b151c34ada4cdd9f3fc14fbb693aec3b9b5719b578ccc11d27e17cf5536",
+ "new_rows": 277,
+ "new_rows_by_task_model_prompt_fixture_render": {
+  "career.jd_triage|claude-haiku-5-5|b0c029e66b55|0cf04ad791d6|False": 277
+ }
+}

@@ -981,7 +981,7 @@ pub fn freeze_facts(path: &Path) -> Result<FreezeFacts, String> {
 }
 
 /// The snapshot's bytes and sha256, refused unless both match the freeze.
-fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String), String> {
     let bytes = files::read_bounded(path, MAX_SNAPSHOT_BYTES, "--snapshot")?;
     let sha = sha256_hex(&bytes);
     if sha != facts.snapshot_sha256 {
@@ -1000,7 +1000,7 @@ fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String)
     Ok((bytes, sha))
 }
 
-fn read_postings_checked(bytes: &[u8], facts: &FreezeFacts) -> Result<Postings, String> {
+pub(crate) fn read_postings_checked(bytes: &[u8], facts: &FreezeFacts) -> Result<Postings, String> {
     let postings = read_postings(bytes)?;
     if postings.units.len() != facts.postings {
         return Err(format!(

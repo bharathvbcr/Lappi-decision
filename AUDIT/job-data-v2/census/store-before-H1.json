@@ -1,0 +1,12 @@
+{
+ "taken_utc": "2026-11-12T18:35:19Z",
+ "file": "teacher_readings.jsonl",
+ "sha256": "bbbff332702400c0d8176cb680f564fec6e78db3357e00950f7be469f1846ba0",
+ "rows": 44699,
+ "rows_by_task_model_prompt_fixture": {
+  "career.jd_triage|claude-haiku-5-5|b0c029e66b55|0cf04ad791d6": 22682,
+  "career.jd_triage|claude-sonnet-5-5|b0c029e66b55|0cf04ad791d6": 20017,
+  "career.kb_match|claude-haiku-5-5|86a5fa7b8233|fad7c2ca8fb4": 1000,
+  "career.kb_match|claude-sonnet-5-5|86a5fa7b8233|fad7c2ca8fb4": 1000
+ }
+}
