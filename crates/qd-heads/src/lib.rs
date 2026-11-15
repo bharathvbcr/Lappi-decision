@@ -9,11 +9,15 @@
 //!
 //! * [`zero_shot`] and [`arm_d`]: arm d (`amendment_2026_11_14_j4_arm_d_context`), zero-shot
 //!   first-letter option logits on Qwen3.5-2B-Base, its bridge and its frozen row.
+//! * [`floors`]: arm a (`amendment_2026_11_15_j4_arm_a`), the agreed pool's majority floor; the
+//!   regex floor is not_run.
 //!
 //! macOS only (qd-span-extract's posting-features readers are).
 
 #[cfg(target_os = "macos")]
 pub mod arm_d;
+#[cfg(target_os = "macos")]
+pub mod floors;
 #[cfg(target_os = "macos")]
 pub mod gate;
 #[cfg(target_os = "macos")]
