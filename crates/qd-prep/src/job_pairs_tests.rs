@@ -1034,6 +1034,104 @@ fn the_split_places_before_any_reading_and_the_doors_keep_held_out_text_out_of_t
     fx.remove();
 }
 
+fn clusters_inputs<'a>(
+    fx: &'a Fixture,
+    split_dir: &'a Path,
+    out_dir: &'a Path,
+) -> ClustersInputs<'a> {
+    ClustersInputs {
+        snapshot: &fx.snapshot,
+        freeze: &fx.freeze,
+        labels: &fx.labels,
+        split_dir,
+        out_dir,
+    }
+}
+
+#[test]
+fn job_clusters_reproduces_the_frozen_split_and_writes_held_out_cluster_ids_only() {
+    let fx = Fixture::new("clusters");
+    let split_dir = fx.dir.join("heldout").join("split");
+    run_split(&fx.split_inputs(&split_dir)).unwrap();
+    let out = fx.dir.join("heldout").join("clusters");
+    let line = run_clusters(&clusters_inputs(&fx, &split_dir, &out)).unwrap();
+    assert!(line.contains("reproduced the frozen placements"), "{line}");
+    let cl = out.join("clusters.jsonl");
+    use std::os::unix::fs::PermissionsExt;
+    assert_eq!(
+        std::fs::metadata(&cl).unwrap().permissions().mode() & 0o777,
+        0o400
+    );
+    let rows: Vec<Value> = read(&cl)
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let e = exports(&split_dir);
+    for r in &rows {
+        assert_ne!(r["split"], "train", "a train key got a cluster id");
+        assert_eq!(r["cluster_id"].as_str().unwrap().len(), 64);
+    }
+    // Every non-train placement has exactly one id; the late posting and its near-duplicate
+    // repost share one (the repost was pulled out of train with it).
+    let ids: HashMap<String, String> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["posting_key"].as_str().unwrap().to_owned(),
+                r["cluster_id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(ids.contains_key("te"));
+    assert!(!ids.contains_key("tr"));
+    assert_eq!(e["te"], "test_time");
+    let report: Value = serde_json::from_str(&read(&out.join("report.json"))).unwrap();
+    assert_eq!(report["keys"], rows.len());
+    let tt = rows.iter().filter(|r| r["split"] == "test_time").count();
+    assert_eq!(report["by_split"]["test_time"]["keys"], tt);
+    assert!(
+        report["by_split"]["test_time"]["clusters"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    assert!(
+        report["by_split"]["test_time"]["largest_cluster"]
+            .as_u64()
+            .unwrap()
+            >= 1
+    );
+    assert!(
+        !read(&out.join("report.json")).contains("late-owner"),
+        "a key leaked into the report"
+    );
+    // Written once.
+    assert!(run_clusters(&clusters_inputs(&fx, &split_dir, &out)).is_err());
+    fx.remove();
+}
+
+#[test]
+fn job_clusters_refuses_when_the_frozen_placements_are_not_reproduced() {
+    let fx = Fixture::new("clusters-tamper");
+    let split_dir = fx.dir.join("heldout").join("split");
+    run_split(&fx.split_inputs(&split_dir)).unwrap();
+    // A frozen placements file that no longer hashes to its report refuses before any re-run.
+    let pl = split_dir.join("placements.jsonl");
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&pl, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut text = read(&pl);
+    text.push_str("{\"posting_key\":\"x\"}\n");
+    std::fs::write(&pl, text).unwrap();
+    let out = fx.dir.join("heldout").join("clusters");
+    assert!(
+        run_clusters(&clusters_inputs(&fx, &split_dir, &out))
+            .unwrap_err()
+            .contains("placements_sha256")
+    );
+    assert!(!out.exists());
+    fx.remove();
+}
+
 #[test]
 fn the_pairs_run_writes_one_line_per_key_and_no_held_out_key_reaches_train() {
     let fx = Fixture::new("pairs");

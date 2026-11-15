@@ -1040,6 +1040,46 @@ pub struct SplitInputs<'a> {
 pub fn run_split(io: &SplitInputs<'_>) -> Result<String, String> {
     check_held_out_path(io.out_dir)
         .map_err(|e| format!("--out-dir holds held-out placements and the door: {e}"))?;
+    let mut summary = String::new();
+    files::write_new_dir(io.out_dir, |dir| {
+        let run = split_in_dir(io.snapshot, io.freeze, io.labels, dir)?;
+        let pl = dir.join("placements.jsonl");
+        files::write_synced_new(&pl, run.placements.as_bytes())?;
+        let rp = dir.join("report.json");
+        files::write_synced_new(&rp, run.report.to_string().as_bytes())?;
+        for p in [&dir.join("signatures.json"), &pl, &rp] {
+            set_read_only(p)?;
+        }
+        summary = run.summary;
+        Ok(())
+    })?;
+    Ok(summary)
+}
+
+/// What one run of the frozen split computes (`job-split` writes it; `job-clusters` re-runs it).
+pub struct SplitRun {
+    /// `placements.jsonl`'s exact bytes.
+    pub placements: String,
+    pub report: Value,
+    pub summary: String,
+    /// Per posting in placement order: its key, its split, and its cluster root's input index.
+    pub clusters: Vec<(String, String, usize)>,
+}
+
+/// The frozen split, computed into `dir` (which receives `signatures.json`, the door the closure
+/// reads). One code path for `job-split` and `job-clusters`.
+pub fn split_in_dir(
+    snapshot_path: &Path,
+    freeze_path: &Path,
+    labels_path: &Path,
+    dir: &Path,
+) -> Result<SplitRun, String> {
+    let io = SplitInputs {
+        snapshot: snapshot_path,
+        freeze: freeze_path,
+        labels: labels_path,
+        out_dir: dir,
+    };
     let facts = freeze_facts(io.freeze)?;
     let freeze_sha = sha256_hex(&files::read_bounded(
         io.freeze,
@@ -1073,8 +1113,7 @@ pub fn run_split(io: &SplitInputs<'_>) -> Result<String, String> {
             text: postings.versions[key][sha].text.clone(),
         })
         .collect();
-    let mut summary = String::new();
-    files::write_new_dir(io.out_dir, |dir| {
+    {
         let door = PostingDoor::build(DOOR_SEED, &door_rows)?;
         let sig_path = dir.join("signatures.json");
         door.write(&sig_path)?;
@@ -1134,14 +1173,16 @@ pub fn run_split(io: &SplitInputs<'_>) -> Result<String, String> {
             "stops": stops,
             "note": "counts only: no key, text, slot value or option is in this report",
         });
-        let pl = dir.join("placements.jsonl");
-        files::write_synced_new(&pl, placements.as_bytes())?;
-        let rp = dir.join("report.json");
-        files::write_synced_new(&rp, report.to_string().as_bytes())?;
-        for p in [&sig_path, &pl, &rp] {
-            set_read_only(p)?;
+        if admission.cluster.len() != admission.placements.len() {
+            return Err("the closure returned no cluster for some posting".into());
         }
-        summary = format!(
+        let clusters = admission
+            .placements
+            .iter()
+            .zip(&admission.cluster)
+            .map(|(p, &root)| (p.key.clone(), p.split.clone(), root))
+            .collect();
+        let summary = format!(
             "qd-prep job-split: {} postings, {} versions; export {}; stops {}",
             postings.units.len(),
             versions.len(),
@@ -1151,6 +1192,127 @@ pub fn run_split(io: &SplitInputs<'_>) -> Result<String, String> {
             } else {
                 stops.join(" | ")
             }
+        );
+        Ok(SplitRun {
+            placements,
+            report,
+            summary,
+            clusters,
+        })
+    }
+}
+
+/// The inputs of `qd-prep job-clusters` (`amendment_2026_11_15_j4_step_11.clusters`).
+pub struct ClustersInputs<'a> {
+    pub snapshot: &'a Path,
+    pub freeze: &'a Path,
+    pub labels: &'a Path,
+    /// The frozen split's directory (`placements.jsonl`, `report.json`).
+    pub split_dir: &'a Path,
+    /// A new held-out directory.
+    pub out_dir: &'a Path,
+}
+
+/// `qd-prep job-clusters`: re-run the frozen split's repost closure through [`split_in_dir`] and,
+/// only if it reproduces the frozen `placements.jsonl` byte for byte (and its door signatures),
+/// write each held-out key's cluster id: sha256 of the lexicographically smallest key in its
+/// cluster. `clusters.jsonl` is mode 0400 (keys; never committed); `report.json` holds counts.
+pub fn run_clusters(io: &ClustersInputs<'_>) -> Result<String, String> {
+    check_held_out_path(io.out_dir)
+        .map_err(|e| format!("--out-dir holds held-out cluster ids: {e}"))?;
+    let frozen = files::read_bounded(
+        &io.split_dir.join("placements.jsonl"),
+        MAX_STORE_BYTES,
+        "frozen placements",
+    )?;
+    let split_report: Value = serde_json::from_slice(&files::read_bounded(
+        &io.split_dir.join("report.json"),
+        MAX_SMALL_BYTES,
+        "frozen split report",
+    )?)
+    .map_err(|e| format!("frozen split report: {e}"))?;
+    if split_report["placements_sha256"].as_str() != Some(sha256_hex(&frozen).as_str()) {
+        return Err("the frozen placements do not hash to their report's placements_sha256".into());
+    }
+    let mut summary = String::new();
+    files::write_new_dir(io.out_dir, |dir| {
+        let run = split_in_dir(io.snapshot, io.freeze, io.labels, dir)?;
+        if run.placements.as_bytes() != frozen.as_slice() {
+            return Err(
+                "the re-run does not reproduce placements.jsonl byte for byte: no cluster id is \
+                 used and every bootstrap term is not_run"
+                    .into(),
+            );
+        }
+        let sig = sha256_hex(&files::read_bounded(
+            &dir.join("signatures.json"),
+            MAX_STORE_BYTES,
+            "signatures",
+        )?);
+        if split_report["inputs"]["signatures_sha256"].as_str() != Some(sig.as_str()) {
+            return Err("the re-run's door signatures differ from the frozen split's".into());
+        }
+        let mut smallest: HashMap<usize, &str> = HashMap::new();
+        for (key, _, root) in &run.clusters {
+            let e = smallest.entry(*root).or_insert(key.as_str());
+            if key.as_str() < *e {
+                *e = key.as_str();
+            }
+        }
+        let mut lines = Vec::new();
+        let mut held_roots: HashMap<usize, u64> = HashMap::new();
+        let mut by_split: BTreeMap<String, u64> = BTreeMap::new();
+        let mut split_roots: BTreeMap<String, HashMap<usize, u64>> = BTreeMap::new();
+        for (key, split, root) in &run.clusters {
+            if split == "train" {
+                continue;
+            }
+            let id = sha256_hex(smallest[root].as_bytes());
+            lines.push(json!({"posting_key": key, "split": split, "cluster_id": id}).to_string());
+            *held_roots.entry(*root).or_default() += 1;
+            *by_split.entry(split.clone()).or_default() += 1;
+            *split_roots
+                .entry(split.clone())
+                .or_default()
+                .entry(*root)
+                .or_default() += 1;
+        }
+        let per_split: BTreeMap<&String, Value> = split_roots
+            .iter()
+            .map(|(s, roots)| {
+                (
+                    s,
+                    json!({"keys": by_split[s], "clusters": roots.len(),
+                           "largest_cluster": roots.values().copied().max().unwrap_or(0)}),
+                )
+            })
+            .collect();
+        let body = joined(&lines);
+        let cl = dir.join("clusters.jsonl");
+        files::write_synced_new(&cl, body.as_bytes())?;
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cl, std::fs::Permissions::from_mode(0o400))
+                .map_err(|e| format!("{}: {e}", cl.display()))?;
+        }
+        let report = json!({
+            "format": "qd-job-clusters.v1",
+            "reproduced": {"placements_sha256": sha256_hex(run.placements.as_bytes()),
+                           "signatures_sha256": sig},
+            "keys": lines.len(), "keys_by_split": by_split, "by_split": per_split,
+            "clusters": held_roots.len(),
+            "largest_cluster": held_roots.values().copied().max().unwrap_or(0),
+            "clusters_jsonl_sha256": sha256_hex(body.as_bytes()),
+            "note": "counts only; clusters.jsonl (mode 0400) holds keys and stays on the Mac",
+        });
+        let rp = dir.join("report.json");
+        files::write_synced_new(&rp, report.to_string().as_bytes())?;
+        set_read_only(&rp)?;
+        set_read_only(&dir.join("signatures.json"))?;
+        summary = format!(
+            "qd-prep job-clusters: reproduced the frozen placements; {} held-out keys in {} clusters",
+            lines.len(),
+            held_roots.len()
         );
         Ok(())
     })?;

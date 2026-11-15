@@ -441,6 +441,10 @@ impl ClosureReport {
 pub struct Assignment {
     pub placements: Vec<Placement>,
     pub report: ClosureReport,
+    /// Per posting, in input order, the input index of its cluster's root in the same union-find
+    /// that placed it: two postings share a cluster exactly when their roots are equal
+    /// (`amendment_2026_11_15_j4_step_11.clusters`).
+    pub cluster: Vec<usize>,
 }
 
 /// Assign every posting. `door_seed` is the fingerprint file's seed, so the MinHash family is
@@ -523,8 +527,10 @@ pub fn assign_with_threads(
     let bump = |m: &mut BTreeMap<String, u64>, k: String| *m.entry(k).or_default() += 1;
     let mut sizes: HashMap<usize, u64> = HashMap::new();
     let mut out = Vec::with_capacity(postings.len());
+    let mut cluster = Vec::with_capacity(postings.len());
     for i in 0..postings.len() {
         let root = find(&mut parent, i);
+        cluster.push(root);
         *sizes.entry(root).or_default() += 1;
         let cluster = best[root];
         bump(&mut report.before, splits[i].to_owned());
@@ -568,6 +574,7 @@ pub fn assign_with_threads(
     Ok(Assignment {
         placements: out,
         report,
+        cluster,
     })
 }
 
@@ -585,6 +592,8 @@ pub struct Admission {
     pub door_entries: usize,
     /// What the closure did.
     pub closure: ClosureReport,
+    /// [`Assignment::cluster`], in input order.
+    pub cluster: Vec<usize>,
 }
 
 /// Train admission. The fingerprint file is loaded first: missing, empty, or corrupt returns an
@@ -615,6 +624,7 @@ pub fn admit_train(
         door_refused,
         door_entries: door.len(),
         closure: assignment.report,
+        cluster: assignment.cluster,
     })
 }
 

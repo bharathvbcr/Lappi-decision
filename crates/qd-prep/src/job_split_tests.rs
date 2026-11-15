@@ -248,6 +248,43 @@ fn the_closure_covers_a_snapshot_sized_pool_and_a_repost_far_apart_does_not_stra
     assert_eq!(placed.placements[1].split, "train");
     assert_eq!(placed.report.edges_jaccard, 1);
     assert_eq!(placed.report.largest_component, 2);
+    // The cluster roots name exactly the merge the closure made (step 11's cluster ids).
+    assert_eq!(placed.cluster.len(), n);
+    assert_eq!(
+        placed.cluster[0],
+        placed.cluster[n - 1],
+        "the repost pair shares a root"
+    );
+    let distinct: HashSet<usize> = placed.cluster.iter().copied().collect();
+    assert_eq!(
+        distinct.len(),
+        n - 1,
+        "every other posting is its own cluster"
+    );
+}
+
+#[test]
+fn cluster_roots_do_not_depend_on_the_thread_count_and_match_the_splits() {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let rows = mixed_pool(&loaded.salt, 400);
+    let owners: HashSet<String> = ["k17".to_string()].into();
+    let one = assign_with_threads(&freeze, 20260919, &owners, &rows, 1).unwrap();
+    let many = assign_with_threads(&freeze, 20260919, &owners, &rows, 8).unwrap();
+    assert_eq!(one.cluster, many.cluster);
+    // Postings that share a root share their cluster's split (the closure's rule).
+    for i in 0..rows.len() {
+        for j in (i + 1)..rows.len() {
+            if one.cluster[i] == one.cluster[j]
+                && one.placements[i].split != SPLIT_UNSIGNABLE
+                && one.placements[j].split != SPLIT_UNSIGNABLE
+            {
+                assert_eq!(one.placements[i].split, one.placements[j].split, "{i} {j}");
+            }
+        }
+    }
+    assert_eq!(one.cluster[50], one.cluster[350]);
+    assert_eq!(one.cluster[5], one.cluster[395]);
 }
 
 #[test]

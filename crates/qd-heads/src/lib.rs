@@ -11,19 +11,32 @@
 //!   first-letter option logits on Qwen3.5-2B-Base, its bridge and its frozen row.
 //! * [`floors`]: arm a (`amendment_2026_11_15_j4_arm_a`), the agreed pool's majority floor; the
 //!   regex floor is not_run.
+//! * [`heldout`], [`head_apply`] and [`score`]: step 11 (`amendment_2026_11_15_j4_step_11`), the
+//!   step-3 build's bridge, the head freeze and its val proof, the manifest, held-out features and
+//!   the read-once scorer.
 //!
 //! macOS only (qd-span-extract's posting-features readers are).
 
 #[cfg(target_os = "macos")]
 pub mod arm_d;
 #[cfg(target_os = "macos")]
+pub mod decisions;
+#[cfg(target_os = "macos")]
 pub mod floors;
 #[cfg(target_os = "macos")]
 pub mod gate;
 #[cfg(target_os = "macos")]
+pub mod head_apply;
+#[cfg(target_os = "macos")]
+pub mod heldout;
+#[cfg(target_os = "macos")]
 pub mod load;
 #[cfg(target_os = "macos")]
+pub mod metrics;
+#[cfg(target_os = "macos")]
 pub mod run;
+#[cfg(target_os = "macos")]
+pub mod score;
 #[cfg(target_os = "macos")]
 pub mod zero_shot;
 

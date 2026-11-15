@@ -168,6 +168,10 @@ enum Command {
     /// posting through `admit_train`, the version door and the closure report
     /// (`qd_prep::job_pairs::run_split`).
     JobSplit(JobSplitIo),
+    /// Held-out repost cluster ids for the step 11 bootstrap
+    /// (`amendment_2026_11_15_j4_step_11.clusters`): re-runs `job-split`'s closure and writes ids
+    /// only if the frozen placements are reproduced byte for byte (`qd_prep::job_pairs::run_clusters`).
+    JobClusters(JobClustersIo),
     /// The job model's lines: Vani readings admitted and paired by J1 and its J2 amendment,
     /// placed by `job-split` (`qd_prep::job_pairs::run`).
     JobPairs(JobPairsIo),
@@ -266,6 +270,23 @@ struct JobSplitIo {
     #[arg(long)]
     labels: PathBuf,
     /// The directory to create; refused unless it carries a held-out marker.
+    #[arg(long)]
+    out_dir: PathBuf,
+}
+
+/// `qd-prep job-clusters`' inputs: `job-split`'s three, the frozen split directory, a new
+/// held-out output directory. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct JobClustersIo {
+    #[arg(long)]
+    snapshot: PathBuf,
+    #[arg(long)]
+    freeze: PathBuf,
+    #[arg(long)]
+    labels: PathBuf,
+    /// The frozen split (`placements.jsonl`, `report.json`) the re-run must reproduce.
+    #[arg(long)]
+    split_dir: PathBuf,
     #[arg(long)]
     out_dir: PathBuf,
 }
@@ -756,6 +777,15 @@ fn main() -> ExitCode {
             labels: &io.labels,
             out_dir: &io.out_dir,
         }),
+        Command::JobClusters(io) => {
+            qd_prep::job_pairs::run_clusters(&qd_prep::job_pairs::ClustersInputs {
+                snapshot: &io.snapshot,
+                freeze: &io.freeze,
+                labels: &io.labels,
+                split_dir: &io.split_dir,
+                out_dir: &io.out_dir,
+            })
+        }
         Command::JobPairs(io) => qd_prep::job_pairs::run(&qd_prep::job_pairs::Inputs {
             snapshot: &io.snapshot,
             freeze: &io.freeze,
