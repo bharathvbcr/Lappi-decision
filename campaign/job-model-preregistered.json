@@ -577,5 +577,31 @@
       "caveats": "the context branch; cap length not exercised if the 2B supplement has no 4,096-token row; the cut counts; raw-eval, no training; single pass, no noul, no permutation"
     },
     "order": "1 this section committed alone, before the quick real-feature cross-check and before step 7. 2 summary verification, any time before arm d runs. 3 arm d runs at step 9, after step 8's 2B readiness and cap-parity rows. 4 its configuration is frozen at step 11 and each test set is scored once"
+  },
+  "amendment_2026_11_15_j4_arm_a": {
+    "dated_utc": "2026-11-15",
+    "ruled_by": "Fable (inline ruling to the J4 lane, 2026-11-15); text given by Fable",
+    "reason": "arms.a names a per-slot majority class and a regex floor but registers no label source for the majority and no regex list. Fixed here before any arm a number is computed.",
+    "scope": "record only: no committed value, threshold, operating point, bar, seed, split, grid value or held-out set is changed. Arm a enters no refuter, size pick, promotion or trained_vs_zero_shot clause, and this section adds none.",
+    "read_before_writing": "arms.a, metrics, noise_floor_and_comparisons, kill_and_stop, amendment_2026_11_14_j4_head_trainer; the plan and every Fable ruling searched for a regex list (none found). Val selection numbers (macro-F1 means per arm and slot) had been read by the lane before this section was written; no arm a number, no test line and no class count of the agreed pool was read.",
+    "majority": {
+      "source": "the agreed pool's train rows for the slot (pool-v2 agreed/rows.jsonl, sha256 4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148), synthetic floor rows excluded",
+      "prediction": "the most frequent option, predicted for every eval row; a tie goes to the lowest index in fixture option order. It does not depend on the base and has no seed",
+      "probabilities": "the agreed pool's class frequencies over the fixture options; the temperature is fit on val by amendment_2026_11_14_j4_head_trainer.temperature and ECE is reported before and after it",
+      "metrics": "macro-F1 and per-class F1 by head_recipe.val_macro_f1 on the heads' eval rows; fixed-precision recall by metrics.fixed_precision and amendment_2026_11_14_j4_head_trainer.thresholds; coverage 1.0",
+      "noise": "its seed range is zero by construction; its noise floor is the bootstrap term only"
+    },
+    "regex_floor": {
+      "status": "not_run",
+      "why": "no regex list was registered, and none exists in the plan or the rulings. Vani carries partial rule readers (stated years to seniority; owner-configured title rules) but none reads all four slots and none was named as arm a's source. Writing or choosing one after val selection numbers were read is refused (kill_and_stop.amendments)",
+      "reporting": "every report prints 'regex floor: not_run', never a zero and never 'no signal'"
+    },
+    "code": "a qd-heads floors subcommand through the gate's loader: it reads pool-v2 agreed/rows.jsonl and pairs/val.jsonl under their pins and no feature cache. Test is refused until the frozen row exists",
+    "ledger": {
+      "val": "kind job-model-j4-arm-a-val, one row per slot: train row count, val row count, val macro-F1, temperature and its flag, binary sha256, code commit, caveats (redacted-train, raw-eval; regex floor not_run)",
+      "frozen": "kind job-model-j4-arm-a-frozen at step 11, with every other arm",
+      "level": "the majority option index and the class frequencies are class balance: they go in a mode-0444 report under build/, cited by sha256"
+    },
+    "order": "1 this section committed alone. 2 the floors subcommand and its tests. 3 arm a on val (step 9). 4 its frozen row, then each test set scored once at step 11"
   }
 }
