@@ -679,5 +679,17 @@
     "comparators": "d1 and Haiku are printed per cell beside the arms: macro-F1, per-class F1, coverage and the ambiguous count. Neither is differenced against an arm except Haiku as the ceiling",
     "b1": "B1 rows are printed beside every cell with the same draw restricted to them; no decision reads B1",
     "order": "1 this section committed alone. 2 the metrics, bootstrap and decisions code with tests on synthetic records, committed before the first scoring pass"
+  },
+  "amendment_2026_11_15_j4_decisions_addendum": {
+    "dated_utc": "2026-11-15",
+    "ruled_by": "Fable (inline ruling to the J4 lane, 2026-11-15); text given by Fable",
+    "reason": "amendment_2026_11_15_j4_decisions has the refuter read per-class F1, for which noise_floor_and_comparisons registers no cap; it does not say how the ceiling's agreement is computed or whether the two strata carry intervals. Fixed here before the decisions code is written and before any held-out line is read.",
+    "scope": "record only: no committed value, threshold, cap, default, bar, seed, split or held-out set is changed, and no number is added.",
+    "read_before_writing": "noise_floor_and_comparisons, metrics, amendment_2026_11_15_j4_step_11, amendment_2026_11_15_j4_decisions. Val numbers as that amendment records; no held-out line, class count or test number was read.",
+    "per_class_f1_cap": "a per-class F1 comparison has no registered cap and is never underpowered. Its verdict reads within, above or below the floor, and the floor is printed beside it. The caps of 3.0 macro-F1 points, 5.0 recall points and 0.02 ECE apply to those metrics only",
+    "ceiling_values": "agreement is the fraction of Haiku-covered records whose Haiku option equals the Sonnet reference, per slot and cell. Agreement, macro-F1 and per-class F1 of the ceiling are each printed with the percentile interval of the value itself, from the cell's own draw. Agreement is printed for the ceiling only and enters no comparison",
+    "strata": "test_time/known_employer and test_time/new_employer carry intervals for every printed value and difference, from their own draws in the registered order. They are report only; no decision reads them",
+    "per_class_in_rows": "the decisions row carries each verdict with the macro-F1 and ECE numbers it read. For a per-class number it carries the report sha256 and the field path, not the value, unless the owner has said per-class numbers may enter a committed row (amendment_2026_11_14_j4_head_trainer.ledger_level)",
+    "order": "1 this section committed alone. 2 the metrics, bootstrap and decisions code, committed before the first scoring pass"
   }
 }
