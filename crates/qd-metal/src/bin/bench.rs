@@ -135,7 +135,11 @@ fn run_decision(argv: &[String]) -> Result<bool> {
         .iter()
         .map(|&t| decision::build_prompt(&tok, t, args.k))
         .collect::<Result<Vec<_>>>()?;
-    let provenance = Provenance::of(None)?;
+    let writing = match &args.row {
+        RowTarget::Ledger(path) => Some(path.as_path()),
+        RowTarget::None => None,
+    };
+    let provenance = Provenance::of(None, writing)?;
     println!("tessl: {}", provenance.tessl.describe());
 
     let rt = args.runtime.open()?;

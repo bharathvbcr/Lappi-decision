@@ -169,6 +169,7 @@ fn init<'a>(f: &'a Fixture, a_digest: &'a str) -> LoraInit<'a> {
         base_safetensors_sha256: SAFETENSORS_SHA,
         dtype_map_sha256: DTYPE_MAP_SHA,
         plan_seed: 0,
+        module_prefix: "",
     }
 }
 
@@ -679,4 +680,56 @@ fn a_provider_listing_its_adapters_in_another_order_gets_the_same_verified_diges
     };
     assert_eq!(digest_of(&f.adapters), a);
     assert_eq!(digest_of(&reversed), a);
+}
+
+/// The Tape provider names the drawn A as the torch arm does, its tower prefix stripped
+/// (qd-train-metal `provider::torch_text_module_name`), while the entries it trains carry the
+/// snapshot's tensor names. The 2026-11-10 parity leg trained 60 steps and its row was refused:
+/// `lora_ft_row` re-verified the claim over the prefixed names. `module_prefix` makes the
+/// claim and the re-verification hash one naming (`lora_init::digest_module_name`).
+#[test]
+fn a_claim_over_the_prefix_stripped_names_verifies_when_the_row_names_the_prefix() {
+    let f = fixture(0);
+    let stripped: Vec<(String, usize)> = f
+        .modules
+        .iter()
+        .map(|(m, w)| (m.strip_prefix("model.").unwrap().to_owned(), *w))
+        .collect();
+    let claimed = lora_a_digest(f.rank, &recompute_lora_a(0, f.rank, &stripped).unwrap()).unwrap();
+    assert_ne!(
+        claimed,
+        f.block["a_digest"].as_str().unwrap(),
+        "the names are load-bearing"
+    );
+    let row = |prefix: &str| {
+        lora_ft_row(
+            base_row(lora_recipe(), 0),
+            &LoraInit {
+                module_prefix: prefix,
+                ..init(&f, &claimed)
+            },
+            &f.adapters,
+            &f.host,
+            &[LoraQuickReason::Smoke],
+        )
+    };
+    let written = row("model.").expect("the provider's claim verifies under its prefix");
+    let v: Value =
+        serde_json::from_str(&written.line_with(&stamp(), &manifest_extras()).unwrap()).unwrap();
+    assert_eq!(
+        v["metrics"]["lora.a_init_digest"]["value"],
+        claimed.as_str()
+    );
+    match row("") {
+        Err(ledger::LedgerError::Refused(m)) => {
+            assert!(m.contains("is not what attach_lora"), "{m}")
+        }
+        other => panic!("the prefixed names give another digest and must be refused: {other:?}"),
+    }
+    match row("model.language_model.") {
+        Err(ledger::LedgerError::Refused(m)) => {
+            assert!(m.contains("does not start with the tower prefix"), "{m}");
+        }
+        other => panic!("a module outside the named prefix must be refused: {other:?}"),
+    }
 }

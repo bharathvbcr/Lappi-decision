@@ -40,6 +40,7 @@ from test_real_ft_family_metrics import _tokenizer_json  # noqa: E402
 from qd_data.config import DataConfig  # noqa: E402
 from qd_data.errors import HeldOutViolation  # noqa: E402
 from qd_train import lora  # noqa: E402
+from qd_train.artifacts import ShardContractViolation  # noqa: E402
 from qd_train.ledger import Ledger  # noqa: E402
 from qd_train.run_control import Checkpoint  # noqa: E402
 
@@ -482,6 +483,105 @@ def test_a_prereg_bind_that_passes_is_called_with_the_prereg_and_the_train_shard
     assert argv[argv.index("--repo") + 1] == str(REPO)
 
 
+def _manifest_copy(env: Env, work: Path, name: str, **fields) -> Path:
+    """The fixture's train manifest with top-level ``fields`` replaced, written under ``work``."""
+    raw = json.loads((env.out / "data" / "pool" / "train.json").read_text(encoding="utf-8"))
+    raw.update(fields)
+    path = work / name
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    return path
+
+
+def test_a_not_run_snapshot_is_refused_at_the_manifest_door(env, tmp_path, monkeypatch):
+    """The ojas leg's door (``open_training_manifest``) refuses a not_run snapshot; this leg's does
+    too, so neither leg of a parity check opens what the other would refuse."""
+    _nothing_opened(monkeypatch)
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    not_run = _manifest_copy(
+        env, tmp_path, "not-run.json",
+        status={"state": "not_run", "reason": "the near-duplicate search hit its bound"},
+    )
+    with pytest.raises(HeldOutViolation, match="not_run"):
+        drv.run(_cfg(env, tmp_path, manifest=not_run))
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def test_a_manifest_the_shards_were_not_built_from_is_refused(env, tmp_path):
+    """A ran manifest of another snapshot is refused: the row's train_manifest_sha256 would
+    describe a set this run did not read."""
+    header = drv.ShardReader(
+        env.out / "shards" / "train", config=DataConfig(), repo_root=env.out
+    ).header
+    other = tmp_path / "other.json"
+    other.write_text(
+        (env.out / "data" / "pool" / "train.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    with pytest.raises(drv.LoraDriverRefusal, match="was not built from"):
+        drv.check_shards_bound_to_manifest(
+            dataclasses.replace(header, data_snapshot_hash="0" * 64),
+            drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+            where=other,
+        )
+    with pytest.raises(drv.LoraDriverRefusal, match="was not built from"):
+        drv.check_shards_bound_to_manifest(
+            dataclasses.replace(header, split="val"),
+            drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+            where=other,
+        )
+    drv.check_shards_bound_to_manifest(
+        header,
+        drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+        where=other,
+    )
+
+
+_REQUIRED_ARGV = [
+    "--out", "o", "--backbone", "b", "--tokenizer-json", "t", "--span-head-init", "s",
+    "--span-head-init-manifest", "m", "--manifest", "j", "--ledger", "l", "--loss-log", "x",
+    "--checkpoint", "c", "--seed", "0", "--device", "cpu", "--dtype", "fp32",
+    "--max-steps", "1", "--wall-clock-cap-s", "1",
+]
+
+
+def test_the_default_prereg_is_still_the_lora_2b_registration():
+    """--prereg is optional and its default is the file every run was bound to before it existed."""
+    lora_2b = REPO / "campaign" / "lora-2b-preregistered.json"
+    assert lora_2b == drv.PREREG_PATH
+    assert drv.parse_args(_REQUIRED_ARGV).prereg == lora_2b
+    assert drv.LoraRunConfig(**{
+        f.name: None for f in dataclasses.fields(drv.LoraRunConfig)
+        if f.default is dataclasses.MISSING
+    }).prereg == lora_2b
+
+
+def test_a_named_prereg_reaches_the_binder_the_recipe_and_the_quick_reason(
+    env, tmp_path, monkeypatch
+):
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered.json"
+    assert drv.parse_args([*_REQUIRED_ARGV, "--prereg", str(parity)]).prereg == parity
+    drv.run(_cfg(env, tmp_path, prereg=parity))
+    argv = (tmp_path / "bind" / "argv.txt").read_text(encoding="utf-8").splitlines()
+    assert argv[argv.index("--prereg") + 1] == str(parity)
+    row = _lines(tmp_path / "ledger.jsonl")[-1]
+    label = "AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json"
+    assert row["recipe"]["preregistration"] == label
+    assert f"bound to {label}, not campaign/lora-2b-preregistered.json" in row["quick_reason"]
+
+
+def test_a_default_run_records_the_lora_2b_registration_and_no_parity_reason(
+    env, tmp_path, monkeypatch
+):
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    drv.run(_cfg(env, tmp_path))
+    row = _lines(tmp_path / "ledger.jsonl")[-1]
+    assert row["recipe"]["preregistration"] == "campaign/lora-2b-preregistered.json"
+    assert "bound to" not in row["quick_reason"]
+
+
 def test_a_prereg_bind_that_hangs_is_refused_at_its_bound(env, tmp_path, monkeypatch):
     _nothing_opened(monkeypatch)
     bind = _fake_bind(tmp_path / "bind", code=0, result="PASS", sleep_s=30)
@@ -506,3 +606,31 @@ def test_the_prereg_bind_field_beats_the_environment(env, tmp_path, monkeypatch)
     failing = _fake_bind(tmp_path / "bad", code=1, result="FAILED")
     with pytest.raises(drv.PreregBindRefusal, match="FAILED"):
         drv.run(_cfg(env, tmp_path, prereg_bind_bin=failing))
+
+
+# -- --purpose parity (Fable's ruling 3) -------------------------------------------------------
+
+
+def test_a_purpose_is_refused_with_the_campaign_prereg_and_must_be_known(env, tmp_path):
+    with pytest.raises(drv.LoraDriverRefusal, match="never a LoRA-2B registered row"):
+        drv.check_purpose(_cfg(env, tmp_path, purpose="parity"))
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered.json"
+    with pytest.raises(drv.LoraDriverRefusal, match="is not one of"):
+        drv.check_purpose(_cfg(env, tmp_path, purpose="train", prereg=parity))
+    drv.check_purpose(_cfg(env, tmp_path, purpose="parity", prereg=parity))
+    drv.check_purpose(_cfg(env, tmp_path))
+    assert drv.parse_args([*_REQUIRED_ARGV, "--purpose", "parity"]).purpose == "parity"
+    assert drv.parse_args(_REQUIRED_ARGV).purpose is None
+    with pytest.raises(SystemExit):
+        drv.parse_args([*_REQUIRED_ARGV, "--purpose", "train"])
+
+
+def test_a_parity_run_refuses_the_training_shard_set_before_any_tensor(
+    env, tmp_path, monkeypatch
+):
+    bind = _fake_bind(tmp_path / "bind", code=0, result="PASS")
+    monkeypatch.setenv("QD_PREREG_BIND_BIN", str(bind))
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered.json"
+    with pytest.raises(ShardContractViolation, match=r"training set \(no purpose\)"):
+        drv.run(_cfg(env, tmp_path, purpose="parity", prereg=parity))
+    assert not (tmp_path / "ledger.jsonl").exists(), "refused before any row"

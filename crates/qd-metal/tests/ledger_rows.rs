@@ -369,7 +369,7 @@ fn parity_object(nan: bool) -> String {
 
 #[test]
 fn decision_and_parity_rows_are_rows_python_verifies() {
-    let prov = Provenance::of(None).expect("provenance of this test binary");
+    let prov = Provenance::of(None, None).expect("provenance of this test binary");
     let path = scratch_ledger("rows");
     let d = decision_row(prov.clone(), false);
     assert!(d.metrics["decision.t512.arms_bit_identical"].is_pass());
@@ -440,7 +440,7 @@ fn decision_and_parity_rows_are_rows_python_verifies() {
 #[test]
 fn python_refuses_a_row_edited_after_it_was_written() {
     let py = python();
-    let prov = Provenance::of(None).unwrap();
+    let prov = Provenance::of(None, None).unwrap();
     let path = scratch_ledger("tamper");
     ledger::write_row(&path, &decision_row(prov, false)).unwrap();
     let text = std::fs::read_to_string(&path).unwrap();
@@ -484,7 +484,7 @@ fn coverage(t: &TriState) -> Option<Coverage> {
 /// bit-identity of its samples under the key the 2026-10-03 rows used.
 #[test]
 fn the_one_product_arm_still_records_bit_identity() {
-    let prov = Provenance::of(None).unwrap();
+    let prov = Provenance::of(None, None).unwrap();
     let d = decision_row(prov, false);
     let t = &d.metrics["decision.t512.arms_bit_identical"];
     assert!(t.is_pass(), "{t:?}");
@@ -499,7 +499,7 @@ fn the_one_product_arm_still_records_bit_identity() {
 
 #[test]
 fn samples_that_differ_by_one_bit_are_recorded_as_not_identical() {
-    let prov = Provenance::of(None).unwrap();
+    let prov = Provenance::of(None, None).unwrap();
     let d = decision_row(prov, true);
     let t = &d.metrics["decision.t512.arms_bit_identical"];
     assert!(t.is_fail(), "{t:?}");
@@ -514,7 +514,7 @@ fn samples_that_differ_by_one_bit_are_recorded_as_not_identical() {
 
 #[test]
 fn a_complete_identical_run_is_the_only_completed_row() {
-    let prov = Provenance::of(None).unwrap();
+    let prov = Provenance::of(None, None).unwrap();
     let d = decision_row(prov, false);
     assert_eq!(d.status, qd_train::ledger::Status::Completed);
     assert!(
@@ -528,7 +528,7 @@ fn a_complete_identical_run_is_the_only_completed_row() {
 /// the Ts that did run used to say completed whenever tessl read unchanged at the end.
 #[test]
 fn a_run_cut_short_is_a_capped_sample_not_a_completed_row() {
-    let prov = Provenance::of(None).unwrap();
+    let prov = Provenance::of(None, None).unwrap();
     let d = decision_row_for_targets(prov, false, vec![512, 2048]);
     assert_eq!(
         d.status,
@@ -542,7 +542,7 @@ fn a_run_cut_short_is_a_capped_sample_not_a_completed_row() {
 
 #[test]
 fn a_row_never_lands_outside_mac_qd_metal() {
-    let prov = Provenance::of(None).unwrap();
+    let prov = Provenance::of(None, None).unwrap();
     let d = decision_row(prov, false);
     let dir = std::env::temp_dir()
         .join(format!("qdm-ledger-refuse-{}", std::process::id()))
@@ -585,7 +585,7 @@ fn product_t(target: usize) -> ProductPathT {
 }
 
 fn product_row(results: &[ProductPathT], ts: &[usize]) -> qd_train::ledger::Row {
-    let provenance = Provenance::of(None).unwrap();
+    let provenance = Provenance::of(None, None).unwrap();
     let ctx = RunContext {
         device: "Apple M5 Pro".into(),
         snapshot: PathBuf::from("/hf/snapshots/b1485b2fa6dfa1287294f269f5fb618e03d52d7c"),

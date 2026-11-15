@@ -6,6 +6,7 @@
 
 pub mod base_fresh;
 pub mod cite;
+pub mod parity_judge;
 pub mod pin;
 pub mod pool_policy;
 pub mod prereg_bind;

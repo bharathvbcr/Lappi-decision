@@ -9,6 +9,11 @@ span pointer head from the pinned span-head init, the schedule ``qd_train.lora.l
 reference and oracle for bound (d') of ``campaign/lora-2b-preregistered.json`` and nothing more:
 every row it writes is ``quick`` and cannot promote (rule 8).
 
+``--prereg`` names the pre-registration the run is bound to (``qd-prereg-bind``). The default is
+``campaign/lora-2b-preregistered.json``; another file (a parity record such as
+``AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json``) is recorded in the row's recipe
+and quick reason, so the row never reads as a LoRA-2B registered row.
+
 Two device/dtype pairs only, the two torch legs of the 0.8B smoke:
 
 * ``--device mps --dtype bf16``: the frozen base resident in bf16, LoRA, D17 and span head in f32;
@@ -87,7 +92,7 @@ from qd_data.config import DataConfig
 from qd_data.schema import NOUL_LETTER, OPTION_LETTERS
 from qd_train import lora
 from qd_train.backbone import BackboneContractViolation, load_text_tower, remap_text_tower
-from qd_train.data_access import _file_sha256, assert_path_not_held_out
+from qd_train.data_access import _file_sha256, assert_path_not_held_out, open_training_data
 from qd_train.heads import SpanPointerHead
 from qd_train.ledger import (
     SHARD_NOT_COVERED_METRIC,
@@ -98,6 +103,7 @@ from qd_train.ledger import (
 )
 from qd_train.memory import ADAMW_BF16, ADAMW_FP32, CheckpointRefused, spec_from_checkpoint
 from qd_train.run_control import RunControl, WallClockCap
+from qd_train.artifacts import SHARD_PURPOSES
 from qd_train.shards import ShardReader, assert_shard_files_trainable
 from qd_train.trainer import train_ft
 from qd_train.tristate import NotRun, Ran
@@ -112,7 +118,7 @@ ATTN_IMPLEMENTATION: Final[str] = "sdpa"
 #: The environment variable naming the ``qd-prereg-bind`` binary: an absolute path, never searched
 #: for (the convention ``QD_PREP_BIN`` sets). ``LoraRunConfig.prereg_bind_bin`` beats it.
 PREREG_BIND_ENV: Final[str] = "QD_PREREG_BIND_BIN"
-#: The pre-registration every run of this driver is bound to.
+#: The pre-registration a run is bound to unless ``--prereg`` names another.
 PREREG_PATH: Final[Path] = REPO / "campaign" / "lora-2b-preregistered.json"
 #: Seconds the binding check may take: it reads two small files and runs a few ``git`` commands.
 PREREG_BIND_TIMEOUT_S: Final[float] = 120.0
@@ -164,6 +170,12 @@ class LoraRunConfig:
     data_config: DataConfig | None = None
     #: The ``qd-prereg-bind`` binary; ``None`` reads :data:`PREREG_BIND_ENV`.
     prereg_bind_bin: Path | None = None
+    #: The pre-registration ``qd-prereg-bind`` binds the run to (default :data:`PREREG_PATH`).
+    prereg: Path = PREREG_PATH
+    #: ``--purpose parity`` (Fable's ruling 3): read a parity shard set, which every other
+    #: reader refuses, and refuse the training set. ``None`` is a training-set run. Refused with
+    #: the campaign pre-registration: a parity set is never a LoRA-2B registered row's data.
+    purpose: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -198,6 +210,24 @@ def check_bounds(cfg: LoraRunConfig) -> None:
         # create its target, a write outside every validated path.
         if os.path.lexists(path) or os.path.lexists(f"{path}.partial"):
             raise LoraDriverRefusal(f"{what} {path} already exists: refusing to overwrite a result")
+
+
+def check_purpose(cfg: LoraRunConfig) -> None:
+    """A purpose is one the shard header knows past the training one, and never with the
+    campaign pre-registration: a parity set is not the registered LoRA-2B data (Fable's
+    ruling 3)."""
+    if cfg.purpose is None:
+        return
+    if cfg.purpose not in SHARD_PURPOSES[1:]:
+        raise LoraDriverRefusal(
+            f"--purpose {cfg.purpose!r} is not one of {list(SHARD_PURPOSES[1:])}"
+        )
+    if Path(cfg.prereg).resolve() == PREREG_PATH.resolve():
+        raise LoraDriverRefusal(
+            f"--purpose {cfg.purpose} with {_prereg_label(PREREG_PATH)}: a {cfg.purpose} set "
+            "is never a LoRA-2B registered row's data; bind the run to its own "
+            "pre-registration with --prereg"
+        )
 
 
 def check_not_held_out(cfg: LoraRunConfig, config: DataConfig) -> None:
@@ -242,7 +272,21 @@ def quick_reasons(cfg: LoraRunConfig, plan_batches: int) -> list[str]:
     ]
     if cfg.max_steps < plan_batches:
         reasons.append(max_steps_reason(cfg.max_steps))
+    if Path(cfg.prereg).resolve() != PREREG_PATH.resolve():
+        reasons.append(
+            f"bound to {_prereg_label(cfg.prereg)}, not {_prereg_label(PREREG_PATH)}: not a "
+            "LoRA-2B registered row"
+        )
     return reasons
+
+
+def _prereg_label(path: Path) -> str:
+    """``path`` relative to the repository when it is inside it, else as given."""
+    resolved = Path(path).resolve()
+    try:
+        return resolved.relative_to(REPO.resolve()).as_posix()
+    except ValueError:
+        return str(path)
 
 
 def _stat(text: str, value: str | int, detail: str | int) -> Ran:
@@ -266,6 +310,21 @@ def read_with_manifest_sha256(manifest: Path, read):
             "so a recorded train_manifest_sha256 is the file read"
         )
     return value, before
+
+
+def check_shards_bound_to_manifest(header, manifest, *, where: Path) -> None:
+    """The shard set is the one ``manifest`` describes: the same split and data snapshot.
+
+    The ojas leg's door (``qd_train::shards::ShardReader::open``) runs ``open_training_manifest``
+    and binds the header to it the same way, so both legs of the parity check open data through
+    one rule (GAP-SHARD-DOOR-RUST-NEEDS-RAN-MANIFEST-PYTHON-READER-DOES-NOT-2026-11-09).
+    ``open_training_data`` has already refused a ``not_run`` or failed snapshot."""
+    if header.split != manifest.split or header.data_snapshot_hash != manifest.snapshot_hash():
+        raise LoraDriverRefusal(
+            f"the shard set (split {header.split!r}, data snapshot {header.data_snapshot_hash}) "
+            f"was not built from {where} (split {manifest.split!r}, data snapshot "
+            f"{manifest.snapshot_hash()}): its sha256 would describe another set"
+        )
 
 
 def param_groups_summary(groups: Sequence[dict[str, object]]) -> str:
@@ -311,7 +370,7 @@ def check_prereg_bound(cfg: LoraRunConfig) -> None:
     command line (2), any other status, a missing binary and a timeout all refuse."""
     binary = _prereg_bind_binary(cfg)
     argv = [
-        str(binary), "--prereg", str(PREREG_PATH),
+        str(binary), "--prereg", str(cfg.prereg),
         "--shard-dir", str(cfg.out / "shards" / "train"), "--repo", str(REPO),
     ]
     try:
@@ -342,6 +401,7 @@ def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
     check that spawns a process). Returns the v6 ``DataConfig`` it checked with."""
     check_device_dtype(cfg.device, cfg.dtype)
     check_bounds(cfg)
+    check_purpose(cfg)
     config = check_data_rules(cfg.data_config if cfg.data_config is not None else DataConfig())
     check_not_held_out(cfg, config)
     check_prereg_bound(cfg)
@@ -355,14 +415,18 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         # Bit-identical reruns on the CPU pin (the reference's whole point).
         torch.use_deterministic_algorithms(True)
 
-    # --- data: the reader's own door runs before a token is read -------------------------------
-    reader, manifest_sha256 = read_with_manifest_sha256(
+    # --- data: the manifest door, then the reader's own door, before a token is read ----------
+    (data, reader), manifest_sha256 = read_with_manifest_sha256(
         cfg.manifest,
-        lambda: ShardReader(
-            cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
-            expect_rev=cfg.expect_rev,
+        lambda: (
+            open_training_data(cfg.manifest, config=config, repo_root=cfg.out),
+            ShardReader(
+                cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
+                expect_rev=cfg.expect_rev, admit_purpose=cfg.purpose,
+            ),
         ),
     )
+    check_shards_bound_to_manifest(reader.header, data.manifest, where=cfg.manifest)
     if reader.remap is None:
         raise LoraDriverRefusal(
             f"{reader.header.shard_hash()}: the shard set carries no remap table; training would "
@@ -464,6 +528,7 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         "tool": TOOL,
         "tag": cfg.tag,
         "family": "lora-2b",
+        "preregistration": _prereg_label(cfg.prereg),
         "device": cfg.device,
         "dtype": cfg.dtype,
         "optimizer_recipe": "lora",
@@ -490,6 +555,9 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
     }
     if reader.header.prompt_format != 1:
         recipe["prompt_format"] = reader.header.prompt_format
+    if cfg.purpose is not None:
+        # Only a purpose run names it, so a training run's recipe_hash is what it was.
+        recipe["purpose"] = cfg.purpose
     cost = _cost(device=cfg.device, cap_s=cap_s)
     recorder = RunRecorder(
         Ledger(cfg.ledger),
@@ -607,6 +675,12 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
     p.add_argument("--tag", default="lora-ref")
     p.add_argument("--prereg-bind-bin", type=Path, default=None,
                    help=f"the qd-prereg-bind binary (default: ${PREREG_BIND_ENV})")
+    p.add_argument("--prereg", type=Path, default=PREREG_PATH,
+                   help="the pre-registration qd-prereg-bind binds the run to "
+                        "(default: campaign/lora-2b-preregistered.json)")
+    p.add_argument("--purpose", choices=list(SHARD_PURPOSES[1:]), default=None,
+                   help="read a purpose-marked shard set (Fable's ruling 3), which every other "
+                        "reader refuses; refused with the campaign pre-registration")
     a = p.parse_args(argv)
     return LoraRunConfig(
         out=a.out, backbone=a.backbone, tokenizer_json=a.tokenizer_json,
@@ -616,7 +690,7 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
         device=a.device, dtype=a.dtype, max_steps=a.max_steps,
         wall_clock_cap_s=a.wall_clock_cap_s, batch_tokens=a.batch_tokens,
         expect_rev=a.expect_rev, expect_base_sha256=a.expect_base_sha256, tag=a.tag,
-        prereg_bind_bin=a.prereg_bind_bin,
+        prereg_bind_bin=a.prereg_bind_bin, prereg=a.prereg, purpose=a.purpose,
     )
 
 

@@ -72,9 +72,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from repo_git import git_bytes, git_text, require_full_sha, resolve_rev, tracked_paths
 
 from qd_data.caller_records import assert_no_caller_records, jsonl_lines, split_jsonl_text
-from qd_data.config import DataConfig
+from qd_data.config import SPLITS, DataConfig
 from qd_data.decisions import load_decision_pool, pool_data_config
-from qd_data.dedupe import dedupe
+from qd_data.dedupe import DedupeReport, dedupe
 from qd_data.defect_class import (
     CHOICE_SLOT as DEFECT_CHOICE_SLOT,
 )
@@ -1950,6 +1950,10 @@ _PREP_REPLY_MAGIC: Final[bytes] = b"QDPMHOK1"
 _LSH_REQUEST_MAGIC: Final[bytes] = b"QDPLSIN1"
 _LSH_REQUEST_MAGIC_V2: Final[bytes] = b"QDPLSIN2"
 _LSH_REPLY_MAGIC: Final[bytes] = b"QDPLSOK1"
+_LSH_REQUEST_MAGIC_V3: Final[bytes] = b"QDPLSIN3"
+#: The largest --max-candidate-pairs: qd-prep lsh's MAX_PAIRS (crates/qd-prep/src/lsh.rs).
+MAX_CANDIDATE_PAIRS_FLAG: Final[int] = 1 << 28
+_LSH_REPLY_MAGIC_V2: Final[bytes] = b"QDPLSOK2"
 _PREP_BUILD: Final[str] = (
     "build it with `cargo build --release -p qd-prep` (target/release/qd-prep) on the Mac, or "
     "cross-build it for the aarch64 box with `CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER="
@@ -2045,6 +2049,88 @@ class NativePairs:
     ordered: tuple[tuple[str, str], ...]
     pairs: frozenset[tuple[str, str]]
     truncated: bool
+
+
+@dataclass(frozen=True)
+class NativeCrossing:
+    """One ``qd-prep lsh`` crossing reply (``QDPLSIN3``): how many candidate pairs the walk
+    added, the ones crossing a split with a touched end in the order it added them, and whether
+    the bound stopped it."""
+
+    n_candidates: int
+    crossing: tuple[tuple[str, str], ...]
+    truncated: bool
+
+
+class CandidateCount:
+    """The candidate set's stand-in where only its size is read (``len(cands)`` in
+    ``qd_data.split``'s check details): the native crossing seam never holds the set itself."""
+
+    def __init__(self, n: int) -> None:
+        self.n = n
+
+    def __len__(self) -> int:
+        return self.n
+
+
+def _prep_crossing_pairs(
+    binary: Path, keys: list[str], banded: np.ndarray, *, bands: int, rows: int, max_pairs: int,
+    min_agreement_permille: int, labels: np.ndarray, touch: np.ndarray,
+) -> NativeCrossing:
+    """The candidate pairs of ``keys`` that cross a split label with a touched end, by
+    ``qd-prep lsh``'s ``QDPLSIN3`` request (Fable's ruling 2, 2026-11-09): the same banded walk
+    as :func:`_prep_candidate_pairs`, the same bound over ALL candidates, but only the crossing
+    pairs come back, with the total. The reply is checked in full: magic, flag, exact length,
+    indices in range, ``lo < hi``, no pair twice, every pair crossing a label with a touched end,
+    and a total that is the bound plus one exactly when it says truncated."""
+    n, width = len(keys), bands * rows
+    if banded.shape != (n, width) or banded.dtype != np.uint64:
+        raise SystemExit(
+            f"qd-prep lsh was handed a {banded.dtype} {banded.shape} signature block for {n} "
+            f"keys of {width} banded values"
+        )
+    if labels.shape != (n,) or touch.shape != (n,):
+        raise SystemExit(f"qd-prep lsh crossing: {n} keys but labels {labels.shape}, "
+                         f"touch {touch.shape}")
+    encoded = [key.encode("utf-8", "surrogatepass") for key in keys]
+    parts = [
+        _LSH_REQUEST_MAGIC_V3,
+        struct.pack("<IIIQQ", bands, rows, min_agreement_permille, max_pairs, n),
+        np.fromiter(map(len, encoded), dtype="<u4", count=n), b"".join(encoded),
+        np.ascontiguousarray(banded, dtype="<u8"),
+        np.ascontiguousarray(labels, dtype="<u4"),
+        np.ascontiguousarray(touch, dtype="u1"),
+    ]
+    reply = _run_prep(binary, "lsh", parts)
+    header = len(_LSH_REPLY_MAGIC_V2) + 1 + 8 + 8
+    if len(reply) < header or reply[: len(_LSH_REPLY_MAGIC_V2)] != _LSH_REPLY_MAGIC_V2:
+        raise SystemExit(f"{binary} wrote a reply that is not a {_LSH_REPLY_MAGIC_V2!r} file")
+    flag, n_candidates, n_crossing = struct.unpack_from("<BQQ", reply, len(_LSH_REPLY_MAGIC_V2))
+    if flag not in (0, 1) or len(reply) != header + n_crossing * 8 or n_crossing > n_candidates:
+        raise SystemExit(
+            f"{binary} replied flag {flag}, {n_candidates} candidates and {n_crossing} crossing "
+            f"pairs in {len(reply)} bytes, which is not a qd-prep lsh crossing reply"
+        )
+    truncated = flag == 1
+    if n_candidates > max_pairs + 1 or truncated != (n_candidates == max_pairs + 1):
+        raise SystemExit(
+            f"{binary} counted {n_candidates} candidates, truncated={truncated}, under a bound "
+            f"of {max_pairs}: the reference stops at the bound plus one, and only there"
+        )
+    index = np.frombuffer(reply, dtype="<u4", offset=header).reshape(n_crossing, 2)
+    if n_crossing and int(index.max()) >= n:
+        raise SystemExit(f"{binary} replied a key index past the {n} keys it was sent")
+    pairs = index.tolist()
+    if any(
+        labels[lo] == labels[hi] or not (touch[lo] or touch[hi]) for lo, hi in pairs
+    ):
+        raise SystemExit(f"{binary} replied a pair that does not cross a label with a touched end")
+    ordered = tuple((keys[lo], keys[hi]) for lo, hi in pairs)
+    if not all(lo < hi for lo, hi in ordered):
+        raise SystemExit(f"{binary} replied a pair that is not (lo, hi) in key order")
+    if len(set(ordered)) != n_crossing:
+        raise SystemExit(f"{binary} replied a crossing pair twice")
+    return NativeCrossing(n_candidates=n_candidates, crossing=ordered, truncated=truncated)
 
 
 def _prep_candidate_pairs(
@@ -2586,11 +2672,92 @@ def native_minhash(
         n_lsh_pairs += len(got.pairs)
         return got.pairs, got.truncated
 
+    crossed = 0
+    reference_crossing = split_module._crossing_near_duplicates
+
+    def native_crossing_near_duplicates(
+        texts: dict[str, str], *, split_of: dict[str, str], config: Any,
+        max_candidate_pairs: int, only_pairs_touching: frozenset[str] | None = None,
+    ) -> tuple[Any, list[tuple[str, str]], list[tuple[str, str, float]]] | None:
+        """``qd_data.split._crossing_near_duplicates`` with the banding and the crossing
+        filter in ``qd-prep lsh`` (``QDPLSIN3``): Python receives the candidate count and the
+        crossing pairs only, never the candidate set, so the search's bound is the Rust
+        walk's (Fable's ruling 2, 2026-11-09). Shingles, signatures and the exact Jaccard are
+        this block's native tables, as the reference reads them through the module names.
+        The reference re-derives the crossing pairs among :data:`NATIVE_LSH_CANARIES` keys
+        from each end of the request and of the reply, and must agree."""
+        nonlocal crossed
+        hasher = split_module.MinHasher(num_perm=config.num_perm, seed=config.seed)
+        sh = {
+            uid: split_module.shingle(text, k=config.shingle_size).shingles
+            for uid, text in texts.items()
+        }
+        sigs = {uid: hasher.signature(x) for uid, x in sh.items()}
+        band = split_module.band_config_for(config)
+        width = band.bands * band.rows
+        if max_candidate_pairs < 0 or width > reference.num_perm:
+            return reference_crossing(
+                texts, split_of=split_of, config=config,
+                max_candidate_pairs=max_candidate_pairs, only_pairs_touching=only_pairs_touching,
+            )
+        keys = list(sigs)
+        at = np.fromiter(
+            (sig.row if isinstance(sig, SignatureRow) and sig.matrix is matrix else -1
+             for sig in sigs.values()),
+            dtype=np.int64, count=len(keys),
+        )
+        if (at < 0).any():
+            raise SystemExit(
+                f"{int((at < 0).sum())} of {len(keys)} units of a crossing search were not "
+                f"signed by {named} in this block; refusing to band them in Python"
+            )
+        label_of = {name: i for i, name in enumerate(sorted({split_of[k] for k in keys}))}
+        labels = np.fromiter((label_of[split_of[k]] for k in keys), dtype=np.uint32,
+                             count=len(keys))
+        touch = np.fromiter(
+            (only_pairs_touching is None or k in only_pairs_touching for k in keys),
+            dtype=np.uint8, count=len(keys),
+        )
+        bound = min(max_candidate_pairs, len(keys) * (len(keys) - 1) // 2)
+        got = _prep_crossing_pairs(
+            Path(named), keys, matrix[at, :width], bands=band.bands, rows=band.rows,
+            max_pairs=bound, min_agreement_permille=band.min_agreement_permille,
+            labels=labels, touch=touch,
+        )
+        if got.truncated:
+            return None
+        # Canaries: the reference's crossing pairs among a few keys equal the reply's.
+        n = NATIVE_LSH_CANARIES
+        chosen = set(keys[:n] + keys[-n:])
+        chosen.update(k for pair in got.crossing[:n] + got.crossing[-n:] for k in pair)
+        sub = {k: sigs[k] for k in chosen}
+        want, _ = candidate_pairs(sub, config=band, max_pairs=len(sub) * len(sub))
+        want_crossing = {
+            (a, b) for a, b in want
+            if split_of[a] != split_of[b]
+            and (only_pairs_touching is None or a in only_pairs_touching
+                 or b in only_pairs_touching)
+        }
+        seen = {p for p in got.crossing if p[0] in chosen and p[1] in chosen}
+        if want_crossing != seen:
+            raise SystemExit(
+                f"{named} reported crossing pairs among its canary keys that the reference "
+                "qd_data.minhash.candidate_pairs and the crossing rule do not"
+            )
+        crossed += 1
+        crossing = sorted(got.crossing)
+        offenders = [
+            (a, b, j) for a, b in crossing
+            if (j := split_module.exact_jaccard(sh[a], sh[b])) >= config.dedupe_threshold
+        ]
+        return CandidateCount(got.n_candidates), crossing, offenders
+
     for module in modules:
         module.MinHasher = NativeMinHasher  # type: ignore[attr-defined]
         module.shingle = table_shingle  # type: ignore[attr-defined]
         module.candidate_pairs = native_candidate_pairs  # type: ignore[attr-defined]
         module.exact_jaccard = native_exact_jaccard  # type: ignore[attr-defined]
+    split_module._crossing_near_duplicates = native_crossing_near_duplicates  # type: ignore[attr-defined]
     try:
         yield
     finally:
@@ -2599,6 +2766,7 @@ def native_minhash(
             module.shingle = shingle  # type: ignore[attr-defined]
             module.candidate_pairs = candidate_pairs  # type: ignore[attr-defined]
             module.exact_jaccard = exact_jaccard  # type: ignore[attr-defined]
+        split_module._crossing_near_duplicates = reference_crossing  # type: ignore[attr-defined]
     if n_sets and not asked:
         raise SystemExit(
             "the native MinHash table was installed and never read: qd_data no longer signs "
@@ -2609,11 +2777,13 @@ def native_minhash(
             "the shingle table was installed and never read: qd_data no longer shingles "
             "through the name it replaced, so its texts were shingled a second time unseen"
         )
-    if asked and not banded:
+    # A crossing request is a banding by qd-prep lsh too (QDPLSIN3, with its own canaries): a
+    # run whose only searches were split's cross-split ones banded every signature it read.
+    if asked and not (banded or crossed):
         raise SystemExit(
-            "signatures were read from the native table and never banded by qd-prep lsh: "
-            "qd_data no longer bands through the name it replaced, so its pairs were found in "
-            "Python unseen"
+            "signatures were read from the native table and never banded by qd-prep lsh "
+            "(neither a candidate-pair search nor a crossing request): qd_data no longer bands "
+            "through the names it replaced, so its pairs were found in Python unseen"
         )
     print(
         f"minhash: {n_sets} distinct sets signed by {named} in {signed_s:.1f} s "
@@ -2622,12 +2792,14 @@ def native_minhash(
         file=sys.stderr, flush=True,
     )
     canaries_said = (
-        "every canary equal to the reference" if banded else "no canary ran: nothing was banded"
+        "every canary equal to the reference" if banded or crossed
+        else "no canary ran: nothing was banded"
     )
     print(
         f"lsh: {banded} candidate-pair searches banded by {named} in {banded_s:.1f} s "
         f"(canaries included), {n_lsh_pairs} pairs, {canaries_said}; {to_reference} handed to "
-        "the reference (a negative bound or a banding wider than the signatures)",
+        "the reference (a negative bound or a banding wider than the signatures); "
+        f"{crossed} cross-split search(es) completed by the crossing request (QDPLSIN3)",
         file=sys.stderr, flush=True,
     )
 
@@ -3500,6 +3672,83 @@ def exclusions_then_contrast(
     return PostSplit(report, exclusions, excluded, contrast, status)
 
 
+#: ``--purpose`` (Fable's ruling 3): ``train`` is every set written before the flag, ``parity``
+#: a tool-parity set (``qd_train.artifacts.SHARD_PURPOSES``'s ``parity``).
+PIPELINE_PURPOSES: Final[tuple[str, ...]] = ("train", "parity")
+
+
+def r1_defect_share(
+    defect_share: TriState, tokens_by_family: TriState, *, v6_data_rules: bool, purpose: str
+) -> TriState:
+    """R1, before any shard is written: what the build records as its defect token share, or a
+    refusal. Under v6's rules a training build's share must be ``Ran`` and passed; a share that
+    failed, or could not be measured, is not a v6 shard set. A parity build (Fable's ruling 3)
+    records the share ``NotRun`` and is never refused here: R1 bounds the v6 training mixture,
+    and a parity set trains nothing that is kept. Whatever was measured stays in the reason."""
+    if purpose == "parity":
+        return NotRun(
+            reason=(
+                "purpose parity (Fable's ruling 3): R1 bounds the v6 training mixture and is "
+                f"not applied to a tool-parity set; measured: {json.dumps(defect_share.to_json())}"
+            )
+        )
+    if v6_data_rules and not (isinstance(defect_share, Ran) and defect_share.passed):
+        raise SystemExit(
+            f"v6 data rules: defect_token_share {json.dumps(defect_share.to_json())}; "
+            f"train tokens by family {json.dumps(tokens_by_family.to_json())}. Refusing to "
+            "write a shard set (Fable R1)"
+        )
+    return defect_share
+
+
+def rederive_split_after_exclusions(
+    pre: SplitReport, post: SplitReport, *, dedupe_report: DedupeReport, config: DataConfig,
+) -> SplitReport:
+    """``post`` with every split post-condition re-derived over the rows it holds.
+
+    Fable's ruling 4 (2026-11-10, approved by the owner): ``split`` computes its checks over
+    the pre-exclusion population, and :func:`exclusions_then_contrast` then removes listed
+    train rows and adds contrast rows without re-checking, so a manifest's split status
+    described rows it did not contain (the v6 rebuild: 68 composed-file offenders, every one
+    a train row the same build excluded; GAP-PIPELINE-SPLIT-STATUS-COMPUTED-BEFORE-EXCLUSIONS-
+    2026-11-10). ``split`` is run again on exactly the rows the manifests receive, so a check
+    passes only over what is written: an excluded offender no longer fails it, and an offender
+    that stayed, or one a contrast row brought in, still does.
+
+    Guarded, because a re-split that moved a row would describe yet another population: every
+    row keeps its split, val and held-out are ``pre``'s rows exactly, and only train may differ
+    (exclusions out, contrast rows in). ``post``'s rows are returned as ``post`` holds them, in
+    its order; the checks, the assignments and the counts behind them come from the re-split.
+    ``post is pre`` (no list, no contrast rows) returns ``pre`` itself. The caller runs this
+    inside the native seam, under the build's ``max_candidate_pairs``.
+    """
+    if post is pre:
+        return pre
+    for name in SPLITS:
+        if name == "train":
+            continue
+        before = {r.row_id for r in pre.rows_by_split.get(name, ())}
+        after = {r.row_id for r in post.rows_by_split.get(name, ())}
+        if before != after:
+            raise SystemExit(
+                f"split re-derivation: the {name} split changed between split and the manifests "
+                f"({len(before - after)} row(s) left, {len(after - before)} came); only train may "
+                "change (exclusions out, contrast rows in)"
+            )
+    rows = tuple(r for name in SPLITS for r in post.rows_by_split.get(name, ()))
+    redone = split(dataclasses.replace(dedupe_report, kept=rows), config=config)
+    held = {r.row_id: name for name in SPLITS for r in post.rows_by_split.get(name, ())}
+    now = {a.row_id: a.split for a in redone.assignments}
+    moved = sorted(i for i in held if now.get(i) != held[i])
+    if moved or len(now) != len(held):
+        raise SystemExit(
+            f"split re-derivation: {len(moved)} row(s) would move split on re-splitting the "
+            f"rows the manifests hold, first {moved[:3]}; the re-derived checks would describe "
+            "another population, so the build is refused"
+        )
+    return dataclasses.replace(redone, rows_by_split=post.rows_by_split)
+
+
 def run(
     *,
     out: Path,
@@ -3530,8 +3779,16 @@ def run(
     spancheck_in_qd_prep: bool = False,
     v6_data_rules: bool = True,
     adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT,
+    max_candidate_pairs: int | None = None,
+    purpose: str = "train",
 ) -> Measured:
     """Build, measure and write one shard set, and return what was measured.
+
+    With ``purpose="parity"`` (``--purpose parity``, Fable's ruling 3) the set is a tool-parity
+    set: built under v6's data rules from one ``--decisions-pool`` and nothing else, with R1 (the
+    v6 training mixture's defect-share bound) recorded ``not_run`` rather than enforced, and
+    ``purpose: parity`` in every header it writes, so only a reader that admits that purpose
+    opens it. ``DataConfig``, the manifests and their ``data_snapshot_hash`` are unchanged.
 
     With ``report_only_slice`` the run builds a report-only slice instead (Fable G5(ii)):
     its rows are the whole val set, written under ``refuse-gold`` with ``report_only`` in
@@ -3650,6 +3907,33 @@ def run(
             )
     elif gate_set is not None:
         raise SystemExit("--gate-set is read only by --report-only-slice")
+    if purpose not in PIPELINE_PURPOSES:
+        raise SystemExit(f"--purpose must be one of {list(PIPELINE_PURPOSES)}, got {purpose!r}")
+    if purpose == "parity":
+        # A parity set reads exactly one decisions pool under v6's data rules; anything more
+        # would make the flag "R1 off" for a training mixture (Fable's ruling 3).
+        others = [
+            name for name, given in (
+                ("--defect-class", defect_class),
+                ("--defect-noul", defect_noul),
+                ("--general-record", general_record),
+                ("--commitpackft", commitpackft),
+                ("--replay-shards", replay_shards or None),
+                ("--report-only-slice", report_only_slice),
+                ("--legacy-v5-data-rules", None if v6_data_rules else True),
+                ("repository history (pass --no-repo-history)", repo_history or None),
+            ) if given is not None
+        ]
+        if others or decisions_pool is None:
+            raise SystemExit(
+                f"--purpose parity reads one --decisions-pool under v6's data rules and nothing "
+                f"else; this run names {others} and "
+                f"{'no' if decisions_pool is None else 'a'} --decisions-pool"
+            )
+    # What every shard header this run writes says it is for, and what its own read-backs
+    # admit: a training run writes and reads unmarked sets, exactly as before the flag.
+    header_purpose = "" if purpose == "train" else purpose
+    admit_purpose = None if purpose == "train" else purpose
     if defect_class is not None:
         refuse_report_only_corpus(defect_class)
     if not repo_history and commitpackft is None and defect_class is None and (
@@ -3665,6 +3949,17 @@ def run(
     config = data_rules(
         DataConfig() if decisions_pool is None else pool_data_config(), v6=v6_data_rules
     )
+    if max_candidate_pairs is not None:
+        # Outside the config fingerprint (qd_data.config), so the manifests' config_fingerprint
+        # and data_snapshot_hash do not move with it; it decides only whether a near-duplicate
+        # search completes. Fable's ruling 2 (2026-11-09) pairs it with the native crossing
+        # seam, which never returns the candidate set to Python.
+        if not 0 <= max_candidate_pairs <= MAX_CANDIDATE_PAIRS_FLAG:
+            raise SystemExit(
+                f"--max-candidate-pairs {max_candidate_pairs}: 0 to {MAX_CANDIDATE_PAIRS_FLAG} "
+                "(qd-prep lsh's MAX_PAIRS)"
+            )
+        config = dataclasses.replace(config, max_candidate_pairs=max_candidate_pairs)
     extra_metrics: dict[str, TriState] = {}
     resolved = resolve_rev(REPO, rev)
     containment = name_corpus(corpus_identity(
@@ -3884,7 +4179,29 @@ def run(
         split_report, exclude_identity_keys=exclude_identity_keys, corpus=containment,
         defect_noul=defect_noul, config=config,
     )
+    pre_exclusion_split = split_report
     split_report, exclusions, excluded_rows = post.report, post.exclusions, post.excluded_rows
+    if split_report is not pre_exclusion_split:
+        # Fable's ruling 4: every split post-condition re-derived over the rows the manifests
+        # hold, in the native seam under this build's bound. The pre-exclusion status stays
+        # on the row, beside the one the manifests carry.
+        held = [r for name in SPLITS for r in split_report.rows_by_split.get(name, ())]
+        with native_minhash(held, config=config):
+            split_report = rederive_split_after_exclusions(
+                pre_exclusion_split, split_report, dedupe_report=report, config=config,
+            )
+        extra_metrics["split_rederived_after_exclusions"] = Ran(
+            passed=True, value=len(held), n=len(held), n_total=len(held),
+            detail=(
+                "split's post-conditions re-derived over the rows the manifests hold, after the "
+                "exclusions and contrast rows (Fable ruling 4); no row moved split, val and "
+                "held-out unchanged. Before: "
+                f"{json.dumps(pre_exclusion_split.status.to_json(), sort_keys=True)}. After: "
+                f"{json.dumps(split_report.status.to_json(), sort_keys=True)}"
+            ),
+        )
+        print(f"  split status re-derived over the {len(held)} rows the manifests hold: "
+              f"{json.dumps(split_report.status.to_json(), sort_keys=True)[:400]}")
     contrast_header = None if post.contrast is None else post.contrast.header()
     if post.contrast_status is not None:
         extra_metrics["contrast_rows"] = post.contrast_status
@@ -4058,17 +4375,12 @@ def run(
     tokens_by_family, defect_share = train_token_share(
         train_rows, cen, defect_source_read=DEFECT_SOURCE_ID in raw
     )
+    defect_share = r1_defect_share(
+        defect_share, tokens_by_family, v6_data_rules=v6_data_rules, purpose=purpose
+    )
     extra_metrics["train_tokens_by_family"] = tokens_by_family
     extra_metrics["defect_token_share"] = defect_share
     print(f"  defect token share: {json.dumps(defect_share.to_json())[:600]}")
-    if v6_data_rules and not (isinstance(defect_share, Ran) and defect_share.passed):
-        # Before any shard is written (R1): a share that failed, or could not be measured, is
-        # not a v6 shard set.
-        raise SystemExit(
-            f"v6 data rules: defect_token_share {json.dumps(defect_share.to_json())}; "
-            f"train tokens by family {json.dumps(tokens_by_family.to_json())}. Refusing to "
-            "write a shard set (Fable R1)"
-        )
 
     print("\n== stage 3b: does the obvious decode= argument work? ==")
     default_decode = _default_decode_survives(train_rows, tok=tok, config=config)
@@ -4272,6 +4584,7 @@ def run(
             span_collapse_policy=span_collapse_policy,
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
+            purpose=header_purpose,
         )
     print(f"  header: n_sequences={header.n_sequences} total_tokens={header.total_tokens} "
           f"max_seq_len={header.max_seq_len} vocab_size={header.vocab_size}")
@@ -4313,8 +4626,11 @@ def run(
                 max_seq_len=max_seq_len,
                 span_collapse_policy=val_policy,
                 report_only=report_slice is not None,
+                purpose=header_purpose,
             )
-        val_reader = ShardReader(val_dir, config=config, repo_root=out)
+        val_reader = ShardReader(
+            val_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+        )
         val_coverage = val_reader.coverage
         val_slot_coverage = val_reader.slot_coverage
         print(f"  header: n_sequences={val_header.n_sequences} "
@@ -4353,7 +4669,7 @@ def run(
               f"{json.dumps(replay_reader.slot_coverage.to_json())[:300]}")
 
     print("\n== stage 7: read back through ShardReader/Batch ==")
-    reader = ShardReader(shard_dir, config=config, repo_root=out)
+    reader = ShardReader(shard_dir, config=config, repo_root=out, admit_purpose=admit_purpose)
     print(f"  checks: {sorted(reader.checks)}")
     print(f"  coverage: {reader.coverage.to_json()}")
     print(f"  padding_waste: {reader.padding_waste().to_json()}")
@@ -4386,6 +4702,7 @@ def run(
             span_collapse_policy=span_collapse_policy,
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
+            purpose=header_purpose,
         )
     if spancheck is not None:
         # Every set above has been written; the table is closed, and refused if nothing read it.
@@ -4396,7 +4713,9 @@ def run(
     differ = sorted(k for k in checked if checked[k] != unchecked[k])
     print(f"  artifacts identical between decode-checked and unchecked writes: {same}")
     print(f"  artifacts that differ: {differ}")
-    r2 = ShardReader(undecoded_dir, config=config, repo_root=out)
+    r2 = ShardReader(
+        undecoded_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+    )
     to_json_identical = _strip_created(reader.to_json()) == _strip_created(r2.to_json())
     print(f"  ShardReader.to_json() identical: {to_json_identical}")
     print(f"  span_check, decode supplied : {json.dumps(reader.span_check.to_json())[:220]}")
@@ -4776,6 +5095,15 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--purpose", choices=PIPELINE_PURPOSES, default="train",
+        help=(
+            "what the shard set is for. 'train' (the default) is every set before the flag. "
+            "'parity' (Fable's ruling 3) is a tool-parity set from one --decisions-pool under "
+            "v6's data rules: R1 is recorded not_run instead of enforced, every header says "
+            "purpose: parity, and only a reader that admits parity opens it"
+        ),
+    )
+    parser.add_argument(
         "--legacy-v5-data-rules", action="store_true",
         help=(
             "build under v5's data rules, ONLY to reproduce an already-pinned v5 shard set. "
@@ -4790,6 +5118,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--usd-per-hour", type=float, default=None,
         help="the instance rate from the provider's price page, on a rented box",
+    )
+    parser.add_argument(
+        "--max-candidate-pairs", type=int, default=None,
+        help=(
+            "the near-duplicate searches' candidate-pair bound, in place of the config's "
+            "(outside the config fingerprint, so no hash moves). With the native seam the "
+            "cross-split searches return only crossing pairs to Python (qd-prep lsh QDPLSIN3), "
+            "so the bound is the Rust walk's; at most 2^28"
+        ),
     )
     parser.add_argument(
         "--wall-clock-cap-s", type=float, default=3600.0,
@@ -4846,6 +5183,8 @@ def main(argv: list[str] | None = None) -> int:
         "spancheck_in_qd_prep": args.spancheck_in_qd_prep,
         "v6_data_rules": not args.legacy_v5_data_rules,
         "adapter_visibility": args.adapter_visibility,
+        "max_candidate_pairs": args.max_candidate_pairs,
+        "purpose": args.purpose,
     }
     if args.ledger is None:
         run(**run_kwargs)
@@ -4913,6 +5252,9 @@ def main(argv: list[str] | None = None) -> int:
         recipe["decisions_pool_examples_sha256"] = str(json.loads(
             (args.decisions_pool / "manifest.json").read_text(encoding="utf-8")
         )["examples_sha256"])
+    if args.max_candidate_pairs is not None:
+        # Only when used: whether a near-duplicate search completed depends on it.
+        recipe["max_candidate_pairs"] = args.max_candidate_pairs
     if args.replay_shards:
         recipe["replay_shards"] = True
     if args.replay_exclude is not None:
@@ -4965,6 +5307,10 @@ def main(argv: list[str] | None = None) -> int:
         # Stated only when it is not the default, so every public build keeps the recipe_hash it
         # had before the flag existed; a private build is a different artifact and says so.
         recipe["adapter_visibility"] = args.adapter_visibility
+    if args.purpose != "train":
+        # A purpose-marked set's recipe_hash can never equal a training build's; a training
+        # build records no key, so its recipe_hash is what it was (Fable's ruling 3).
+        recipe["purpose"] = args.purpose
     # It decides which rows exist (the contradictory-prompt drop runs only under it).
     recipe["max_consistency_rows"] = PIPELINE_MAX_CONSISTENCY_ROWS
     protocol = Protocol(

@@ -2,7 +2,7 @@
 //! `run()` makes (or refuses at) before it opens a Metal runtime -- the shard door with no escape
 //! hatch, the identity remap over the snapshot's 64 ids, the head init's pins, and `--resume`'s
 //! recipe check (`run.rs`, the `resume` match). The fixture is `shards-tiny-v64`; see
-//! `tests/run_v64/mod.rs`. What `run()` does after the GPU opens is `tests/gpu_tiny.rs`.
+//! `tests/run_v64/mod.rs`. What `run()` does after the GPU opens is not tested here (the Tape provider is ojas's, tested in ojas).
 
 #![cfg(target_os = "macos")]
 
@@ -77,7 +77,16 @@ fn a_rust_ft_row_on_a_v2_set_is_marked_not_covered_and_a_v3_set_is_not() {
     use qd_train::tristate::TriState;
     use qd_train_metal::run::{SHARD_NOT_COVERED_METRIC, shard_coverage_metrics};
     let value_of = |reader: &ShardReader| match shard_coverage_metrics(reader).as_slice() {
-        [(name, TriState::Ran { value, passed: true, .. })] => {
+        [
+            (
+                name,
+                TriState::Ran {
+                    value,
+                    passed: true,
+                    ..
+                },
+            ),
+        ] => {
             assert_eq!(name, SHARD_NOT_COVERED_METRIC);
             assert_eq!(SHARD_NOT_COVERED_METRIC, "shard.code_not_covered");
             value.clone()

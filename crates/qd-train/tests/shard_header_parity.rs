@@ -172,3 +172,46 @@ fn a_malformed_v5_pin_is_refused_as_python_refuses_it() {
     raw["contrast_rows"] = json!({"count": 7, "sha256": "b".repeat(64), "seed": 0});
     refused(&raw, "train rows only");
 }
+
+/// Fable's ruling 3: `purpose: parity`, a train set (the exclusions-only header without its
+/// exclusion list) and the same shape as a val set. Written by Python's `ShardHeader.to_json()`
+/// with `purpose="parity"`, printed with `json.dumps(..., sort_keys=True)`.
+const V6_PARITY_TRAIN: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "render.py": "abababababababababababababababababababababababababababababababab"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "n_sequences": 3, "packed": false, "purpose": "parity", "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "b833b2ebe4638db3e250504dd29047db74e9d6441b60a96d56c231feaa9ead77", "split": "train", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 248320}"#;
+
+const V6_PARITY_VAL: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd", "render.py": "abababababababababababababababababababababababababababababababab"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "n_sequences": 3, "packed": false, "purpose": "parity", "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "f62b7eb02341816b478c472a6486c3c75a61a4fa7308d09f4dd545811b468087", "split": "val", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 248320}"#;
+
+#[test]
+fn every_python_written_parity_header_verifies_and_is_no_gate_population() {
+    for text in [V6_PARITY_TRAIN, V6_PARITY_VAL] {
+        let header = verifies(&parse(text));
+        assert_eq!(header.purpose, "parity");
+        let gate = header.require_gate_population("parity");
+        assert!(
+            gate.as_ref().is_err_and(|e| e.contains("purpose=parity")),
+            "a parity set is no gate population: {gate:?}"
+        );
+    }
+}
+
+#[test]
+fn the_purpose_is_covered_by_the_hash_and_its_vocabulary_is_closed() {
+    let raw = parse(V6_PARITY_TRAIN);
+    // Edited out, the set would pass for a training set: the recorded hash refuses it.
+    let mut stripped = raw.clone();
+    stripped.as_object_mut().expect("object").remove("purpose");
+    refused(&stripped, "modified after it was written");
+    for (value, needle) in [
+        (Value::from("train"), "is not one of"),
+        (Value::from("Parity"), "is not one of"),
+        (Value::from(1), "not a string"),
+        (Value::Null, "not a string"),
+    ] {
+        let mut bad = raw.clone();
+        bad["purpose"] = value;
+        refused(&bad, needle);
+    }
+    // An explicit empty purpose is a training set and hashes as absent.
+    let mut empty = parse(V5_EXCLUSIONS_ONLY);
+    empty["purpose"] = Value::from("");
+    verifies(&empty);
+}

@@ -4993,6 +4993,7 @@ def corpus_facts(
     out: Path, *, data_snapshot_hash: str, repo_history: bool, commitpackft: Path | None,
     config: DataConfig, general_datasets: frozenset[str] | None = None,
     replay_partition: bool = False, decisions_pool: bool = False,
+    allow_not_run_snapshot: bool = False,
 ) -> CorpusFacts:
     """Read the train manifest the pipeline wrote, and refuse what this rebuild cannot match.
 
@@ -5056,6 +5057,7 @@ def corpus_facts(
             "another row set"
         )
     status = parse_tristate(raw.get("status"), field=f"{path}:status")
+    check_snapshot_admitted(status, path=path, allow_not_run_snapshot=allow_not_run_snapshot)
     n_input = raw.get("mixture", {}).get("n_input")
     if not isinstance(n_input, dict):
         raise SystemExit(f"{path} carries no mixture.n_input, so its sources cannot be read")
@@ -5135,6 +5137,43 @@ def corpus_facts(
         train_manifest_sha256=manifest_sha256,
         val_without_train=raw.get("val_without_train"),
     )
+
+
+def check_snapshot_admitted(
+    status: TriState, *, path: Path, allow_not_run_snapshot: bool
+) -> None:
+    """The train manifest door's snapshot policy, the one ``data_access.open_training_data``
+    and Rust's ``open_training_manifest`` apply (Fable's ruling 1, 2026-11-09,
+    ``AUDIT/ojas-train-readiness-2026-11-09/fable-rulings-2026-11-09.md``):
+
+    * ``not_run`` is refused unless ``--allow-not-run-snapshot`` was passed; the reason then
+      reaches the row as a quick reason (:func:`quick_reasons`). Labelling an unverified
+      snapshot after the fact, without the run having asked for it, is the weaker signal.
+    * ``ran, passed=false`` is refused with no override: the snapshot's own pipeline checked
+      and failed, and the not-run hatch does not cover a gate that ran.
+    """
+    if isinstance(status, NotRun):
+        if not allow_not_run_snapshot:
+            raise HeldOutViolation(
+                expected="a data snapshot whose pipeline status is 'ran'",
+                actual="not_run",
+                detail=(
+                    f"{path}: {status.reason}. Training on an unverified snapshot and then "
+                    "reporting a clean gate is the failure the tri-state exists to prevent. "
+                    "Pass --allow-not-run-snapshot to proceed deliberately; the reason stays "
+                    "in the ledger row."
+                ),
+            )
+    elif not status.passed:
+        raise HeldOutViolation(
+            expected="a data snapshot whose pipeline status is 'ran' and passed",
+            actual="ran, passed=false",
+            detail=(
+                f"{path}: the snapshot's own pipeline ran and failed"
+                + (f" -- {status.detail}" if getattr(status, 'detail', None) else "")
+                + ". Rebuild the snapshot or fix the gate it failed; no flag admits it."
+            ),
+        )
 
 
 def max_steps_reason(max_steps: int) -> str:
@@ -11327,6 +11366,16 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--allow-not-run-snapshot", action="store_true",
+        help=(
+            "train on a shard set whose train manifest's snapshot status is not_run (for example a "
+            "near-duplicate search that hit its bound). Refused without this flag, as by "
+            "qd_train.data_access.open_training_data and Rust's open_training_manifest; with it, "
+            "the reason is a quick reason in the row. A snapshot that ran and failed is refused "
+            "whatever this says"
+        ),
+    )
+    parser.add_argument(
         "--exclude-identity-keys", type=Path, default=None,
         help=(
             "the qd-prep containment exclusions.txt the shard set was built with, exactly as "
@@ -12249,6 +12298,7 @@ def main(argv: list[str] | None = None) -> int:
         replay_partition=args.replay_partition,
         decisions_pool=args.decisions_pool is not None,
         config=rebuild_config,
+        allow_not_run_snapshot=args.allow_not_run_snapshot,
     )
     _RUN_TRAIN_MANIFEST.update(
         train_manifest_sha256=corpus.train_manifest_sha256,

@@ -448,7 +448,7 @@ fn gpu_prefix_state_digest_v1_is_pinned() {
     }
     let want: Vec<(&str, String)> = PINNED_V1.iter().map(|(n, h)| (*n, h.to_string())).collect();
     if got != want {
-        let tessl = qd_metal::ledger::Provenance::of(None).map_or_else(
+        let tessl = qd_metal::ledger::Provenance::of(None, None).map_or_else(
             |e| format!("tessl's tree could not be read: {e}"),
             |p| {
                 format!(
@@ -593,7 +593,7 @@ fn gpu_product_path_host_cost_vs_model() {
         ledger::check_ledger_path(p).expect("a qd-metal ledger path");
     }
     let started = Instant::now();
-    let provenance = Provenance::of(None).expect("provenance");
+    let provenance = Provenance::of(None, None).expect("provenance");
     let snapshot = qd_metal::config::resolve_snapshot(None).expect("snapshot");
     let tok = QwenTokenizer::load(&snapshot.join("tokenizer.json")).expect("tokenizer");
     let answers = tok.answer_ids(K + 1).unwrap();

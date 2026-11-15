@@ -62,10 +62,13 @@ def test_a_missing_revision_raises_rather_than_returning_an_empty_corpus() -> No
 
 def test_git_bytes_does_not_decode() -> None:
     """The boundary where the caller decides what a non-UTF-8 file means for its corpus.
-    A helper that decoded with errors= would fabricate or silently shorten file content."""
-    raw = git_bytes(REPO, "show", "HEAD:CLAUDE.md")
+    A helper that decoded with errors= would fabricate or silently shorten file content.
+
+    It reads this test file at HEAD: a file the test runs from is tracked by construction
+    (``CLAUDE.md``, which it used to read, was untracked by ca455ff9 and the read failed)."""
+    raw = git_bytes(REPO, "show", "HEAD:python/tests/test_repo_git.py")
     assert isinstance(raw, bytes)
-    assert raw.decode("utf-8").startswith("# qwen-decision")
+    assert raw.decode("utf-8").startswith('"""``tools/repo_git.py``: the one owner of')
 
 
 def test_git_text_returns_text() -> None:

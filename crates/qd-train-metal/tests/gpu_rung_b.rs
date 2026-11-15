@@ -1,44 +1,34 @@
-//! Rung (b) on the GPU: the Rust trainer over ojas-qwen35/tessl against L-oracle's torch
-//! reference on tessl's tiny Qwen3.5 (`crates/qd-train/tests/fixtures/tiny-published`), with
-//! F's recipe at the tiny scale: lr 1e-5, layers 0-1 at 0.1x, span weight 1, clip 1.0,
+//! Rung (b) on the GPU, on the Tape: Lappi's full fine-tune path (`provider::open_full`, ojas-model's
+//! `TapeStepProvider` on `MetalBackend`, driven by ojas-train's loop) against L-oracle's torch
+//! reference on tessl's tiny Qwen3.5 (`crates/qd-train/tests/fixtures/tiny-published`). The recipe
+//! is F's at the tiny scale: lr 1e-5, layers 0-1 at 0.1x, span weight 1, clip 1.0,
 //! `real_ft(1e-5, 20)`, one batch per step, the same 20 batches in the same order.
 //!
-//! **Bars, written before any run** (`AUDIT/ojas-training-2026-10-01/fable-advice.md` Q3 rung
-//! (b), as Amendment 2 (i) clarifies the weights measure, main 931c320):
-//! * ExactF32 vs torch fp32: per-step loss <= 1e-5 relative on steps 0-5, <= 1e-4 to step 20;
-//!   final weights max|rust - ref| <= 1e-5 x the denominator, where the denominator is the
-//!   tensor's own max|ref| for a tower tensor and the max over all `span_head.*` of max|ref|
-//!   for a span-head tensor. Amendment 2 loosens the effective tolerance on `abstain_start`
-//!   and `abstain_end` from about 4.8e-10 to about 1.25e-6 absolute, recorded as a gate change
-//!   made before any Rust run. Every tensor is printed over its own max and over its
-//!   displacement from the init;
-//! * two Rust ExactF32 runs are bit-identical;
-//! * Bf16 operands vs torch fp32: loss <= 2^-8 relative per step; vs torch master-bf16:
-//!   report-only (printed).
-//! * `grads_step0`: report-only at this rung, and not measured by this file (the loop does not
-//!   expose the bank before the update).
+//! This replaces the rung (b) file that drove ojas-qwen35's `Qwen35Step`, which ojas retired at
+//! f678ba7 (`GAP-QD-TRAIN-METAL-TAPE-FULL-FT-AND-RUNG-AB-GPU-TESTS-2026-11-09`). The fixtures,
+//! the reference and the **bars are that file's, unchanged**. They were written before any run
+//! (`AUDIT/ojas-training-2026-10-01/fable-advice.md` Q3 rung (b); Amendment 2 (i) clarifies the
+//! weights measure, main 931c320):
 //!
-//! **Not yet run through the adapter's per-entry learning rate:** the reference trains layers
-//! 0-1 at 0.1x, and the provider now passes the loop's `lr_scale` vector to ojas-qwen35's plan
-//! (`supports_lr_scale` is true; board-sweep ruling 2h), so the parity tests below are
-//! runnable. They are `#[ignore]` (GPU) and have not been run against this path: a pass
-//! here is the first measurement, and a recipe the provider refused would fail, never pass
-//! vacuously. The single-group
-//! arm runs today as a **smoke test, not a parity test**: it uses one learning rate, so it is
-//! a different recipe from the reference. It checks only that the run completes with finite
-//! losses and repeats bit for bit, and it prints its distance from the reference for
-//! information.
+//! * ExactF32 vs torch fp32: per-step loss <= 1e-5 relative on steps 0-5, and <= 1e-4 to step 20.
+//!   Final weights: max|rust - ref| <= 1e-5 x the denominator. The denominator is the tensor's
+//!   own max|ref| for a tower tensor, and the max over all `span_head.*` of max|ref| for a
+//!   span-head tensor.
+//! * Two Rust ExactF32 runs are bit-identical.
+//! * Amendment 2 (iii): the same ExactF32 bars against the `max_grad_norm = 150` reference.
 //!
-//! Amendment 2 (iii)'s second arm, `max_grad_norm = 150` (`fp32_clip150`), runs under the same
-//! ExactF32 bars against its own reference. Its clip is active on 13 steps and inactive on 7, so
-//! both branches of the clip run in the composed step. It needs lr_scale like the other parity
-//! tests.
+//! **What the Tape changes.** The Bf16-operand arm (bf16 operands over f32 masters, loss <= 2^-8
+//! of torch fp32) has no Tape counterpart. A Tape full fine-tune updates the base in place and
+//! opens only an f32 base, so `open_full` refuses `Operands::Bf16`. The CPU test below holds that
+//! refusal. The bf16 path the Tape does have is LoRA over a frozen bf16 base, and the 0.8B parity
+//! check measures it (`AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered-v2.json`).
 //!
-//! The span head steps only on the 13 batches with a span row, on its own count, as torch's
-//! AdamW skips a `None` grad. The reference's `per_parameter.adamw_steps_taken` says so, and the
-//! CPU test below checks it against the batch plan.
+//! **The pre-flight here is nominal.** The provider refuses to open without a calibration
+//! (`provider::open_full`). The tiny fixture's step is a few hundred kilobytes, so the points
+//! below are a generous fixed upper bound, labelled as such, not a measurement. The real-model
+//! rows use the measured ojas bench rows.
 //!
-//! GPU only: `#[ignore]`, named `gpu_*`, run serialized in an agreed window:
+//! GPU only: `#[ignore]`, named `gpu_*`, run serialized under `tools/mac_heavy.sh`:
 //!
 //! ```text
 //! cargo test -p qd-train-metal --release --test gpu_rung_b -- --ignored --test-threads=1 --nocapture
@@ -60,8 +50,8 @@ use qd_train::step::StepProvider;
 use qd_train::trainer::{
     Hooks, HostParams, Termination, TrainConfig, TrainError, TrainResult, train,
 };
-use qd_train_metal::args::Operands;
-use qd_train_metal::provider::Qwen35Provider;
+use qd_train_metal::args::{Operands, Preflight};
+use qd_train_metal::provider;
 use serde_json::Value;
 use tiny_published::{Sequences, dir, init_head, json, tensors};
 
@@ -73,16 +63,42 @@ struct Run {
     weights: BTreeMap<String, Vec<f32>>,
 }
 
+fn snapshot() -> Snapshot {
+    Snapshot::from_files(&dir().join("config.json"), &dir().join("init.safetensors")).unwrap()
+}
+
+/// The plan's bucket widths, ascending, and the widest.
+fn widths() -> (Vec<u64>, usize) {
+    let mut w: Vec<u64> = json("batches/plan.json")["batches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|b| b["width"].as_u64().unwrap())
+        .collect();
+    w.sort_unstable();
+    w.dedup();
+    let widest = *w.last().unwrap() as usize;
+    (w, widest)
+}
+
+/// A nominal pre-flight for the tiny fixture: a fixed upper bound (64 MiB resident, 256 MiB at
+/// the widest token count), not a measurement. See the module docs.
+fn nominal_preflight() -> Preflight {
+    Preflight {
+        label: "tiny-published nominal upper bound (not measured)".to_owned(),
+        resident_bytes: 64 << 20,
+        points: vec![(16, 128 << 20), (4096, 256 << 20)],
+        device_budget_bytes: 4 << 30,
+    }
+}
+
 /// The reference's recipe, read from its manifest and checked against qd-train's constants.
 fn recipe_lower() -> LowerLayers {
     let r = &json("manifest.json")["recipe"];
     assert_eq!(r["lr"].as_f64(), Some(1e-5));
     assert_eq!(r["span_weight"].as_f64(), Some(1.0));
     assert_eq!(r["max_grad_norm"].as_f64(), Some(recipe::MAX_GRAD_NORM));
-    assert_eq!(
-        r["train_attention_mask"], "none",
-        "tessl's step is unpadded"
-    );
+    assert_eq!(r["train_attention_mask"], "none", "the step is unpadded");
     let s = &r["schedule"];
     let ours = LrSchedule::real_ft(1e-5, 20).unwrap();
     assert_eq!(s["total_steps"].as_u64(), Some(ours.total_steps()));
@@ -105,18 +121,16 @@ fn arm_max_grad_norm(arm: &str) -> f64 {
         .unwrap_or_else(|| panic!("arm {arm}: max_grad_norm"))
 }
 
-fn run(operands: Operands, lower: Option<LowerLayers>) -> Result<Run, TrainError> {
-    run_clipped(operands, lower, recipe::MAX_GRAD_NORM)
-}
-
-fn run_clipped(
-    operands: Operands,
-    lower: Option<LowerLayers>,
-    max_grad_norm: f64,
-) -> Result<Run, TrainError> {
-    let snap =
-        Snapshot::from_files(&dir().join("config.json"), &dir().join("init.safetensors")).unwrap();
-    let mut p = Qwen35Provider::open(&snap, operands).unwrap();
+fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError> {
+    let (buckets, widest) = widths();
+    let mut p = provider::open_full(
+        &snapshot(),
+        Operands::ExactF32,
+        widest,
+        &buckets,
+        &nominal_preflight(),
+    )
+    .unwrap();
     let mut o: LetterSpanObjective<RealBatch, HostSpanHead> =
         LetterSpanObjective::new(HostSpanHead::new(init_head()).unwrap(), 1.0).unwrap();
     let cfg = TrainConfig {
@@ -149,7 +163,13 @@ fn run_clipped(
     assert_eq!(result.optimizer_steps, 20);
     let mut weights = BTreeMap::new();
     for (spec, v) in p.parameters().to_vec().iter().zip(p.read_parameters()?) {
-        weights.insert(format!("{TOWER_PREFIX}{}", spec.name), v);
+        // The Tape's table names carry the snapshot's tower prefix already.
+        let name = if spec.name.starts_with(TOWER_PREFIX) {
+            spec.name.clone()
+        } else {
+            format!("{TOWER_PREFIX}{}", spec.name)
+        };
+        weights.insert(name, v);
     }
     let head = o.head();
     for (spec, v) in head.entries().iter().zip(head.values()) {
@@ -243,9 +263,9 @@ fn bits(run: &Run) -> BTreeMap<&String, Vec<u32>> {
         .collect()
 }
 
-/// CPU only, and run by `cargo test`: what the GPU tests read is checked before the GPU
-/// window. The reference recipe is the one this file trains, and the span head in the init is
-/// the tower's width.
+/// CPU only, and run by `cargo test`: what the GPU tests read is checked before the GPU window.
+/// The reference recipe is the one this file trains, and the span head in the init is the
+/// tower's width.
 #[test]
 fn rung_b_recipe_and_head_are_the_ones_this_file_trains() {
     let lower = recipe_lower();
@@ -255,7 +275,6 @@ fn rung_b_recipe_and_head_are_the_ones_this_file_trains() {
         init_head().hidden_size() as u64,
         cfg["text_config"]["hidden_size"].as_u64().unwrap()
     );
-    // The clip-150 arm is F's recipe with only the clip changed, and both clip branches run.
     let m = json("manifest.json");
     assert_eq!(arm_max_grad_norm("fp32"), recipe::MAX_GRAD_NORM);
     assert_eq!(arm_max_grad_norm("fp32_clip150"), 150.0);
@@ -268,7 +287,7 @@ fn rung_b_recipe_and_head_are_the_ones_this_file_trains() {
         "{inactive} of 20 steps unclipped"
     );
     // The span head steps only on a batch with a span row: torch skips its `None` grad, and the
-    // trainer skips a host entry with no gradient (`adamw_entry_step`).
+    // trainer skips a host entry with no gradient.
     let with_span = json("batches/plan.json")["batches"]
         .as_array()
         .unwrap()
@@ -286,37 +305,49 @@ fn rung_b_recipe_and_head_are_the_ones_this_file_trains() {
     }
 }
 
-/// CPU only. L-oracle's tie fix (`16231a3`): the fixture's top-level `tie_word_embeddings` is
-/// `true`, as its `text_config` and the torch reference (logits against the embedding) already
-/// were, and ojas-qwen35, which refuses any `false`, opens it at the span head's width. Before
-/// the fix every GPU test here failed at `Snapshot::from_files`
-/// (`GAP-LTRAINER-RUNG-B-FIXTURE-UNTIED-TOP-LEVEL-2026-10-01`).
+/// CPU only. The fixture opens in ojas-qwen35 at the span head's width, and its single
+/// safetensors file is the one base the Tape provider loads.
 #[test]
-fn rung_b_fixture_config_is_tied_and_opens_in_ojas() {
+fn rung_b_fixture_is_tied_and_its_base_is_one_file() {
     let cfg = json("config.json");
     assert_eq!(cfg["text_config"]["tie_word_embeddings"], true);
     assert_eq!(cfg["tie_word_embeddings"], true, "the top-level flag");
-    let snap = Snapshot::from_files(&dir().join("config.json"), &dir().join("init.safetensors"))
-        .unwrap_or_else(|e| panic!("the fixture's config does not open in ojas-qwen35: {e}"));
-    println!(
-        "rung (b) fixture: top-level tie_word_embeddings {}; ojas-qwen35 opened it at hidden {}",
-        cfg["tie_word_embeddings"], snap.config.hidden
-    );
+    let snap = snapshot();
     assert_eq!(snap.config.hidden as usize, init_head().hidden_size());
+    assert_eq!(
+        provider::base_weights_file(&snap).unwrap(),
+        dir().join("init.safetensors")
+    );
+}
+
+/// CPU only: the refusal happens before a Metal device is opened. A Tape full fine-tune needs an
+/// f32 base; the Bf16-operand arm of the retired `Qwen35Step` has no Tape counterpart.
+#[test]
+fn a_tape_full_fine_tune_refuses_bf16_operands() {
+    let (buckets, widest) = widths();
+    let err = provider::open_full(
+        &snapshot(),
+        Operands::Bf16,
+        widest,
+        &buckets,
+        &nominal_preflight(),
+    )
+    .err()
+    .expect("bf16 operands must be refused for a full fine-tune");
+    let text = err.to_string();
+    assert!(text.contains("f32 base"), "{text}");
 }
 
 #[test]
-#[ignore = "GPU: opens a Metal runtime; the two-group recipe runs through the per-entry lr_scale plan, not yet measured"]
+#[ignore = "GPU: opens a Metal runtime"]
 fn gpu_rung_b_exact_f32_trains_as_torch_fp32_on_fs_recipe() {
     let lower = Some(recipe_lower());
-    let a = run(Operands::ExactF32, lower)
-        .expect("rung (b)'s two-group recipe must run through the per-entry lr_scale plan");
-    println!("rung (b) ExactF32 vs torch fp32, losses:");
+    let a = run(lower, recipe::MAX_GRAD_NORM).expect("rung (b) on the Tape");
+    println!("rung (b) Tape ExactF32 vs torch fp32, losses:");
     let (early, all) = losses_vs(&a, "fp32");
-    println!("rung (b) ExactF32 vs torch fp32, final weights (Amendment 2 measure):");
+    println!("rung (b) Tape ExactF32 vs torch fp32, final weights (Amendment 2 measure):");
     let (worst, on) = final_weights(&a, "fp32");
-    println!("grads_step0: report-only at this rung; not measured by this test");
-    let b = run(Operands::ExactF32, lower).unwrap();
+    let b = run(lower, recipe::MAX_GRAD_NORM).unwrap();
     assert_eq!(bits(&a), bits(&b), "two Rust runs are bit-identical");
     assert_eq!(
         a.result.loss_log_digest().unwrap(),
@@ -327,18 +358,17 @@ fn gpu_rung_b_exact_f32_trains_as_torch_fp32_on_fs_recipe() {
     assert!(worst <= 1e-5, "final weights: {worst:.3e} > 1e-5 on {on}");
 }
 
-/// Amendment 2 (iii): the same ExactF32 bars against the `max_grad_norm = 150` reference, so
-/// the composed step runs both clip branches. The per-step clip coefficients are printed beside
-/// the reference's (report-only).
+/// Amendment 2 (iii): the same ExactF32 bars against the `max_grad_norm = 150` reference, so the
+/// composed step runs both clip branches. The per-step clip coefficients are printed beside the
+/// reference's (report-only).
 #[test]
-#[ignore = "GPU: opens a Metal runtime; the two-group recipe runs through the per-entry lr_scale plan, not yet measured"]
+#[ignore = "GPU: opens a Metal runtime"]
 fn gpu_rung_b_exact_f32_clip_150_trains_as_torch_fp32_clip150() {
-    let lower = Some(recipe_lower());
-    let a = run_clipped(Operands::ExactF32, lower, arm_max_grad_norm("fp32_clip150"))
-        .expect("rung (b)'s two-group recipe must run through the per-entry lr_scale plan");
-    println!("rung (b) ExactF32 clip 150 vs torch fp32_clip150, losses:");
+    let a =
+        run(Some(recipe_lower()), arm_max_grad_norm("fp32_clip150")).expect("rung (b) on the Tape");
+    println!("rung (b) Tape ExactF32 clip 150 vs torch fp32_clip150, losses:");
     let (early, all) = losses_vs(&a, "fp32_clip150");
-    println!("rung (b) ExactF32 clip 150, clip coefficient per step (report-only):");
+    println!("clip coefficient per step (report-only):");
     for (s, (want, got)) in trajectory("fp32_clip150")
         .iter()
         .zip(&a.result.steps)
@@ -349,50 +379,26 @@ fn gpu_rung_b_exact_f32_clip_150_trains_as_torch_fp32_clip150() {
             got.clip_coefficient, want["clip_coef"], want["clip_active"]
         );
     }
-    println!(
-        "rung (b) ExactF32 clip 150 vs torch fp32_clip150, final weights (Amendment 2 measure):"
-    );
     let (worst, on) = final_weights(&a, "fp32_clip150");
     assert!(early <= 1e-5, "loss steps 0-5: {early:.3e} > 1e-5");
     assert!(all <= 1e-4, "loss steps 0-19: {all:.3e} > 1e-4");
     assert!(worst <= 1e-5, "final weights: {worst:.3e} > 1e-5 on {on}");
 }
 
-#[test]
-#[ignore = "GPU: opens a Metal runtime; the two-group recipe runs through the per-entry lr_scale plan, not yet measured"]
-fn gpu_rung_b_bf16_operands_loss_stays_within_2e_8_of_torch_fp32() {
-    let a = run(Operands::Bf16, Some(recipe_lower()))
-        .expect("rung (b)'s two-group recipe must run through the per-entry lr_scale plan");
-    println!("rung (b) Bf16 operands vs torch fp32 (gated):");
-    let (_, all) = losses_vs(&a, "fp32");
-    println!("rung (b) Bf16 operands vs torch master-bf16 (report-only):");
-    losses_vs(&a, "master_bf16");
-    assert!(
-        all <= 2f64.powi(-8),
-        "Bf16 loss vs torch fp32: {all:.3e} > 2^-8"
-    );
-}
-
 /// SMOKE, not parity: one learning rate for every tensor, which is not the reference's recipe.
 #[test]
-#[ignore = "GPU"]
+#[ignore = "GPU: opens a Metal runtime"]
 fn gpu_rung_b_single_group_smoke_completes_finite_and_repeats_bit_for_bit() {
-    let a = run(Operands::ExactF32, None).unwrap();
+    let a = run(None, recipe::MAX_GRAD_NORM).unwrap();
     assert!(
         a.result
             .steps
             .iter()
             .all(|s| s.loss.is_finite() && s.grad_norm.is_finite())
     );
-    let b = run(Operands::ExactF32, None).unwrap();
+    let b = run(None, recipe::MAX_GRAD_NORM).unwrap();
     assert_eq!(bits(&a), bits(&b), "two Rust runs are bit-identical");
-    assert_eq!(
-        a.result.loss_log_digest().unwrap(),
-        b.result.loss_log_digest().unwrap()
-    );
-    println!(
-        "single-group smoke vs the two-group torch fp32 reference (information only; not a parity measure):"
-    );
+    println!("single-group smoke vs the two-group torch fp32 reference (information only):");
     losses_vs(&a, "fp32");
     let (worst, on) = final_weights(&a, "fp32");
     println!("  worst gated ratio {worst:.3e} on {on} (a different recipe; no bar applies)");

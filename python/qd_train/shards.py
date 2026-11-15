@@ -115,6 +115,7 @@ from .artifacts import (
     NO_SPAN,
     SLOT_CHOICE,
     SLOT_SCORE,
+    SHARD_PURPOSES,
     SLOT_SPAN,
     SPAN_ABSTAIN,
     TOKEN_DTYPE,
@@ -1471,8 +1472,14 @@ def write_shards(
     report_only: bool = False,
     exclusions_sha256: str = "",
     contrast_rows: ContrastRows | None = None,
+    purpose: str = "",
 ) -> ShardHeader:
     """Tokenize a cleared corpus into a shard set and return its header.
+
+    ``purpose`` (Fable's ruling 3) is ``""`` for a training set, or ``"parity"`` for a
+    tool-parity set, which every reader that does not admit that purpose refuses
+    (``artifacts.assert_shard_trainable``). It is written into the header and covered by its
+    hash, so it cannot be edited out.
 
     ``manifest_path`` goes through ``open_training_data`` -- rule 3's door, and the source
     of the ``data_snapshot_hash`` pinned in the header. ``rows`` supply the text the
@@ -1560,6 +1567,8 @@ def write_shards(
         )
     if not isinstance(report_only, bool):
         raise ValueError(f"report_only must be a bool, got {report_only!r}")
+    if not isinstance(purpose, str) or purpose not in SHARD_PURPOSES:
+        raise ValueError(f"purpose must be one of {list(SHARD_PURPOSES)}, got {purpose!r}")
     # The header's contrast record and the rows must agree: a set carrying contrast rows that
     # its header does not name, or naming rows it does not carry, would let a trainer read a
     # v5 set as another (qd_train.contrast).
@@ -1831,6 +1840,8 @@ def write_shards(
         # The layout every sequence above was rendered in: `training_texts` renders through
         # qd_data.render, so it is that module's format, read off it rather than restated.
         prompt_format=PROMPT_FORMAT,
+        # Empty for a training set, so every set written without a purpose is what it was.
+        purpose=purpose,
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2127,6 +2138,7 @@ class ShardReader:
         repo_root: Path,
         expect_rev: str | None = None,
         allow_rev_mismatch: bool = False,
+        admit_purpose: str | None = None,
     ) -> None:
         self.root = Path(root)
         self._config = config
@@ -2146,6 +2158,7 @@ class ShardReader:
             repo_root=self._repo_root,
             expect_rev=expect_rev,
             allow_rev_mismatch=allow_rev_mismatch,
+            admit_purpose=admit_purpose,
         )
         # After the rule-3 door, so a held-out set is refused as one whatever its format.
         self.header.require_prompt_format(where=str(self.root))

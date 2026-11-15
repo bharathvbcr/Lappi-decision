@@ -126,6 +126,27 @@ pub enum LoraInitError {
         claimed: String,
         recomputed: String,
     },
+    #[error(
+        "{module:?} does not start with the tower prefix {prefix:?}: the LoRA-A digest names a \
+         module as the torch reference arm's text model does, the prefix stripped"
+    )]
+    NotUnderPrefix { module: String, prefix: String },
+}
+
+/// The name the LoRA-A digest gives an adapted module: its tensor name with the tower prefix
+/// stripped, which is the torch reference arm's `Qwen3_5TextModel` `named_modules()` name
+/// (`layers.<n>.<suffix>`; `tools/lora_reference_run.py` adapts `TextTower.model`). The provider
+/// names the drawn A and [`crate::ledger::lora_ft_row`] names the modules it re-verifies through
+/// this one function, so the claimed and the recomputed digest hash the same names
+/// (`GAP-LORA-A-DIGEST-NAMES-DIFFER-OJAS-VS-TORCH-2026-11-09`). An empty prefix is the identity.
+pub fn digest_module_name(module: &str, prefix: &str) -> Result<String, LoraInitError> {
+    module
+        .strip_prefix(prefix)
+        .map(str::to_owned)
+        .ok_or_else(|| LoraInitError::NotUnderPrefix {
+            module: module.to_owned(),
+            prefix: prefix.to_owned(),
+        })
 }
 
 /// `names` sorted into the canonical draw order (layer index ascending, then the suffix table),

@@ -27,6 +27,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from collections.abc import Sequence
@@ -2590,3 +2591,75 @@ def test_a_deliberate_cross_revision_read_is_recorded_as_a_failure_not_a_pass(
     assert isinstance(state, Ran) and not state.passed
     assert state.value == "0632f69"
     assert len(reader) > 0, "admitted, and the set is actually usable"
+
+
+# -- the purpose mark (Fable's ruling 3, 2026-11-10) -------------------------------------------
+
+
+def test_a_parity_set_is_marked_and_only_a_parity_reader_opens_it(
+    snapshot: Snapshot, tmp_path: Path
+) -> None:
+    out = tmp_path / "shards" / "train-parity"
+    header = _write(snapshot, "train", out, purpose="parity")
+    raw = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
+    assert (header.purpose, raw["purpose"]) == ("parity", "parity")
+    with pytest.raises(ShardContractViolation, match="written for purpose 'parity'"):
+        ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    read = ShardReader(
+        out, config=snapshot.config, repo_root=snapshot.root, admit_purpose="parity"
+    )
+    assert read.header == header
+    check = read.checks["shard_purpose_admitted"]
+    assert isinstance(check, Ran) and check.passed and check.value == "parity"
+    with pytest.raises(ShardContractViolation, match="purpose=parity"):
+        header.require_gate_population(where="parity")
+
+
+def test_a_parity_reader_refuses_the_training_set(
+    train_shards: tuple[Snapshot, Path, ShardHeader]
+) -> None:
+    snap, out, header = train_shards
+    assert header.purpose == ""
+    with pytest.raises(ShardContractViolation, match=r"training set \(no purpose\)"):
+        ShardReader(out, config=snap.config, repo_root=snap.root, admit_purpose="parity")
+    for bad in ("", "train", "Parity"):
+        with pytest.raises(ShardContractViolation, match="admit_purpose"):
+            ShardReader(out, config=snap.config, repo_root=snap.root, admit_purpose=bad)
+
+
+def test_the_purpose_vocabulary_is_closed_and_covered_by_the_hash(
+    snapshot: Snapshot, tmp_path: Path
+) -> None:
+    with pytest.raises(ValueError, match="purpose must be one of"):
+        _write(snapshot, "train", tmp_path / "x", purpose="other")
+    assert not (tmp_path / "x").exists()
+    out = tmp_path / "p"
+    header = _write(snapshot, "train", out, purpose="parity")
+    with pytest.raises(ShardContractViolation, match="is not one of"):
+        dataclasses.replace(header, purpose="train")
+    raw = header.to_json()
+    raw["purpose"] = 1
+    with pytest.raises(ShardContractViolation, match="JSON string"):
+        ShardHeader.from_json(raw)
+    # Edited out, the set would pass for a training set; the hash refuses that.
+    raw = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
+    raw.pop("purpose")
+    (out / HEADER_NAME).write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ShardContractViolation, match="modified after it was written"):
+        ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+
+
+def test_an_unmarked_header_is_shaped_and_hashed_as_before_the_field(
+    train_shards: tuple[Snapshot, Path, ShardHeader]
+) -> None:
+    """No purpose key and no hash part: every header the Rust parity test pins (written by
+    Python before the field existed) still verifies with the hash it recorded."""
+    _, out, header = train_shards
+    assert "purpose" not in json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
+    assert dataclasses.replace(header, purpose="").shard_hash() == header.shard_hash()
+    pinned = (REPO_ROOT / "crates/qd-train/tests/shard_header_parity.rs").read_text("utf-8")
+    texts = re.findall(r'const V5_[A-Z_]+: &str = r#"(.*?)"#;', pinned)
+    assert len(texts) >= 4
+    for text in texts:
+        pre = json.loads(text)
+        assert ShardHeader.from_json(pre).shard_hash() == pre["shard_hash"]

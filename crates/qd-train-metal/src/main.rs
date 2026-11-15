@@ -19,15 +19,21 @@ fn main() -> ExitCode {
     };
     match qd_train_metal::run::run(&parsed) {
         Ok(s) => {
+            let export = match (&s.export, &s.masters) {
+                (Some(e), Some(m)) => format!(
+                    "export {} (sha256 {}); masters {}",
+                    e.weights.display(),
+                    e.safetensors_sha256,
+                    m.weights.display()
+                ),
+                _ => "no export (LoRA)".to_owned(),
+            };
             println!(
-                "qd-train-metal: {} after {} optimizer steps; row {} in {}; export {} (sha256 {}); masters {}",
+                "qd-train-metal: {} after {} optimizer steps; row {} in {}; {export}",
                 s.termination.as_str(),
                 s.optimizer_steps,
                 s.row_id,
                 parsed.ledger.display(),
-                s.export.weights.display(),
-                s.export.safetensors_sha256,
-                s.masters.weights.display()
             );
             ExitCode::SUCCESS
         }
