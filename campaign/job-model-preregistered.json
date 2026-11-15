@@ -603,5 +603,56 @@
       "level": "the majority option index and the class frequencies are class balance: they go in a mode-0444 report under build/, cited by sha256"
     },
     "order": "1 this section committed alone. 2 the floors subcommand and its tests. 3 arm a on val (step 9). 4 its frozen row, then each test set scored once at step 11"
+  },
+  "amendment_2026_11_15_j4_step_11": {
+    "dated_utc": "2026-11-15",
+    "ruled_by": "drafted by the J4 lane from Fable's ruling of 2026-11-15 (Q6); reviewed by Fable before commit (ten text changes, 2026-11-15)",
+    "reason": "order_of_operations step 11 says every arm's config is frozen, held-out features extracted and each test set scored once per arm, but registers no held-out extraction path (posting-features refuses held-out splits), no freeze check across arms, no read-once rule, no per-row record, no repost-cluster id source for the bootstrap, no paired draw, no ECE bin edges and no comparator reading rule. Written before any held-out line is read.",
+    "scope": "record only: no committed value, threshold, operating point, bar, seed, split, grid value or held-out set is changed. Cites, never restates: noise_floor_and_comparisons (noise floor, seed-mean statistic, 2,000 resamples of repost clusters, bootstrap seed 20261111, 95% paired, caps, ceiling, refuter, size pick, trained_vs_zero_shot, label_source_report, encoder_signal), metrics (headline, fixed_precision, ece, decidability, abstention) and head_recipe.val_macro_f1's per-cell rule.",
+    "read_before_writing": "noise_floor_and_comparisons, metrics, order_of_operations, amendment_2026_11_11_j2_admission.text_version, crates/qd-prep/src/job_split.rs (placements record key, initial and split only: no cluster id is exported), crates/qd-prep/src/job_pairs.rs (held-out lines carry readers with tier, source and slots, stratum and in_b1). Val selection numbers of every head arm at both bases and arm a's val numbers had been read by the lane; arm d had no val number; no held-out line, held-out class count or test number was read.",
+    "binary": "one qd-heads build, made at order step 3, runs every held-out command: heldout-features, zero-shot on val and test, floors on test, and the scorer. Test paths of earlier builds are not used. Arm d's val logits are made by this build, so its frozen row names it. Its job-model-j4-heldout-bridge-2b row compares the same files as amendment_2026_11_14_j4_arm_d_context.forward.bridge and satisfies it for this build",
+    "freeze": {
+      "heads": "kind job-model-j4-head-frozen-<base>, one row per (arm, base): per slot the selection row's line sha256, the selected config, the three seed heads' file sha256 values, their temperatures and the thresholds report sha256, the trainer binary sha256",
+      "arm_a": "job-model-j4-arm-a-frozen (amendment_2026_11_15_j4_arm_a)",
+      "arm_d": "job-model-j4-arm-d-frozen-2b (amendment_2026_11_14_j4_arm_d_context); it cannot exist before the human's context-branch choice",
+      "manifest": "one row of kind job-model-j4-freeze-manifest listing every frozen row by the sha256 of its ledger line, and arm b, encoder_signal and the regex floor as not_run with their row or reason; the d1 and Haiku comparators and the ceiling are listed as having no configuration beyond this section. Written once, after every frozen row. Every held-out extraction, scorer and metrics command refuses without exactly one manifest row, and refuses an arm the manifest does not list"
+    },
+    "clusters": {
+      "source": "a qd-prep job-clusters entry that re-runs job_split's frozen repost closure (the same code path, the same freeze file, snapshot and signatures) and emits, for each held-out key, a cluster id: sha256 of the lexicographically smallest key in its cluster. A cell's clusters are those holding at least one extracted line of the cell, ordered by cluster id ascending; that order is the index the bootstrap draws",
+      "check": "the re-run must reproduce build/job-model-2026-11-09/heldout/split/placements.jsonl byte for byte (sha256 equal to the split report's record); otherwise no cluster id is used and every bootstrap term is not_run",
+      "output": "mode 0400 under build/job-model-2026-11-09/heldout/clusters/, never committed; the ledger row carries counts only (keys, clusters, largest cluster size, per test set)"
+    },
+    "heldout_features": {
+      "path": "a qd-heads heldout-features subcommand calling qd_span_extract::posting_features::render_and_cut and posting_forward::forward_last as a library; crates/qd-span-extract stays unchanged",
+      "rows": "test_time.jsonl and test_employer.jsonl lines (never heldout_owner) that are uniform-sample and carry a Sonnet teacher reading of at least one jd slot, each by its raw title, location and description (raw-eval), cut head-first at 4,096 tokens; byte and token cuts counted per set",
+      "binary": "the qd-heads build that extracts bridges to B2 at both bases: vec.f32 sha256 equal on the cap-rows fixture and the base's val cache (kind job-model-j4-heldout-bridge-<base>); unequal means its own supplement and cap-parity rows first",
+      "gate": "the base's supplement and cap-parity rows pass (0.8B and 2B both do); the manifest exists",
+      "output": "build/job-model-2026-11-09/heldout/features/<base>/<set>/, mode 0444; the held-out path segment means gate::admit and fit refuse it (rule 3). Ledger kind job-model-j4-heldout-features-<base>, counts only"
+    },
+    "read_once": {
+      "rule": "one scoring pass per (arm, base, test set) writes per-row records; every metric, cell and bootstrap is computed from those records. Records are written whole or not at all (a temporary file, then a rename). A second pass refuses if its records or its ledger row exist; a pass that died before the rename left nothing, is reported, and may be rerun",
+      "records": "per eval row and slot: row index, cluster id, cell membership (stratum, in_b1), the reference option index, the line's batch, and per seed the top-1 option and its probability before and after the frozen temperature (arm a, arm d and a linear head have one value; a linear head's three seeds are identical by construction). Mode 0400 under build/job-model-2026-11-09/heldout/scores/, never committed, printed or copied off the Mac: a working file, not a report",
+      "scorer": "a head is applied in its trained form (f64 linear, f32 MLP) with the head file's mean and std; no folded head"
+    },
+    "cells": "test_time pooled, test_time known_employer and new_employer strata (the line's stratum), and test_employer, each reported separately; B1 (in_b1 lines) printed beside every cell, not a cell of its own, with the same draw restricted to its rows. A headline class with fewer than 100 Sonnet-reference positives in a cell is undecidable there (metrics.decidability), printed with its n",
+    "seeds": "each seed head is scored on its own; an arm's value is the mean of its seeds' metrics and the max-min range is printed beside it; probabilities are never averaged across seeds",
+    "metrics_detail": {
+      "macro_f1": "head_recipe.val_macro_f1's rule per cell (options with at least one reference positive in that cell)",
+      "fixed_precision": "each seed's val threshold for the class (amendment_2026_11_14_j4_head_trainer.thresholds) applied unchanged; a class with precision_unattainable_on_val reports recall 0 with the flag and its highest val precision; test precision printed beside the recall",
+      "ece": "15 equal-mass bins over answered rows: rows sorted by top-1 probability ascending, ties by row index; bin i takes sorted rows floor(i*n/15) to floor((i+1)*n/15)-1; ECE before and after the frozen temperature; a bin with no row (fewer than 15 rows) is skipped",
+      "coverage": "1.0 for every arm (no abstention); a comparator's coverage is its rows with the slot over the cell's rows"
+    },
+    "comparators": {
+      "d1": "the line's reader of tier d1 (any source); Haiku: the line's reader of tier haiku with source teacher_store. Both read the row version (text_version.metric_rows). A line with more than one reader of the comparator's tier is left out of that comparator's metrics and counted as ambiguous; the comparator is not refused. A row whose comparator reading lacks the slot is left out of that comparator's metrics and counted as uncovered",
+      "ceiling": "Haiku against the Sonnet reference by noise_floor_and_comparisons.ceiling: agreement, macro-F1 and per-class F1 only, on Haiku-covered rows; the (P, R) point per class printed beside fixed-precision recall"
+    },
+    "bootstrap": {
+      "draw": "per cell, n = its number of clusters (clusters.source's order); the same draw serves every slot; resample r of 2,000 draws n cluster indices in order, index = floor(u*n) with u = (next_u64 >> 11) * 2^-53 from the numpy-pcg64-default_rng generator seeded [20261111] (the head trainer's MLP generator); the cells are drawn in the order test_time, known_employer, new_employer, test_employer, and every arm, comparator and the ceiling use the same draw in a cell, so differences are paired",
+      "interval": "percentile (2.5, 97.5) of the resampled difference of seed-mean metrics: with the m defined resamples sorted ascending, the lower bound is the value at index floor(0.025 * m) and the upper at index ceil(0.975 * m) - 1; the half-width is half their difference; the noise floor is the larger of that half-width and the seed range (noise_floor_and_comparisons.noise_floor)",
+      "statistic": "macro-F1 on a resample uses the options with at least one reference positive in that resample (the per-cell rule applied to the resample). A per-class metric with no reference positive in a resample leaves that resample out of that metric's interval, and the count is printed beside it"
+    },
+    "decisions": "kind job-model-j4-decisions, after every metric: the refuter, size pick and trained_vs_zero_shot are evaluated per slot on test_time pooled, which is the primary set, and again on test_employer, printed beside it with agree or disagree. A disagreement is flagged for the owner and is not resolved by rule. The two strata are report only. label_source_report and encoder_signal (not_run) as registered, each with the numbers it read and 'underpowered' where a cap binds; arm d's role_fit under bare_unverified reads trained_vs_zero_shot undetermined and the refuter's arm d clause not pursued",
+    "ledger_level": "amendment_2026_11_14_j4_head_trainer.ledger_level applies: per-class numbers in a mode-0444 report under build/ cited by sha256; ledger rows carry per-slot aggregates, cell n and flags",
+    "order": "1 this section committed alone. 2 the step 10 row (arm b and encoder_signal not_run). 3 job-clusters, heldout-features and the scorer code with their tests; the extraction binary's bridge at both bases. 4 arm d val after the human's context-branch choice, on the step-3 build. 5 every frozen row, then the manifest. 6 clusters, then held-out features at both bases. 7 one scoring pass per (arm, base, test set). 8 metrics, bootstrap, noise floors, then the decisions row"
   }
 }
