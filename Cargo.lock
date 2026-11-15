@@ -765,6 +765,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "qd-heads"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "qd-prep",
+ "qd-span-extract",
+ "qd-train",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
 name = "qd-lang"
 version = "0.1.0"
 dependencies = [

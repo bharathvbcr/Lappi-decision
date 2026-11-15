@@ -1,0 +1,601 @@
+//! One arm's heads at one base: the full grid per slot with three seeds, grid-edge extension,
+//! selection, temperature and thresholds, head files and ledger rows
+//! (`head_recipe`, `arms.grid`, `amendment_2026_11_14_j4_head_trainer`).
+//!
+//! Each slot is fit into `heads/<base>/<arm>/<slot>.partial`, renamed into place, and only then
+//! are its ledger rows appended; a finished slot directory is skipped on a rerun. Ledger rows
+//! carry aggregates only; per-class numbers go to a mode-0444 report under the slot directory.
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use qd_prep::sha256::sha256_hex;
+use qd_train::posting_head::data::{
+    Design, Outputs, Standardizer, Weighting, class_weights, row_weights,
+};
+use qd_train::posting_head::head_file::{self, HeadTensors};
+use qd_train::posting_head::lbfgs::StopConfig;
+use qd_train::posting_head::linear;
+use qd_train::posting_head::metrics::{
+    argmax, class_threshold, fit_temperature, macro_f1, option_probs,
+};
+use qd_train::posting_head::mlp::{self, MlpConfig, TrainRows, ValRows};
+use serde_json::{Value, json};
+
+use crate::gate::Admitted;
+use crate::load::SlotRows;
+
+pub const SEEDS: [u64; 3] = [0, 1, 2];
+pub const L2_GRID: [f64; 4] = [1e-4, 1e-3, 1e-2, 1e-1];
+pub const LR_GRID: [f64; 2] = [1e-3, 3e-4];
+pub const L2_ABOVE: [f64; 2] = [1.0, 10.0];
+pub const L2_BELOW: [f64; 2] = [1e-5, 1e-6];
+pub const LR_ABOVE: [f64; 2] = [3e-3, 1e-2];
+pub const LR_BELOW: [f64; 2] = [1e-4, 3e-5];
+pub const TARGETS: [f64; 2] = [0.90, 0.80];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Family {
+    Linear,
+    Mlp { lr: f64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Config {
+    pub family: Family,
+    pub l2: f64,
+    pub weighting: Weighting,
+}
+
+impl Config {
+    pub fn label(&self) -> String {
+        match self.family {
+            Family::Linear => format!("linear_l2-{:e}_{}", self.l2, self.weighting.name()),
+            Family::Mlp { lr } => {
+                format!("mlp_lr-{lr:e}_l2-{:e}_{}", self.l2, self.weighting.name())
+            }
+        }
+    }
+
+    fn json(&self) -> Value {
+        match self.family {
+            Family::Linear => {
+                json!({"family": "linear", "l2": self.l2, "weighting": self.weighting.name()})
+            }
+            Family::Mlp { lr } => json!({"family": "mlp", "lr": lr, "l2": self.l2,
+                                         "weighting": self.weighting.name()}),
+        }
+    }
+}
+
+/// The registered grid: 8 linear and 16 MLP configurations.
+pub fn grid() -> Vec<Config> {
+    let mut out = Vec::new();
+    for w in [Weighting::None, Weighting::InverseFrequency] {
+        for l2 in L2_GRID {
+            out.push(Config {
+                family: Family::Linear,
+                l2,
+                weighting: w,
+            });
+            for lr in LR_GRID {
+                out.push(Config {
+                    family: Family::Mlp { lr },
+                    l2,
+                    weighting: w,
+                });
+            }
+        }
+    }
+    out
+}
+
+/// One configuration's fits, one per seed.
+pub struct Fitted {
+    pub config: Config,
+    pub seeds: Vec<SeedFit>,
+    /// Mean val macro-F1 over seeds; `None` when any seed diverged.
+    pub score: Option<f64>,
+}
+
+pub struct SeedFit {
+    pub seed: u64,
+    pub head_sha256: String,
+    pub val_macro_f1: f64,
+    pub logits_val: Vec<Vec<f64>>,
+    pub record: Value,
+}
+
+/// The selection order of `head_recipe.prediction_and_ties`: higher val macro-F1, then linear
+/// over MLP, the larger L2, no class weights, lr 3e-4. A tie these keys leave is refused.
+pub fn select(fits: &[Fitted]) -> Result<usize, String> {
+    let key = |f: &Fitted| -> (f64, u8, f64, u8, u8) {
+        (
+            f.score.unwrap_or(f64::NEG_INFINITY),
+            u8::from(f.config.family == Family::Linear),
+            f.config.l2,
+            u8::from(f.config.weighting == Weighting::None),
+            match f.config.family {
+                Family::Mlp { lr: 3e-4 } => 1,
+                _ => 0,
+            },
+        )
+    };
+    let mut best: Option<usize> = None;
+    for (i, f) in fits.iter().enumerate() {
+        if f.score.is_none() {
+            continue;
+        }
+        best = match best {
+            None => Some(i),
+            Some(b) => {
+                let (kb, ki) = (key(&fits[b]), key(f));
+                match ki.partial_cmp(&kb) {
+                    Some(std::cmp::Ordering::Greater) => Some(i),
+                    Some(std::cmp::Ordering::Less) => Some(b),
+                    _ => {
+                        return Err(format!(
+                            "{} and {} tie on every registered key",
+                            fits[b].config.label(),
+                            f.config.label()
+                        ));
+                    }
+                }
+            }
+        };
+    }
+    best.ok_or_else(|| "no configuration was selectable (every one diverged)".into())
+}
+
+/// The axes and directions on which `best` sits at the edge of the values tried for its family:
+/// `l2_above`, `l2_below`, `lr_above`, `lr_below`.
+pub fn edges(best: &Config, tried: &[Config]) -> Vec<&'static str> {
+    let same_family = |c: &&Config| {
+        matches!(
+            (c.family, best.family),
+            (Family::Linear, Family::Linear) | (Family::Mlp { .. }, Family::Mlp { .. })
+        )
+    };
+    let l2s: Vec<f64> = tried.iter().filter(same_family).map(|c| c.l2).collect();
+    let mut out = Vec::new();
+    if l2s.iter().all(|&v| v <= best.l2) {
+        out.push("l2_above");
+    }
+    if l2s.iter().all(|&v| v >= best.l2) {
+        out.push("l2_below");
+    }
+    if let Family::Mlp { lr } = best.family {
+        let lrs: Vec<f64> = tried
+            .iter()
+            .filter_map(|c| match c.family {
+                Family::Mlp { lr } => Some(lr),
+                Family::Linear => None,
+            })
+            .collect();
+        if lrs.iter().all(|&v| v <= lr) {
+            out.push("lr_above");
+        }
+        if lrs.iter().all(|&v| v >= lr) {
+            out.push("lr_below");
+        }
+    }
+    out
+}
+
+/// The next extension step from `best`, if one is owed: `(axis, configs)`. At most two steps per
+/// axis and direction, with the other axes at `best`'s values; class weighting and family do
+/// not extend (`head_recipe.grid_edge_extension`).
+pub fn next_extension(
+    best: &Config,
+    tried: &[Config],
+    steps: &BTreeMap<String, usize>,
+) -> Option<(String, Vec<Config>)> {
+    for axis in edges(best, tried) {
+        let n = *steps.get(axis).unwrap_or(&0);
+        if n >= 2 {
+            continue;
+        }
+        let value = match axis {
+            "l2_above" => L2_ABOVE[n],
+            "l2_below" => L2_BELOW[n],
+            "lr_above" => LR_ABOVE[n],
+            _ => LR_BELOW[n],
+        };
+        let c = if axis.starts_with("l2") {
+            Config { l2: value, ..*best }
+        } else {
+            Config {
+                family: Family::Mlp { lr: value },
+                ..*best
+            }
+        };
+        if tried.contains(&c) {
+            continue;
+        }
+        return Some((axis.to_owned(), vec![c]));
+    }
+    None
+}
+
+/// What the run writes beside each number (`amendment_2026_11_14_j4_head_trainer.caveats`).
+pub fn caveats(adm: &Admitted, slot: &SlotRows, pool_slot: &Value) -> Value {
+    let draw = &adm.supplement_row["ours"]["supplement_draw"];
+    let mut cap = String::new();
+    if draw["at_4096_selected"] == 0 {
+        cap = "cap length not exercised (supplement at_4096_selected 0)".to_owned();
+        if let Some(r) = &adm.cap_parity_row
+            && r["cap_parity"] == "pass"
+        {
+            cap.push_str(&format!(
+                "; cap parity pass, {} compared, {}",
+                r["ready_rs_fields"]["compared"],
+                r["kind"].as_str().unwrap_or("")
+            ));
+        }
+    }
+    let cuts: BTreeMap<String, Value> = adm
+        .caches
+        .iter()
+        .map(|c| {
+            (
+                c.role.dir().to_owned(),
+                json!({"byte_cut": c.layout["j4"]["counts"]["distinct_byte_cut"],
+                       "token_cut": c.layout["j4"]["counts"]["distinct_token_cut"]}),
+            )
+        })
+        .collect();
+    json!({
+        "cap_length": cap,
+        "floor": adm.floor_row["decontamination_note"],
+        "text": "redacted-train, raw-eval",
+        "pool_slot_redaction_changed": pool_slot["redaction_changed"],
+        "pool_slot_refused_by_kind": pool_slot["refused_by_kind"],
+        "cuts_distinct": cuts,
+        "floor_header_share": adm.floor_row["header_share_per_slot"][&slot.slot],
+        "rows_real": slot.n_real,
+        "rows_floor": slot.n_floor,
+        "val_cache_parity": "inferred: it rests on the shared binary; no val row was compared",
+    })
+}
+
+fn sha_file(path: &Path) -> Result<String, String> {
+    Ok(sha256_hex(
+        &std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?,
+    ))
+}
+
+/// Append one line with O_APPEND and fsync.
+pub fn append_row(ledger: &Path, row: &Value) -> Result<(), String> {
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(ledger)
+        .map_err(|e| format!("{}: {e}", ledger.display()))?;
+    f.write_all(format!("{row}\n").as_bytes())
+        .map_err(|e| format!("{}: {e}", ledger.display()))?;
+    f.sync_all()
+        .map_err(|e| format!("{}: {e}", ledger.display()))
+}
+
+pub struct Ctx<'a> {
+    pub adm: &'a Admitted,
+    pub ledger: &'a Path,
+    pub out: &'a Path,
+    pub trainer_sha256: String,
+    pub code_commit: String,
+    pub threads: usize,
+}
+
+struct Prepared {
+    st: Standardizer,
+    outputs: Outputs,
+    y: Vec<usize>,
+    design: Design,
+    x32: Vec<f32>,
+    val64: Vec<f64>,
+    val32: Vec<f32>,
+}
+
+fn prepare(slot: &SlotRows, d: usize) -> Result<Prepared, String> {
+    let st = Standardizer::fit(&slot.x, d)?;
+    let (outputs, y) = Outputs::from_labels(&slot.labels, slot.n_options)?;
+    let x64 = st.apply(&slot.x)?;
+    let x32: Vec<f32> = x64.iter().map(|&v| v as f32).collect();
+    let val64 = st.apply(&slot.val_x)?;
+    let val32 = val64.iter().map(|&v| v as f32).collect();
+    let design = Design::new(d, outputs.options.len(), x64, y.clone())?;
+    Ok(Prepared {
+        st,
+        outputs,
+        y,
+        design,
+        x32,
+        val64,
+        val32,
+    })
+}
+
+fn fit_config(
+    ctx: &Ctx<'_>,
+    slot: &SlotRows,
+    p: &Prepared,
+    config: Config,
+    dir: &Path,
+) -> Result<Fitted, String> {
+    let d = p.design.d;
+    let cw = class_weights(&p.y, p.outputs.options.len(), config.weighting)?;
+    let mut seeds = Vec::new();
+    let mut diverged = false;
+    for seed in SEEDS {
+        let mut meta = BTreeMap::new();
+        meta.insert("arm".to_owned(), ctx.adm.arm.name().to_owned());
+        meta.insert("base".to_owned(), ctx.adm.base.clone());
+        meta.insert("slot".to_owned(), slot.slot.clone());
+        meta.insert("config".to_owned(), config.json().to_string());
+        meta.insert("seed".to_owned(), seed.to_string());
+        meta.insert(
+            "options".to_owned(),
+            serde_json::to_string(&p.outputs.options).map_err(|e| e.to_string())?,
+        );
+        meta.insert("trainer_sha256".to_owned(), ctx.trainer_sha256.clone());
+        meta.insert("code_commit".to_owned(), ctx.code_commit.clone());
+        meta.insert(
+            "cache_reports".to_owned(),
+            json!(
+                ctx.adm
+                    .caches
+                    .iter()
+                    .map(|c| (c.role.dir(), &c.report_sha256))
+                    .collect::<BTreeMap<_, _>>()
+            )
+            .to_string(),
+        );
+        let path = dir.join(format!("{}_seed{seed}.safetensors", config.label()));
+        let (logits_val, f1, record, sha) = match config.family {
+            Family::Linear => {
+                let rw = row_weights(&p.y, &cw);
+                let fit = linear::fit(
+                    &p.design,
+                    &rw,
+                    config.l2,
+                    StopConfig::REGISTERED,
+                    ctx.threads,
+                )?;
+                let logits = linear::logits(&p.val64, d, &fit.w, &fit.b);
+                let preds: Vec<usize> = logits
+                    .iter()
+                    .map(|z| p.outputs.options[argmax(z)])
+                    .collect();
+                let f1 = macro_f1(&preds, &slot.val_refs, slot.n_options).value;
+                let sha = head_file::write(
+                    &path,
+                    &HeadTensors::Linear {
+                        w: &fit.w,
+                        b: &fit.b,
+                        k: p.outputs.options.len(),
+                    },
+                    &p.st,
+                    &meta,
+                )?;
+                let m = &fit.minimum;
+                let rec = json!({"seed": seed, "stop_reason": m.reason.name(),
+                    "converged": m.reason.name() == "converged", "iterations": m.updates,
+                    "evals": m.evals, "final_max_abs_gradient": m.max_abs_grad,
+                    "objective": m.f, "val_macro_f1": f1, "head_sha256": sha});
+                (logits, f1, rec, sha)
+            }
+            Family::Mlp { lr } => {
+                let cfg = MlpConfig::registered(lr, config.l2);
+                let fit = mlp::fit(
+                    &TrainRows {
+                        x: &p.x32,
+                        y: &p.y,
+                        class_w: &cw,
+                        outputs: &p.outputs,
+                    },
+                    &ValRows {
+                        x: &p.val32,
+                        refs: &slot.val_refs,
+                    },
+                    &cfg,
+                    seed,
+                    ctx.threads,
+                )?;
+                match fit.params {
+                    None => {
+                        diverged = true;
+                        let rec =
+                            json!({"seed": seed, "diverged": true, "epochs_run": fit.epochs_run});
+                        (Vec::new(), f64::NAN, rec, String::new())
+                    }
+                    Some(params) => {
+                        let logits: Vec<Vec<f64>> = p
+                            .val32
+                            .chunks_exact(d)
+                            .map(|r| {
+                                mlp::forward(&params, r)
+                                    .iter()
+                                    .map(|&v| f64::from(v))
+                                    .collect()
+                            })
+                            .collect();
+                        let sha =
+                            head_file::write(&path, &HeadTensors::Mlp(&params), &p.st, &meta)?;
+                        let rec = json!({"seed": seed, "diverged": false,
+                            "kept_epoch": fit.kept_epoch, "epochs_run": fit.epochs_run,
+                            "val_macro_f1": fit.val_macro_f1, "head_sha256": sha,
+                            "generator": mlp::GENERATOR});
+                        (logits, fit.val_macro_f1, rec, sha)
+                    }
+                }
+            }
+        };
+        seeds.push(SeedFit {
+            seed,
+            head_sha256: sha,
+            val_macro_f1: f1,
+            logits_val,
+            record,
+        });
+    }
+    if config.family == Family::Linear {
+        let w0 = seeds[0].record["objective"].clone();
+        if seeds
+            .iter()
+            .any(|s| s.record["objective"] != w0 || s.logits_val != seeds[0].logits_val)
+        {
+            return Err(format!(
+                "{}: linear fits across seeds are not bit-identical",
+                config.label()
+            ));
+        }
+    }
+    let score =
+        (!diverged).then(|| seeds.iter().map(|s| s.val_macro_f1).sum::<f64>() / seeds.len() as f64);
+    Ok(Fitted {
+        config,
+        seeds,
+        score,
+    })
+}
+
+/// Fit one slot end to end. Returns the rows to append, in order.
+pub fn run_slot(
+    ctx: &Ctx<'_>,
+    slot: &SlotRows,
+    hidden: usize,
+    pool_slot: &Value,
+) -> Result<Vec<Value>, String> {
+    let base = &ctx.adm.base;
+    let arm = ctx.adm.arm.name();
+    let final_dir = ctx.out.join(base).join(arm).join(&slot.slot);
+    let partial = PathBuf::from(format!("{}.partial", final_dir.display()));
+    if partial.exists() {
+        return Err(format!(
+            "{} exists from an interrupted run; remove it and rerun",
+            partial.display()
+        ));
+    }
+    std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let p = prepare(slot, hidden)?;
+    let cav = caveats(ctx.adm, slot, pool_slot);
+    let mut fits: Vec<Fitted> = Vec::new();
+    for c in grid() {
+        fits.push(fit_config(ctx, slot, &p, c, &partial)?);
+    }
+    let mut rows = Vec::new();
+    let mut steps: BTreeMap<String, usize> = BTreeMap::new();
+    loop {
+        let best = fits[select(&fits)?].config;
+        let tried: Vec<Config> = fits.iter().map(|f| f.config).collect();
+        let Some((axis, configs)) = next_extension(&best, &tried, &steps) else {
+            break;
+        };
+        *steps.entry(axis.clone()).or_insert(0) += 1;
+        let mut ext = Vec::new();
+        for c in configs {
+            let f = fit_config(ctx, slot, &p, c, &partial)?;
+            ext.push(json!({"config": c.json(), "val_macro_f1_mean": f.score,
+                            "seeds": f.seeds.iter().map(|s| s.record.clone()).collect::<Vec<_>>()}));
+            fits.push(f);
+        }
+        rows.push(
+            json!({"kind": format!("job-model-j4-head-extension-{base}"), "arm": arm,
+            "slot": slot.slot, "axis": axis, "step": steps[&axis], "from": best.json(),
+            "fits": ext, "caveats": cav}),
+        );
+    }
+    let chosen = select(&fits)?;
+    let best = &fits[chosen];
+    let tried: Vec<Config> = fits.iter().map(|f| f.config).collect();
+    let edge_best = edges(&best.config, &tried);
+
+    // Temperature and thresholds per seed head of the selected configuration.
+    let mut per_seed = Vec::new();
+    let mut per_class = Vec::new();
+    for s in &best.seeds {
+        let refs: Vec<Option<usize>> = slot
+            .val_refs
+            .iter()
+            .map(|&o| p.outputs.output_of(o))
+            .collect();
+        let t = fit_temperature(&s.logits_val, &refs)?;
+        let probs: Vec<Vec<f64>> = s
+            .logits_val
+            .iter()
+            .map(|z| option_probs(z, t.beta, &p.outputs.options, slot.n_options))
+            .collect();
+        let mut classes = Vec::new();
+        for o in 0..slot.n_options {
+            for target in TARGETS {
+                let ct = class_threshold(&probs, &slot.val_refs, o, target);
+                classes.push(json!({"option": o, "target": target, "val_positives": ct.val_positives,
+                    "at_target": ct.at_target.as_ref().map(|a| json!({"threshold": a.threshold,
+                        "precision": a.precision, "recall": a.recall})),
+                    "precision_unattainable_on_val": ct.at_target.is_none(),
+                    "highest_val_precision": ct.highest_precision.map(|h| json!({"precision": h.0, "answered": h.1}))}));
+            }
+        }
+        let preds: Vec<usize> = s
+            .logits_val
+            .iter()
+            .map(|z| p.outputs.options[argmax(z)])
+            .collect();
+        let m = macro_f1(&preds, &slot.val_refs, slot.n_options);
+        per_class
+            .push(json!({"seed": s.seed, "per_option_f1": m.per_option, "thresholds": classes}));
+        per_seed.push(
+            json!({"seed": s.seed, "head_sha256": s.head_sha256, "temperature": t.t,
+            "beta": t.beta, "temperature_at_bound": t.at_bound, "temperature_rows": t.rows,
+            "temperature_excluded": t.excluded}),
+        );
+    }
+    let cw = class_weights(&p.y, p.outputs.options.len(), best.config.weighting)?;
+    let report = json!({"format": "qd-j4-head-report.v1", "arm": arm, "base": base, "slot": slot.slot,
+        "selected": best.config.json(), "class_weights_by_output": cw,
+        "outputs": p.outputs.options, "per_seed": per_class,
+        "note": "aggregates only: no per-row prediction, label or row id; classes by option index in fixture order"});
+    let report_path = partial.join("report.json");
+    std::fs::write(&report_path, format!("{report}\n")).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&report_path, std::fs::Permissions::from_mode(0o444))
+        .map_err(|e| e.to_string())?;
+    let report_sha = sha_file(&report_path)?;
+    std::fs::rename(&partial, &final_dir).map_err(|e| format!("{}: {e}", final_dir.display()))?;
+
+    let fit_rows: Vec<Value> = fits
+        .iter()
+        .map(|f| {
+            json!({"config": f.config.json(), "val_macro_f1_mean": f.score,
+                        "diverged": f.score.is_none(),
+                        "seeds": f.seeds.iter().map(|s| s.record.clone()).collect::<Vec<_>>()})
+        })
+        .collect();
+    let common = json!({"arm": arm, "base": base, "slot": slot.slot,
+        "trainer_sha256": ctx.trainer_sha256, "code_commit": ctx.code_commit,
+        "binaries": ctx.adm.binaries, "rows_real": slot.n_real, "rows_floor": slot.n_floor,
+        "val_rows": slot.val_refs.len(), "outputs_k": p.outputs.options.len(),
+        "absent_options": p.outputs.absent, "matched_rows": slot.matched,
+        "caveats": cav});
+    let mut fits_row = common.clone();
+    fits_row["kind"] = json!(format!("job-model-j4-head-fits-{base}"));
+    fits_row["fits"] = json!(fit_rows);
+    let mut sel_row = common;
+    sel_row["kind"] = json!(format!("job-model-j4-head-selection-{base}"));
+    sel_row["selected"] = best.config.json();
+    sel_row["val_macro_f1_mean"] = json!(best.score);
+    sel_row["edge_best"] = json!(edge_best);
+    sel_row["per_seed"] = json!(per_seed);
+    sel_row["report_path"] = json!(final_dir.join("report.json"));
+    sel_row["report_sha256"] = json!(report_sha);
+    let mut out = vec![fits_row];
+    out.extend(rows);
+    out.push(sel_row);
+    Ok(out)
+}
+
+/// The sha256 of the running binary, read at run time.
+pub fn current_exe_sha256() -> Result<String, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    sha_file(&exe)
+}

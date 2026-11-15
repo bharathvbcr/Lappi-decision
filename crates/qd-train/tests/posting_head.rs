@@ -693,3 +693,66 @@ fn outputs_list_absent_options_and_refuse_unknown_ones() {
     assert_eq!(o.output_of(2), Some(1));
     assert!(Outputs::from_labels(&[4], 4).is_err());
 }
+
+/// Timing probe for planning step 7, on synthetic rows of the 0.8B shape (no real feature, row
+/// or label): one linear fit at the registered stop and three MLP epochs. Run by hand in
+/// release: `cargo test --release -p qd-train --test posting_head -- --ignored --nocapture`.
+#[test]
+#[ignore = "timing probe on synthetic data; run by hand in release"]
+fn time_a_linear_fit_and_three_mlp_epochs_at_the_0_8b_shape() {
+    let (n, d, k) = (6_000usize, 1_024usize, 5usize);
+    let mut rng = default_rng(&[99]);
+    let means: Vec<f32> = (0..k * d).map(|_| 0.3 * uniform(&mut rng) as f32).collect();
+    let y: Vec<usize> = (0..n).map(|i| (i * 7) % k).collect();
+    let raw: Vec<f32> = (0..n * d)
+        .map(|j| means[y[j / d] * d + j % d] + uniform(&mut rng) as f32)
+        .collect();
+    let st = Standardizer::fit(&raw, d).unwrap();
+    let x64 = st.apply(&raw).unwrap();
+    let x32: Vec<f32> = x64.iter().map(|&v| v as f32).collect();
+    let (outputs, yo) = Outputs::from_labels(&y, k).unwrap();
+    let design = Design::new(d, k, x64, yo.clone()).unwrap();
+    let threads = std::thread::available_parallelism()
+        .map(|t| t.get().saturating_sub(1).clamp(1, 8))
+        .unwrap_or(1);
+    let rw = vec![1.0; n];
+    let t0 = std::time::Instant::now();
+    let lin = linear::fit(&design, &rw, 1e-2, StopConfig::REGISTERED, threads).unwrap();
+    eprintln!(
+        "linear: {:?} in {:?}, {} updates, {} evals, threads {threads}",
+        lin.minimum.reason,
+        t0.elapsed(),
+        lin.minimum.updates,
+        lin.minimum.evals
+    );
+    let val_x: Vec<f32> = x32[..200 * d].to_vec();
+    let val_refs: Vec<usize> = y[..200].to_vec();
+    let cw = vec![1.0; k];
+    let cfg = mlp::MlpConfig {
+        max_epochs: 3,
+        ..mlp::MlpConfig::registered(1e-3, 1e-2)
+    };
+    let t1 = std::time::Instant::now();
+    let fit = mlp::fit(
+        &mlp::TrainRows {
+            x: &x32,
+            y: &yo,
+            class_w: &cw,
+            outputs: &outputs,
+        },
+        &mlp::ValRows {
+            x: &val_x,
+            refs: &val_refs,
+        },
+        &cfg,
+        0,
+        threads,
+    )
+    .unwrap();
+    eprintln!(
+        "mlp: {} epochs in {:?} ({:?} per epoch), threads {threads}",
+        fit.epochs_run,
+        t1.elapsed(),
+        t1.elapsed() / fit.epochs_run as u32
+    );
+}

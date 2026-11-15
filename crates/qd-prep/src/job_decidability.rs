@@ -69,8 +69,9 @@ fn bump(counts: &mut Counts, cell: &str, slot: &str, option: &str) {
         .or_default() += 1;
 }
 
-/// The Sonnet teacher-store reader's slots on a line, if it has one.
-fn sonnet_slots(line: &Value) -> Option<&serde_json::Map<String, Value>> {
+/// The Sonnet teacher-store reader's slots on a line, if it has one. The one Sonnet reference
+/// reader: J4's head trainer (`qd-heads`) reads val labels through it too.
+pub fn sonnet_slots(line: &Value) -> Option<&serde_json::Map<String, Value>> {
     line["readers"]
         .as_array()?
         .iter()

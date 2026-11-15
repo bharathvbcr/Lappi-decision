@@ -1,0 +1,30 @@
+[package]
+name = "qd-heads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "J4's head trainer: the gate that admits feature caches by their ledger rows, and the per-slot grid fit over qd_train::posting_head."
+
+# Its own crate (Fable's head-trainer ruling, Q1): qd-span-extract's sha is evidence for refusals
+# (iv) and (v), so the trainer does not live in that binary, and the gate needs qd-span-extract's
+# readers, which already depend on qd-train, so it does not live in qd-train either. macOS only,
+# because qd-span-extract's posting-features readers are; the trainer runs on the Mac by the
+# privacy rule. No third-party crate beyond the workspace's clap, serde_json and sha2.
+
+[lib]
+name = "qd_heads"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qd-heads"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+qd-prep = { path = "../qd-prep" }
+qd-span-extract = { path = "../qd-span-extract" }
+qd-train = { path = "../qd-train" }
+serde_json.workspace = true
+sha2.workspace = true
