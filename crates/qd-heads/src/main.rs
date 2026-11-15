@@ -61,6 +61,268 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Arm d: zero-shot first-letter option logits on Qwen3.5-2B-Base for one split, once.
+    /// `--split test` is refused until the frozen row names this binary. Prints counts only.
+    ZeroShot {
+        #[arg(long)]
+        split: String,
+        /// vani_header_verified or bare_unverified; held to the files under <build-root>/arm-d.
+        #[arg(long)]
+        context_branch: String,
+        /// The 2B snapshot directory (config.json, tokenizer.json, the one weights file).
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+    },
+    /// Arm d's frozen row (step 11), from this binary's four val rows.
+    ZeroShotFreeze {
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+    },
+    /// Arm d's bridge: posting-features in this binary on the cap-rows fixture and the 2B val
+    /// lines, compared by vec.f32 sha256 with B2's caches; writes the arm-d bridge row.
+    BridgeFeatures {
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        ojas_checkout: PathBuf,
+        #[arg(long)]
+        tessl_checkout: PathBuf,
+    },
+    /// The 17 letter ids and their tied embedding rows (f32, little-endian) for the torch
+    /// oracle check. Model weights only: nothing private.
+    LetterRows {
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+}
+
+#[cfg(target_os = "macos")]
+fn tower_args(snap: &qd_heads::arm_d::Snapshot) -> qd_span_extract::posting_forward::TowerArgs<'_> {
+    use qd_heads::zero_shot::{BATCH_TOKENS, DEVICE_GIB, HOST_GIB, MAX_ROWS};
+    qd_span_extract::posting_forward::TowerArgs {
+        config: &snap.config,
+        weights: &snap.weights,
+        batch_tokens: BATCH_TOKENS,
+        max_rows: MAX_ROWS,
+        device_bytes: DEVICE_GIB << 30,
+        host_bytes: HOST_GIB << 30,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn features_row(ledger: &std::path::Path) -> Result<serde_json::Value, String> {
+    let rows = qd_heads::gate::read_ledger(ledger).map_err(|r| r.to_string())?;
+    let val: Vec<&serde_json::Value> = rows
+        .iter()
+        .filter(|r| r["kind"] == "job-model-j4-features-2b" && r["split"] == "val")
+        .collect();
+    match val.as_slice() {
+        [r] => Ok((*r).clone()),
+        other => Err(format!(
+            "{} 2B val features rows; exactly one is required",
+            other.len()
+        )),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn zero_shot(
+    split: &str,
+    context_branch: &str,
+    snapshot: &std::path::Path,
+    build_root: &std::path::Path,
+    ledger: &std::path::Path,
+    prereg: &std::path::Path,
+) -> Result<(), String> {
+    use qd_heads::arm_d::{Inputs, Model, Snapshot, Split, run};
+    let snap = Snapshot::in_dir(snapshot);
+    let split = Split::parse(split)?;
+    let repo = prereg
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or("--prereg is not campaign/<file> in a repo")?;
+    let code_commit = qd_heads::clean_head(repo)?;
+    let exe = qd_heads::run::current_exe_sha256()?;
+    let t = tower_args(&snap);
+    let forward = |rows: &[&[u32]]| qd_span_extract::posting_forward::forward_last(&t, rows);
+    let letter = |prefix: &str, ids: &[u32], hidden: usize| {
+        qd_heads::zero_shot::letter_rows(&snap.weights, prefix, ids, hidden)
+    };
+    let rows = run(
+        &Inputs {
+            build_root,
+            ledger,
+            prereg,
+            snapshot: &snap,
+            split,
+            context_branch,
+        },
+        &Model {
+            forward: &forward,
+            rows: &letter,
+        },
+        &exe,
+        &code_commit,
+    )?;
+    let kinds: Vec<&str> = rows.iter().filter_map(|r| r["kind"].as_str()).collect();
+    println!("arm d {}: wrote {}", split.name(), kinds.join(", "));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn bridge_features(
+    snapshot: &std::path::Path,
+    build_root: &std::path::Path,
+    ledger: &std::path::Path,
+    prereg: &std::path::Path,
+    ojas: &std::path::Path,
+    tessl: &std::path::Path,
+) -> Result<(), String> {
+    use std::collections::BTreeMap;
+
+    use qd_span_extract::posting_features::{FeaturesArgs, Split, TextSource, run};
+    let snap = qd_heads::arm_d::Snapshot::in_dir(snapshot);
+    let rows = qd_heads::gate::read_ledger(ledger).map_err(|r| r.to_string())?;
+    if rows
+        .iter()
+        .any(|r| r["kind"] == qd_heads::zero_shot::BRIDGE_KIND)
+    {
+        return Err("an arm d bridge row exists".into());
+    }
+    let feat = features_row(ledger)?;
+    let b2 = feat["build"]["binary_sha256"]
+        .as_str()
+        .ok_or("the 2B val features row names no binary")?
+        .to_owned();
+    let prereg_v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(prereg).map_err(|e| format!("--prereg: {e}"))?)
+            .map_err(|e| format!("--prereg: {e}"))?;
+    let cap_report =
+        prereg_v["amendment_2026_11_14_j4_cap_parity"]["rows"]["pins"]["report_json_sha256"]
+            .as_str()
+            .ok_or("no cap-rows report pin")?
+            .to_owned();
+    let pairs_report = feat["identity"]["report_sha256"]
+        .as_str()
+        .ok_or("the 2B val features row names no report")?
+        .to_owned();
+    let repo = prereg
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or("--prereg is not campaign/<file> in a repo")?;
+    let code_commit = qd_heads::clean_head(repo)?;
+    let exe = qd_heads::run::current_exe_sha256()?;
+    let feats = build_root.join("features").join("2b");
+    let out = feats.join("arm-d-bridge");
+    if out.exists() {
+        return Err(format!("{} exists; look at it first", out.display()));
+    }
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut ours = BTreeMap::new();
+    let mut theirs = BTreeMap::new();
+    for (name, split, input, report) in [
+        (
+            "cap-parity",
+            Split::Train,
+            build_root.join("cap-rows"),
+            cap_report.as_str(),
+        ),
+        (
+            "val",
+            Split::Val,
+            build_root.join("pairs"),
+            pairs_report.as_str(),
+        ),
+    ] {
+        let dir = out.join(name);
+        let summary = run(&FeaturesArgs {
+            split,
+            source: TextSource::Real,
+            input_dir: &input,
+            report_sha256: report,
+            tokenizer: &snap.tokenizer,
+            tower: tower_args(&snap),
+            ojas_checkout: ojas,
+            tessl_checkout: tessl,
+            out_dir: &dir,
+        })?;
+        println!("bridge {name}: {summary}");
+        ours.insert(name.to_owned(), dir);
+        theirs.insert(name.to_owned(), feats.join(name));
+    }
+    let mut row = qd_heads::arm_d::bridge_row(&ours, &theirs, &exe, &b2)?;
+    row["code_commit"] = serde_json::json!(code_commit);
+    qd_heads::run::append_row(ledger, &row)?;
+    println!("bridge verdict {}", row["verdict"].as_str().unwrap_or(""));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn letter_rows_export(
+    snapshot: &std::path::Path,
+    ledger: &std::path::Path,
+    out: &std::path::Path,
+) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let snap = qd_heads::arm_d::Snapshot::in_dir(snapshot);
+    if out.exists() {
+        return Err(format!("{} exists", out.display()));
+    }
+    let feat = features_row(ledger)?;
+    let prefix = feat["identity"]["tower_prefix"]
+        .as_str()
+        .ok_or("the 2B val features row names no tower prefix")?;
+    let config: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&snap.config).map_err(|e| format!("config: {e}"))?)
+            .map_err(|e| format!("config: {e}"))?;
+    let hidden = config["text_config"]["hidden_size"]
+        .as_u64()
+        .or_else(|| config["hidden_size"].as_u64())
+        .ok_or("the config states no hidden_size")? as usize;
+    let tok = tokenizers::Tokenizer::from_file(&snap.tokenizer)
+        .map_err(|_| "the tokenizer does not load".to_owned())?;
+    let ids = qd_heads::zero_shot::letter_ids(&tok)?;
+    let rows = qd_heads::zero_shot::letter_rows(&snap.weights, prefix, &ids, hidden)?;
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut bytes = Vec::with_capacity(rows.len() * hidden * 4);
+    for r in &rows {
+        for x in r {
+            bytes.extend_from_slice(&x.to_le_bytes());
+        }
+    }
+    let meta = serde_json::json!({"format": "qd-j4-arm-d-letter-rows.v1", "letters": "ABCDEFGHIJKLMNOPZ",
+        "ids": ids, "hidden": hidden, "tensor": format!("{prefix}embed_tokens.weight"),
+        "weights_sha256": feat["identity"]["weights_sha256"],
+        "binary_sha256": qd_heads::run::current_exe_sha256()?});
+    for (name, body) in [
+        ("rows.f32", bytes),
+        ("meta.json", format!("{meta}\n").into_bytes()),
+    ] {
+        let p = out.join(name);
+        std::fs::write(&p, body).map_err(|e| format!("{}: {e}", p.display()))?;
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o444))
+            .map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    println!("letter rows: {} ids, hidden {hidden}", ids.len());
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -220,6 +482,53 @@ fn main() -> ExitCode {
         } => fit(&base, &arm, &build_root, &ledger, &prereg, &out),
         #[cfg(not(target_os = "macos"))]
         Cmd::Fit { .. } => Err("qd-heads runs on macOS only".into()),
+        #[cfg(target_os = "macos")]
+        Cmd::ZeroShot {
+            split,
+            context_branch,
+            snapshot,
+            build_root,
+            ledger,
+            prereg,
+        } => zero_shot(
+            &split,
+            &context_branch,
+            &snapshot,
+            &build_root,
+            &ledger,
+            &prereg,
+        ),
+        #[cfg(target_os = "macos")]
+        Cmd::ZeroShotFreeze { build_root, ledger } => qd_heads::run::current_exe_sha256()
+            .and_then(|exe| qd_heads::arm_d::freeze(&ledger, &build_root, &exe))
+            .map(|_| println!("arm d frozen row written")),
+        #[cfg(target_os = "macos")]
+        Cmd::BridgeFeatures {
+            snapshot,
+            build_root,
+            ledger,
+            prereg,
+            ojas_checkout,
+            tessl_checkout,
+        } => bridge_features(
+            &snapshot,
+            &build_root,
+            &ledger,
+            &prereg,
+            &ojas_checkout,
+            &tessl_checkout,
+        ),
+        #[cfg(target_os = "macos")]
+        Cmd::LetterRows {
+            snapshot,
+            ledger,
+            out,
+        } => letter_rows_export(&snapshot, &ledger, &out),
+        #[cfg(not(target_os = "macos"))]
+        Cmd::ZeroShot { .. }
+        | Cmd::ZeroShotFreeze { .. }
+        | Cmd::BridgeFeatures { .. }
+        | Cmd::LetterRows { .. } => Err("qd-heads runs on macOS only".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

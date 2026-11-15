@@ -19,7 +19,7 @@ use qd_train::posting_head::head_file::{self, HeadTensors};
 use qd_train::posting_head::lbfgs::StopConfig;
 use qd_train::posting_head::linear;
 use qd_train::posting_head::metrics::{
-    argmax, class_threshold, fit_temperature, macro_f1, option_probs,
+    Temperature, argmax, class_threshold, fit_temperature, macro_f1, option_probs,
 };
 use qd_train::posting_head::mlp::{self, MlpConfig, TrainRows, ValRows};
 use serde_json::{Value, json};
@@ -515,41 +515,19 @@ pub fn run_slot(
     let mut per_seed = Vec::new();
     let mut per_class = Vec::new();
     for s in &best.seeds {
-        let refs: Vec<Option<usize>> = slot
-            .val_refs
-            .iter()
-            .map(|&o| p.outputs.output_of(o))
-            .collect();
-        let t = fit_temperature(&s.logits_val, &refs)?;
-        let probs: Vec<Vec<f64>> = s
-            .logits_val
-            .iter()
-            .map(|z| option_probs(z, t.beta, &p.outputs.options, slot.n_options))
-            .collect();
-        let mut classes = Vec::new();
-        for o in 0..slot.n_options {
-            for target in TARGETS {
-                let ct = class_threshold(&probs, &slot.val_refs, o, target);
-                classes.push(json!({"option": o, "target": target, "val_positives": ct.val_positives,
-                    "at_target": ct.at_target.as_ref().map(|a| json!({"threshold": a.threshold,
-                        "precision": a.precision, "recall": a.recall})),
-                    "precision_unattainable_on_val": ct.at_target.is_none(),
-                    "highest_val_precision": ct.highest_precision.map(|h| json!({"precision": h.0, "answered": h.1}))}));
-            }
-        }
-        let preds: Vec<usize> = s
-            .logits_val
-            .iter()
-            .map(|z| p.outputs.options[argmax(z)])
-            .collect();
-        let m = macro_f1(&preds, &slot.val_refs, slot.n_options);
-        per_class
-            .push(json!({"seed": s.seed, "per_option_f1": m.per_option, "thresholds": classes}));
-        per_seed.push(
-            json!({"seed": s.seed, "head_sha256": s.head_sha256, "temperature": t.t,
-            "beta": t.beta, "temperature_at_bound": t.at_bound, "temperature_rows": t.rows,
-            "temperature_excluded": t.excluded}),
-        );
+        let c = calibrate(
+            &s.logits_val,
+            &p.outputs.options,
+            &slot.val_refs,
+            slot.n_options,
+        )?;
+        per_class.push(json!({"seed": s.seed, "per_option_f1": c.per_option_f1,
+            "thresholds": c.classes}));
+        per_seed.push(json!({"seed": s.seed, "head_sha256": s.head_sha256,
+            "temperature": c.temperature.t, "beta": c.temperature.beta,
+            "temperature_at_bound": c.temperature.at_bound,
+            "temperature_rows": c.temperature.rows,
+            "temperature_excluded": c.temperature.excluded}));
     }
     let cw = class_weights(&p.y, p.outputs.options.len(), best.config.weighting)?;
     let report = json!({"format": "qd-j4-head-report.v1", "arm": arm, "base": base, "slot": slot.slot,
@@ -592,6 +570,53 @@ pub fn run_slot(
     out.extend(rows);
     out.push(sel_row);
     Ok(out)
+}
+
+/// One head's val calibration: the temperature (`amendment_2026_11_14_j4_head_trainer.
+/// temperature`), the class thresholds at [`TARGETS`] and per-option F1. `options[j]` is the
+/// fixture option of logit `j`; `val_refs` are fixture option indices. Shared by the heads and arm
+/// d, whose amendment names this procedure ("the same procedure, not a head's value").
+pub struct Calibration {
+    pub temperature: Temperature,
+    pub macro_f1: f64,
+    pub per_option_f1: Vec<Option<f64>>,
+    pub classes: Vec<Value>,
+}
+
+pub fn calibrate(
+    logits_val: &[Vec<f64>],
+    options: &[usize],
+    val_refs: &[usize],
+    n_options: usize,
+) -> Result<Calibration, String> {
+    let refs: Vec<Option<usize>> = val_refs
+        .iter()
+        .map(|&o| options.iter().position(|&v| v == o))
+        .collect();
+    let t = fit_temperature(logits_val, &refs)?;
+    let probs: Vec<Vec<f64>> = logits_val
+        .iter()
+        .map(|z| option_probs(z, t.beta, options, n_options))
+        .collect();
+    let mut classes = Vec::new();
+    for o in 0..n_options {
+        for target in TARGETS {
+            let ct = class_threshold(&probs, val_refs, o, target);
+            classes.push(json!({"option": o, "target": target, "val_positives": ct.val_positives,
+                "at_target": ct.at_target.as_ref().map(|a| json!({"threshold": a.threshold,
+                    "precision": a.precision, "recall": a.recall})),
+                "precision_unattainable_on_val": ct.at_target.is_none(),
+                "highest_val_precision": ct.highest_precision.map(|h| json!({"precision": h.0, "answered": h.1}))}));
+        }
+    }
+    let preds: Vec<usize> = logits_val.iter().map(|z| options[argmax(z)]).collect();
+    let m = macro_f1(&preds, val_refs, n_options);
+    Ok(Calibration {
+        temperature: t,
+        macro_f1: m.value,
+        per_option_f1: m.per_option,
+        classes,
+    })
 }
 
 /// The quick scipy cross-check's fixed configuration (`amendment_2026_11_14_j4_head_trainer.
