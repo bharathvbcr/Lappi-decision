@@ -127,6 +127,340 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Step 11: this build's bridge at one base (posting-features on the cap-rows fixture and the
+    /// base's val lines, compared by vec.f32 sha256); writes job-model-j4-heldout-bridge-<base>.
+    HeldoutBridge {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        ojas_checkout: PathBuf,
+        #[arg(long)]
+        tessl_checkout: PathBuf,
+    },
+    /// Step 11: one head arm's frozen row at one base, after re-applying every selected seed
+    /// head to the base's val cache through the scorer's path (val only).
+    HeadFreeze {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        /// Run the val proof and print its result; write no row.
+        #[arg(long)]
+        prove_only: bool,
+    },
+    /// Step 11: arm a's val proof alone (Fable's Q3 ruling): the val macro-F1 of each slot from
+    /// the pinned pool and val lines, bit-equal to its val row. Reads no held-out line, writes
+    /// nothing, prints `equal` or `unequal` only.
+    FloorsProof {
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+    },
+    /// Step 11: the freeze manifest, once, after every frozen row.
+    FreezeManifest {
+        #[arg(long)]
+        ledger: PathBuf,
+    },
+    /// Step 11: held-out features for one base and one test set, once. Prints counts only.
+    HeldoutFeatures {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        set: String,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        ojas_checkout: PathBuf,
+        #[arg(long)]
+        tessl_checkout: PathBuf,
+    },
+    /// Step 11 order step 8: metrics, bootstrap, noise floors and the decisions row, from the
+    /// records only. A rerun names its defect. Prints the verdicts only.
+    Decisions {
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        defect: Option<String>,
+    },
+    /// Step 11: one read-once scoring pass (a head arm with --base, arm d with --base 2b, arm a
+    /// or comparators with no --base) over one test set. Prints counts only.
+    Score {
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        base: Option<String>,
+        #[arg(long)]
+        set: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+    },
+}
+
+#[cfg(target_os = "macos")]
+fn repo_commit(prereg: &std::path::Path) -> Result<String, String> {
+    let repo = prereg
+        .parent()
+        .and_then(std::path::Path::parent)
+        .ok_or("--prereg is not campaign/<file> in a repo")?;
+    qd_heads::clean_head(repo)
+}
+
+#[cfg(target_os = "macos")]
+fn j2_ledger(ledger: &std::path::Path) -> PathBuf {
+    ledger.with_file_name("job-model-j2-2026-11-11.jsonl")
+}
+
+#[cfg(target_os = "macos")]
+fn heldout_bridge(
+    base: &str,
+    snapshot: &std::path::Path,
+    build_root: &std::path::Path,
+    ledger: &std::path::Path,
+    prereg: &std::path::Path,
+    ojas: &std::path::Path,
+    tessl: &std::path::Path,
+) -> Result<(), String> {
+    use std::collections::BTreeMap;
+
+    use qd_heads::heldout::{
+        bridge_kind, check_snapshot, ledger_lines, model_name, val_features_row,
+    };
+    use qd_span_extract::posting_features::{FeaturesArgs, Split, TextSource, run};
+    model_name(base)?;
+    let snap = qd_heads::arm_d::Snapshot::in_dir(snapshot);
+    let lines = ledger_lines(ledger)?;
+    let kind = bridge_kind(base);
+    if lines.iter().any(|l| l.row["kind"] == kind.as_str()) {
+        return Err(format!("a {kind} row exists"));
+    }
+    let feat = val_features_row(&lines, base)?.clone();
+    check_snapshot(&feat["identity"], &snap)?;
+    let reference = feat["build"]["binary_sha256"]
+        .as_str()
+        .ok_or("the val features row names no binary")?
+        .to_owned();
+    let prereg_v: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(prereg).map_err(|e| format!("--prereg: {e}"))?)
+            .map_err(|e| format!("--prereg: {e}"))?;
+    let cap_report =
+        prereg_v["amendment_2026_11_14_j4_cap_parity"]["rows"]["pins"]["report_json_sha256"]
+            .as_str()
+            .ok_or("no cap-rows report pin")?
+            .to_owned();
+    let pairs_report = feat["identity"]["report_sha256"]
+        .as_str()
+        .ok_or("the val features row names no report")?
+        .to_owned();
+    let code_commit = repo_commit(prereg)?;
+    let exe = qd_heads::run::current_exe_sha256()?;
+    let feats = build_root.join("features").join(base);
+    let out = feats.join("step11-bridge");
+    if out.exists() {
+        return Err(format!("{} exists; look at it first", out.display()));
+    }
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let mut ours = BTreeMap::new();
+    let mut theirs = BTreeMap::new();
+    for (name, split, input, report) in [
+        (
+            "cap-parity",
+            Split::Train,
+            build_root.join("cap-rows"),
+            cap_report.as_str(),
+        ),
+        (
+            "val",
+            Split::Val,
+            build_root.join("pairs"),
+            pairs_report.as_str(),
+        ),
+    ] {
+        let dir = out.join(name);
+        let summary = run(&FeaturesArgs {
+            split,
+            source: TextSource::Real,
+            input_dir: &input,
+            report_sha256: report,
+            tokenizer: &snap.tokenizer,
+            tower: tower_args(&snap),
+            ojas_checkout: ojas,
+            tessl_checkout: tessl,
+            out_dir: &dir,
+        })?;
+        println!("bridge {base} {name}: {summary}");
+        ours.insert(name.to_owned(), dir);
+        theirs.insert(name.to_owned(), feats.join(name));
+    }
+    let note = if base == "0.8b" {
+        let p = feats.join("bridge-b2").join("bridge-summary.json");
+        let sha = qd_prep::sha256::sha256_hex(
+            &std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?,
+        );
+        format!(
+            "features/0.8b/{{cap-parity,val}}, written by {reference}; B2 reproduced them byte for \
+             byte (features/0.8b/bridge-b2/bridge-summary.json sha256 {sha})"
+        )
+    } else {
+        format!("features/2b/{{cap-parity,val}}, written by {reference} (B2)")
+    };
+    let mut row = qd_heads::heldout::bridge_row(base, &ours, &theirs, &exe, &reference, &note)?;
+    row["code_commit"] = serde_json::json!(code_commit);
+    qd_heads::run::append_row(ledger, &row)?;
+    println!(
+        "bridge {base} verdict {}",
+        row["verdict"].as_str().unwrap_or("")
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn head_freeze(
+    base: &str,
+    arm: &str,
+    build_root: &std::path::Path,
+    ledger: &std::path::Path,
+    prereg: &std::path::Path,
+    prove_only: bool,
+) -> Result<(), String> {
+    use qd_heads::gate::{Arm, Inputs, admit};
+    use qd_heads::heldout::{ValSlot, head_freeze};
+    let arm = Arm::parse(arm)?;
+    let exe = qd_heads::run::current_exe_sha256()?;
+    let adm = admit(&Inputs {
+        build_root,
+        ledger,
+        prereg,
+        base,
+        arm,
+    })
+    .map_err(|r| format!("refused: {r}"))?;
+    let loaded = qd_heads::load::load(&adm)?;
+    let slots: Vec<ValSlot<'_>> = loaded
+        .slots
+        .iter()
+        .map(|s| ValSlot {
+            slot: &s.slot,
+            n_options: s.n_options,
+            x: &s.val_x,
+            refs: &s.val_refs,
+        })
+        .collect();
+    if head_freeze(ledger, base, arm, &slots, &exe, prove_only)?.is_none() {
+        println!(
+            "{} {base}: val proof equal on every seed (prove only: no row written)",
+            arm.name()
+        );
+        return Ok(());
+    }
+    println!(
+        "{} {base}: frozen (val proof equal on every seed)",
+        arm.name()
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+fn heldout_features(
+    base: &str,
+    set: &str,
+    snapshot: &std::path::Path,
+    build_root: &std::path::Path,
+    ledger: &std::path::Path,
+    prereg: &std::path::Path,
+    ojas: &std::path::Path,
+    tessl: &std::path::Path,
+) -> Result<(), String> {
+    use qd_heads::heldout::{FeatureInputs, extract};
+    let snap = qd_heads::arm_d::Snapshot::in_dir(snapshot);
+    let code_commit = repo_commit(prereg)?;
+    let exe = qd_heads::run::current_exe_sha256()?;
+    let t = tower_args(&snap);
+    let forward = |rows: &[&[u32]]| qd_span_extract::posting_forward::forward_last(&t, rows);
+    let row = extract(
+        &FeatureInputs {
+            build_root,
+            ledger,
+            j2_ledger: &j2_ledger(ledger),
+            base,
+            set,
+            snapshot: &snap,
+            ojas_checkout: ojas,
+            tessl_checkout: tessl,
+        },
+        &forward,
+        &exe,
+        &code_commit,
+    )?;
+    println!("heldout features {base} {set}: {}", row["counts"]);
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn score(
+    arm: &str,
+    base: Option<&str>,
+    set: &str,
+    build_root: &std::path::Path,
+    ledger: &std::path::Path,
+    prereg: &std::path::Path,
+) -> Result<(), String> {
+    use qd_heads::score::{ScoreInputs, Target, score};
+    let target = Target::parse(arm, base)?;
+    let code_commit = repo_commit(prereg)?;
+    let exe = qd_heads::run::current_exe_sha256()?;
+    let row = score(
+        &ScoreInputs {
+            build_root,
+            ledger,
+            j2_ledger: &j2_ledger(ledger),
+            prereg,
+            target,
+            base,
+            set,
+        },
+        &exe,
+        &code_commit,
+    )?;
+    println!(
+        "scored {arm} {} {set}: {} records over {} eval lines, {} clusters",
+        base.unwrap_or("-"),
+        row["records"],
+        row["eval_lines"],
+        row["clusters"]
+    );
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -574,11 +908,125 @@ fn main() -> ExitCode {
             .map(|_| println!("arm a frozen row written")),
         #[cfg(not(target_os = "macos"))]
         Cmd::Floors { .. } | Cmd::FloorsFreeze { .. } => Err("qd-heads runs on macOS only".into()),
+        #[cfg(target_os = "macos")]
+        Cmd::HeldoutBridge {
+            base,
+            snapshot,
+            build_root,
+            ledger,
+            prereg,
+            ojas_checkout,
+            tessl_checkout,
+        } => heldout_bridge(
+            &base,
+            &snapshot,
+            &build_root,
+            &ledger,
+            &prereg,
+            &ojas_checkout,
+            &tessl_checkout,
+        ),
+        #[cfg(target_os = "macos")]
+        Cmd::HeadFreeze {
+            base,
+            arm,
+            build_root,
+            ledger,
+            prereg,
+            prove_only,
+        } => head_freeze(&base, &arm, &build_root, &ledger, &prereg, prove_only),
+        #[cfg(target_os = "macos")]
+        Cmd::FloorsProof {
+            build_root,
+            ledger,
+            prereg,
+        } => (|| {
+            let lines = qd_heads::heldout::ledger_lines(&ledger)?;
+            let specs = qd_prep::synth_career::fixture()?;
+            let (_, n) = qd_heads::score::arm_a_proof(
+                &build_root,
+                &prereg,
+                &j2_ledger(&ledger),
+                &lines,
+                &specs,
+            )?;
+            println!("arm a val proof: {n} slots proved");
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::FreezeManifest { ledger } => (|| {
+            let exe = qd_heads::run::current_exe_sha256()?;
+            let lines = qd_heads::heldout::ledger_lines(&ledger)?;
+            let row = qd_heads::heldout::manifest_row(&lines, &exe)?;
+            qd_heads::run::append_row(&ledger, &row)?;
+            println!(
+                "manifest written: {} frozen rows",
+                row["frozen"].as_array().map_or(0, Vec::len)
+            );
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::HeldoutFeatures {
+            base,
+            set,
+            snapshot,
+            build_root,
+            ledger,
+            prereg,
+            ojas_checkout,
+            tessl_checkout,
+        } => heldout_features(
+            &base,
+            &set,
+            &snapshot,
+            &build_root,
+            &ledger,
+            &prereg,
+            &ojas_checkout,
+            &tessl_checkout,
+        ),
+        #[cfg(target_os = "macos")]
+        Cmd::Score {
+            arm,
+            base,
+            set,
+            build_root,
+            ledger,
+            prereg,
+        } => score(&arm, base.as_deref(), &set, &build_root, &ledger, &prereg),
+        #[cfg(target_os = "macos")]
+        Cmd::Decisions {
+            build_root,
+            ledger,
+            prereg,
+            defect,
+        } => (|| {
+            let code_commit = repo_commit(&prereg)?;
+            let exe = qd_heads::run::current_exe_sha256()?;
+            let row = qd_heads::decisions::run(
+                &ledger,
+                &build_root,
+                &exe,
+                &code_commit,
+                defect.as_deref(),
+            )?;
+            println!("decisions: {}", row["verdicts"]);
+            println!("size pick overall: {}", row["size_pick_overall"]);
+            println!("flags for the owner: {}", row["flags_for_owner"]);
+            Ok(())
+        })(),
         #[cfg(not(target_os = "macos"))]
         Cmd::ZeroShot { .. }
         | Cmd::ZeroShotFreeze { .. }
         | Cmd::BridgeFeatures { .. }
-        | Cmd::LetterRows { .. } => Err("qd-heads runs on macOS only".into()),
+        | Cmd::LetterRows { .. }
+        | Cmd::HeldoutBridge { .. }
+        | Cmd::HeadFreeze { .. }
+        | Cmd::FloorsProof { .. }
+        | Cmd::FreezeManifest { .. }
+        | Cmd::HeldoutFeatures { .. }
+        | Cmd::Decisions { .. }
+        | Cmd::Score { .. } => Err("qd-heads runs on macOS only".into()),
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,

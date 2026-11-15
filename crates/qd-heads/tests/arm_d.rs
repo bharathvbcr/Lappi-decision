@@ -414,6 +414,56 @@ fn run(w: &World, split: Split, exe: &str) -> Result<Vec<Value>, String> {
     )
 }
 
+/// Append a manifest row listing the ledger's arm d frozen row by its line sha256.
+fn add_manifest(ledger: &Path) {
+    let text = std::fs::read_to_string(ledger).unwrap();
+    let line = text
+        .lines()
+        .find(|l| serde_json::from_str::<Value>(l).unwrap()["kind"] == FROZEN_KIND)
+        .unwrap();
+    let m = json!({"kind": qd_heads::heldout::MANIFEST_KIND,
+        "frozen": [{"kind": FROZEN_KIND, "arm": "d", "line_sha256": sha256_hex(line.as_bytes())}]});
+    std::fs::write(ledger, format!("{text}{m}\n")).unwrap();
+}
+
+fn set_bridge_rows(w: &World, rows: &[Value]) {
+    let text = std::fs::read_to_string(&w.ledger).unwrap();
+    let mut out: String = text
+        .lines()
+        .filter(|l| serde_json::from_str::<Value>(l).unwrap()["kind"] != BRIDGE_KIND)
+        .map(|l| format!("{l}\n"))
+        .collect();
+    for r in rows {
+        out.push_str(&format!("{r}\n"));
+    }
+    std::fs::write(&w.ledger, out).unwrap();
+}
+
+#[test]
+fn the_step3_heldout_bridge_row_admits_arm_d_and_one_equal_row_is_required() {
+    let held = qd_heads::heldout::bridge_kind("2b");
+    // The step-3 build's held-out bridge row alone admits it.
+    let w = world("heldout-bridge");
+    set_bridge_rows(
+        &w,
+        &[json!({"kind": held, "verdict": "equal", "binary_sha256": EXE})],
+    );
+    assert_eq!(run(&w, Split::Val, EXE).unwrap().len(), 4);
+    // Another binary's row, an unequal row, or two equal rows refuse.
+    for rows in [
+        vec![json!({"kind": held, "verdict": "equal", "binary_sha256": "cd".repeat(32)})],
+        vec![json!({"kind": held, "verdict": "unequal", "binary_sha256": EXE})],
+        vec![
+            json!({"kind": held, "verdict": "equal", "binary_sha256": EXE}),
+            json!({"kind": BRIDGE_KIND, "verdict": "equal", "binary_sha256": EXE}),
+        ],
+    ] {
+        let v = world("heldout-bridge-refused");
+        set_bridge_rows(&v, &rows);
+        assert!(run(&v, Split::Val, EXE).unwrap_err().contains("bridge"));
+    }
+}
+
 fn ledger_kinds(w: &World) -> Vec<String> {
     std::fs::read_to_string(&w.ledger)
         .unwrap()
@@ -481,6 +531,9 @@ fn val_then_freeze_then_test_once_with_every_refusal() {
     assert_eq!(frozen["kind"], FROZEN_KIND);
     assert!(arm_d::freeze(&w.ledger, &w.build, EXE).is_err());
     assert!(run(&w, Split::Test, &"cd".repeat(32)).is_err());
+    // Test is a held-out command: refused until a manifest lists the frozen row.
+    assert!(run(&w, Split::Test, EXE).unwrap_err().contains("manifest"));
+    add_manifest(&w.ledger);
     let test = run(&w, Split::Test, EXE).unwrap();
     assert_eq!(test.len(), 4);
     for r in &test {
@@ -507,6 +560,7 @@ fn a_tampered_test_file_or_snapshot_refuses() {
     let v = world("tamper-test");
     run(&v, Split::Val, EXE).unwrap();
     arm_d::freeze(&v.ledger, &v.build, EXE).unwrap();
+    add_manifest(&v.ledger);
     let t = v
         .build
         .join("heldout")

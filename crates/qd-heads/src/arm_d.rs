@@ -180,11 +180,23 @@ pub fn admit(inp: &Inputs<'_>, exe_sha256: &str) -> Result<Admitted, String> {
         }
     }
 
-    // forward.bridge: this binary reproduced B2's vectors.
-    let bridge = exactly_one(&ledger, BRIDGE_KIND)?;
-    if bridge["verdict"] != "equal" || bridge["binary_sha256"] != exe_sha256 {
+    // forward.bridge: this binary reproduced B2's vectors. The step-3 build's
+    // job-model-j4-heldout-bridge-2b row compares the same files and satisfies it for that build
+    // (amendment_2026_11_15_j4_step_11.binary).
+    let heldout_bridge = crate::heldout::bridge_kind(BASE);
+    let equal: Vec<&Value> = ledger
+        .iter()
+        .filter(|r| {
+            (r["kind"] == BRIDGE_KIND || r["kind"] == heldout_bridge.as_str())
+                && r["verdict"] == "equal"
+                && r["binary_sha256"] == exe_sha256
+        })
+        .collect();
+    if equal.len() != 1 {
         return Err(format!(
-            "the {BRIDGE_KIND} row is not 'equal' for this binary ({})",
+            "{} {BRIDGE_KIND} or {heldout_bridge} rows are 'equal' for this binary ({}); exactly \
+             one is required",
+            equal.len(),
             &exe_sha256[..12.min(exe_sha256.len())]
         ));
     }
@@ -217,6 +229,14 @@ pub fn admit(inp: &Inputs<'_>, exe_sha256: &str) -> Result<Admitted, String> {
             }
             let frozen = exactly_one(&ledger, FROZEN_KIND)
                 .map_err(|e| format!("test is refused before the frozen row: {e}"))?;
+            // A held-out command refuses without exactly one manifest row listing this frozen
+            // row (amendment_2026_11_15_j4_step_11.freeze.manifest).
+            let lines = crate::heldout::ledger_lines(inp.ledger)?;
+            let man = crate::heldout::manifest(&lines)?;
+            let listed = crate::heldout::frozen_line(&lines, &man.row, FROZEN_KIND, None)?;
+            if listed.row != *frozen {
+                return Err("the manifest lists another arm d frozen row".into());
+            }
             let val_logits = out.join("val").join("logits.json");
             let val_sha = sha256_hex(
                 &std::fs::read(&val_logits)
