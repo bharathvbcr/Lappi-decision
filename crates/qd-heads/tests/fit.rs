@@ -441,7 +441,9 @@ fn the_binn_export_is_c_or_c_synth_read_only_written_once_and_the_heads_standard
     for s in &ls.slots {
         let dir = qd_heads::run::binn_export(&synth, s, ls.hidden, &out).unwrap();
         assert_eq!(dir, out.join("0.8b/c_synth").join(&s.slot));
-        assert!(!dir.join("val.f32").exists() && !dir.join("val.refs.u32").exists());
+        for name in ["val.f32", "val.raw.f32", "val.refs.u32"] {
+            assert!(!dir.join(name).exists(), "{name}");
+        }
         let meta: Value =
             serde_json::from_slice(&std::fs::read(dir.join("meta.json")).unwrap()).unwrap();
         assert_eq!(meta["n_val"], 0);
@@ -468,6 +470,7 @@ fn the_binn_export_is_c_or_c_synth_read_only_written_once_and_the_heads_standard
             "train.f32",
             "train.y.u32",
             "val.f32",
+            "val.raw.f32",
             "val.refs.u32"
         ]
     );
@@ -491,6 +494,8 @@ fn the_binn_export_is_c_or_c_synth_read_only_written_once_and_the_heads_standard
         std::fs::read(dir.join("val.f32")).unwrap(),
         le32(st.apply(&slot.val_x).unwrap())
     );
+    let raw: Vec<u8> = slot.val_x.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(std::fs::read(dir.join("val.raw.f32")).unwrap(), raw);
     let (outputs, y) = Outputs::from_labels(&slot.labels, slot.n_options).unwrap();
     let cw = class_weights(&y, outputs.options.len(), Weighting::InverseFrequency).unwrap();
     let cw_bytes: Vec<u8> = cw.iter().flat_map(|x| x.to_le_bytes()).collect();

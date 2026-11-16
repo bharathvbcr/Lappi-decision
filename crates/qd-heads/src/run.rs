@@ -684,7 +684,7 @@ pub fn crosscheck_export(
 
 /// The amendment that registers the BINN readout arm. Arm c's export (which carries val) is
 /// refused until it is committed in the pre-registration.
-pub const BINN_AMENDMENT: &str = "amendment_2026_11_15_j4_binn_arm";
+pub const BINN_AMENDMENT: &str = "amendment_2026_11_16_j4_binn_arm";
 
 /// The BINN arm's feature export (Fable's BINN rulings, 2026-11-15): one directory per base, arm
 /// and slot, written once, every file mode 0444. It is the only door from J4's private caches to
@@ -695,7 +695,8 @@ pub const BINN_AMENDMENT: &str = "amendment_2026_11_15_j4_binn_arm";
 /// - `train.y.u32`: each train row's output index into `meta.options`.
 /// - `class_weights_inverse.f64`: `head_recipe`'s inverse-frequency weight per output.
 /// - `mean.f64`, `std.f64`: the standardiser (ddof 0, std floor to 1), for the frozen readout.
-/// - arm c only, `val.f32` (standardised with the train standardiser) and `val.refs.u32` (each val
+/// - arm c only, `val.f32` (standardised with the train standardiser), `val.raw.f32` (the val
+///   vectors as cached, for the held-out scorer's val proof) and `val.refs.u32` (each val
 ///   row's reference as a fixture option index; macro-F1 is `metrics::macro_f1` over
 ///   `n_options` with prediction `options[argmax]`).
 ///
@@ -759,6 +760,9 @@ pub fn binn_export(
             ));
         }
         payload.push(("val.f32", f32s(&p.val32)));
+        // The raw val vectors as cached, for the scorer's val proof: BINN standardises them with
+        // mean.f64 and std.f64 and must reproduce the kept val logits byte for byte.
+        payload.push(("val.raw.f32", f32s(&slot.val_x)));
         payload.push(("val.refs.u32", u32s(&slot.val_refs)?));
         slot.val_refs.len()
     } else {
