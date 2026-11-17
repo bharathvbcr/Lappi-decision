@@ -636,7 +636,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             grams
                 .iter()
                 .zip(&counts)
-                .filter(|(g, &m)| m > 0 && g.free[t] == 0)
+                .filter(|&(g, &m)| m > 0 && g.free[t] == 0)
                 .count() as u64
         })
         .collect();
