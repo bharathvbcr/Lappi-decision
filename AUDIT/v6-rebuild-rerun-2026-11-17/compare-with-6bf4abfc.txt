@@ -1,0 +1,22 @@
+new row: 7e09559d code a6ce5f95dbf92cde70ce6d14361d715806a9a825-dirty quick True kind smoke
+old row: 6bf4abfc code c172ab7ecb8195f206a1e15b260b84f85e42e2aa-dirty quick True kind smoke
+  94bef49a: in new row = False, in old row = False
+  58bd753f: in new row = False, in old row = False
+
+metrics: 32 identical (detail and passed), 2 differ, 1 only in new, 0 only in old
+DIFFER code_that_ran | passed new=True old=True
+   new: __init__.py=e3b0c44 agreement.py=eca6b18 artifacts.py=57a131b backbone.py=9cc2df6 baseline.py=b030dac byte_batch.py=31b2276 byte_c
+   old: __init__.py=e3b0c44 agreement.py=eca6b18 artifacts.py=57a131b backbone.py=9cc2df6 baseline.py=b030dac byte_batch.py=31b2276 byte_c
+DIFFER decontam_exclusion | passed new=True old=True
+   new: 9141 train row(s) under 6332 identity key(s) of /Users/bharath/Code/research/Lappi-decision/AUDIT/l3-containment-scan-2026-10-21/s
+   old: 9141 train row(s) under 6332 identity key(s) of /Users/bharath/Code/research/Lappi-decision/.claude/worktrees/agent-a1f396e62c7c2c
+only in new: ['split_rederived_after_exclusions']
+only in old: []
+shard_sequences [new] passed=True :: total_tokens=378382626; 525274 of 525326 slot sequences offered by 453987 rows were written
+shard_sequences [old] passed=True :: total_tokens=378382626; 525274 of 525326 slot sequences offered by 453987 rows were written
+shard_slots_written [new] passed=False :: 525274 of 525326 (row, slot) sequence(s) written; excluded 52 slot(s) on their own account and 0 slot(s) of rows refused whole, over 453987 row(s) off
+shard_slots_written [old] passed=False :: 525274 of 525326 (row, slot) sequence(s) written; excluded 52 slot(s) on their own account and 0 slot(s) of rows refused whole, over 453987 row(s) off
+val_shard_slots_written [new] passed=False :: 23109 of 23315 (row, slot) sequence(s) written; excluded 206 slot(s) on their own account and 0 slot(s) of rows refused whole, over 21005 row(s) offer
+val_shard_slots_written [old] passed=False :: 23109 of 23315 (row, slot) sequence(s) written; excluded 206 slot(s) on their own account and 0 slot(s) of rows refused whole, over 21005 row(s) offer
+span_sequences_written [new] passed=False :: span rows that reached the shard set against span rows in the split
+span_sequences_written [old] passed=False :: span rows that reached the shard set against span rows in the split
