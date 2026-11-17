@@ -32,6 +32,149 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Export standardised feature matrices for the BINN readout arm through the same gate, every
+    /// slot: `--arm c_synth` (floor only, no val; development) or `--arm c` (train and val; refused
+    /// until amendment_2026_11_16_j4_binn_arm is in the pre-registration). Never a held-out row.
+    /// Prints the export directories only.
+    BinnExport {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        arm: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// BINN arm: every sub-arm and slot at one base through BINN's kept dense-readout, the grid,
+    /// the edge extensions it orders and the selection; appends the BINN rows. Refused until
+    /// amendment_2026_11_16_j4_binn_arm is in the pre-registration and names this dense-readout.
+    BinnFit {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        export_root: PathBuf,
+        #[arg(long)]
+        out_root: PathBuf,
+        #[arg(long)]
+        dense_readout: PathBuf,
+    },
+    /// BINN arm: the registered reproducibility rerun (2B, role_fit), once, and its row.
+    BinnRepro {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        export_root: PathBuf,
+        #[arg(long)]
+        out_root: PathBuf,
+        #[arg(long)]
+        dense_readout: PathBuf,
+    },
+    /// BINN arm: one base's frozen row, once, from its selection rows.
+    BinnFreeze {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        dense_readout: PathBuf,
+        /// The BINN commit the kept dense-readout was built from, recorded as given.
+        #[arg(long)]
+        binn_commit: String,
+    },
+    /// BINN arm: the supplementary manifest row, once, after both bases' BINN frozen rows.
+    BinnSupplement {
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+    },
+    /// BINN arm: the scorer proof row at one base (amendment_2026_11_16_j4_binn_arm_scorer):
+    /// every selected seed's read-out, given its raw val rows, must reproduce its val logits.
+    /// Reads no held-out row. Prints the outcome only.
+    BinnProve {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        export_root: PathBuf,
+        /// The scorer build of BINN's dense-readout (with `prove` and `score`).
+        #[arg(long)]
+        dense_readout: PathBuf,
+        /// The BINN commit that scorer build was made from, recorded as given.
+        #[arg(long)]
+        binn_commit: String,
+    },
+    /// BINN arm: one sub-arm's held-out logits at one base and test set, once; the only
+    /// permitted entry to a BINN held-out read. Prints counts only.
+    BinnScore {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        set: String,
+        #[arg(long)]
+        sub_arm: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        export_root: PathBuf,
+        #[arg(long)]
+        dense_readout: PathBuf,
+    },
+    /// BINN arm: join one sub-arm's held-out logits to arm c's records, once. Prints counts only.
+    BinnRecords {
+        #[arg(long)]
+        base: String,
+        #[arg(long)]
+        set: String,
+        #[arg(long)]
+        sub_arm: String,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        export_root: PathBuf,
+    },
+    /// BINN arm: the report row, once. Prints each primary comparison's reading (above or not
+    /// shown) only.
+    BinnReport {
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        ledger: PathBuf,
+        #[arg(long)]
+        prereg: PathBuf,
+        #[arg(long)]
+        export_root: PathBuf,
+    },
     /// Run the gate only (layouts, reports, ledgers, pre-registration): no vector, row or label
     /// is read and no number is printed. Prints the admitted roles and binaries, or the refusal.
     Check {
@@ -674,6 +817,149 @@ fn letter_rows_export(
     Ok(())
 }
 
+/// The BINN amendment section, or a refusal naming it.
+#[cfg(target_os = "macos")]
+fn binn_amendment(prereg: &std::path::Path) -> Result<serde_json::Value, String> {
+    let text = std::fs::read_to_string(prereg).map_err(|e| format!("{}: {e}", prereg.display()))?;
+    let pre: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", prereg.display()))?;
+    let a = pre[qd_heads::run::BINN_AMENDMENT].clone();
+    if !a.is_object() {
+        return Err(format!(
+            "refused: {} is not in the pre-registration",
+            qd_heads::run::BINN_AMENDMENT
+        ));
+    }
+    Ok(a)
+}
+
+/// The kept dense-readout's sha256, refused unless it is the binary the amendment names.
+#[cfg(target_os = "macos")]
+fn binn_amendment_binary(
+    prereg: &std::path::Path,
+    dense_readout: &std::path::Path,
+) -> Result<String, String> {
+    let a = binn_amendment(prereg)?;
+    let bytes =
+        std::fs::read(dense_readout).map_err(|e| format!("{}: {e}", dense_readout.display()))?;
+    let sha = qd_prep::sha256::sha256_hex(&bytes);
+    if a["readout"]["dense_readout_sha256"] != sha.as_str() {
+        return Err(format!(
+            "refused: {} is not the dense-readout the amendment names",
+            dense_readout.display()
+        ));
+    }
+    Ok(sha)
+}
+
+/// Refused unless the BINN amendment and its scorer addendum are both in the pre-registration.
+#[cfg(target_os = "macos")]
+fn binn_scorer_addendum(prereg: &std::path::Path) -> Result<(), String> {
+    binn_amendment(prereg)?;
+    let text = std::fs::read_to_string(prereg).map_err(|e| format!("{}: {e}", prereg.display()))?;
+    let pre: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", prereg.display()))?;
+    if !pre[qd_heads::binn_heldout::SCORER_ADDENDUM].is_object() {
+        return Err(format!(
+            "refused: {} is not in the pre-registration",
+            qd_heads::binn_heldout::SCORER_ADDENDUM
+        ));
+    }
+    Ok(())
+}
+
+/// `<repo>/ledger/<file>` -> `<repo>`.
+#[cfg(target_os = "macos")]
+fn repo_of(ledger: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    ledger
+        .parent()
+        .and_then(std::path::Path::parent)
+        .map(std::path::Path::to_path_buf)
+        .ok_or_else(|| format!("{}: not under <repo>/ledger", ledger.display()))
+}
+
+/// `binn-fit` (every sub-arm and slot not yet selected) or `binn-repro` (the registered rerun).
+#[cfg(target_os = "macos")]
+#[allow(clippy::too_many_arguments)]
+fn binn_run(
+    repro: bool,
+    base: &str,
+    build_root: &std::path::Path,
+    ledger: &std::path::Path,
+    prereg: &std::path::Path,
+    export_root: &std::path::Path,
+    out_root: &std::path::Path,
+    dense_readout: &std::path::Path,
+) -> Result<(), String> {
+    use qd_heads::binn::{
+        BinaryRunner, BinnCtx, Encoding, REPRO_BASE, REPRO_SLOT, SLOTS, read_export, run_binn_slot,
+        selection_kind,
+    };
+    use qd_heads::gate::{Arm, Inputs, admit};
+    use qd_prep::heldout::refuse_training_input;
+
+    refuse_training_input(export_root, "--export-root")?;
+    refuse_training_input(out_root, "--out-root")?;
+    let dense = binn_amendment_binary(prereg, dense_readout)?;
+    let adm = admit(&Inputs {
+        build_root,
+        ledger,
+        prereg,
+        base,
+        arm: Arm::C,
+    })
+    .map_err(|r| format!("refused: {r}"))?;
+    let code_commit = qd_heads::clean_head(&adm.repo_root)?;
+    let runner = BinaryRunner {
+        exe: dense_readout.to_path_buf(),
+    };
+    let ctx = BinnCtx {
+        base,
+        out_root,
+        code_commit,
+        trainer_sha256: qd_heads::run::current_exe_sha256()?,
+        dense_readout_sha256: dense,
+        runner: &runner,
+    };
+    let export = |slot: &str| read_export(&export_root.join(base).join("c").join(slot));
+    if repro {
+        if base != REPRO_BASE {
+            return Err(format!(
+                "the reproducibility rerun is registered at {REPRO_BASE} only"
+            ));
+        }
+        let row = qd_heads::binn::binn_repro(&ctx, &export(REPRO_SLOT)?)?;
+        qd_heads::run::append_row(ledger, &row)?;
+        println!(
+            "wrote {}: logits equal {}, read-out equal {}",
+            row["kind"].as_str().unwrap_or(""),
+            row["val_logits_equal"],
+            row["readout_equal"]
+        );
+        return Ok(());
+    }
+    for enc in Encoding::ALL {
+        for slot in SLOTS {
+            let done = qd_heads::heldout::ledger_lines(ledger)?.iter().any(|l| {
+                l.row["kind"] == selection_kind(base).as_str()
+                    && l.row["arm"] == enc.sub_arm()
+                    && l.row["slot"] == slot
+            });
+            if done {
+                println!("{} {slot}: selected already", enc.sub_arm());
+                continue;
+            }
+            let rows = run_binn_slot(&ctx, enc, &export(slot)?)?;
+            for r in &rows {
+                qd_heads::run::append_row(ledger, r)?;
+            }
+            let kinds: Vec<&str> = rows.iter().filter_map(|r| r["kind"].as_str()).collect();
+            println!("{} {slot}: wrote {}", enc.sub_arm(), kinds.join(", "));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(target_os = "macos")]
 fn fit(
     base: &str,
@@ -794,6 +1080,250 @@ fn main() -> ExitCode {
         })(),
         #[cfg(not(target_os = "macos"))]
         Cmd::CrosscheckExport { .. } => Err("qd-heads runs on macOS only".into()),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnExport {
+            base,
+            arm,
+            build_root,
+            ledger,
+            prereg,
+            out,
+        } => (|| {
+            use qd_heads::gate::{Arm, Inputs, admit};
+            qd_prep::heldout::refuse_training_input(&out, "--out")?;
+            let arm = Arm::parse(&arm)?;
+            if arm == Arm::C {
+                let text = std::fs::read_to_string(&prereg)
+                    .map_err(|e| format!("{}: {e}", prereg.display()))?;
+                let pre: serde_json::Value = serde_json::from_str(&text)
+                    .map_err(|e| format!("{}: {e}", prereg.display()))?;
+                if !pre[qd_heads::run::BINN_AMENDMENT].is_object() {
+                    return Err(format!(
+                        "refused: arm c's BINN export carries val rows and waits for {} in the pre-registration",
+                        qd_heads::run::BINN_AMENDMENT
+                    ));
+                }
+            }
+            let adm = admit(&Inputs {
+                build_root: &build_root,
+                ledger: &ledger,
+                prereg: &prereg,
+                base: &base,
+                arm,
+            })
+            .map_err(|r| format!("refused: {r}"))?;
+            let loaded = qd_heads::load::load(&adm)?;
+            for slot in &loaded.slots {
+                let dir = qd_heads::run::binn_export(&adm, slot, loaded.hidden, &out)?;
+                println!("exported {}", dir.display());
+            }
+            Ok(())
+        })(),
+        #[cfg(not(target_os = "macos"))]
+        Cmd::BinnExport { .. } => Err("qd-heads runs on macOS only".into()),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnFit {
+            base,
+            build_root,
+            ledger,
+            prereg,
+            export_root,
+            out_root,
+            dense_readout,
+        } => binn_run(
+            false,
+            &base,
+            &build_root,
+            &ledger,
+            &prereg,
+            &export_root,
+            &out_root,
+            &dense_readout,
+        ),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnRepro {
+            base,
+            build_root,
+            ledger,
+            prereg,
+            export_root,
+            out_root,
+            dense_readout,
+        } => binn_run(
+            true,
+            &base,
+            &build_root,
+            &ledger,
+            &prereg,
+            &export_root,
+            &out_root,
+            &dense_readout,
+        ),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnFreeze {
+            base,
+            ledger,
+            prereg,
+            dense_readout,
+            binn_commit,
+        } => (|| {
+            let dense = binn_amendment_binary(&prereg, &dense_readout)?;
+            let lines = qd_heads::heldout::ledger_lines(&ledger)?;
+            let mut row = qd_heads::binn::binn_frozen_row(&lines, &base, &dense, &binn_commit)?;
+            row["code_commit"] = serde_json::json!(qd_heads::clean_head(&repo_of(&ledger)?)?);
+            row["binary_sha256"] = serde_json::json!(qd_heads::run::current_exe_sha256()?);
+            qd_heads::run::append_row(&ledger, &row)?;
+            println!("wrote {}", row["kind"].as_str().unwrap_or(""));
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnSupplement { ledger, prereg } => (|| {
+            binn_amendment(&prereg)?;
+            let lines = qd_heads::heldout::ledger_lines(&ledger)?;
+            let mut row = qd_heads::binn::binn_supplement_row(&lines)?;
+            row["code_commit"] = serde_json::json!(qd_heads::clean_head(&repo_of(&ledger)?)?);
+            row["binary_sha256"] = serde_json::json!(qd_heads::run::current_exe_sha256()?);
+            qd_heads::run::append_row(&ledger, &row)?;
+            println!("wrote {}", row["kind"].as_str().unwrap_or(""));
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnProve {
+            base,
+            ledger,
+            prereg,
+            export_root,
+            dense_readout,
+            binn_commit,
+        } => (|| {
+            binn_scorer_addendum(&prereg)?;
+            let lines = qd_heads::heldout::ledger_lines(&ledger)?;
+            let scorer = qd_heads::binn_heldout::BinaryScorer {
+                exe: dense_readout.clone(),
+            };
+            let row = qd_heads::binn_heldout::proof_row(
+                &lines,
+                &base,
+                &export_root,
+                &scorer,
+                &qd_heads::binn_heldout::file_sha256(&dense_readout)?,
+                &binn_commit,
+                &qd_heads::run::current_exe_sha256()?,
+                &qd_heads::clean_head(&repo_of(&ledger)?)?,
+            )?;
+            qd_heads::run::append_row(&ledger, &row)?;
+            println!(
+                "wrote {}: {} seeds proved, all equal {}",
+                row["kind"].as_str().unwrap_or(""),
+                row["seeds_proved"],
+                row["all_equal"]
+            );
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnScore {
+            base,
+            set,
+            sub_arm,
+            build_root,
+            ledger,
+            prereg,
+            export_root,
+            dense_readout,
+        } => (|| {
+            binn_scorer_addendum(&prereg)?;
+            let code_commit = qd_heads::clean_head(&repo_of(&ledger)?)?;
+            // Hash the binary before running it; the proof row must name this sha256.
+            let sha = qd_heads::binn_heldout::file_sha256(&dense_readout)?;
+            let scorer = qd_heads::binn_heldout::BinaryScorer {
+                exe: dense_readout.clone(),
+            };
+            let row = qd_heads::binn_heldout::heldout_pass(
+                &ledger,
+                &build_root,
+                &export_root,
+                &base,
+                &set,
+                &sub_arm,
+                &scorer,
+                &sha,
+                &qd_heads::run::current_exe_sha256()?,
+                &code_commit,
+            )?;
+            println!(
+                "read {sub_arm} {base} {}: {} feature rows, {} slots",
+                row["set"].as_str().unwrap_or(""),
+                row["rows"],
+                row["slots"].as_array().map_or(0, Vec::len)
+            );
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnRecords {
+            base,
+            set,
+            sub_arm,
+            build_root,
+            ledger,
+            prereg,
+            export_root,
+        } => (|| {
+            binn_scorer_addendum(&prereg)?;
+            let row = qd_heads::binn_heldout::records_pass(
+                &ledger,
+                &build_root,
+                &export_root,
+                &base,
+                &set,
+                &sub_arm,
+                &qd_heads::run::current_exe_sha256()?,
+                &qd_heads::clean_head(&repo_of(&ledger)?)?,
+            )?;
+            println!(
+                "joined {sub_arm} {base} {}: {} records over {} clusters",
+                row["set"].as_str().unwrap_or(""),
+                row["records"],
+                row["clusters"]
+            );
+            Ok(())
+        })(),
+        #[cfg(target_os = "macos")]
+        Cmd::BinnReport {
+            build_root,
+            ledger,
+            prereg,
+            export_root,
+        } => (|| {
+            binn_scorer_addendum(&prereg)?;
+            let row = qd_heads::binn_heldout::report_row(
+                &ledger,
+                &build_root,
+                &export_root,
+                &qd_heads::run::current_exe_sha256()?,
+                &qd_heads::clean_head(&repo_of(&ledger)?)?,
+            )?;
+            for p in row["primary"].as_array().into_iter().flatten() {
+                println!(
+                    "{} {} {} {} vs {}: {}",
+                    p["base"].as_str().unwrap_or(""),
+                    p["slot"].as_str().unwrap_or(""),
+                    p["set"].as_str().unwrap_or(""),
+                    p["comparison"]["metric"].as_str().unwrap_or(""),
+                    p["comparison"]["b"].as_str().unwrap_or(""),
+                    p["reading"].as_str().unwrap_or("")
+                );
+            }
+            Ok(())
+        })(),
+        #[cfg(not(target_os = "macos"))]
+        Cmd::BinnFit { .. }
+        | Cmd::BinnRepro { .. }
+        | Cmd::BinnFreeze { .. }
+        | Cmd::BinnSupplement { .. }
+        | Cmd::BinnProve { .. }
+        | Cmd::BinnScore { .. }
+        | Cmd::BinnRecords { .. }
+        | Cmd::BinnReport { .. } => Err("qd-heads runs on macOS only".into()),
         #[cfg(target_os = "macos")]
         Cmd::Check {
             base,

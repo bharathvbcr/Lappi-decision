@@ -481,7 +481,7 @@ fn read_records(row: &Value) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "records: not UTF-8".to_owned())
 }
 
-fn report_json(path: &Path, sha: &Value) -> Result<Value, String> {
+pub fn report_json(path: &Path, sha: &Value) -> Result<Value, String> {
     let bytes = files::read_bounded(path, 64 << 20, "a thresholds report")?;
     if *sha != sha256_hex(&bytes).as_str() {
         return Err(format!("{} differs from its pinned sha256", path.display()));
@@ -489,7 +489,7 @@ fn report_json(path: &Path, sha: &Value) -> Result<Value, String> {
     serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-fn slot_thresholds(classes_per_seed: &[&Value], spec: &Spec) -> Result<SlotThresholds, String> {
+pub fn slot_thresholds(classes_per_seed: &[&Value], spec: &Spec) -> Result<SlotThresholds, String> {
     let hl = headline(spec);
     classes_per_seed
         .iter()
@@ -673,7 +673,7 @@ pub fn load(ledger: &Path, build_root: &Path) -> Result<World, String> {
 // ---------------------------------------------------------------------------------------------
 // Decisions.
 
-fn test_cells() -> [(usize, &'static str); 2] {
+pub fn test_cells() -> [(usize, &'static str); 2] {
     [(0, "test_time"), (3, "test_employer")]
 }
 

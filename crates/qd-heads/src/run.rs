@@ -682,6 +682,128 @@ pub fn crosscheck_export(
     Ok(dir)
 }
 
+/// The amendment that registers the BINN readout arm. Arm c's export (which carries val) is
+/// refused until it is committed in the pre-registration.
+pub const BINN_AMENDMENT: &str = "amendment_2026_11_16_j4_binn_arm";
+
+/// The BINN arm's feature export (Fable's BINN rulings, 2026-11-15): one directory per base, arm
+/// and slot, written once, every file mode 0444. It is the only door from J4's private caches to
+/// BINN, and it uses the heads' own standardisation so one owner does that arithmetic.
+///
+/// - `train.f32`: the standardised train rows (real then floor), `n x d`, little-endian f32,
+///   exactly the `x32` the MLP heads train on.
+/// - `train.y.u32`: each train row's output index into `meta.options`.
+/// - `class_weights_inverse.f64`: `head_recipe`'s inverse-frequency weight per output.
+/// - `mean.f64`, `std.f64`: the standardiser (ddof 0, std floor to 1), for the frozen readout.
+/// - arm c only, `val.f32` (standardised with the train standardiser), `val.raw.f32` (the val
+///   vectors as cached, for the held-out scorer's val proof) and `val.refs.u32` (each val
+///   row's reference as a fixture option index; macro-F1 is `metrics::macro_f1` over
+///   `n_options` with prediction `options[argmax]`).
+///
+/// `c_synth` exports the synthetic floor only and no val row: the development export allowed before
+/// the amendment. No held-out row is ever read here. Rows are identified by index only.
+pub fn binn_export(
+    adm: &Admitted,
+    slot: &SlotRows,
+    hidden: usize,
+    out: &Path,
+) -> Result<PathBuf, String> {
+    let with_val = match adm.arm {
+        crate::gate::Arm::C => true,
+        crate::gate::Arm::CSynth => false,
+        other => {
+            return Err(format!(
+                "binn-export is registered for arm c and c_synth, not {}",
+                other.name()
+            ));
+        }
+    };
+    if !with_val && slot.n_real != 0 {
+        return Err(format!(
+            "c_synth {} admitted {} real rows; the development export is floor only",
+            slot.slot, slot.n_real
+        ));
+    }
+    let dir = out.join(&adm.base).join(adm.arm.name()).join(&slot.slot);
+    if dir.exists() {
+        return Err(format!("{} exists; it is written once", dir.display()));
+    }
+    let p = prepare(slot, hidden)?;
+    let k = p.outputs.options.len();
+    let inverse = class_weights(&p.y, k, Weighting::InverseFrequency)?;
+    let f32s = |v: &[f32]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let f64s = |v: &[f64]| -> Vec<u8> { v.iter().flat_map(|x| x.to_le_bytes()).collect() };
+    let u32s = |v: &[usize]| -> Result<Vec<u8>, String> {
+        v.iter()
+            .map(|&x| {
+                u32::try_from(x)
+                    .map(u32::to_le_bytes)
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(|b| b.concat())
+    };
+    let mut payload: Vec<(&str, Vec<u8>)> = vec![
+        ("train.f32", f32s(&p.x32)),
+        ("train.y.u32", u32s(&p.y)?),
+        ("class_weights_inverse.f64", f64s(&inverse)),
+        ("mean.f64", f64s(&p.st.mean)),
+        ("std.f64", f64s(&p.st.std)),
+    ];
+    let n_val = if with_val {
+        if slot.val_refs.len() * hidden != p.val32.len() {
+            return Err(format!(
+                "{}: {} val refs for {} val values",
+                slot.slot,
+                slot.val_refs.len(),
+                p.val32.len()
+            ));
+        }
+        payload.push(("val.f32", f32s(&p.val32)));
+        // The raw val vectors as cached, for the scorer's val proof: BINN standardises them with
+        // mean.f64 and std.f64 and must reproduce the kept val logits byte for byte.
+        payload.push(("val.raw.f32", f32s(&slot.val_x)));
+        payload.push(("val.refs.u32", u32s(&slot.val_refs)?));
+        slot.val_refs.len()
+    } else {
+        0
+    };
+    let partial = PathBuf::from(format!("{}.partial", dir.display()));
+    if partial.exists() {
+        return Err(format!(
+            "{} exists from an interrupted export; inspect and remove it by hand",
+            partial.display()
+        ));
+    }
+    std::fs::create_dir_all(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let mut files = serde_json::Map::new();
+    for (name, bytes) in &payload {
+        let path = partial.join(name);
+        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        files.insert((*name).to_owned(), json!(sha256_hex(bytes)));
+    }
+    let meta = json!({"format": "qd-j4-binn-export.v1", "arm": adm.arm.name(), "base": adm.base,
+        "slot": slot.slot, "d": hidden, "n_train": p.y.len(), "rows_real": slot.n_real,
+        "rows_floor": slot.n_floor, "n_val": n_val, "k": k, "n_options": slot.n_options,
+        "options": p.outputs.options, "absent_options": p.outputs.absent,
+        "standardisation": "qd_train::posting_head::data::Standardizer fit on these train rows (ddof 0, std below the floor set to 1); val uses the same",
+        "y": "train.y.u32 holds output indices into options",
+        "val_refs": "val.refs.u32 holds fixture option indices; macro-F1 is qd_train metrics::macro_f1 over n_options with prediction options[argmax]",
+        "files": files,
+        "note": if with_val { "arm c train and val for the BINN arm; no held-out row" }
+                else { "c_synth floor rows only, no val: development export" }});
+    std::fs::write(partial.join("meta.json"), format!("{meta}\n")).map_err(|e| e.to_string())?;
+    for name in payload.iter().map(|(n, _)| *n).chain(["meta.json"]) {
+        std::fs::set_permissions(partial.join(name), std::fs::Permissions::from_mode(0o444))
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(parent) = dir.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::rename(&partial, &dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
 /// The sha256 of the running binary, read at run time.
 pub fn current_exe_sha256() -> Result<String, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
