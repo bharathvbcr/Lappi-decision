@@ -1,0 +1,153 @@
+{
+  "label": "fla_b4",
+  "kind": "bench, not a ledger row; random token ids; no repo data",
+  "registered": {
+    "repo": "Qwen/Qwen3.5-2B-Base",
+    "revision": "b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+    "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
+    "lora_r": 16,
+    "lora_alpha": 16,
+    "token_budget": 35403
+  },
+  "versions": {
+    "torch": "2.14.1+cu130",
+    "transformers": "5.17.0",
+    "peft": "0.21.2",
+    "flash-linear-attention": "0.5.2",
+    "causal-conv1d": "1.7.0",
+    "triton": "3.8.0",
+    "safetensors": "0.8.0",
+    "huggingface_hub": "1.33.0"
+  },
+  "torch_cuda": "13.0",
+  "cuda_available": true,
+  "nvidia_smi": "NVIDIA A100-SXM4-40GB, 40960 MiB, 580.82.07",
+  "shape": {
+    "batch": 4,
+    "seq": 4096,
+    "tokens_per_step": 16384
+  },
+  "steps": [
+    {
+      "i": 0,
+      "warmup": true,
+      "seconds": 28.9321,
+      "loss": 5.8381
+    },
+    {
+      "i": 1,
+      "warmup": true,
+      "seconds": 2.0666,
+      "loss": 3.9312
+    },
+    {
+      "i": 2,
+      "warmup": true,
+      "seconds": 2.0664,
+      "loss": -0.4271
+    },
+    {
+      "i": 3,
+      "warmup": false,
+      "seconds": 2.0661,
+      "loss": -6.1135
+    },
+    {
+      "i": 4,
+      "warmup": false,
+      "seconds": 2.0657,
+      "loss": -10.8156
+    },
+    {
+      "i": 5,
+      "warmup": false,
+      "seconds": 2.0658,
+      "loss": -20.9614
+    },
+    {
+      "i": 6,
+      "warmup": false,
+      "seconds": 2.0656,
+      "loss": -29.7765
+    },
+    {
+      "i": 7,
+      "warmup": false,
+      "seconds": 2.0657,
+      "loss": -36.8973
+    },
+    {
+      "i": 8,
+      "warmup": false,
+      "seconds": 2.0657,
+      "loss": -41.3608
+    },
+    {
+      "i": 9,
+      "warmup": false,
+      "seconds": 2.0659,
+      "loss": -47.564
+    },
+    {
+      "i": 10,
+      "warmup": false,
+      "seconds": 2.0659,
+      "loss": -55.2159
+    }
+  ],
+  "device_name": "NVIDIA A100-SXM4-40GB",
+  "download_s": 0.0,
+  "safetensors_files": [
+    "model.safetensors-00001-of-00001.safetensors"
+  ],
+  "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
+  "safetensors_sha256_matches_registered": true,
+  "gdn": {
+    "class": "Qwen3_5GatedDeltaNet",
+    "defined_in": "transformers.models.qwen3_5.modeling_qwen3_5",
+    "module_level": {
+      "chunk_gated_delta_rule": "'MISSING'",
+      "fused_recurrent_gated_delta_rule": "'MISSING'",
+      "causal_conv1d_fn": "transformers.models.qwen3_5.modeling_qwen3_5.causal_conv1d_fn",
+      "causal_conv1d_update": "transformers.models.qwen3_5.modeling_qwen3_5.causal_conv1d_update",
+      "is_fast_path_available": "'MISSING'",
+      "FusedRMSNormGated": "'MISSING'"
+    },
+    "instance": {
+      "conv1d": "torch.nn.modules.conv.Conv1d",
+      "layer_norm_epsilon": "?.float",
+      "norm": "transformers.models.qwen3_5.modeling_qwen3_5.Qwen3_5RMSNormGated"
+    }
+  },
+  "train_mode": true,
+  "gradient_checkpointing_active": true,
+  "lora_trainable_params": 15630336,
+  "kernel_modules_loaded": [
+    "causal_conv1d",
+    "causal_conv1d.causal_conv1d_interface",
+    "causal_conv1d.cpp_functions",
+    "causal_conv1d_cuda",
+    "fla.ops",
+    "fla.ops.abc",
+    "fla.ops.abc.chunk",
+    "fla.ops.attn",
+    "fla.ops.attn.decoding",
+    "fla.ops.attn.naive",
+    "fla.ops.attn.parallel",
+    "fla.ops.attnres"
+  ],
+  "peak_mem_gib_all_steps": 8.62,
+  "summary": {
+    "measured_steps": 8,
+    "median_step_s": 2.0658,
+    "median_tokens_per_s": 7931,
+    "tokens_per_s_range": [
+      7930,
+      7932
+    ],
+    "peak_mem_gib": 8.62,
+    "seconds_per_registered_step": 4.464,
+    "one_registered_epoch_12176_steps_hours": 15.1,
+    "needed_tokens_per_s_for_3_seeds_in_110h": 3300
+  }
+}
