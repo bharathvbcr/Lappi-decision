@@ -22,6 +22,8 @@ pub mod arm_d;
 #[cfg(target_os = "macos")]
 pub mod binn;
 #[cfg(target_os = "macos")]
+pub mod binn_heldout;
+#[cfg(target_os = "macos")]
 pub mod decisions;
 #[cfg(target_os = "macos")]
 pub mod floors;
