@@ -254,7 +254,7 @@ fn world(tag: &str, with_supplement: bool) -> World {
         &w,
         &json!({"kind": features_kind("2b"), "base": "Qwen3.5-2B-Base", "set": "test_time",
         "report_sha256": sha256_hex(report.as_bytes()), "vec_sha256": sha256_hex(&vb),
-        "binary_sha256": STEP3}),
+        "counts": {"rows": VECTORS, "distinct_texts": VECTORS}, "binary_sha256": STEP3}),
     );
     // Arm c's records: every eval line, slots role_fit and sponsorship.
     let mut body = String::new();
@@ -436,6 +436,54 @@ fn one_read_per_sub_arm_then_the_join_maps_lines_through_the_index() {
         .unwrap_err()
         .contains("joined once")
     );
+}
+
+/// Fable (2026-11-17): index.jsonl has no sha256 in the features row, so the join binds it by its
+/// line count against counts.rows, unique eval lines, and exactly arm c's record lines.
+#[test]
+fn the_join_refuses_an_index_that_does_not_map_exactly_arm_cs_lines() {
+    let w = world("index", true);
+    let s = FakeScorer::new(true);
+    prove(&w, &s, SCORER);
+    read(&w, &s, "binn_latency").unwrap();
+    let ip = w.build.join("heldout/features/2b/test_time/index.jsonl");
+    let good = std::fs::read_to_string(&ip).unwrap();
+    let entries: Vec<Value> = good
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let write = |es: &[Value]| {
+        let t: String = es.iter().map(|e| format!("{e}\n")).collect();
+        std::fs::write(&ip, t).unwrap();
+    };
+    let join = || {
+        records_pass(
+            &w.ledger,
+            &w.build,
+            &w.export_root,
+            "2b",
+            "test_time",
+            "binn_latency",
+            WRAPPER,
+            "test",
+        )
+    };
+    // One line fewer than the features row's counts.rows.
+    write(&entries[..entries.len() - 1]);
+    assert!(join().unwrap_err().contains("not the features row's"));
+    // An eval line that repeats.
+    let mut dup = entries.clone();
+    dup[1]["line"] = dup[0]["line"].clone();
+    write(&dup);
+    assert!(join().unwrap_err().contains("repeats"));
+    // An eval line arm c has no record for (count and uniqueness still hold).
+    let mut other = entries.clone();
+    other[0]["line"] = json!(999);
+    write(&other);
+    assert!(join().unwrap_err().contains("exactly the eval lines"));
+    // Restored, the join runs.
+    std::fs::write(&ip, &good).unwrap();
+    join().unwrap();
 }
 
 #[test]

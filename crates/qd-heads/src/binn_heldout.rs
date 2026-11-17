@@ -344,6 +344,8 @@ struct Cache {
     features_line_sha256: String,
     hidden: usize,
     vectors: usize,
+    /// The features row's `counts.rows`: the number of eval lines `index.jsonl` must map.
+    rows: usize,
 }
 
 fn check_cache(
@@ -395,11 +397,15 @@ fn check_cache(
             "vec.f32 is {size} bytes, not {vectors} rows x {hidden} x 4"
         ));
     }
+    let rows = feat.row["counts"]["rows"]
+        .as_u64()
+        .ok_or("the held-out features row has no counts.rows")? as usize;
     Ok(Cache {
         dir,
         features_line_sha256: feat.sha256.clone(),
         hidden,
         vectors,
+        rows,
     })
 }
 
@@ -606,9 +612,18 @@ pub fn records_pass(
     if lg.row["features_line_sha256"] != cache.features_line_sha256.as_str() {
         return Err("the logits row names another features row".into());
     }
-    // line -> feature row (no text, key or label).
+    // line -> feature row (no text, key or label). The row records no sha256 for index.jsonl, so
+    // it is bound by its line count against the row's counts.rows, unique lines, features below
+    // the cache's distinct texts, and (below) exactly arm c's record lines (Fable, 2026-11-17).
     let index_text = std::fs::read_to_string(cache.dir.join("index.jsonl"))
         .map_err(|e| format!("features index: {e}"))?;
+    let index_lines = index_text.lines().count();
+    if index_lines != cache.rows {
+        return Err(format!(
+            "the features index has {index_lines} lines, not the features row's {} rows",
+            cache.rows
+        ));
+    }
     let mut feature_of: HashMap<usize, usize> = HashMap::new();
     for (i, l) in index_text.lines().enumerate() {
         let v: Value = serde_json::from_str(l).map_err(|_| format!("index line {}", i + 1))?;
@@ -621,7 +636,9 @@ pub fn records_pass(
                 i + 1
             ));
         }
-        feature_of.insert(line as usize, f as usize);
+        if feature_of.insert(line as usize, f as usize).is_some() {
+            return Err(format!("index line {}: eval line {line} repeats", i + 1));
+        }
     }
     // Per slot: options, n_options, the seeds' betas and logits.
     let dir = logits_dir(build_root, base, set, sub_arm);
@@ -686,6 +703,20 @@ pub fn records_pass(
     let index_sha256 = index_sha(&c_records)?;
     if c.row["row_index_sha256"] != index_sha256.as_str() {
         return Err("arm c's record rows differ from its row_index_sha256".into());
+    }
+    let record_lines = c_records
+        .iter()
+        .map(|r| {
+            r["line"]
+                .as_u64()
+                .map(|l| l as usize)
+                .ok_or("a record has no line")
+        })
+        .collect::<Result<BTreeSet<usize>, _>>()?;
+    if record_lines != feature_of.keys().copied().collect::<BTreeSet<usize>>() {
+        return Err(
+            "the features index does not map exactly the eval lines of arm c's records".into(),
+        );
     }
     let mut body = String::new();
     let mut ties = 0usize;
