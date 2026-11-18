@@ -39,7 +39,8 @@
   },
 
   "parity_before_any_seed": {
-    "what": "One quick parity run of the cuda/bf16 leg on the purpose-built 0.8B parity set (AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered-v2.json: same set, seed, init digests and batch order), judged by crates/qd-preflight qd-parity-judge against the torch legs' logs. Its rows are quick and bind to that parity registration, which needs an amendment adding the cuda leg before its step 0.",
+    "what": "One quick parity run of the cuda/bf16 leg on the same purpose-built 0.8B parity set as AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered-v2.json (shard_hash 291198f3..., seed 0, the same init digests and batch order, 60 steps), judged by crates/qd-preflight qd-parity-judge against the completed torch legs' loss logs (rows c9657f63, mps bf16, and d81e58bf, cpu fp32: 60 optimizer steps each). It needs ITS OWN quick registration, written before its step 0: parity-preregistered-v2.json cannot be amended for it, because its amendments_rule voids anything written after a loss is read and both torch legs have completed.",
+    "parity_set_location": "NOT FOUND on this Mac on 2026-11-18: no header.json carrying shard_hash 291198f3... under build/, ~/qd-campaign, .claude/worktrees or the session scratch areas. It must be rebuilt from its recorded inputs (and must reproduce 291198f3) before the cuda parity run; that rebuild needs the heavy-job lock.",
     "bound": "NOT PROPOSED HERE. Whether bound d' (|delta loss| <= 0.02 nats steps 1-50, EMA(0.9) <= 0.05 after) applies to cuda-bf16 against mps-bf16, against cpu-fp32, or another reading, is open_rulings.cuda_parity_bound.",
     "dispatch": "The parity row must show train.linear_attention_kernels with chunk_gated_delta_rule bound to fla (the driver refuses the reference path on cuda)."
   },
@@ -64,12 +65,14 @@
   },
 
   "open_rulings": {
-    "trainer_may_promote": "The torch reference arm calls itself 'a reference and oracle for bound d', never a promotion run' and hardcodes quick=True. For this campaign to promote, the owner or Fable must rule that a cuda/bf16 row bound to this registration (non-draft) on the full schedule may be non-quick, and what replaces the arm as its own oracle (the ojas leg cannot run on CUDA; the CPU fp32 leg only reaches 0.8B at short schedules).",
+    "trainer_may_promote": "The torch reference arm calls itself 'a reference and oracle for bound d', never a promotion run' and hardcodes quick=True. For this campaign to promote, the owner or Fable must rule that a cuda/bf16 row bound to this registration (non-draft) on the full schedule may be non-quick, and what replaces the arm as its own oracle (the ojas leg cannot run on CUDA; the CPU fp32 leg has run the 0.8B parity set for 60 steps, not the 2B full schedule).",
+    "no_mid_run_checkpoint": "tools/lora_reference_run.py writes its checkpoint and loss log only when the schedule reaches its last step, and has no --resume. A 15-16 h run is all or nothing: a VM lost at hour 15 loses the run. Accept that, or require a resumable trainer before the seeds.",
+    "code_transfer": "qd-prereg-bind (crates/qd-preflight/src/prereg_bind.rs) runs git ls-files, status, log, rev-parse and merge-base: the registration must be tracked and clean, and the commit that last touched it an ancestor of the run's HEAD. A git archive has no .git and would make it refuse, so the VM needs a git clone. Main is not pushed (139 commits ahead of origin on 2026-11-18), so the proposal is a `git bundle` of the approved commit, uploaded and cloned on the VM, not a push. Whether qd-preflight builds on the VM's Linux is not verified (its dependencies qd-prep and qd-export are in-repo crates; not tested off macOS).",
     "cuda_parity_bound": "Which bound and reading the cuda/bf16 parity run is judged by (see parity_before_any_seed.bound).",
     "report_only_stand_in": "The original pinned shard directory is deleted; the only copy with shard_hash 94bef49a / 58bd753f is the 2026-11-17 rerun. shard_hash covers the header (snapshot, tokenizer, remap, counts, buckets, code fingerprint, corpus_rev, sequence_index_hash), not the token and label file bytes. May a rule-3 rebuild that is byte-identical to the rerun copy lift report-only?",
     "environment": "stack/train.lock in a Python 3.12 venv on the VM, or Colab's base image with the recorded versions.",
     "scoring_location": "Proposed: gates scored on the Mac from the downloaded checkpoints, so val and held-out never leave the Mac.",
-    "session_cap": "The per-run wall-clock cap and what stops the VM (proposed above). A detached-run survival test started 2026-11-18T21:13:38Z on a CPU session; its result is not in this draft.",
+    "session_cap": "The per-run wall-clock cap and what stops the VM (proposed above). A detached-run survival test started 2026-11-18T21:13:38Z on a CPU session; its result is not in this draft, and even a pass is weak evidence for an A100 session (different runtime class; the file-API reads used to check it may count as activity).",
     "seeds": "The seed values for the runs and the controls.",
     "span_head_average": "release_and_averaging requires this campaign to declare, before any average is scored, whether a promotion-grade average takes --span-head-seed N or the averaged head."
   }
