@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/png/logo-dark@900.png">
+    <img src="assets/png/logo@900.png" alt="Lappi" width="380">
+  </picture>
+</p>
+
 # Lappi: a typed decision model
 
 [![Website](https://img.shields.io/badge/website-lappi.vbcr.dev-B91C1C?style=flat&logo=safari&logoColor=white)](https://lappi.vbcr.dev/)
