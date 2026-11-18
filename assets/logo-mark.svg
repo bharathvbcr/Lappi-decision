@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128"
+     role="img" aria-label="Lappi — calibrated radial choice fan with chosen option and detached noul abstain slot">
+  <title>Lappi — calibrated decision fan &amp; reserved noul slot</title>
+  <defs>
+    <filter id="csglow" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="1.8" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <clipPath id="csclip"><rect x="6" y="6" width="116" height="116" rx="26"/></clipPath>
+  </defs>
+  <rect x="6" y="6" width="116" height="116" rx="26" fill="#110709"/>
+  <g clip-path="url(#csclip)">
+    <!-- Outer split-conformal calibration arc and per-slot quantile ticks. -->
+    <path d="M43.40 14.09 A65.0 65.0 0 0 1 96.85 110.51" fill="none" stroke="#F43F5E" stroke-opacity="0.28" stroke-width="1.3" stroke-linecap="round"/>
+    <circle cx="50.17" cy="14.80" r="1.5" fill="#F43F5E" fill-opacity="0.45"/>
+    <circle cx="76.35" cy="25.11" r="1.8" fill="#FFE4E8" fill-opacity="0.90"/>
+    <circle cx="95.72" cy="45.52" r="1.5" fill="#F43F5E" fill-opacity="0.45"/>
+    <circle cx="104.64" cy="72.21" r="1.5" fill="#F43F5E" fill-opacity="0.45"/>
+    <circle cx="99.83" cy="104.40" r="1.5" fill="#FB7185" fill-opacity="0.45"/>
+
+    <!-- Unselected candidate option blades (-81, -31, -6 deg). -->
+    <path d="M40.88 61.02 L42.93 19.07 A60.0 60.0 0 0 1 55.73 21.10 L44.72 61.63 A18.0 18.0 0 0 0 40.88 61.02 Z"
+          fill="#240D12" stroke="#BE123C" stroke-opacity="0.48" stroke-width="1.3" stroke-linejoin="round"/>
+    <path d="M54.34 68.12 L87.79 42.72 A60.0 60.0 0 0 1 94.47 53.83 L56.34 71.45 A18.0 18.0 0 0 0 54.34 68.12 Z"
+          fill="#240D12" stroke="#BE123C" stroke-opacity="0.48" stroke-width="1.3" stroke-linejoin="round"/>
+    <path d="M57.59 75.20 L98.64 66.32 A60.0 60.0 0 0 1 100.00 79.21 L58.00 79.06 A18.0 18.0 0 0 0 57.59 75.20 Z"
+          fill="#240D12" stroke="#BE123C" stroke-opacity="0.48" stroke-width="1.3" stroke-linejoin="round"/>
+
+    <!-- Divider rule isolating candidate options from the reserved abstain row. -->
+    <path d="M56.32 81.44 L103.79 88.53" fill="none" stroke="#FB7185" stroke-opacity="0.28" stroke-width="1.1" stroke-linecap="round"/>
+
+    <!-- Reserved noul (abstain) slot (+23 deg, always last): competes in the same
+         softmax ring without ever occupying an option slot. -->
+    <path d="M57.23 84.20 L97.44 96.34 A60.0 60.0 0 0 1 92.38 108.27 L55.71 87.78 A18.0 18.0 0 0 0 57.23 84.20 Z"
+          fill="#110709" stroke="#FB7185" stroke-opacity="0.72" stroke-width="1.5" stroke-dasharray="3.2 2.2" stroke-linejoin="round"/>
+
+    <!-- Selected option blade (-56 deg) and conformal calibration pivot hub. -->
+    <g filter="url(#csglow)">
+      <path d="M48.39 63.08 L67.98 25.93 A60.0 60.0 0 0 1 78.73 33.17 L51.62 65.25 A18.0 18.0 0 0 0 48.39 63.08 Z"
+            fill="#F43F5E" fill-opacity="0.96"/>
+      <path d="M52.30 60.76 L71.04 32.99" fill="none" stroke="#FFE4E8" stroke-width="2.2" stroke-linecap="round"/>
+    </g>
+    <circle cx="40" cy="79" r="10.5" fill="#1E0A0F" stroke="#BE123C" stroke-opacity="0.80" stroke-width="1.5"/>
+    <g filter="url(#csglow)">
+      <circle cx="40" cy="79" r="4.2" fill="#FFE4E8"/>
+    </g>
+  </g>
+  <rect x="6.5" y="6.5" width="115" height="115" rx="25.5" fill="none" stroke="#3B141C" stroke-width="1"/>
+</svg>
