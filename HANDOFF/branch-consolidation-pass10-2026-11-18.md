@@ -1,9 +1,17 @@
 # Branch consolidation, pass 10: handoff (2026-11-18)
 
-Lane: "commit and merge all branches". `integrate/pass10-tape-port` holds every mergeable branch, merged OFF
-main; **main has not been moved**. Landing is a fast-forward of `main` to this branch once the owed checks
-below show real `test result` lines. (`BRANCH_REPORT.md`, which held this list before, is gitignored since
-`ca455ff9`, so this file is the record.)
+Lane: "commit and merge all branches". **Landed 2026-11-18: `main` fast-forwarded from `480e72c6` to
+`a2dfa2ca`** (`integrate/pass10-tape-port`, every mergeable branch), after the owed checks below. Not pushed:
+main is 139 commits ahead of `origin/main`. (`BRANCH_REPORT.md`, which held the owed list before, is
+gitignored since `ca455ff9`, so this file is the record.)
+
+Branches not merged into main, by decision:
+- `lora-cuda-leg` (`build/wt-lora-cuda`): the CUDA leg of the LoRA reference arm and the box-campaign draft,
+  made after the landing; awaiting the owner's word to merge.
+- `rebuild/v6-1d33e7da-ran-1109b` (`a6ce5f95`): the split post-condition fix; its port `fd8a06c0` is on main.
+  Kept because row `7e09559d` (the v6 rerun) records `a6ce5f95` as its code.
+- `span-pin-8a531e8-verdicts` (`~/qd-campaign/worktrees/span-pin-8a531e8`): another lane's verdict branch,
+  outside this lane's scope.
 
 ## What the branch holds
 
@@ -69,7 +77,8 @@ tree (`lappi-j4-pin`, ojas at `da2e81e`) reads the new lock on its next sync wit
 ## First command for the next session
 
 ```bash
-git -C /Users/bharath/Code/research/Lappi-decision merge-base --is-ancestor main integrate/pass10-tape-port && echo ff-ok
+git -C /Users/bharath/Code/research/Lappi-decision log --oneline -1 main && git -C /Users/bharath/Code/research/Lappi-decision branch --no-merged main
 ```
 
-Then read the owed job's log (`RC` lines and `test result` lines); land only if every red also exists on main.
+Expected: main at this handoff's commit or later; unmerged: `lora-cuda-leg`, `rebuild/v6-1d33e7da-ran-1109b`,
+`span-pin-8a531e8-verdicts`. Pushing main is the owner's decision.
