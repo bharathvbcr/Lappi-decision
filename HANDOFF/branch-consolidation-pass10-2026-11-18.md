@@ -26,7 +26,7 @@ below show real `test result` lines. (`BRANCH_REPORT.md`, which held this list b
 - Colab A100 bench: 7,592 / 7,931 tok/s at 8,192 / 16,384 tokens per step; 6.73 units/h (live meter);
   TPU v6e1 5.09 units/h, runtime unreachable. Operator dispatch not established.
 
-## Owed before landing (none of these is green)
+## Owed before landing (run 2026-11-18; results below the list)
 
 1. Non-GPU tests of `qd-preflight` and `qd-train-metal` (the crates the Tape-port rewrote; only compiled so far).
 2. `qd-prep` `job_split::tests::vani_export_loads_through_the_posting_door`: not run (needs the Vani checkout at
@@ -39,8 +39,19 @@ below show real `test result` lines. (`BRANCH_REPORT.md`, which held this list b
    not import `dedupe` or `lsh`, the qd-prep modules the merges changed, and the `main.rs` change touches no
    synth line; DevMap's trace could not answer (stopped at depth 8). GPU/Metal suites: not run.
 
-Items 1-4 are queued as one `mac_heavy` job (label `pass10-owed-tryN`, bounded retries on exit 75/76),
-script and log in the session scratchpad; its result goes into the next commit on this branch.
+### Result of the owed checks (2026-11-18, `mac_heavy` `pass10-owed-try1`, tip `ffa76737`, pinned layout)
+
+| step | RC | reading |
+| --- | --- | --- |
+| `cargo check --workspace --all-targets` | 0 | |
+| `cargo test -p qd-preflight` | 101 | 145 passed, 4 failed, all in `tests/schema_compat.rs`: "no usable Python (>= 3.11)" (`/usr/bin/python3` is 3.9.6), an environment refusal. Rerun with `QD_PYTHON` = the ml venv: **6 passed, 0 failed**. |
+| `cargo test -p qd-train-metal` | 0 | 60 passed, 3 ignored |
+| `cargo test -p qd-prep --lib` | 0 | 355 passed, including `vani_export_loads_through_the_posting_door ... ok` |
+| `qd-pin` (`make pin`'s command) | 1 | "ojas is at e97125a9 but upstream.lock.json pins 83c1b003". Fails identically with main's lock ("... pins da2e81e"): the live ojas checkout has moved past both; not a property of this branch. |
+| pytest, 9 files, integration vs main tree | 1 / 1 | 9 failed on both, same tests. 6 of them are **not run** in an archive tree (`git ls-files` / `git rev-parse` exit 128: no `.git`). The 4 `test_gaps_ledger` reds were rerun in the real worktrees: before `1c54de6f` the branch added 14 current records without `question` (28 offenders vs 14); after it, the same 4 tests fail on both trees for main's own reasons (main's 14 missing `question`, `GAP-J4-PIN-TARGET-REMOVED-2026-11-14` status `partly_resolved`, the 1-record partition gap, 4 cited ids absent from the ledger). The branch adds one test, which passes. |
+
+The ojas lock moves from `da2e81e` (main) to `83c1b003` (this branch, owner-approved). The J4 lane's pinned
+tree (`lappi-j4-pin`, ojas at `da2e81e`) reads the new lock on its next sync with main.
 
 ## Open decisions (owner / Fable)
 
