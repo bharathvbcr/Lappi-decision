@@ -261,8 +261,12 @@ def test_a_held_out_ledger_or_checkpoint_path_is_refused_too(env, tmp_path, monk
 # 4 -------------------------------------------------------------------------------------------
 
 
+# ("cuda", "bf16") was in this list until the owner admitted the CUDA leg (2026-11-18, the box
+# campaign path). It is now refused by the pre-registration rule below unless the run binds to a
+# box registration; every other CUDA dtype is still refused here.
 @pytest.mark.parametrize(
-    ("device", "dtype"), [("cpu", "bf16"), ("mps", "fp32"), ("cuda", "bf16"), ("cpu", "fp16")]
+    ("device", "dtype"),
+    [("cpu", "bf16"), ("mps", "fp32"), ("cuda", "fp32"), ("cuda", "fp16"), ("cpu", "fp16")],
 )
 def test_a_bad_device_dtype_pair_is_refused_before_anything_is_read(
     env, tmp_path, monkeypatch, device, dtype
@@ -271,6 +275,71 @@ def test_a_bad_device_dtype_pair_is_refused_before_anything_is_read(
     with pytest.raises(drv.LoraDriverRefusal, match="not one of"):
         drv.run(_cfg(env, tmp_path, device=device, dtype=dtype))
     assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def test_cuda_under_the_mac_only_default_registration_is_refused_before_anything_is_read(
+    env, tmp_path, monkeypatch
+):
+    _forbid(monkeypatch)
+    with pytest.raises(drv.LoraDriverRefusal, match="Mac rows only"):
+        drv.run(_cfg(env, tmp_path, device="cuda", dtype="bf16"))
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+@pytest.mark.parametrize(("device", "dtype"), drv.DEVICE_DTYPES)
+@pytest.mark.parametrize("name", ["lora-2b-box.draft.json", "next-box-2026-11-18.DRAFT.json"])
+def test_no_device_binds_to_a_draft_registration(env, tmp_path, monkeypatch, device, dtype, name):
+    _forbid(monkeypatch)
+    with pytest.raises(drv.LoraDriverRefusal, match="is a draft"):
+        drv.run(_cfg(env, tmp_path, device=device, dtype=dtype, prereg=tmp_path / name))
+    assert not (tmp_path / "ledger.jsonl").exists()
+
+
+def test_cuda_under_a_named_registration_passes_the_entry_checks(env, tmp_path):
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered-v2.json"
+    cfg = _cfg(env, tmp_path, device="cuda", dtype="bf16", prereg=parity)
+    drv.check_device_dtype(cfg.device, cfg.dtype)
+    drv.check_prereg_admits_device(cfg)
+
+
+def test_a_cuda_row_is_still_quick_but_not_for_its_device(env, tmp_path):
+    parity = REPO / "AUDIT" / "ojas-train-readiness-2026-11-09" / "parity-preregistered-v2.json"
+    cuda = drv.quick_reasons(
+        _cfg(env, tmp_path, device="cuda", dtype="bf16", prereg=parity), plan_batches=STEPS
+    )
+    assert any("one seed" in r for r in cuda)
+    assert any("never a promotion run" in r for r in cuda)
+    assert any("not a LoRA-2B registered row" in r for r in cuda)
+    assert not any("not a campaign device" in r for r in cuda)
+    for device, dtype in (("cpu", "fp32"), ("mps", "bf16")):
+        reasons = drv.quick_reasons(_cfg(env, tmp_path, device=device, dtype=dtype), STEPS)
+        assert any("not a campaign device" in r for r in reasons), device
+
+
+_FLA = "fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule"
+_REF = "transformers.models.qwen3_5.modeling_qwen3_5.torch_chunk_gated_delta_rule"
+
+
+def test_cuda_on_the_torch_reference_gdn_kernel_is_refused_and_cpu_mps_record_it():
+    with pytest.raises(drv.LoraDriverRefusal, match="torch reference on cuda"):
+        drv.check_linear_attention_kernels("cuda", {"chunk_gated_delta_rule": _REF})
+    assert drv.check_linear_attention_kernels("cuda", {"chunk_gated_delta_rule": _FLA}) == {
+        "chunk_gated_delta_rule": _FLA
+    }
+    for device in ("cpu", "mps"):
+        assert drv.check_linear_attention_kernels(device, {"chunk_gated_delta_rule": _REF}) == {
+            "chunk_gated_delta_rule": _REF
+        }
+
+
+def test_the_row_records_the_linear_attention_kernels_the_tower_bound(env, tmp_path):
+    drv.run(_cfg(env, tmp_path))
+    (row,) = Ledger(tmp_path / "ledger.jsonl").rows()
+    metric = row.metrics["train.linear_attention_kernels"]
+    assert metric.passed is True
+    kernels = json.loads(metric.value)
+    assert "chunk_gated_delta_rule" in kernels, kernels
+    assert all(isinstance(v, str) and v for v in kernels.values()), kernels
 
 
 # 5 -------------------------------------------------------------------------------------------

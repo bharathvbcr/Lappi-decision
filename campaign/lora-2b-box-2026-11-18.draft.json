@@ -1,0 +1,76 @@
+{
+  "name": "LoRA-2B box campaign on Colab A100s: 3 full-recipe seeds plus 3 shuffled-label control seeds (DRAFT)",
+  "recorded": "2026-11-18, before any CUDA LoRA-2B step of any kind has run: no cuda row exists in any ledger, no parity leg on cuda has run, and the only CUDA number is a throughput bench (AUDIT/colab-bench-2026-11-17, not a ledger row).",
+  "status": "DRAFT, NOT A REGISTRATION. tools/lora_reference_run.py refuses to bind any run to a file named *.draft.* (check_prereg_admits_device). It becomes a registration only when the owner or Fable rules on every item in open_rulings, the answers are written in, and it is committed under a non-draft name before the first seed's step 0. Nothing below moves a gate, a threshold, the val set or the held-out set (rule 2).",
+  "requested_by": "the owner, 2026-11-18: 'CUDA leg + box prereg' (the Colab compute units, about 2,497 on 2026-11-18).",
+  "design_by": "branch-consolidation session, as a proposal for the owner and Fable",
+
+  "inherits_unchanged": {
+    "what": "Everything this file does not name is campaign/lora-2b-preregistered.json's, verbatim, read at the commit this file is approved at.",
+    "keys": [
+      "base (Qwen/Qwen3.5-2B-Base, snapshot b1485b2f..., safetensors 928acbf1...)",
+      "recipe (width, batch: token_budget 35,403 / grad_accum 1 / batch_order seed, loss, lora r=16 alpha=16, head, optimizer, schedule)",
+      "recipe.steps.full_recipe: 1 epoch (12,176 steps per seed)",
+      "init (span_head, d17, lora_a, record_in_every_row)",
+      "controls.shuffled_label: 3 seeds on the full schedule, each ran and passed; a control that ran and failed on any seed still blocks",
+      "release_and_averaging",
+      "data.gates: the gates, thresholds, val set and held-out set are v5's (campaign/v5-preregistered.json, docs/promotion-decisions.json), unchanged"
+    ]
+  },
+
+  "data": {
+    "train_shard": {
+      "shard_hash": "94bef49aa2c13ed675d64d1d93b75ce201c2b47932596908e927c7172e01a0ac",
+      "source_on_disk": "build/v6-rebuild-rerun-2026-11-17/out/shards/train (ledger row 7e09559d, AUDIT/v6-rebuild-rerun-2026-11-17): snapshot ran, passed=true, data_snapshot_hash 1d33e7da...; code_fingerprint_version 2",
+      "report_only": "These sets are REPORT-ONLY in code until a byte-identity record lifts them (card ft-cacd1b718acf5eec8c6f113f679fdd49, Fable's ruling of 2026-10-23). A rule-3 rebuild on main a2dfa2ca was queued on 2026-11-18 (build/v6-rebuild-rule3-2026-11-18) and is compared file by file with the rerun copy; its outcome is not known when this draft is written. See open_rulings.report_only_stand_in."
+    },
+    "val_shard": {
+      "shard_hash": "58bd753fc93391f191f9f7ff2bf8a5ea3d1e990f83c33752c7399a951a62435b",
+      "where_read": "on the Mac only, by the scorer (proposal: see open_rulings.scoring_location)"
+    },
+    "what_leaves_the_mac": "Only the train shard directory, the train manifest it is bound to, the span-head init and its manifest, the code at the approved commit, and nothing else. Before any upload: qd-preflight with --run-target cloud over the train manifest must pass (no vani-agreed rows; ruling 12 of 2026-10-20). out/data/heldout and the val set never leave the Mac (rule 3).",
+    "held_out": "Never read by a training process (rule 3); read by the scorer on the Mac only."
+  },
+
+  "trainer": {
+    "tool": "tools/lora_reference_run.py --device cuda --dtype bf16 (branch lora-cuda-leg)",
+    "what_changed_for_cuda": "('cuda','bf16') admitted only under a non-default, non-draft --prereg; refused after the load if transformers bound chunk_gated_delta_rule to its torch reference; every row records train.linear_attention_kernels. Rows stay quick=True: the driver hardcodes it, and changing that is open_rulings.trainer_may_promote.",
+    "seeds": "PROPOSED 0, 1, 2 for the run and 0, 1, 2 for the shuffled-label control (open_rulings.seeds)"
+  },
+
+  "parity_before_any_seed": {
+    "what": "One quick parity run of the cuda/bf16 leg on the purpose-built 0.8B parity set (AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered-v2.json: same set, seed, init digests and batch order), judged by crates/qd-preflight qd-parity-judge against the torch legs' logs. Its rows are quick and bind to that parity registration, which needs an amendment adding the cuda leg before its step 0.",
+    "bound": "NOT PROPOSED HERE. Whether bound d' (|delta loss| <= 0.02 nats steps 1-50, EMA(0.9) <= 0.05 after) applies to cuda-bf16 against mps-bf16, against cpu-fp32, or another reading, is open_rulings.cuda_parity_bound.",
+    "dispatch": "The parity row must show train.linear_attention_kernels with chunk_gated_delta_rule bound to fla (the driver refuses the reference path on cuda)."
+  },
+
+  "hardware_and_budget": {
+    "runtime": "Google Colab Pro+ A100-SXM4-40GB via the Colab CLI (googlecolab/google-colab-cli 0.7.5), account chosen by the owner",
+    "rate": "6.73 compute units per A100-hour, read from `colab usage` on 2026-11-17 while one A100 ran; 13.46 and 20.19 with two and three concurrent A100 sessions on 2026-11-18 (three concurrent sessions were admitted)",
+    "throughput_estimate": "7,592-7,931 tokens/s from the throughput bench (random tokens, approximated objective, operator dispatch not established; AUDIT/colab-bench-2026-11-17). One registered epoch is 12,176 x 35,403 = 431 M tokens: 15.1-15.8 h by that bench. NOT a measurement of this trainer; the parity run's own step time replaces it.",
+    "cost_estimate": "about 102-106 units per run by the bench figure; 6 runs (3 seeds + 3 controls) about 610-640 units, against about 2,495 units on 2026-11-18. At about $10 per 100 units, each run is about $10-11, under rule 4's $20 single-GPU line; no 8xH100 job is involved.",
+    "wall_clock_cap_s": "PROPOSED 86400 per run (Colab Pro+ continuous-execution limit, 24 h): open_rulings.session_cap",
+    "schedule": "PROPOSED two waves of three concurrent sessions (seeds, then controls), about 2 x 16 h",
+    "auto_terminate": "PROPOSED: the run script calls `colab stop` on its own session after the checkpoint and loss log are downloaded and their sha256 recorded on the Mac; a run past its wall-clock cap is stopped by WallClockCap and writes a killed row. open_rulings.session_cap."
+  },
+
+  "environment": {
+    "proposal": "open_rulings.environment. The repo pins stack/train.lock (torch 2.11.0+cu128, transformers 5.17.0, flash-linear-attention 0.5.2, causal-conv1d 1.7.0, Python 3.12). The bench ran Colab's torch 2.14.1+cu130 on Python 3.13 with transformers 5.17.0, fla 0.5.2 and causal-conv1d 1.7.0. Whichever is ruled, every row records torch, transformers, fla and causal-conv1d versions (Environment.detect) and the kernels bound."
+  },
+
+  "ledger": {
+    "rows": "Every run writes its row on the VM to a ledger file named for this campaign; the file is brought back with the checkpoint after the run ends, never mid-append (tools/sync_box.sh's rule), and committed. A number in any report cites a row id (rule 5).",
+    "promotion": "Under rule 8 promotion needs 3 seeds on the full schedule plus the 3 shuffled-label controls that ran and passed, scored by v5's gates; and the trainer's rows are quick until open_rulings.trainer_may_promote is ruled."
+  },
+
+  "open_rulings": {
+    "trainer_may_promote": "The torch reference arm calls itself 'a reference and oracle for bound d', never a promotion run' and hardcodes quick=True. For this campaign to promote, the owner or Fable must rule that a cuda/bf16 row bound to this registration (non-draft) on the full schedule may be non-quick, and what replaces the arm as its own oracle (the ojas leg cannot run on CUDA; the CPU fp32 leg only reaches 0.8B at short schedules).",
+    "cuda_parity_bound": "Which bound and reading the cuda/bf16 parity run is judged by (see parity_before_any_seed.bound).",
+    "report_only_stand_in": "The original pinned shard directory is deleted; the only copy with shard_hash 94bef49a / 58bd753f is the 2026-11-17 rerun. shard_hash covers the header (snapshot, tokenizer, remap, counts, buckets, code fingerprint, corpus_rev, sequence_index_hash), not the token and label file bytes. May a rule-3 rebuild that is byte-identical to the rerun copy lift report-only?",
+    "environment": "stack/train.lock in a Python 3.12 venv on the VM, or Colab's base image with the recorded versions.",
+    "scoring_location": "Proposed: gates scored on the Mac from the downloaded checkpoints, so val and held-out never leave the Mac.",
+    "session_cap": "The per-run wall-clock cap and what stops the VM (proposed above). A detached-run survival test started 2026-11-18T21:13:38Z on a CPU session; its result is not in this draft.",
+    "seeds": "The seed values for the runs and the controls.",
+    "span_head_average": "release_and_averaging requires this campaign to declare, before any average is scored, whether a promotion-grade average takes --span-head-seed N or the averaged head."
+  }
+}

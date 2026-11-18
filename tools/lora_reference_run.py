@@ -14,12 +14,18 @@ every row it writes is ``quick`` and cannot promote (rule 8).
 ``AUDIT/ojas-train-readiness-2026-11-09/parity-preregistered.json``) is recorded in the row's recipe
 and quick reason, so the row never reads as a LoRA-2B registered row.
 
-Two device/dtype pairs only, the two torch legs of the 0.8B smoke:
+Three device/dtype pairs only:
 
 * ``--device mps --dtype bf16``: the frozen base resident in bf16, LoRA, D17 and span head in f32;
-* ``--device cpu --dtype fp32``: the tight pin.
+* ``--device cpu --dtype fp32``: the tight pin;
+* ``--device cuda --dtype bf16``: the MPS leg's layout on a CUDA GPU (owner's decision 2026-11-18,
+  the box-campaign path). Admitted only under a pre-registration that is neither the default
+  (``campaign/lora-2b-preregistered.json`` registers Mac rows only) nor a draft, and refused after
+  the load if transformers bound ``chunk_gated_delta_rule`` to its torch reference instead of fla's
+  kernel (the rule ``tools/real_ft_run.py`` applies). Its rows stay ``quick`` like every row here.
 
-Anything else is refused before a path is opened.
+Anything else is refused before a path is opened. Every row records which linear-attention
+kernels the loaded tower actually bound (``train.linear_attention_kernels``).
 
 What it writes, all of it only when the schedule ran to its last step:
 
@@ -53,7 +59,7 @@ import os
 import subprocess
 import sys
 import types
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Final
 
@@ -73,6 +79,7 @@ import torch
 # estimate and the batch-token rule are the ones every other ft row used.
 from real_ft_run import (
     BATCH_ORDER_SEED,
+    CAMPAIGN_DEVICES,
     MAX_WALL_CLOCK_CAP_S,
     REPO,
     _cost,
@@ -91,7 +98,12 @@ from real_tokenizer_pipeline import data_rules
 from qd_data.config import DataConfig
 from qd_data.schema import NOUL_LETTER, OPTION_LETTERS
 from qd_train import lora
-from qd_train.backbone import BackboneContractViolation, load_text_tower, remap_text_tower
+from qd_train.backbone import (
+    BackboneContractViolation,
+    linear_attention_on_reference_path,
+    load_text_tower,
+    remap_text_tower,
+)
 from qd_train.data_access import _file_sha256, assert_path_not_held_out, open_training_data
 from qd_train.heads import SpanPointerHead
 from qd_train.ledger import (
@@ -109,8 +121,13 @@ from qd_train.trainer import train_ft
 from qd_train.tristate import NotRun, Ran
 
 TOOL: Final[str] = "tools/lora_reference_run.py"
-#: The only pairs this driver runs: the 0.8B smoke's two torch legs (bound d').
-DEVICE_DTYPES: Final[tuple[tuple[str, str], ...]] = (("mps", "bf16"), ("cpu", "fp32"))
+#: The only pairs this driver runs: the 0.8B smoke's two torch legs (bound d'), and the MPS leg's
+#: layout on CUDA for the box campaign (admitted only by :func:`check_prereg_admits_device`).
+DEVICE_DTYPES: Final[tuple[tuple[str, str], ...]] = (
+    ("mps", "bf16"),
+    ("cpu", "fp32"),
+    ("cuda", "bf16"),
+)
 #: Answer rows in D17 order: sixteen option letters, then noul (the ojas leg reads it).
 ANSWER_LETTERS: Final[tuple[str, ...]] = (*OPTION_LETTERS, NOUL_LETTER)
 #: The attention kernel, named as real_ft_run names it.
@@ -192,8 +209,46 @@ def check_device_dtype(device: str, dtype: str) -> None:
     if (device, dtype) not in DEVICE_DTYPES:
         raise LoraDriverRefusal(
             f"--device {device!r} --dtype {dtype!r} is not one of {list(DEVICE_DTYPES)}: the "
-            "reference arm's torch legs are MPS bf16 and the fp32 CPU pin, and nothing else"
+            "reference arm's torch legs are MPS bf16, the fp32 CPU pin and CUDA bf16, and "
+            "nothing else"
         )
+
+
+def _is_draft(path: Path) -> bool:
+    """A file named ``*.draft.*`` (any case): a proposal, not a registration."""
+    return ".draft." in Path(path).name.lower()
+
+
+def check_prereg_admits_device(cfg: LoraRunConfig) -> None:
+    """No run binds to a draft, and a CUDA run never binds to the default pre-registration, whose
+    rows are Mac rows only (its ``status``: "quick, Mac only"); a CUDA run is a box run and binds to
+    a box campaign's own registration."""
+    if _is_draft(cfg.prereg):
+        raise LoraDriverRefusal(
+            f"--prereg {_prereg_label(cfg.prereg)} is a draft: a run binds to an approved "
+            "pre-registration, never to a proposal"
+        )
+    if cfg.device == "cuda" and Path(cfg.prereg).resolve() == PREREG_PATH.resolve():
+        raise LoraDriverRefusal(
+            f"--device cuda with {_prereg_label(PREREG_PATH)}: that registration's rows are Mac "
+            "rows only; a CUDA run binds to its box campaign's own pre-registration with --prereg"
+        )
+
+
+def check_linear_attention_kernels(device: str, bound: Mapping[str, str]) -> dict[str, str]:
+    """The kernels the loaded tower's linear-attention layers bound (``backbone``'s reading, never
+    assumed), or a refusal on CUDA when ``chunk_gated_delta_rule`` is transformers' torch reference:
+    ``tools/real_ft_run.py`` refuses the same, because a run on that path hits its wall-clock cap
+    having trained a fraction of the plan. CPU and MPS have no fla kernel, so there the reference
+    path is the only one and is recorded, not refused."""
+    kernels = dict(bound)
+    if device == "cuda" and "chunk_gated_delta_rule" in linear_attention_on_reference_path(kernels):
+        raise LoraDriverRefusal(
+            f"linear attention is bound to transformers' torch reference on cuda ({kernels}); "
+            "fla's chunk_gated_delta_rule did not import. Refusing rather than training on the "
+            "slow path."
+        )
+    return kernels
 
 
 def check_bounds(cfg: LoraRunConfig) -> None:
@@ -268,8 +323,9 @@ def quick_reasons(cfg: LoraRunConfig, plan_batches: int) -> list[str]:
     reasons = [
         "one seed (rule 8)",
         "LoRA reference arm: a reference and oracle for bound d', never a promotion run",
-        f"device {cfg.device!r} is not a campaign device: a smoke of the path",
     ]
+    if cfg.device not in CAMPAIGN_DEVICES:
+        reasons.append(f"device {cfg.device!r} is not a campaign device: a smoke of the path")
     if cfg.max_steps < plan_batches:
         reasons.append(max_steps_reason(cfg.max_steps))
     if Path(cfg.prereg).resolve() != PREREG_PATH.resolve():
@@ -400,6 +456,7 @@ def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
     pre-registration binding (``qd-prereg-bind``, run as a subprocess, last because it is the only
     check that spawns a process). Returns the v6 ``DataConfig`` it checked with."""
     check_device_dtype(cfg.device, cfg.dtype)
+    check_prereg_admits_device(cfg)
     check_bounds(cfg)
     check_purpose(cfg)
     config = check_data_rules(cfg.data_config if cfg.data_config is not None else DataConfig())
@@ -473,6 +530,7 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         keep_stored_dtype=stored.f32_names,
         training=False,
     )
+    kernels = check_linear_attention_kernels(cfg.device, tower.linear_attention_kernels)
     tower = remap_text_tower(tower, reader.remap)
     model = tower.model
     ids = answer_ids(reader, cfg.tokenizer_json)
@@ -600,6 +658,10 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         "init.f32_names_sha256": ("lora.StoredDtypes.f32_names_sha256", stored.f32_names_sha256),
         "corpus.plan_order_digest": ("real_ft_run.plan_order_digest", order_digest),
         "corpus.train_shard_hash": ("ShardHeader.shard_hash()", reader.header.shard_hash()),
+        "train.linear_attention_kernels": (
+            "backbone.linear_attention_kernels of the loaded tower: {kernel: the function bound}",
+            json.dumps(kernels, sort_keys=True),
+        ),
     }
     for name, (what, value) in formulas.items():
         recorder.metric(name, _stat(what, value, value))
