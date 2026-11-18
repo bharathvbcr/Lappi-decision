@@ -5,13 +5,14 @@ Lane: "commit and merge all branches". **Landed 2026-11-18: `main` fast-forwarde
 main is 139 commits ahead of `origin/main`. (`BRANCH_REPORT.md`, which held the owed list before, is
 gitignored since `ca455ff9`, so this file is the record.)
 
-Branches not merged into main, by decision:
-- `lora-cuda-leg` (`build/wt-lora-cuda`): the CUDA leg of the LoRA reference arm and the box-campaign draft,
-  made after the landing; awaiting the owner's word to merge.
-- `rebuild/v6-1d33e7da-ran-1109b` (`a6ce5f95`): the split post-condition fix; its port `fd8a06c0` is on main.
-  Kept because row `7e09559d` (the v6 rerun) records `a6ce5f95` as its code.
-- `span-pin-8a531e8-verdicts` (`~/qd-campaign/worktrees/span-pin-8a531e8`): another lane's verdict branch,
-  outside this lane's scope.
+Then, on the owner's word ("merge others", 2026-11-18), every remaining branch:
+- `lora-cuda-leg`: rebased onto main and fast-forwarded (`85e90752..3015c642`): the CUDA leg of the LoRA
+  reference arm and `campaign/lora-2b-box-2026-11-18.draft.json` (10 open rulings).
+- `rebuild/v6-1d33e7da-ran-1109b` (`1e60d9d7`) and `span-pin-8a531e8-verdicts` (`39ae76dc`): merged with
+  strategy `ours`, tree unchanged; their content was already on main (ports `47f1f118`, `9f1ee1fc`,
+  `31f1022e`, `fd8a06c0`; `git cherry` equivalence). The branches and their worktrees are kept: row `7e09559d`
+  records `a6ce5f95` as its code.
+`git branch --no-merged main` is empty.
 
 ## What the branch holds
 
@@ -80,5 +81,4 @@ tree (`lappi-j4-pin`, ojas at `da2e81e`) reads the new lock on its next sync wit
 git -C /Users/bharath/Code/research/Lappi-decision log --oneline -1 main && git -C /Users/bharath/Code/research/Lappi-decision branch --no-merged main
 ```
 
-Expected: main at this handoff's commit or later; unmerged: `lora-cuda-leg`, `rebuild/v6-1d33e7da-ran-1109b`,
-`span-pin-8a531e8-verdicts`. Pushing main is the owner's decision.
+Expected: main at this handoff's commit or later; no unmerged branch. Pushing main is the owner's decision.
