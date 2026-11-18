@@ -20,8 +20,12 @@ active: `train_mode: true`, `gradient_checkpointing_active: true`), 4096-token s
 Step 0 was 3.6 s (b2) and 28.9 s (b4): kernel compile/autotune, excluded as warmup.
 
 Base weights: safetensors sha256 `928acbf1...` **matches the registered one** (verified in both runs).
-Kernels: `fla 0.5.2` (Triton) and `causal-conv1d 1.7.0` both loaded (`kernel_modules_loaded` lists
-`fla.ops.*` and `causal_conv1d_cuda`). `transformers 5.17.0` (the repo pin). `torch 2.14.1+cu130`, which is
+Kernels: `fla 0.5.2` (Triton) and `causal-conv1d 1.7.0` were installed and **imported**
+(`kernel_modules_loaded` lists `fla.ops.*` and `causal_conv1d_cuda`; the list is capped at 12 entries).
+**Which GatedDeltaNet operator dispatched is not established**: an import is a side effect, not a dispatch,
+and the bench's module-level probe of `transformers.models.qwen3_5.modeling_qwen3_5` read
+`chunk_gated_delta_rule: MISSING`. The planned torch-fallback comparison run (kernels uninstalled) was not
+run, so the cost of not having the kernels is also unmeasured. `transformers 5.17.0` (the repo pin). `torch 2.14.1+cu130`, which is
 **not** the repo pin (`2.11.0+cu128`); Python 3.13.
 
 ## What it implies (inferred from the bench, not measured end to end)
@@ -51,7 +55,9 @@ The third-party snapshot of 5.4 units/h for the A100 (March 2026) was low by ~25
    The registered recipe's D17 head and span head are not run, and the full-vocabulary lm_head (which the
    registered recipe does not use) is not computed.
 3. **No data loading, no eval, no checkpoint writing** in the loop.
-4. **The operator is fla's Triton kernel**, which is not the repo's reference operator. Rule 9 requires a
+4. **The operator that ran is not established** (see Kernels above); if it was fla's Triton kernel, that is
+   not the repo's reference operator. A training arm must record dispatch the way `python/qd_train/backbone.py`
+   does, not infer it from imports. Rule 9 requires a
    parity target to name its rule; a parity check against the CPU fp32 leg (row `d81e58bf`) is owed before any
    CUDA training claim. Numerical parity was **not** tested.
 5. **The reference arm does not support CUDA** (`tools/lora_reference_run.py:107` allows only mps/bf16 and
