@@ -28,15 +28,17 @@
   sets, is not bounded by it. It is synthetic, quick, and cannot promote anything.
 
 ## Open
-- **Owner, before any Vani row:** R12 scope naming EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS; role_fit labels and titles/locations
-  travelling; the one held-out read (a new J1 supplement key). Each needs a security-impact statement.
-- **Not built yet (only after those answers):** the door constant for the quick2 exception, a quick2 train scope in the exporter and the
-  driver, the Mac scoring mode.
-- **Budget:** the gate adapter ran at 2538 tok/s on short rows; at that rate an epoch of 32.9 M tokens is about
-  3.6 h, a seed about 10.8 h, over the registered 27 h for three seeds. The registration stops the arm after
-  seed 0 if seed 0's rate projects past 27 h; the cap is not raised.
-- Merge wave3/quick2-gate; push main: owner's call.
-- Gaps: GAP-J5-NEXTWAVE-NAV-…, GAP-J5-ORDERING-RULING-NAV-…, GAP-QUICK2-GATE-AMENDMENT-NAV-…, GAP-DATA-HF-ARCHIVE-HOLDS-HELDOUT-OFF-MAC-2026-11-19.
+- **Owner answered (20:10Z, AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-quick2-r12-and-heldout.md):** R12 "Yes, quick2 only";
+  role_fit and titles/locations "As registered"; held-out "One read"; merge wave3 (done: main at 9bb8219c, not pushed);
+  lappi-decision-data-2026 "Restore, then delete" (done; gap closed). qd-campaign-archive-2026 remains uninspected.
+- **Next lane: the training phase, not built yet.** In order, each with tests that fail first:
+  1. the door constant for EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS in qd-preflight (security-impact statement from the ruling file);
+  2. a quick2 train scope in the exporter and the driver (agreed train rows + J4 floor, as registered);
+  3. the J1 supplement key amendment_2026_11_19_lora_quick2_supplement (committed alone);
+  4. the Mac scoring mode (val, then the frozen row, then one held-out read per test set).
+- **Budget:** the gate adapter ran at 2538 tok/s (short rows); at that rate a seed is about 10.8 h, so three seeds exceed the
+  registered 27 h; the registration stops the arm after seed 0 if seed 0's rate projects past 27 h. The cap is not raised.
+- Push main: owner's call.
 
 ## First command for the next lane
 ```
