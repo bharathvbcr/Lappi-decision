@@ -1,0 +1,91 @@
+{
+  "format": "lappi-job-preregistration.v1",
+  "name": "job-model-j5-lora-quick-2026-11-19",
+  "written_utc": "2026-11-19",
+  "status": "Not J1's arm e. The J4 refuter verdict 'not pursued (underpowered)' stands on all four slots and both test sets. This arm exists by the owner's ruling of 2026-11-19 ('J5 LoRA, quick'); it is quick and exploratory, enters no refuter, size pick, trained_vs_zero_shot, 4B or promotion decision, and J6 serves nothing from it. Binding from its commit; written before any J5 export, upload, CUDA step or J5 metric.",
+  "exception": "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS",
+  "ruled_by": "the owner (AskUserQuestion answers 'Amend: train rows' and 'J5 LoRA, quick', then 'Download all that's needed and work on it; Ask fable and proceed', 2026-11-19) and Fable (claude-fable-5-2, 2026-11-19); both verbatim in AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-r12-amend-and-j5.md (commit 3922744e)",
+  "label_on_every_row": "quick; exploratory; designed after J4 test verdict strings and one refuter comparison's numbers were read; cannot promote (rules 2, 8); J4 refuter verdict 'not pursued (underpowered)' stands",
+  "read_before_writing": "J4 step-8 verdict strings (refuter, size pick, trained_vs_zero_shot), the owner flag on seniority, the BINN readings (HANDOFF/job-model-j4-2026-11-13.md), and the role_fit arm-d-vs-Haiku refuter comparison's numbers that step 8's decisions command printed (recorded in amendment_2026_11_16_j4_binn_arm_scorer.read_before_writing). No J5 number of any kind exists.",
+  "scope": {
+    "slots": [
+      "career.jd_role_fit",
+      "career.jd_sponsorship",
+      "career.jd_work_mode",
+      "career.jd_seniority"
+    ],
+    "excluded": "career.kb_match: its rows embed the owner KB digest and target summary (J1 kb_match.architecture), and job-pool emits no kb_match rows (crates/qd-prep/src/job_pool.rs:11-12)."
+  },
+  "base": {
+    "model": "Qwen/Qwen3.5-2B-Base",
+    "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
+    "why": "arm d, the same-readout zero-shot baseline, exists only at 2B; J4's size pick is 2B. Base weights are public and download anonymously on the VM; no HF token is placed on a Colab VM."
+  },
+  "objective_and_readout": {
+    "prompt": "qd_runtime::render format 2, one prompt per (posting, slot), as arm d (amendment_2026_11_14_j4_arm_d_context.prompt), with the bare context (empty target summary) on Colab and on the Mac, as arm c used. Every role_fit number is labelled 'bare; labels were read under the owner summary'.",
+    "readout": "final-norm state at the last prompt token dotted with the tied embedding rows of the slot's K option letters; softmax over K; cross-entropy against the row's label index. No D17 delta, no span head, no remap, no noul row.",
+    "lora": "r=16, alpha=16, dropout 0, on the registered suffixes; lr 2e-4, weight decay 0.01, clip 1.0; python/qd_train/lora.py (attach_lora, lora_param_groups, lora_schedule)",
+    "dtype": "bf16 on CUDA; gradient checkpointing on and recorded"
+  },
+  "rows": {
+    "train_real": {
+      "what": "pool-v2 agreed rows, train split only, redacted by the pool build",
+      "rows_sha256": "4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148",
+      "pool_report_sha256": "c146051022d5b05305ffb673cc1e4f5cb6ba15aa5aabc2316f4839d39f81988d",
+      "counts_as_recorded": "8,036 rows over 4,575 texts, longest 3,984 tokens (features/2b/train/report.json)"
+    },
+    "train_synthetic": {
+      "what": "the J4 synthetic floor (ledger kind job-model-j4-synthetic-floor, built 2026-11-14)",
+      "rows_sha256": "8c8a8472bdd9f54c27662b7b24c339ec9cc933729653adcc39e6d694d4b51311",
+      "counts_as_recorded": "4,041 rows"
+    },
+    "not_uploaded": "sonnet_single and d1_single pools; val; test_time; test_employer; heldout_owner; posting-door signatures; events snapshot; posting keys; teacher ids or readings; arm-d/summary.txt; KB digest. Every pin is re-verified by sha256 on the Mac after the 2026-11-19 restore before any export."
+  },
+  "export": {
+    "tool": "qd-heads j5-export (Mac), reusing zero_shot::build_prompt, slot_prompts and letter_ids (crates/qd-heads/src/zero_shot.rs)",
+    "format": "qd-j5-colab-rows.v1",
+    "projection": "per line: ordinal index, slot, token ids, label index, K, letter ids. No posting_key, hashed id, teacher, reading or row_version_sha256; the index-to-row map stays on the Mac.",
+    "screens": "verifies the pool report and rows sha256; refuses any held-out path segment, any split other than train, and any family outside the four slots; never opens arm-d/summary.txt; re-runs the residual and secret_like_prefix screens over every rendered prompt (title and location are screened, never redacted).",
+    "door": "the export manifest states split train, redacted true, format qd-j5-colab-rows.v1 and the pool pin; it passes qd-train-data --run-target cloud-train-rows:EXC-2026-11-19-J5-COLAB-TRAIN-ROWS before upload; plain cloud and an unstated target still refuse. The uploader sends only files the export manifest lists by sha256."
+  },
+  "trainer": {
+    "tool": "tools/job_lora_run.py (new): refuses drafts and any registration other than this file, refuses the torch-reference chunk_gated_delta_rule on CUDA (check_linear_attention_kernels), records train.linear_attention_kernels and the environment, writes a ledger row, a loss log and an adapter checkpoint at each epoch end. tools/lora_reference_run.py is not used or changed (it is the v1 bound-d' oracle).",
+    "seeds": [
+      0,
+      1,
+      2
+    ],
+    "schedule": "3 epochs; batch at most 16,384 tokens; lora_schedule; adapter checkpoint at each epoch end",
+    "environment": "stack/train.lock in a Python 3.12 uv venv on the VM (torch 2.11.0+cu128, transformers 5.17.0, flash-linear-attention 0.5.2, causal-conv1d 1.7.0). If it will not install on the image, stop and report; no fallback to Colab's own torch."
+  },
+  "smoke_before_any_vani_row": {
+    "rows": "synthetic floor only",
+    "steps": [
+      "record linear_attention_kernels; stop if chunk_gated_delta_rule is the torch reference",
+      "parity: 2B final-norm last-token vectors on the 4,041 floor contexts against features/2b/floor/vec.f32 (ojas da2e81e); report max row rel-L2 against J1 inference_readiness.jd_star's 1e-3, naming the GDN rule 'published' (rule 9); bf16 may exceed 1e-3 and is reported; the stop condition is any fixed-probe top-1 flip",
+      "50 LoRA steps on floor rows; the loss log returns to the Mac",
+      "the same adapter's floor letter-logits on CUDA against Mac MPS, flips counted"
+    ],
+    "caveat": "floor rows are at most 109 tokens (floor-lengths.json): cap length is not exercised on CUDA by the smoke"
+  },
+  "selection_and_heldout": {
+    "selection": "on the Mac, val only: one epoch from {1, 2, 3} by mean val macro-F1 over seeds and slots, ties to the earlier epoch; per-seed per-slot temperature by the J4 procedure. Val is at most 91 labelled lines per slot, so no grid is run and every recall@0.90 carries precision_unattainable_on_val.",
+    "freeze": "a job-model-j5-quick-frozen ledger row names each adapter's sha256, the epoch and the temperatures before any held-out read",
+    "heldout": "one read per test set (test_time pooled, test_employer), on the Mac, through the J4 held-out door, after the frozen row and the J1 supplement row (amendment_2026_11_19_j5_quick_supplement)",
+    "reporting": "beside arm d and the selected arm c at 2B, with J4's floor, caps and bootstrap, read one way only: 'above' or 'not shown', never 'worse' (BINN precedent). Arm d's first-letter position bias makes 'above arm d' a weak bar and every report says so."
+  },
+  "hardware_and_budget": {
+    "runtime": "Google Colab Pro+ A100-SXM4-40GB via the colab CLI 0.7.5",
+    "rate": "6.73 compute units per A100-hour (colab usage, 2026-11-17)",
+    "cost_estimate": "at most 8,036 x 4,096 = 32.9 M tokens per epoch; at the bench's 7.6k tok/s at most 72 min per epoch, 3.6 h per seed, about 73 units for three seeds (bench: random rows, dispatch unestablished; the smoke's own step time replaces it). Cap total 15 h = about 101 units, about $10, under rule 4's $20 single-GPU line; no 8xH100 job.",
+    "wall_clock_cap": "5 h per seed, 15 h in total; the smoke has its own 1 h cap",
+    "auto_terminate": "rows are deleted from the VM, then colab stop, after each seed's adapters and loss log are downloaded and their sha256 recorded on the Mac",
+    "sequencing": "seeds run sequentially, one session at a time"
+  },
+  "ledger": "ledger/job-model-j5-quick-2026-11-19.jsonl: rows written on the VM are brought back with the checkpoint after the run ends, never mid-append, and committed. A number in any report cites a row id (rule 5).",
+  "kill_and_stop": {
+    "rule_2": "no threshold, seed count, held-out set or bar in this file is moved after it is committed",
+    "amendments": "an amendment is a new dated key committed alone; it never edits a committed value",
+    "stop": "any refusal by the door, the exporter screens, the dispatch check or the smoke's flip condition stops the arm; it is reported, not worked around"
+  }
+}
