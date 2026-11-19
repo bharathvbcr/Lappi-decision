@@ -1062,7 +1062,7 @@ def test_the_quick2_gate_adapter_trains_50_steps_on_cuda_with_tf32_off(q2world, 
     floor = write_quick2_export(tmp, rows, reg_path, base_sha, scope="synthetic-only", name="f")
     out = tmp / "out"
     term = drv.run(cfg_for(floor, snapshot, out, reg_path, device="cuda", dtype="bf16",
-                           epochs=None, max_steps=QUICK2_STEPS))
+                           epochs=None, max_batch_tokens=None, max_steps=QUICK2_STEPS))
     assert term["status"] == "completed" and term["kind"] == "job-model-lora-quick2-train"
     assert term["tf32"] == {"cuda_matmul_allow_tf32": False, "cudnn_allow_tf32": False,
                             "float32_matmul_precision": "highest"}
@@ -1103,7 +1103,8 @@ def test_quick2_logits_on_mps_record_the_scorer_dtype_and_take_fp32_only_on_a_ra
     monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
     out = tmp / "mps-out"
     term = drv.run(cfg_for(gate, snapshot, out, reg_path, mode="smoke-logits", device="mps",
-                           dtype="bf16", epochs=None, adapter=adapter, adapter_sha256=adapter_sha))
+                           dtype="bf16", epochs=None, max_batch_tokens=None, adapter=adapter,
+                           adapter_sha256=adapter_sha))
     assert term["status"] == "completed" and term["kind"] == "job-model-lora-quick2-smoke-logits"
     assert term["scorer_dtype"] == ("fp32" if fail_bf16 else "bf16")
     assert (term["scorer_dtype_departure"] is not None) == fail_bf16
@@ -1112,5 +1113,5 @@ def test_quick2_logits_on_mps_record_the_scorer_dtype_and_take_fp32_only_on_a_ra
     monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", "1")
     with pytest.raises(drv.JobLoraRefusal, match="PYTORCH_ENABLE_MPS_FALLBACK"):
         drv.run(cfg_for(gate, snapshot, tmp / "mps-out2", reg_path, mode="smoke-logits",
-                        device="mps", dtype="bf16", epochs=None, adapter=adapter,
-                        adapter_sha256=adapter_sha))
+                        device="mps", dtype="bf16", epochs=None, max_batch_tokens=None,
+                        adapter=adapter, adapter_sha256=adapter_sha))
