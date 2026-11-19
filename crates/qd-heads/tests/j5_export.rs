@@ -452,7 +452,7 @@ fn a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context() {
 
 #[test]
 fn parity_floor_rows_are_the_bare_contexts_cut_as_the_floor_features_were() {
-    let w = world("parity", Case::default());
+    let w = world("parity-floor", Case::default());
     // A parity export opens no pool file.
     std::fs::remove_file(&w.agreed).unwrap();
     std::fs::remove_file(&w.report).unwrap();
