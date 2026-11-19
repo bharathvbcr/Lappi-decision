@@ -40,6 +40,12 @@ REAL_REGISTRATION = REPO / drv.REGISTRATION_REL
 VOCAB, HIDDEN = tb.TINY_VOCAB, tb.TINY_HIDDEN
 HEX = "ab" * 32
 
+# Where the tiny model runs. Where causal-conv1d's CUDA extension is installed (stack/train.lock,
+# the Colab VM) transformers routes Qwen3.5's short conv through it for every device, and it refuses
+# CPU tensors ("Expected x.is_cuda() to be true", 8 tests, Colab A100 2026-11-19). So the tiny model
+# runs on CUDA when a GPU is present and on CPU otherwise (the Mac ml venv has no causal-conv1d).
+TINY_DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
+
 
 def sha(path: Path) -> str:
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -168,7 +174,7 @@ def cfg_for(rows_dir: Path, snapshot: Path, out: Path, reg: Path, **over) -> drv
         registration=reg,
         rows_dir=rows_dir,
         base=snapshot,
-        device="cpu",
+        device=TINY_DEVICE,
         dtype="fp32",
         seed=0,
         epochs=1,
@@ -451,7 +457,7 @@ def test_a_row_longer_than_the_budget_is_refused():
 
 
 def tiny_model(snapshot: Path):
-    loaded = drv.load_base(snapshot, device="cpu", dtype="fp32", width=64)
+    loaded = drv.load_base(snapshot, device=TINY_DEVICE, dtype="fp32", width=64)
     return loaded
 
 
@@ -460,9 +466,9 @@ def test_the_last_position_vector_of_a_right_padded_batch_equals_the_row_alone(s
     model = loaded.tower.model.eval()
     rows = [drv.parse_row(r, r["i"], "t") for r in make_rows(6, seed=3)]
     with torch.no_grad():
-        together = drv.last_hidden(model, drv.collate(rows, list(range(6)), "cpu"))
+        together = drv.last_hidden(model, drv.collate(rows, list(range(6)), TINY_DEVICE))
         for j in range(6):
-            alone = drv.last_hidden(model, drv.collate(rows, [j], "cpu"))
+            alone = drv.last_hidden(model, drv.collate(rows, [j], TINY_DEVICE))
             assert torch.allclose(together[j], alone[0], atol=1e-5), j
     assert len({len(r.ids) for r in rows}) > 1
 
