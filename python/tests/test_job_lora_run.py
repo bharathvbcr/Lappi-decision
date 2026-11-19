@@ -1117,3 +1117,164 @@ def test_quick2_logits_on_mps_record_the_scorer_dtype_and_take_fp32_only_on_a_ra
         drv.run(cfg_for(gate, snapshot, tmp / "mps-out2", reg_path, mode="smoke-logits",
                         device="mps", dtype="bf16", epochs=None, max_batch_tokens=None,
                         adapter=adapter, adapter_sha256=adapter_sha))
+
+
+
+# --- the successor's training phase (quick2 train scope) ---------------------------------------
+
+IN_FORCE = {drv.QUICK2_IN_FORCE_AMENDMENT: {"exception_in_force": {"id": drv.QUICK2_EXCEPTION_ID}}}
+
+
+def quick2_train_export(tmp: Path, rows: list[dict], reg: Path, base_sha: str, name: str = "q2t"):
+    tokens = sum(len(r["ids"]) for r in rows)
+
+    def edit(m):
+        m.update(
+            exception=drv.QUICK2_EXCEPTION_ID,
+            registration=drv.QUICK2_REL,
+            run_target=f"cloud-train-rows:{drv.QUICK2_EXCEPTION_ID}",
+        )
+        m["counts"]["tokens"] = tokens
+
+    return write_export(tmp, rows, reg, base_sha, scope="train", manifest_edit=edit, name=name)
+
+
+@pytest.fixture
+def q2train(tmp_path, monkeypatch, snapshot):
+    base_sha = sha(snapshot / "model.safetensors")
+    rows = make_rows(12, source="real")
+    reg = fake_quick2(tmp_path, monkeypatch, base_sha, n_slot_of(rows))
+    data = json.loads(reg.read_text(encoding="utf-8"))
+    data.update(IN_FORCE)
+    reg.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    d = quick2_train_export(tmp_path, rows, reg, base_sha)
+    return tmp_path, reg, base_sha, rows, d
+
+
+def train_cfg(d, snapshot, out, reg, **over):
+    base = dict(mode="train", device="cuda", dtype="bf16", seed=0, epochs=None,
+                max_batch_tokens=None, max_steps=None, wall_clock_cap_s=3600.0)
+    base.update(over)
+    return cfg_for(d, snapshot, out, reg, **base)
+
+
+def test_the_quick2_train_scope_is_admitted_only_with_its_exception_in_force(q2train, snapshot):
+    tmp, reg_path, _, _, d = q2train
+    reg = drv.load_registration(reg_path)
+    adm = drv.admit_rows(d, reg)
+    assert adm.scope == "train" and adm.manifest["exception"] == drv.QUICK2_EXCEPTION_ID
+    assert drv.check_config(train_cfg(d, snapshot, tmp / "o", reg_path), reg, adm) == []
+    data = json.loads(reg_path.read_text(encoding="utf-8"))
+    data.pop(drv.QUICK2_IN_FORCE_AMENDMENT)
+    reg_path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    reg2 = drv.load_registration(reg_path)
+    base_sha = sha(snapshot / "model.safetensors")
+    d2 = quick2_train_export(tmp, make_rows(12, source="real"), reg_path, base_sha, name="q2t-nf")
+    adm2 = drv.admit_rows(d2, reg2)
+    with pytest.raises(drv.JobLoraRefusal, match="not in force"):
+        drv.check_config(train_cfg(d2, snapshot, tmp / "o2", reg_path), reg2, adm2)
+
+
+def test_a_quick2_seed_is_the_registered_shape(q2train, snapshot):
+    tmp, reg_path, _, _, d = q2train
+    reg = drv.load_registration(reg_path)
+    adm = drv.admit_rows(d, reg)
+    for over, why in (
+        ({"max_steps": 50}, "full schedule"),
+        ({"epochs": 1}, "registered epochs"),
+        ({"max_batch_tokens": 64}, "budget"),
+        ({"device": "cpu"}, "CUDA"),
+        ({"seed": 3}, "seeds"),
+        ({"wall_clock_cap_s": 9 * 3600.0 + 1}, "wall-clock-cap"),
+        ({"seed": 1}, "prior-ledger"),
+    ):
+        with pytest.raises(drv.JobLoraRefusal, match=why):
+            drv.check_config(train_cfg(d, snapshot, tmp / "o", reg_path, **over), reg, adm)
+
+
+def _train_row(reg, adm, seed, status="completed", wall=3600.0, real=None):
+    return {"kind": "job-model-lora-quick2-train", "status": status, "rows_scope": "train",
+            "seed": seed, "registration": {"sha256": reg.sha256},
+            "rows_manifest_sha256": adm.manifest_sha256, "train_wall_s": wall,
+            "real_tokens": real if real is not None else 3 * adm.manifest["counts"]["tokens"],
+            "run_id": f"r{seed}"}
+
+
+def test_seeds_1_and_2_need_completed_prior_seeds_a_continue_projection_and_room_in_27_h(
+    q2train, snapshot
+):
+    tmp, reg_path, _, _, d = q2train
+    reg = drv.load_registration(reg_path)
+    adm = drv.admit_rows(d, reg)
+    ledger = tmp / "prior.jsonl"
+
+    def check(seed, rows, cap=3600.0):
+        ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        cfg = train_cfg(d, snapshot, tmp / "o", reg_path, seed=seed, prior_ledger=ledger,
+                        wall_clock_cap_s=cap)
+        return drv.check_config(cfg, reg, adm)
+
+    proj = {"kind": "job-model-lora-quick2-projection", "verdict": "continue",
+            "registration": {"sha256": reg.sha256}}
+    s0 = _train_row(reg, adm, 0)
+    assert check(1, [s0, proj]) == []
+    with pytest.raises(drv.JobLoraRefusal, match="projection"):
+        check(1, [s0])
+    with pytest.raises(drv.JobLoraRefusal, match="projection"):
+        check(1, [s0, {**proj, "verdict": "stop"}])
+    with pytest.raises(drv.JobLoraRefusal, match="completed seeds"):
+        check(2, [s0, proj])
+    with pytest.raises(drv.JobLoraRefusal, match="total"):
+        check(1, [_train_row(reg, adm, 0, wall=20 * 3600.0), proj], cap=9 * 3600.0)
+    assert check(2, [s0, _train_row(reg, adm, 1), proj]) == []
+    with pytest.raises(drv.JobLoraRefusal, match="once"):
+        check(1, [s0, _train_row(reg, adm, 1), proj])
+
+
+def test_the_projection_is_arithmetic_and_written_once(q2train):
+    tmp, reg_path, _, _, d = q2train
+    reg = drv.load_registration(reg_path)
+    adm = drv.admit_rows(d, reg)
+    cases = [
+        ([_train_row(reg, adm, 0, wall=3 * 3600.0)], "continue", 9 * 3600.0),
+        ([_train_row(reg, adm, 0, wall=10 * 3600.0)], "stop", 30 * 3600.0),
+        ([_train_row(reg, adm, 0, status="killed", wall=9 * 3600.0,
+                     real=adm.manifest["counts"]["tokens"])], "stop", 81 * 3600.0),
+    ]
+    for n, (rows, verdict, projected) in enumerate(cases):
+        ledger = tmp / f"proj-{n}.jsonl"
+        ledger.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        row = drv.quick2_projection(reg_path, d, ledger)
+        assert (row["verdict"], row["projected_s"]) == (verdict, pytest.approx(projected))
+        with pytest.raises(drv.JobLoraRefusal, match="already"):
+            drv.quick2_projection(reg_path, d, ledger)
+    bad = tmp / "proj-bad.jsonl"
+    bad.write_text(json.dumps(_train_row(reg, adm, 0, real=5)) + "\n", encoding="utf-8")
+    with pytest.raises(drv.JobLoraRefusal, match="real_tokens"):
+        drv.quick2_projection(reg_path, d, bad)
+
+
+def test_a_train_run_refuses_a_held_out_path_before_anything_else(world, snapshot):
+    tmp, reg, base_sha = world
+    held = tmp / "heldout" / "rows"
+    held.parent.mkdir()
+    d = write_export(tmp, make_rows(8), reg, base_sha, scope="synthetic-only", name="x")
+    d.rename(held)
+    with pytest.raises(drv.JobLoraRefusal, match="held-out"):
+        drv.run(cfg_for(held, snapshot, tmp / "out", reg, max_steps=2))
+    with pytest.raises(drv.JobLoraRefusal, match="held-out"):
+        drv.run(cfg_for(held.parent.parent / "x2", snapshot, tmp / "heldout" / "out", reg))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="not run: a quick2 seed is CUDA-only")
+def test_a_quick2_seed_stamps_its_own_family_and_runs_tf32_off(q2train, snapshot):
+    tmp, reg_path, _, _, d = q2train
+    out = tmp / "seed0"
+    term = drv.run(train_cfg(d, snapshot, out, reg_path))
+    assert term["status"] == "completed" and term["exception"] == drv.QUICK2_EXCEPTION_ID
+    assert term["tf32"]["float32_matmul_precision"] == "highest"
+    from safetensors import safe_open
+
+    ad = term["adapters"][-1]
+    with safe_open(str(out / ad["file"]), framework="pt") as fh:
+        assert fh.metadata()["family"] == "job-model-lora-quick2"

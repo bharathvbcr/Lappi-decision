@@ -101,9 +101,12 @@ class Binding:
     kind_prefix: str
     #: The exception id the registration names.
     exception: str
-    #: Whether rows may travel under it; the successor's is named, not in force.
-    exception_in_force: bool
+    #: The scopes whose manifests state the exception and pass the cloud-train-rows door; the
+    #: other scopes are synthetic and state none.
+    in_force_scopes: tuple[str, ...]
     scopes: tuple[str, ...]
+    #: The per-seed wall-clock cap of a train run (the registration's hardware_and_budget).
+    train_cap_s: float
     #: Where the stop is recorded, for a stopped arm; every model mode refuses it.
     stopped: str | None = None
 
@@ -114,8 +117,9 @@ J5_BINDING: Final[Binding] = Binding(
     family=FAMILY,
     kind_prefix="job-model-j5-quick",
     exception=EXCEPTION_ID,
-    exception_in_force=True,
+    in_force_scopes=("train", "synthetic-only", "parity-floor"),
     scopes=("train", "synthetic-only", "parity-floor"),
+    train_cap_s=5 * 3600.0,
     stopped=(
         "stopped at smoke step 2 (any fixed-probe top-1 flip): "
         "ledger/job-model-j5-quick-2026-11-19.jsonl kind job-model-j5-quick-smoke-verdict"
@@ -127,8 +131,17 @@ QUICK2_BINDING: Final[Binding] = Binding(
     family="job-model-lora-quick2",
     kind_prefix="job-model-lora-quick2",
     exception=QUICK2_EXCEPTION_ID,
-    exception_in_force=False,
-    scopes=("synthetic-only", "gate-rows"),
+    # In force for train only, by amendment_2026_11_19_exception_in_force_and_training_readings.
+    in_force_scopes=("train",),
+    scopes=("synthetic-only", "gate-rows", "train"),
+    train_cap_s=9 * 3600.0,
+)
+#: The successor's total train wall-clock cap and its projection rule
+#: (amendment_2026_11_19_exception_in_force_and_training_readings.training_readings).
+QUICK2_TOTAL_CAP_S: Final[float] = 27 * 3600.0
+QUICK2_SEEDS: Final[tuple[int, ...]] = (0, 1, 2)
+QUICK2_IN_FORCE_AMENDMENT: Final[str] = (
+    "amendment_2026_11_19_exception_in_force_and_training_readings"
 )
 #: The closed table: a registration this driver runs is one of these files, nothing else.
 REGISTRATIONS: Final[tuple[Binding, ...]] = (J5_BINDING, QUICK2_BINDING)
@@ -160,6 +173,7 @@ MODES: Final[tuple[str, ...]] = (
     "compare-parity",
     "compare-logits",
     "compare-gate",
+    "project",
 )
 DEVICES: Final[tuple[str, ...]] = ("cuda", "mps", "cpu")
 DTYPES: Final[tuple[str, ...]] = ("bf16", "fp32")
@@ -427,7 +441,8 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         raise JobLoraRefusal(f"manifest format is {manifest.get('format')!r}, not {ROWS_FORMAT!r}")
     binding = reg.binding
     # The successor states no exception: it holds none in force and exports synthetic rows only.
-    want_exception = binding.exception if binding.exception_in_force else None
+    in_force = manifest.get("rows_scope") in binding.in_force_scopes
+    want_exception = binding.exception if in_force else None
     if manifest.get("exception") != want_exception:
         raise JobLoraRefusal(
             f"manifest exception is {manifest.get('exception')!r}, not {want_exception!r}"
@@ -436,7 +451,7 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         raise JobLoraRefusal(f"manifest registration is {manifest.get('registration')!r}")
     if manifest.get("registration_sha256") != reg.sha256:
         raise JobLoraRefusal("manifest registration_sha256 is not the registration file's sha256")
-    if binding.exception_in_force:
+    if in_force:
         if manifest.get("split") != "train" or manifest.get("redacted") is not True:
             raise JobLoraRefusal("manifest must state split 'train' and redacted true")
         want_target = f"cloud-train-rows:{binding.exception}"
@@ -458,7 +473,7 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
     if not isinstance(pins, dict):
         raise JobLoraRefusal("manifest has no pins object")
     want_pins = dict(reg.pins)
-    if not binding.exception_in_force:
+    if not in_force:
         # No pool file is read: the pool pins are not the export's to state.
         want_pins.pop("agreed_rows_sha256")
         want_pins.pop("pool_report_sha256")
@@ -527,8 +542,8 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         )
     if scope in SYNTHETIC_SCOPES and any(r.source != "synthetic" for r in rows):
         raise JobLoraRefusal(f"rows_scope {scope} but a row's source is not synthetic")
-    if not reg.binding.exception_in_force and any(r.source != "synthetic" for r in rows):
-        raise JobLoraRefusal(f"{reg.binding.name} reads synthetic rows only")
+    if scope not in reg.binding.in_force_scopes and any(r.source != "synthetic" for r in rows):
+        raise JobLoraRefusal(f"{reg.binding.name} reads synthetic rows only in {scope}")
     if scope == "gate-rows":
         pinned = (reg.gate or {}).get("n_slot_after_filter")
         got = {s: sum(r.slot == s for r in rows) for s in SLOTS}
@@ -993,6 +1008,8 @@ def train_adapter(
     max_steps: int | None = None,
     clock: Callable[[], float] = time.monotonic,
     on_step: Callable[[dict[str, Any]], None] | None = None,
+    max_cap_s: float = MAX_CAP_TRAIN_S,
+    family: str = FAMILY,
 ) -> TrainResult:
     """The loop. ``model`` is the text tower with LoRA attached; only LoRA parameters train."""
     import torch
@@ -1001,8 +1018,8 @@ def train_adapter(
     from qd_train.memory import ADAMW_FP32
     from qd_train.optim import apply_lr, build_optimizer
 
-    if not 0.0 < cap_s <= MAX_CAP_TRAIN_S:
-        raise JobLoraRefusal(f"--wall-clock-cap-s must be in (0, {MAX_CAP_TRAIN_S}], got {cap_s}")
+    if not 0.0 < cap_s <= max_cap_s:
+        raise JobLoraRefusal(f"--wall-clock-cap-s must be in (0, {max_cap_s}], got {cap_s}")
     lengths = [len(r.ids) for r in rows]
     plan = plan_run(lengths, seed=seed, epochs=epochs, max_batch_tokens=max_batch_tokens)
     planned = sum(len(e) for e in plan)
@@ -1073,7 +1090,7 @@ def train_adapter(
                 break
             name = f"adapter-epoch{epoch + 1}.safetensors"
             sha = save_adapter(
-                model, out / name, {"epoch": str(epoch + 1), "seed": str(seed), "family": FAMILY}
+                model, out / name, {"epoch": str(epoch + 1), "seed": str(seed), "family": family}
             )
             adapters.append({"epoch": epoch + 1, "file": name, "sha256": sha, "step": step})
             if step >= total:
@@ -1083,7 +1100,7 @@ def train_adapter(
         name = f"adapter-step{step}.safetensors"
         if not adapters or adapters[-1]["step"] != step:
             sha = save_adapter(
-                model, out / name, {"step": str(step), "seed": str(seed), "family": FAMILY}
+                model, out / name, {"step": str(step), "seed": str(seed), "family": family}
             )
             adapters.append({"epoch": None, "file": name, "sha256": sha, "step": step})
     if termination == "wall_clock_cap":
@@ -1435,6 +1452,7 @@ class RunConfig:
     adapter: Path | None = None
     adapter_sha256: str | None = None
     reference_vec: Path | None = None
+    prior_ledger: Path | None = None
 
 
 def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[str]:
@@ -1448,7 +1466,7 @@ def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[
     cap = (
         MAX_CAP_SMOKE_S
         if (cfg.mode != "train" or adm.scope == "synthetic-only")
-        else MAX_CAP_TRAIN_S
+        else reg.binding.train_cap_s
     )
     if not 0.0 < cfg.wall_clock_cap_s <= cap:
         raise JobLoraRefusal(
@@ -1487,7 +1505,7 @@ def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[
             "prompts) is read by no other mode"
         )
     if reg.binding is QUICK2_BINDING:
-        return check_quick2_config(cfg, adm)
+        return check_quick2_config(cfg, adm, reg)
     departures = []
     if cfg.epochs is not None and cfg.epochs != reg.epochs:
         departures.append(f"epochs {cfg.epochs} (registered {reg.epochs})")
@@ -1502,12 +1520,14 @@ def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[
     return departures
 
 
-def check_quick2_config(cfg: RunConfig, adm: RowsAdmission) -> list[str]:
+def check_quick2_config(cfg: RunConfig, adm: RowsAdmission, reg: Registration) -> list[str]:
     """The successor's synthetic gate: the 50-step gate adapter on CUDA over the J4 floor, and
     letter logits over the gate rows on CUDA or (the score side) MPS. bf16 on the command line;
     fp32 on MPS only through the registered fallback (``mps_logits_with_fallback``)."""
     if cfg.dtype != "bf16":
         raise JobLoraRefusal("job-model-lora-quick2 runs bf16 (an MPS fp32 is the fallback only)")
+    if cfg.mode == "train" and adm.scope == "train":
+        return check_quick2_train(cfg, reg, adm)
     if cfg.mode == "train":
         if adm.scope != "synthetic-only" or cfg.device != "cuda":
             raise JobLoraRefusal(
@@ -1530,6 +1550,144 @@ def check_quick2_config(cfg: RunConfig, adm: RowsAdmission) -> list[str]:
             raise JobLoraRefusal("the quick2 forwards use the registered 16,384-token budget")
         return []
     raise JobLoraRefusal(f"mode {cfg.mode} is not part of the quick2 gate")
+
+
+def _ledger_rows(path: Path) -> list[dict[str, Any]]:
+    return [
+        _loads(line, f"{path}:{n + 1}")
+        for n, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines())
+        if line.strip()
+    ]
+
+
+def quick2_completed_seeds(rows: Sequence[Mapping[str, Any]], reg: Registration,
+                           manifest_sha256: str) -> dict[int, Mapping[str, Any]]:
+    """The completed quick2 train-scope rows of this registration and rows manifest, by seed."""
+    out: dict[int, Mapping[str, Any]] = {}
+    for r in rows:
+        if (
+            r.get("kind") == f"{QUICK2_BINDING.kind_prefix}-train"
+            and r.get("status") == "completed"
+            and r.get("rows_scope") == "train"
+            and r.get("registration", {}).get("sha256") == reg.sha256
+            and r.get("rows_manifest_sha256") == manifest_sha256
+        ):
+            if r.get("seed") in out:
+                raise JobLoraRefusal(f"two completed quick2 train rows for seed {r.get('seed')}")
+            out[r["seed"]] = r
+    return out
+
+
+def check_quick2_train(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[str]:
+    """A quick2 seed over the train export (training_readings): CUDA, bf16, a registered seed, the
+    registered schedule and budget, the 9 h cap; seeds 1 and 2 only after a 'continue' projection,
+    in order, within the 27 h total."""
+    if not isinstance(reg.data.get(QUICK2_IN_FORCE_AMENDMENT), dict):
+        raise JobLoraRefusal(
+            f"{QUICK2_EXCEPTION_ID} is not in force: {QUICK2_IN_FORCE_AMENDMENT} absent"
+        )
+    if cfg.device != "cuda" or cfg.seed not in QUICK2_SEEDS:
+        raise JobLoraRefusal(f"a quick2 seed trains on CUDA at one of the seeds {QUICK2_SEEDS}")
+    if cfg.epochs is not None or cfg.max_batch_tokens is not None or cfg.max_steps is not None:
+        raise JobLoraRefusal("a quick2 seed runs the registered epochs, budget and full schedule")
+    if not 0.0 < cfg.wall_clock_cap_s <= QUICK2_BINDING.train_cap_s:
+        raise JobLoraRefusal(f"--wall-clock-cap-s must be in (0, {QUICK2_BINDING.train_cap_s}]")
+    if cfg.seed == QUICK2_SEEDS[0]:
+        if cfg.prior_ledger is not None:
+            raise JobLoraRefusal("seed 0 has no prior seeds: --prior-ledger is for seeds 1 and 2")
+        return []
+    if cfg.prior_ledger is None:
+        raise JobLoraRefusal(f"seed {cfg.seed} needs --prior-ledger (the quick2 ledger)")
+    rows = _ledger_rows(cfg.prior_ledger)
+    done = quick2_completed_seeds(rows, reg, adm.manifest_sha256)
+    prior = [s for s in QUICK2_SEEDS if s < cfg.seed]
+    if any(s not in done for s in prior) or cfg.seed in done:
+        raise JobLoraRefusal(
+            f"seed {cfg.seed} runs after completed seeds {prior} on the same rows manifest, once"
+        )
+    proj = [r for r in rows if r.get("kind") == f"{QUICK2_BINDING.kind_prefix}-projection"
+            and r.get("registration", {}).get("sha256") == reg.sha256]
+    if len(proj) != 1 or proj[0].get("verdict") != "continue":
+        raise JobLoraRefusal("seeds 1 and 2 need exactly one 'continue' projection row")
+    spent = sum(float(done[s]["train_wall_s"]) for s in prior)
+    if spent + cfg.wall_clock_cap_s > QUICK2_TOTAL_CAP_S:
+        raise JobLoraRefusal(
+            f"prior train_wall_s {spent:.0f} s plus the asked cap exceeds the "
+            f"{QUICK2_TOTAL_CAP_S:.0f} s total"
+        )
+    return []
+
+
+def quick2_projection(registration: Path, rows_dir: Path, ledger: Path) -> dict[str, Any]:
+    """After seed 0, on the Mac: P = 3 x W x N / R (training_readings.projection), one row."""
+    reg = load_registration(registration)
+    if reg.binding is not QUICK2_BINDING:
+        raise JobLoraRefusal("project is the quick2 projection")
+    adm = admit_rows(rows_dir, reg)
+    if adm.scope != "train":
+        raise JobLoraRefusal("the projection reads the quick2 train export")
+    tokens = adm.manifest["counts"].get("tokens")
+    if not _is_int(tokens) or tokens != sum(len(r.ids) for r in adm.rows):
+        raise JobLoraRefusal("the train export's counts.tokens is not the sum of its id lengths")
+    rows = _ledger_rows(ledger)
+    kind = f"{QUICK2_BINDING.kind_prefix}-projection"
+    if any(r.get("kind") == kind for r in rows):
+        raise JobLoraRefusal(f"{ledger} already holds a projection row")
+    seed0 = [r for r in rows if r.get("kind") == f"{QUICK2_BINDING.kind_prefix}-train"
+             and r.get("rows_scope") == "train" and r.get("seed") == 0
+             and r.get("status") in ("completed", "killed")
+             and r.get("registration", {}).get("sha256") == reg.sha256
+             and r.get("rows_manifest_sha256") == adm.manifest_sha256]
+    if len(seed0) != 1:
+        raise JobLoraRefusal("not exactly one terminal seed-0 train row on this rows manifest")
+    s0 = seed0[0]
+    n_total = 3 * tokens
+    w = float(s0["train_wall_s"])
+    r_tokens = int(s0["real_tokens"])
+    if s0["status"] == "completed":
+        if r_tokens != n_total:
+            raise JobLoraRefusal(
+                f"seed 0 completed with real_tokens {r_tokens}, not 3 x tokens {n_total}"
+            )
+        projected = 3 * w
+        verdict = "stop" if projected > QUICK2_TOTAL_CAP_S else "continue"
+    else:
+        projected = 3 * w * n_total / max(r_tokens, 1)
+        verdict = "stop"
+    row = {
+        "family": QUICK2_BINDING.family,
+        "kind": kind,
+        "quick": True,
+        "label": reg.label,
+        "registration": {"path": QUICK2_REL, "sha256": reg.sha256, "name": QUICK2_NAME},
+        "rows_manifest_sha256": adm.manifest_sha256,
+        "inputs": {"tokens_per_epoch": tokens, "N": n_total, "R": r_tokens, "W": w,
+                   "seed0_status": s0["status"], "seed0_run_id": s0.get("run_id")},
+        "projected_s": projected,
+        "total_cap_s": QUICK2_TOTAL_CAP_S,
+        "verdict": verdict,
+        "rule": f"{QUICK2_IN_FORCE_AMENDMENT}.training_readings.projection",
+        "run_id": str(uuid.uuid4()),
+        "ts_utc": datetime.now(UTC).isoformat(),
+    }
+    append_row(Path(ledger), row)
+    return row
+
+
+def refuse_held_out_paths(*paths: Path) -> None:
+    """Rule 3: a training run never reads or writes under a held-out path. The canonical check
+    is qd_train.data_access's (configured roots and path-segment markers); this adapts its error."""
+    from qd_data.config import DataConfig
+    from qd_data.errors import HeldOutViolation
+    from qd_train.data_access import assert_path_not_held_out
+
+    for p in paths:
+        try:
+            assert_path_not_held_out(Path(p), config=DataConfig(), repo_root=REPO)
+        except HeldOutViolation as exc:
+            raise JobLoraRefusal(
+                f"{p}: a held-out path; a training run never reads one ({exc})"
+            ) from exc
 
 
 def check_out_fresh(out: Path) -> None:
@@ -1614,7 +1772,7 @@ def base_row(
         "quick": True,
         "quick_reason": "; ".join(reasons),
         "label": reg.label,
-        "exception": b.exception if b.exception_in_force else None,
+        "exception": b.exception if adm.scope in b.in_force_scopes else None,
         "registration": {"path": b.rel, "sha256": reg.sha256, "name": b.name},
         "rows_manifest_sha256": adm.manifest_sha256,
         "rows_scope": adm.scope,
@@ -1636,6 +1794,8 @@ def run(
     cfg: RunConfig, *, spec_from_checkpoint: Callable[[Path], Any] | None = None
 ) -> dict[str, Any]:
     """Admit, then run one mode. Returns the terminal row."""
+    if cfg.mode == "train":
+        refuse_held_out_paths(cfg.rows_dir, cfg.out, *(p for p in [cfg.prior_ledger] if p))
     reg = load_registration(cfg.registration)
     adm = admit_rows(cfg.rows_dir, reg)
     departures = check_config(cfg, reg, adm)
@@ -1820,6 +1980,8 @@ def _run_mode(
         out=cfg.out,
         cap_s=cfg.wall_clock_cap_s,
         max_steps=cfg.max_steps,
+        max_cap_s=reg.binding.train_cap_s,
+        family=reg.binding.family,
     )
     return {
         **common,
@@ -1882,12 +2044,23 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--compare-a", type=Path)
     p.add_argument("--compare-b", type=Path)
     p.add_argument("--train-ledger", type=Path, help="compare-gate: the quick2 train run's ledger")
-    p.add_argument("--ledger", type=Path, help="compare-gate: where its one verdict row goes")
+    p.add_argument("--ledger", type=Path, help="compare-gate / project: where its one row goes")
+    p.add_argument(
+        "--prior-ledger", type=Path, default=None,
+        help="quick2 seeds 1 and 2: the ledger holding the prior seeds and the projection",
+    )
     return p.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     a = parse_args(argv)
+    if a.mode == "project":
+        missing = [n for n in ("registration", "rows_dir", "ledger") if getattr(a, n) is None]
+        if missing:
+            raise JobLoraRefusal(f"project needs {missing}")
+        row = quick2_projection(a.registration, a.rows_dir, a.ledger)
+        print(json.dumps(row, indent=2, sort_keys=True))
+        return 0 if row["verdict"] == "continue" else 5
     if a.mode == "compare-gate":
         need = ("registration", "compare_a", "compare_b", "train_ledger", "ledger")
         missing = [n for n in need if getattr(a, n) is None]
@@ -1933,6 +2106,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         adapter=a.adapter,
         adapter_sha256=a.adapter_sha256,
         reference_vec=a.reference_vec,
+        prior_ledger=a.prior_ledger,
     )
     row = run(cfg)
     print(json.dumps(row, indent=2, sort_keys=True))

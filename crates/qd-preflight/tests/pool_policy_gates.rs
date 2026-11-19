@@ -351,11 +351,62 @@ fn export_manifest() -> Value {
         "format": "qd-j5-colab-rows.v1",
         "exception": EXC,
         "registration": "campaign/job-model-j5-lora-quick-preregistered.json",
+        "registration_sha256": "ab".repeat(32),
+        "rows_scope": "train",
         "split": "train",
         "redacted": true,
         "run_target": format!("cloud-train-rows:{EXC}"),
         "pins": {"agreed_rows_sha256": POOL_PIN},
     })
+}
+
+const QUICK2: &str = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS";
+const QUICK2_REL: &str = "campaign/job-model-lora-quick2-preregistered.json";
+
+/// A quick2 train export's manifest: the J5 shape under the successor's exception and registration.
+fn quick2_manifest() -> Value {
+    let mut m = export_manifest();
+    m["exception"] = json!(QUICK2);
+    m["registration"] = json!(QUICK2_REL);
+    m["run_target"] = json!(format!("cloud-train-rows:{QUICK2}"));
+    m
+}
+
+fn quick2_target() -> String {
+    format!("cloud-train-rows:{QUICK2}")
+}
+
+#[test]
+fn the_quick2_exception_admits_exact_agreed_train_rows_under_its_own_registration() {
+    // Owner ruling 2026-11-19 ("Yes, quick2 only"): the second bound exception.
+    let d = door(&agreed_rows(), Some(&quick2_manifest()), Some(&quick2_target()), None);
+    assert!(d.tier.starts_with("tier mac_only: PASS hits=0"), "{:?}", (d.code, &d.tier));
+    assert!(d.tier.contains(QUICK2), "names the exception: {:?}", d.tier);
+}
+
+#[test]
+fn the_door_refuses_a_cross_bound_registration_a_non_train_scope_and_an_unpinned_registration() {
+    let mut cross = quick2_manifest();
+    cross["registration"] = json!("campaign/job-model-j5-lora-quick-preregistered.json");
+    let d = door(&agreed_rows(), Some(&cross), Some(&quick2_target()), None);
+    refused(&d, "quick2 id with J5's registration");
+    assert!(d.tier.contains("registration"), "{:?}", d.tier);
+    let mut j5_cross = export_manifest();
+    j5_cross["registration"] = json!(QUICK2_REL);
+    let d = door(&agreed_rows(), Some(&j5_cross), Some(&exception_target()), None);
+    refused(&d, "J5 id with quick2's registration");
+    assert!(!d.tier.contains("stopped"), "the binding refusal comes before the stop: {:?}", d.tier);
+    let mut synth = quick2_manifest();
+    synth["rows_scope"] = json!("synthetic-only");
+    refused(&door(&agreed_rows(), Some(&synth), Some(&quick2_target()), None), "synthetic scope");
+    for bad in [json!("short"), Value::Null] {
+        let mut m = quick2_manifest();
+        m["registration_sha256"] = bad;
+        refused(&door(&agreed_rows(), Some(&m), Some(&quick2_target()), None), "registration_sha256");
+    }
+    let mut fam = agreed_rows();
+    fam.push(pool_row("k0", "vani-agreed", "career.kb_match"));
+    refused(&door(&fam, Some(&quick2_manifest()), Some(&quick2_target()), None), "kb_match under quick2");
 }
 
 fn pool_row(id: &str, source: &str, family: &str) -> Value {

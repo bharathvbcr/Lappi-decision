@@ -40,6 +40,17 @@
 //! posted, and Google can read VM disk. Rows are deleted from the VM before session stop, and no
 //! adapter is published (adapter_visibility private)."
 //!
+//! **The second bound exception: `cloud-train-rows:EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS`** (owner
+//! ruling 2026-11-19, "Yes, quick2 only", `AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-quick2-r12-and-heldout.md`).
+//! [`BOUND_EXCEPTIONS`] is the closed table; each manifest must name its entry's registration (with its
+//! sha256), `rows_scope: train`, and its own run_target, besides every check above. Security-impact
+//! statement (verbatim from the ruling): "Re-widens ruling 12 for job-model-lora-quick2 only: redacted
+//! Vani train rows of the four career.jd slots (posting text rule-redacted; employer names, titles and
+//! locations as posted) and their labels go to one Colab VM under EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS.
+//! Held-out, val, heldout_owner, owner labels, posting-door signatures, the events snapshot, posting keys,
+//! teacher readings and the target summary still never leave the Mac. Rows are deleted from the VM before
+//! session stop. No adapter is published."
+//!
 //! **Stopped (owner ruling 2026-11-19, "Refuse it").** The J5 arm stopped at its smoke step 2, so
 //! its exception is in [`STOPPED_EXCEPTIONS`] and the door now admits nothing under it. Security
 //! impact: this narrows access only; no row that was refused before is admitted, and every export
@@ -62,9 +73,18 @@ pub enum Visibility {
     Private,
 }
 
-/// The one exception id the door admits (Fable's ruling of 2026-11-19, item 5). A second
-/// exception is a new constant and a new ruling, never a flag.
+/// The J5 arm's exception (Fable's ruling of 2026-11-19, item 5); stopped, see [`STOPPED_EXCEPTIONS`].
 pub const J5_EXCEPTION_ID: &str = "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS";
+/// The successor quick arm's exception (owner ruling 2026-11-19, "Yes, quick2 only",
+/// `AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-quick2-r12-and-heldout.md`).
+pub const QUICK2_EXCEPTION_ID: &str = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS";
+/// The exceptions the door is bound to (a closed table), each with the registration whose arm it
+/// serves. Every entry admits the same projection format, pool pin and four families; a manifest
+/// must name its entry's registration. A third entry is a new ruling, never a flag.
+pub const BOUND_EXCEPTIONS: &[(&str, &str)] = &[
+    (J5_EXCEPTION_ID, "campaign/job-model-j5-lora-quick-preregistered.json"),
+    (QUICK2_EXCEPTION_ID, "campaign/job-model-lora-quick2-preregistered.json"),
+];
 /// Exceptions whose arm has stopped, with where the stop is recorded. [`check_cloud_train_rows`]
 /// refuses them after every other check, so a manifest that fails for another reason still names
 /// that reason. Owner ruling 2026-11-19 "Refuse it"
@@ -362,11 +382,12 @@ pub fn check_cloud_train_rows(
     pool_pin: &str,
     stopped: &[(&str, &str)],
 ) -> Result<String, String> {
-    if exception != J5_EXCEPTION_ID {
+    let Some((_, registration)) = BOUND_EXCEPTIONS.iter().find(|(id, _)| *id == exception) else {
+        let ids: Vec<&str> = BOUND_EXCEPTIONS.iter().map(|(id, _)| *id).collect();
         return Err(format!(
-            "run target names exception {exception:?}; the only bound exception is {J5_EXCEPTION_ID}"
+            "run target names exception {exception:?}; the bound exceptions are {ids:?}"
         ));
-    }
+    };
     let Some(manifest) = manifest else {
         return Err("a cloud-train-rows run needs its export manifest (--manifest); none was given".into());
     };
@@ -377,9 +398,15 @@ pub fn check_cloud_train_rows(
         None => Err(format!("the export manifest states no string {key}")),
     };
     expect("format", J5_EXPORT_FORMAT)?;
-    expect("exception", J5_EXCEPTION_ID)?;
+    expect("exception", exception)?;
+    expect("registration", registration)?;
+    let hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !text(manifest, "registration_sha256").is_some_and(|s| hex64(&s)) {
+        return Err("the export manifest states no lowercase sha256 registration_sha256".into());
+    }
+    expect("rows_scope", "train")?;
     expect("split", "train")?;
-    expect("run_target", &format!("{CLOUD_TRAIN_ROWS_PREFIX}{J5_EXCEPTION_ID}"))?;
+    expect("run_target", &format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"))?;
     if manifest.get("redacted") != Some(&Value::Bool(true)) {
         return Err("the export manifest does not state redacted: true".into());
     }
@@ -418,7 +445,7 @@ pub fn check_cloud_train_rows(
         ));
     }
     Ok(format!(
-        "{} vani-agreed rows, every one exactly {VANI_AGREED_SOURCE} in a career.jd family, under {J5_EXCEPTION_ID} \
+        "{} vani-agreed rows, every one exactly {VANI_AGREED_SOURCE} in a career.jd family, under {exception} \
          (train, redacted, {J5_EXPORT_FORMAT}, pool pin {pool_pin})",
         rows.len()
     ))

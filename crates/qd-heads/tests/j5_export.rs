@@ -528,6 +528,64 @@ fn run_with(w: &World, rows: Rows<'_>, stopped: &[(&str, &str)]) -> Result<Summa
     })
 }
 
+/// The quick2 world with its exception put in force by the registration's amendment.
+fn quick2_in_force(name: &str) -> (World, PathBuf) {
+    quick2_world(name, |r| {
+        r["amendment_2026_11_19_exception_in_force_and_training_readings"] =
+            json!({"exception_in_force": {"id": QUICK2_EXC}});
+    })
+}
+
+fn run_train(w: &World, stopped: &[(&str, &str)]) -> Result<Summary, String> {
+    let agreed_pin = read_json(&w.registration)["rows"]["train_real"]["rows_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    j5_export::run(&Inputs {
+        registration: &w.registration,
+        tokenizer: &w.tokenizer,
+        floor_rows: &w.floor,
+        rows: Rows::Train(PoolPaths {
+            report: &w.report,
+            agreed_rows: &w.agreed,
+        }),
+        out: &w.root.join("out"),
+        code_commit: COMMIT,
+        door_pool_pin: &agreed_pin,
+        door_stopped: stopped,
+    })
+}
+
+#[test]
+fn a_quick2_train_export_goes_through_the_door_under_its_own_exception_and_counts_tokens() {
+    let (w, _gate) = quick2_in_force("quick2-train");
+    let s = run_train(&w, qd_preflight::pool_policy::STOPPED_EXCEPTIONS).unwrap();
+    assert!(s.real > 0 && s.synthetic > 0, "{s:?}");
+    let out = w.root.join("out");
+    let m = read_json(&out.join("manifest.json"));
+    assert_eq!(m["exception"], QUICK2_EXC);
+    assert_eq!(
+        m["registration"],
+        "campaign/job-model-lora-quick2-preregistered.json"
+    );
+    assert_eq!(m["run_target"], format!("cloud-train-rows:{QUICK2_EXC}"));
+    assert_eq!(
+        (m["rows_scope"].as_str(), m["redacted"].as_bool()),
+        (Some("train"), Some(true))
+    );
+    let tokens: u64 = rows_of(&out)
+        .iter()
+        .map(|r| r["ids"].as_array().unwrap().len() as u64)
+        .sum();
+    assert_eq!(m["counts"]["tokens"], tokens);
+}
+
+#[test]
+fn a_quick2_train_export_is_refused_until_its_exception_is_in_force() {
+    let (w, _gate) = quick2_world("quick2-train-not-in-force", |_| {});
+    refused_and_clean(&w, run_train(&w, &[]), "not in force");
+}
+
 #[test]
 fn quick2_gate_rows_drop_every_j4_floor_context_and_state_no_exception() {
     let (w, gate) = quick2_world("quick2-gate", |_| {});

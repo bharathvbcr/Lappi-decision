@@ -48,8 +48,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use qd_preflight::pool_policy::{
-    J5_EXCEPTION_ID, J5_EXPORT_FORMAT, J5_FAMILIES, VaniRow, check_cloud_train_rows,
-    is_exact_vani_agreed,
+    J5_EXCEPTION_ID, J5_EXPORT_FORMAT, J5_FAMILIES, QUICK2_EXCEPTION_ID, VaniRow,
+    check_cloud_train_rows, is_exact_vani_agreed,
 };
 use qd_prep::files;
 use qd_prep::heldout::{check_held_out_path, refuse_training_input};
@@ -67,9 +67,9 @@ use crate::zero_shot::{self, Prompt};
 pub const REGISTRATION_REL: &str = "campaign/job-model-j5-lora-quick-preregistered.json";
 /// The successor quick arm's registration (job-model-lora-quick2-2026-11-19).
 pub const QUICK2_REGISTRATION_REL: &str = "campaign/job-model-lora-quick2-preregistered.json";
-/// The exception the successor names and does not hold in force: it exports synthetic rows only,
-/// states no exception in its manifests, and never reaches the cloud-train-rows door.
-pub const QUICK2_EXCEPTION_ID: &str = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS";
+/// The record-only amendment that puts the successor's exception in force for its train scope.
+const QUICK2_IN_FORCE: &str =
+    "/amendment_2026_11_19_exception_in_force_and_training_readings/exception_in_force";
 /// Where the successor's record-only amendment pins the gate rows.
 const QUICK2_GATE_PINS: &str = "/amendment_2026_11_19_gate_readings_and_row_pins/gate_rows_pins";
 
@@ -80,8 +80,9 @@ pub enum Bound {
     /// The stopped J5 arm: train, synthetic-only and parity-floor, every one through the door
     /// (which refuses its stopped exception).
     J5,
-    /// The successor's synthetic gate: synthetic-only (the J4 floor, for the 50-step gate adapter)
-    /// and gate-rows. No pool file, no door, no exception in force.
+    /// The successor: synthetic-only (the J4 floor, for the 50-step gate adapter) and gate-rows
+    /// with no exception; train (agreed train rows and the floor) under its exception, through
+    /// the door, once its in-force amendment is in the registration.
     Quick2,
 }
 
@@ -96,7 +97,7 @@ impl Bound {
     pub fn admits(self, scope: &str) -> bool {
         match self {
             Bound::J5 => matches!(scope, "train" | "synthetic-only" | "parity-floor"),
-            Bound::Quick2 => matches!(scope, "synthetic-only" | "gate-rows"),
+            Bound::Quick2 => matches!(scope, "synthetic-only" | "gate-rows" | "train"),
         }
     }
 }
@@ -179,6 +180,8 @@ struct Pins {
     base_safetensors: String,
     /// The successor's gate pins, from its amendment (absent for J5).
     gate: Option<GatePins>,
+    /// The successor's exception is in force (its amendment is present).
+    quick2_in_force: bool,
 }
 
 struct GatePins {
@@ -289,6 +292,12 @@ fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
             Bound::Quick2 => gate_pins(&reg)?,
             Bound::J5 => None,
         },
+        quick2_in_force: bound == Bound::Quick2
+            && reg
+                .pointer(QUICK2_IN_FORCE)
+                .and_then(|v| v.get("id"))
+                .and_then(Value::as_str)
+                == Some(QUICK2_EXCEPTION_ID),
     };
     Ok((bound, pins, sha256_hex(&bytes)))
 }
@@ -657,6 +666,12 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             bound.registration_rel()
         ));
     }
+    if bound == Bound::Quick2 && scope == "train" && !pins.quick2_in_force {
+        return Err(format!(
+            "{QUICK2_EXCEPTION_ID} is not in force in the registration: a quick2 train export needs \
+             its amendment_2026_11_19_exception_in_force_and_training_readings"
+        ));
+    }
     let tok_bytes = read(io.tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
     let tokenizer_sha256 = sha256_hex(&tok_bytes);
     let tok = tokenizers::Tokenizer::from_bytes(&tok_bytes)
@@ -712,16 +727,26 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     let files_entry =
         json!([{"name": "rows.jsonl", "sha256": rows_sha256, "bytes": body.len() as u64}]);
     let vani: Vec<VaniRow> = rows.iter().filter_map(|r| r.vani.clone()).collect();
-    let manifest = match bound {
-        Bound::J5 => {
+    let tokens: u64 = rows.iter().map(|r| r.ids.len() as u64).sum();
+    let door_bound = match (bound, scope) {
+        (Bound::J5, _) => Some((J5_EXCEPTION_ID, REGISTRATION_REL)),
+        (Bound::Quick2, "train") => Some((QUICK2_EXCEPTION_ID, QUICK2_REGISTRATION_REL)),
+        (Bound::Quick2, _) => None,
+    };
+    let manifest = match door_bound {
+        Some((exception, registration)) => {
+            let mut c = counts;
+            if bound == Bound::Quick2 {
+                c["tokens"] = json!(tokens);
+            }
             let manifest = json!({
                 "format": J5_EXPORT_FORMAT,
-                "exception": J5_EXCEPTION_ID,
-                "registration": REGISTRATION_REL,
+                "exception": exception,
+                "registration": registration,
                 "registration_sha256": registration_sha256,
                 "split": "train",
                 "redacted": true,
-                "run_target": format!("cloud-train-rows:{J5_EXCEPTION_ID}"),
+                "run_target": format!("cloud-train-rows:{exception}"),
                 "rows_scope": scope,
                 "pins": {
                     "agreed_rows_sha256": pins.agreed_rows,
@@ -730,14 +755,23 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
                     "base_safetensors_sha256": pins.base_safetensors,
                     "tokenizer_json_sha256": tokenizer_sha256,
                 },
-                "counts": counts,
+                "counts": c,
                 "files": files_entry,
                 "code_commit": io.code_commit,
             });
+            // Only a train scope reaches the door: J5's synthetic scopes are refused there as stopped
+            // anyway, and the door admits rows_scope train only.
+            let checked_manifest = if scope == "train" {
+                manifest.clone()
+            } else {
+                let mut m = manifest.clone();
+                m["rows_scope"] = json!("train");
+                m
+            };
             check_cloud_train_rows(
-                J5_EXCEPTION_ID,
+                exception,
                 &vani,
-                Some(&manifest),
+                Some(&checked_manifest),
                 io.door_pool_pin,
                 io.door_stopped,
             )
@@ -746,11 +780,12 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             })?;
             manifest
         }
-        Bound::Quick2 => {
-            // Synthetic rows only: no exception is in force, so no row of a pool may be here.
+        None => {
+            // Synthetic rows only: no exception is in force here, so no row of a pool may be here.
             if !vani.is_empty() || real != 0 {
                 return Err(
-                    "a quick2 export holds a pool row; it exports synthetic rows only".into(),
+                    "a quick2 synthetic export holds a pool row; it exports synthetic rows only"
+                        .into(),
                 );
             }
             let mut p = json!({
@@ -759,6 +794,7 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
                 "tokenizer_json_sha256": tokenizer_sha256,
             });
             let mut c = counts;
+            c["tokens"] = json!(tokens);
             if let (Some(gp), Some(dropped)) = (&pins.gate, dropped) {
                 p["gate_rows_sha256"] = json!(gp.generated);
                 p["gate_filtered_rows_sha256"] = json!(gp.filtered);
