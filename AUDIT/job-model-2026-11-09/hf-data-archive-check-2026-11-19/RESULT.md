@@ -43,3 +43,13 @@ pool/.build-b/shards/swift-composed/data/pool/val.json
 
 So held-out and val material sits only on HF, off the Mac. That is the class of copy ruling 12 says never leaves the Mac.
 The dataset is untouched; deleting it, or restoring and then deleting it, is the owner's call. Full list: hf-only-files.tsv.
+
+## Owner ruling "Restore, then delete" (~20:10Z) and outcome
+
+- Restored the 78 HF-only files (all but the HF upload's .gitattributes) into data/ from revision 58d31001986452e13cda4c63910bd1d53de82bcc with
+  huggingface_hub snapshot_download (asserting none existed locally). data/pool/** and data/checkpoints/ are gitignored.
+- Re-verified all 127 archive files against data/: **126 match** by size and sha256 / git blob sha1; the one absent is
+  .gitattributes (written by the upload). No size or hash mismatch.
+- Deleted `Bharathvbcr/lappi-decision-data-2026` at about 2026-11-19T20:12Z after asserting its head was still 58d31001986452e13cda4c63910bd1d53de82bcc:
+  GONE RepositoryNotFoundError.
+- `qd-campaign-archive-2026` was not touched and remains uninspected.
