@@ -16,6 +16,11 @@ Verified: door tests fail 9/26 before, pass after; qd-preflight and qd-heads all
 driver pytest passes on the Mac (49) and in the pinned env on an A100 (47 passed, 2 skipped).
 
 ## Open
+- Fable's recommendation (AUDIT/job-model-2026-11-09/j5-smoke-2026-11-19/fable-ruling-2026-11-19.md):
+  the stop stands and counts; default is to end the J5 quick arm. A further LoRA quick arm needs a
+  fresh owner yes for a separately named registration whose gate is the unread CUDA vs Mac torch-MPS
+  letter-argmax comparison, today's numbers disclosed, a bound not derived from them, and the fp32
+  fla-vs-reference gap attributed on the VM first (TF32 is neither set nor recorded by the driver).
 - The stop needs a human ruling before anything else in J5 runs. A gate is read-only (rule 2): any
   change to the flip condition (for example margin-aware, or against a CUDA fp32 reference, or a
   re-extracted reference) is a new pre-registration written before its result is read, not an edit.
