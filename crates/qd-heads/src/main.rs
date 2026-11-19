@@ -245,9 +245,13 @@ enum Cmd {
         /// The pool-v2 agreed/rows.jsonl (a full export).
         #[arg(long)]
         agreed_rows: Option<PathBuf>,
-        /// Floor rows only (the CUDA smoke): no pool file is opened.
+        /// Floor rows only, as slot prompts (the CUDA 50-step smoke): no pool file is opened.
         #[arg(long)]
         synthetic_only: bool,
+        /// Floor rows only, as their bare contexts cut exactly as for features/2b/floor/vec.f32
+        /// (the CUDA parity smoke; never trained on): no pool file is opened.
+        #[arg(long)]
+        parity_floor: bool,
         /// A new directory: rows.jsonl and manifest.json.
         #[arg(long)]
         out: PathBuf,
@@ -1415,27 +1419,34 @@ fn main() -> ExitCode {
             pool_report,
             agreed_rows,
             synthetic_only,
+            parity_floor,
             out,
         } => {
-            let pool = match (synthetic_only, &pool_report, &agreed_rows) {
-                (true, None, None) => Ok(None),
-                (true, _, _) => Err("--synthetic-only never opens a pool file: drop --pool-report and --agreed-rows".to_owned()),
-                (false, Some(report), Some(agreed_rows)) => Ok(Some(qd_heads::j5_export::PoolPaths { report, agreed_rows })),
-                (false, _, _) => Err("a full export needs --pool-report and --agreed-rows (or --synthetic-only)".to_owned()),
+            use qd_heads::j5_export::{PoolPaths, Rows};
+            let no_pool = pool_report.is_none() && agreed_rows.is_none();
+            let rows = match (synthetic_only, parity_floor, &pool_report, &agreed_rows) {
+                (true, true, _, _) => Err("--synthetic-only and --parity-floor are two scopes: pass one".to_owned()),
+                (true, false, _, _) if no_pool => Ok(Rows::SyntheticOnly),
+                (true, false, _, _) => Err("--synthetic-only never opens a pool file: drop --pool-report and --agreed-rows".to_owned()),
+                (false, true, _, _) if no_pool => Ok(Rows::ParityFloor),
+                (false, true, _, _) => Err("--parity-floor never opens a pool file: drop --pool-report and --agreed-rows".to_owned()),
+                (false, false, Some(report), Some(agreed_rows)) => Ok(Rows::Train(PoolPaths { report, agreed_rows })),
+                (false, false, _, _) => Err("a full export needs --pool-report and --agreed-rows (or --synthetic-only or --parity-floor)".to_owned()),
             };
-            pool.and_then(|pool| {
+            rows.and_then(|rows| {
+                let scope = rows.scope();
                 let code_commit = repo_commit(&registration)?;
                 let s = qd_heads::j5_export::run(&qd_heads::j5_export::Inputs {
                     registration: &registration,
                     tokenizer: &tokenizer,
                     floor_rows: &floor_rows,
-                    pool,
+                    rows,
                     out: &out,
                     code_commit: &code_commit,
                     door_pool_pin: qd_preflight::pool_policy::J5_AGREED_ROWS_SHA256,
                 })?;
                 println!(
-                    "j5-export: {} rows ({} real, {} synthetic), longest {} tokens; rows.jsonl sha256 {}; {} (index {}, Mac only)",
+                    "j5-export ({scope}): {} rows ({} real, {} synthetic), longest {} tokens; rows.jsonl sha256 {}; {} (index {}, Mac only)",
                     s.rows, s.real, s.synthetic, s.max_len, s.rows_sha256, s.out.display(), s.index.display()
                 );
                 Ok(())

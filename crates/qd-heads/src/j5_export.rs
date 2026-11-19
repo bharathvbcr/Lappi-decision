@@ -23,6 +23,15 @@
 //! floor context taken verbatim ([`zero_shot::build_prompt_from_context`]), exactly as
 //! `qd-span-extract` takes the floor. Ids end at the position whose next-token logits are read.
 //!
+//! Three scopes ([`Rows`], the manifest's `rows_scope`): `train` (the agreed train rows and the
+//! floor, as slot prompts), `synthetic-only` (the floor as slot prompts, for the CUDA 50-step
+//! smoke) and `parity-floor` (the floor as its bare contexts, for the CUDA parity smoke). A
+//! parity row's ids are the context cut by `qd_span_extract::posting_features::cut_verbatim`, the
+//! function that cut the floor for `features/2b/floor/vec.f32`, in floor line order, which is that
+//! cache's feature order: the comparison is input for input, with no second tokenization
+//! (amendment_2026_11_19_env_pin_and_parity_input). The driver reads a parity-floor directory in
+//! smoke-parity only and never trains on it.
+//!
 //! Output: `<out>/{rows.jsonl, manifest.json}` and nothing else, plus `<out>.mac-index.jsonl`
 //! beside the directory, never inside it: it maps each ordinal back to its source row (pool line,
 //! row id, posting key, row_version_sha256) and never uploads. No error names a row's text.
@@ -41,6 +50,7 @@ use qd_prep::redact::residual;
 use qd_prep::sha256::sha256_hex;
 use qd_prep::synth_career::{self, Spec};
 use qd_prep::vani_pool::VANI_AGREED_SOURCE;
+use qd_span_extract::posting_features::cut_verbatim;
 use serde_json::{Value, json};
 
 use crate::zero_shot::{self, Prompt};
@@ -59,13 +69,12 @@ const MAX_ROWS_BYTES: u64 = 1 << 30;
 const MAX_SMALL_BYTES: u64 = 16 << 20;
 const MAX_TOKENIZER_BYTES: u64 = 64 << 20;
 
-/// Where the export reads from and writes to. `pool` is `None` for `--synthetic-only`, which
-/// never opens a pool file.
+/// Where the export reads from and writes to.
 pub struct Inputs<'a> {
     pub registration: &'a Path,
     pub tokenizer: &'a Path,
     pub floor_rows: &'a Path,
-    pub pool: Option<PoolPaths<'a>>,
+    pub rows: Rows<'a>,
     pub out: &'a Path,
     /// The commit the exporter runs from (`main` takes it from a clean tree).
     pub code_commit: &'a str,
@@ -77,6 +86,28 @@ pub struct Inputs<'a> {
 pub struct PoolPaths<'a> {
     pub report: &'a Path,
     pub agreed_rows: &'a Path,
+}
+
+/// Which rows an export holds. Only `Train` opens a pool file.
+pub enum Rows<'a> {
+    /// The agreed train rows, then the floor, as slot prompts.
+    Train(PoolPaths<'a>),
+    /// The floor only, as slot prompts (the CUDA 50-step smoke).
+    SyntheticOnly,
+    /// The floor only, each row's ids its bare context as `cut_verbatim` cut it for the J4 floor
+    /// features (the CUDA parity smoke's input).
+    ParityFloor,
+}
+
+impl Rows<'_> {
+    /// The manifest's `rows_scope`.
+    pub fn scope(&self) -> &'static str {
+        match self {
+            Rows::Train(_) => "train",
+            Rows::SyntheticOnly => "synthetic-only",
+            Rows::ParityFloor => "parity-floor",
+        }
+    }
 }
 
 /// What an export wrote, as counts (never text).
@@ -333,6 +364,7 @@ fn floor_rows(
     letters: &[u32],
     specs: &[Spec],
     first: u64,
+    bare: bool,
 ) -> Result<Vec<Projected>, String> {
     let bytes = read(path, MAX_ROWS_BYTES, "the floor rows")?;
     held_to_pin("the floor rows", &bytes, &pins.floor_rows)?;
@@ -370,6 +402,11 @@ fn floor_rows(
             label,
             &format!("row {ordinal} ({at})"),
         )?;
+        let ids = if bare {
+            cut_verbatim(tok, &context).map_err(|e| format!("row {ordinal} ({at}): {e}"))?.tokens
+        } else {
+            ids
+        };
         out.push(Projected {
             slot: family.clone(),
             source: "synthetic",
@@ -429,12 +466,13 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     let added = zero_shot::added_ids(&tok);
     let specs = synth_career::fixture()?;
 
-    let mut rows = match &io.pool {
-        Some(pool) => real_rows(pool, &pins, &tok, &added, &letters, &specs, 0)?,
-        None => Vec::new(),
+    let mut rows = match &io.rows {
+        Rows::Train(pool) => real_rows(pool, &pins, &tok, &added, &letters, &specs, 0)?,
+        Rows::SyntheticOnly | Rows::ParityFloor => Vec::new(),
     };
     let first = rows.len() as u64;
-    rows.extend(floor_rows(io.floor_rows, &pins, &tok, &added, &letters, &specs, first)?);
+    let bare = matches!(io.rows, Rows::ParityFloor);
+    rows.extend(floor_rows(io.floor_rows, &pins, &tok, &added, &letters, &specs, first, bare)?);
 
     let mut by_slot: BTreeMap<&str, u64> = BTreeMap::new();
     let (mut real, mut synthetic, mut max_len) = (0u64, 0u64, 0usize);
@@ -464,7 +502,7 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         "split": "train",
         "redacted": true,
         "run_target": format!("cloud-train-rows:{J5_EXCEPTION_ID}"),
-        "rows_scope": if io.pool.is_some() { "train" } else { "synthetic-only" },
+        "rows_scope": io.rows.scope(),
         "pins": {
             "agreed_rows_sha256": pins.agreed_rows,
             "pool_report_sha256": pins.pool_report,

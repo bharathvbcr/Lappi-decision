@@ -322,11 +322,40 @@ def test_a_malformed_row_is_refused(edit, match):
         drv.parse_row(row, 0, "t")
 
 
-def test_synthetic_only_scope_refuses_a_real_row(world):
+@pytest.mark.parametrize("scope", ["synthetic-only", "parity-floor"])
+def test_a_synthetic_scope_refuses_a_real_row(world, scope):
     tmp, reg, base_sha = world
-    d = write_export(tmp, make_rows(6, source="real"), reg, base_sha, scope="synthetic-only")
+    d = write_export(tmp, make_rows(6, source="real"), reg, base_sha, scope=scope)
     with pytest.raises(drv.JobLoraRefusal, match="synthetic"):
         drv.admit_rows(d, drv.load_registration(reg))
+
+
+def test_parity_floor_is_read_by_smoke_parity_only_and_smoke_parity_reads_nothing_else(world):
+    import dataclasses as dc
+
+    tmp, reg_path, base_sha = world
+    reg = drv.load_registration(reg_path)
+    par = drv.admit_rows(
+        write_export(tmp, make_rows(8), reg_path, base_sha, scope="parity-floor", name="p"), reg
+    )
+    syn = drv.admit_rows(
+        write_export(tmp, make_rows(8), reg_path, base_sha, scope="synthetic-only", name="s"), reg
+    )
+    full = drv.admit_rows(write_export(tmp, make_rows(8), reg_path, base_sha, name="f"), reg)
+    base = cfg_for(Path("rows"), Path("base"), tmp / "o", reg_path)
+    parity = dc.replace(base, mode="smoke-parity")
+    assert drv.check_config(parity, reg, par) is not None
+    assert drv.check_config(dc.replace(parity, reference_vec=tmp / "ref.f32"), reg, par) is not None
+    for adm in (syn, full):
+        with pytest.raises(drv.JobLoraRefusal, match="parity-floor"):
+            drv.check_config(parity, reg, adm)
+    with pytest.raises(drv.JobLoraRefusal, match="parity-floor"):
+        drv.check_config(base, reg, par)
+    with pytest.raises(drv.JobLoraRefusal, match="max-steps"):
+        drv.check_config(dc.replace(base, max_steps=50), reg, par)
+    logits = dc.replace(base, mode="smoke-logits", adapter=tmp / "a", adapter_sha256=HEX)
+    with pytest.raises(drv.JobLoraRefusal, match="parity-floor"):
+        drv.check_config(logits, reg, par)
 
 
 def test_a_base_whose_sha_is_not_the_pin_is_refused_before_the_tower_loads(snapshot):
@@ -603,7 +632,7 @@ def test_smoke_parity_writes_vectors_independent_of_the_batch_budget_and_names_t
 ):
     tmp, reg, base_sha = world
     rows = make_rows(10, seed=2)
-    d = write_export(tmp, rows, reg, base_sha, scope="synthetic-only")
+    d = write_export(tmp, rows, reg, base_sha, scope="parity-floor")
     outs = []
     for budget, name in ((24, "p1"), (400, "p2")):
         out = tmp / name

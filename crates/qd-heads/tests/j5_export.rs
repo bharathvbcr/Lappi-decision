@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use qd_heads::j5_export::{self, Inputs, PoolPaths, ROW_KEYS, Summary};
+use qd_heads::j5_export::{self, Inputs, PoolPaths, ROW_KEYS, Rows, Summary};
 use qd_heads::zero_shot;
 use qd_prep::sha256::sha256_hex;
 use qd_prep::synth_career;
@@ -125,14 +125,24 @@ fn world(name: &str, case: Case) -> World {
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn export(w: &World, out_name: &str, synthetic_only: bool, door_pin: Option<&str>) -> Result<Summary, String> {
+    let rows = if synthetic_only {
+        Rows::SyntheticOnly
+    } else {
+        Rows::Train(PoolPaths { report: &w.report, agreed_rows: &w.agreed })
+    };
+    export_rows(w, out_name, rows, door_pin)
+}
+
+fn export_rows(w: &World, out_name: &str, rows: Rows<'_>, door_pin: Option<&str>) -> Result<Summary, String> {
     let out = w.root.join(out_name);
-    let pool = (!synthetic_only).then_some(PoolPaths { report: &w.report, agreed_rows: &w.agreed });
-    let agreed_pin = sha256_hex(&std::fs::read(&w.agreed).unwrap());
+    // The registration's pool pin, read from it rather than from the pool file, which a
+    // synthetic-only or parity-floor case removes.
+    let agreed_pin = read_json(&w.registration)["rows"]["train_real"]["rows_sha256"].as_str().unwrap().to_owned();
     j5_export::run(&Inputs {
         registration: &w.registration,
         tokenizer: &w.tokenizer,
         floor_rows: &w.floor,
-        pool,
+        rows,
         out: &out,
         code_commit: COMMIT,
         door_pool_pin: door_pin.unwrap_or(&agreed_pin),
@@ -324,6 +334,67 @@ fn a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context() {
         assert_eq!(got, p.ids, "floor row {i}");
         assert_eq!(rows[i]["label"], f["class_index"]);
     }
+}
+
+#[test]
+fn parity_floor_rows_are_the_bare_contexts_cut_as_the_floor_features_were() {
+    let w = world("parity", Case::default());
+    // A parity export opens no pool file.
+    std::fs::remove_file(&w.agreed).unwrap();
+    std::fs::remove_file(&w.report).unwrap();
+    let s = export_rows(&w, "out", Rows::ParityFloor, None).unwrap();
+    let floor = fixture("floor-rows.jsonl");
+    let n = floor.len() as u64;
+    assert_eq!((s.rows, s.real, s.synthetic), (n, 0, n));
+    let out = w.root.join("out");
+    let rows = rows_of(&out);
+    let tok = tokenizers::Tokenizer::from_bytes(tokenizer_json().as_bytes()).unwrap();
+    let added = zero_shot::added_ids(&tok);
+    let specs = synth_career::fixture().unwrap();
+    for (i, f) in floor.iter().enumerate() {
+        let context = f["context"].as_str().unwrap();
+        let want = qd_span_extract::posting_features::cut_verbatim(&tok, context).unwrap().tokens;
+        let got: Vec<u32> = rows[i]["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
+        assert_eq!(got, want, "floor row {i}: ids are the bare context, cut as the J4 floor features cut it");
+        // Not the slot prompt the synthetic-only scope writes for the same line.
+        let spec = specs.iter().find(|s| s.task == f["family"].as_str().unwrap()).unwrap();
+        let (p, _) = zero_shot::build_prompt_from_context(&tok, &added, spec, context, false).unwrap();
+        assert_ne!(got, p.ids, "floor row {i}");
+        // Line order is feature order: row i is floor line i + 1.
+        assert_eq!(rows[i]["i"], json!(i));
+        assert_eq!(rows[i]["label"], f["class_index"]);
+        assert_eq!(rows[i]["source"], "synthetic");
+    }
+    let m = read_json(&out.join("manifest.json"));
+    assert_eq!(m["rows_scope"], "parity-floor");
+    assert_eq!(m["counts"]["by_source"], json!({"real": 0, "synthetic": n}));
+}
+
+#[test]
+fn the_cli_refuses_parity_floor_with_pool_files_or_with_synthetic_only() {
+    let bin = env!("CARGO_BIN_EXE_qd-heads");
+    let w = world("cli-parity", Case::default());
+    let base = |extra: &[&str]| {
+        Command::new(bin)
+            .args(["j5-export", "--registration"])
+            .arg(&w.registration)
+            .arg("--tokenizer")
+            .arg(&w.tokenizer)
+            .arg("--floor-rows")
+            .arg(&w.floor)
+            .arg("--out")
+            .arg(w.root.join("cli-out"))
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let pool = base(&["--parity-floor", "--agreed-rows", w.agreed.to_str().unwrap()]);
+    assert_eq!(pool.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&pool.stderr).contains("--parity-floor never opens a pool file"));
+    let two = base(&["--parity-floor", "--synthetic-only"]);
+    assert_eq!(two.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&two.stderr).contains("two scopes"));
+    assert!(!w.root.join("cli-out").exists());
 }
 
 #[test]

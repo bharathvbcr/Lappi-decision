@@ -17,7 +17,9 @@ Modes
   with ``--max-steps``).
 * ``smoke-parity``: no training. The base's final-norm last-position vector for every row, written
   as f32 little-endian ``vec.f32`` ``[n, hidden]`` with an ``index.json``; GDN rule ``published``
-  (rule 9).
+  (rule 9). It reads only a ``parity-floor`` rows directory (``qd-heads j5-export --parity-floor``:
+  each floor row's bare context, cut as the J4 floor features were cut, in their feature order), and
+  a ``parity-floor`` directory is read by no other mode: its ids are not slot prompts.
 * ``smoke-logits``: load an adapter (sha256 pinned) and write per-row letter logits ``logits.f32``.
 * ``compare-parity`` / ``compare-logits``: Mac-side comparison of two such directories (no model).
 
@@ -75,7 +77,9 @@ REGISTRATION_REL: Final[str] = "campaign/job-model-j5-lora-quick-preregistered.j
 REGISTRATION_PATH: Path = REPO / REGISTRATION_REL
 ROWS_FORMAT: Final[str] = "qd-j5-colab-rows.v1"
 RUN_TARGET: Final[str] = f"cloud-train-rows:{EXCEPTION_ID}"
-ROWS_SCOPES: Final[tuple[str, ...]] = ("train", "synthetic-only")
+ROWS_SCOPES: Final[tuple[str, ...]] = ("train", "synthetic-only", "parity-floor")
+#: The scopes whose rows must all be synthetic (neither opens a pool file on the Mac).
+SYNTHETIC_SCOPES: Final[tuple[str, ...]] = ("synthetic-only", "parity-floor")
 SLOTS: Final[tuple[str, ...]] = (
     "career.jd_role_fit",
     "career.jd_sponsorship",
@@ -405,8 +409,8 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         raise JobLoraRefusal(
             f"manifest counts {counts!r} do not match the rows read {want_counts!r}"
         )
-    if scope == "synthetic-only" and any(r.source != "synthetic" for r in rows):
-        raise JobLoraRefusal("rows_scope synthetic-only but a row's source is not synthetic")
+    if scope in SYNTHETIC_SCOPES and any(r.source != "synthetic" for r in rows):
+        raise JobLoraRefusal(f"rows_scope {scope} but a row's source is not synthetic")
     return RowsAdmission(
         rows_dir, manifest, hashlib.sha256(manifest_bytes).hexdigest(), scope, tuple(rows)
     )
@@ -1062,6 +1066,12 @@ def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[
         raise JobLoraRefusal("--adapter is only for smoke-logits")
     if cfg.mode != "smoke-parity" and cfg.reference_vec is not None:
         raise JobLoraRefusal("--reference-vec is only for smoke-parity")
+    if (cfg.mode == "smoke-parity") != (adm.scope == "parity-floor"):
+        raise JobLoraRefusal(
+            f"mode {cfg.mode} over rows_scope {adm.scope}: smoke-parity reads only a "
+            "parity-floor rows directory, and a parity-floor directory (bare contexts, not slot "
+            "prompts) is read by no other mode"
+        )
     departures = []
     if cfg.epochs is not None and cfg.epochs != reg.epochs:
         departures.append(f"epochs {cfg.epochs} (registered {reg.epochs})")
