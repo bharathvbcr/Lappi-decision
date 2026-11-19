@@ -38,6 +38,15 @@ non-finite rows 0. The MPS scorer stayed bf16 (no exception, no departure).
   refuter verdict. The forecast facts in the attribution report (a probe agreement of 0.99975 fp32; J5's bf16-vs-fp32 0.9944) were
   disclosed before this ran and set nothing here.
 
+## What the pass does not show
+
+- role_fit passed with 4 flips against 5 allowed: one flip of margin.
+- The gate rows come from the same synthetic generator the 50-step adapter had just trained on, so the decisions there are probably far from
+  ties. The gate does not bound train-side vs score-side agreement on real postings or on the 91-line val sets.
+- "50 steps" rests on the train row (9c921c1c: optimizer_steps 50, 2538 tok/s), not on the CUDA test, which runs fewer steps on
+  tiny rows. All three run rows carry trainer_sha256 8db80584…, the driver at 777406ff; the CUDA rows read back fla / causal-conv1d and
+  the MPS row the torch reference.
+
 ## Costs
 
 Colab balance 2,096.47 before and 2,087.40 after (about 15 min of one A100, a shared meter with another agent's sessions, so not separable).
