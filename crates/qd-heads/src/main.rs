@@ -222,6 +222,36 @@ enum Cmd {
         #[arg(long)]
         prereg: PathBuf,
     },
+    /// J5 quick LoRA arm: export the redacted agreed TRAIN rows (and the synthetic floor) as the
+    /// `qd-j5-colab-rows.v1` projection, the one entry through which train rows leave the Mac
+    /// (EXC-2026-11-19-J5-COLAB-TRAIN-ROWS). Pins come from the registration and are held against
+    /// the bytes; the manifest must pass the cloud-train-rows door before anything is written.
+    /// `<out>.mac-index.jsonl` (beside `<out>`, never uploaded) maps ordinals back to rows. Prints
+    /// counts only.
+    J5Export {
+        /// campaign/job-model-j5-lora-quick-preregistered.json, inside the repo whose clean HEAD
+        /// the manifest names.
+        #[arg(long)]
+        registration: PathBuf,
+        /// The base's tokenizer.json.
+        #[arg(long)]
+        tokenizer: PathBuf,
+        /// The synthetic floor's rows.jsonl.
+        #[arg(long)]
+        floor_rows: PathBuf,
+        /// The pool-v2 report.json (a full export).
+        #[arg(long)]
+        pool_report: Option<PathBuf>,
+        /// The pool-v2 agreed/rows.jsonl (a full export).
+        #[arg(long)]
+        agreed_rows: Option<PathBuf>,
+        /// Floor rows only (the CUDA smoke): no pool file is opened.
+        #[arg(long)]
+        synthetic_only: bool,
+        /// A new directory: rows.jsonl and manifest.json.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Arm a on val, once: the agreed pool's majority floor per slot (the regex floor is
     /// not_run). Reads no feature cache. Prints the ledger row kinds only.
     Floors {
@@ -1378,6 +1408,40 @@ fn main() -> ExitCode {
             &prereg,
         ),
         #[cfg(target_os = "macos")]
+        Cmd::J5Export {
+            registration,
+            tokenizer,
+            floor_rows,
+            pool_report,
+            agreed_rows,
+            synthetic_only,
+            out,
+        } => {
+            let pool = match (synthetic_only, &pool_report, &agreed_rows) {
+                (true, None, None) => Ok(None),
+                (true, _, _) => Err("--synthetic-only never opens a pool file: drop --pool-report and --agreed-rows".to_owned()),
+                (false, Some(report), Some(agreed_rows)) => Ok(Some(qd_heads::j5_export::PoolPaths { report, agreed_rows })),
+                (false, _, _) => Err("a full export needs --pool-report and --agreed-rows (or --synthetic-only)".to_owned()),
+            };
+            pool.and_then(|pool| {
+                let code_commit = repo_commit(&registration)?;
+                let s = qd_heads::j5_export::run(&qd_heads::j5_export::Inputs {
+                    registration: &registration,
+                    tokenizer: &tokenizer,
+                    floor_rows: &floor_rows,
+                    pool,
+                    out: &out,
+                    code_commit: &code_commit,
+                    door_pool_pin: qd_preflight::pool_policy::J5_AGREED_ROWS_SHA256,
+                })?;
+                println!(
+                    "j5-export: {} rows ({} real, {} synthetic), longest {} tokens; rows.jsonl sha256 {}; {} (index {}, Mac only)",
+                    s.rows, s.real, s.synthetic, s.max_len, s.rows_sha256, s.out.display(), s.index.display()
+                );
+                Ok(())
+            })
+        }
+        #[cfg(target_os = "macos")]
         Cmd::ZeroShotFreeze { build_root, ledger } => qd_heads::run::current_exe_sha256()
             .and_then(|exe| qd_heads::arm_d::freeze(&ledger, &build_root, &exe))
             .map(|_| println!("arm d frozen row written")),
@@ -1547,6 +1611,7 @@ fn main() -> ExitCode {
         })(),
         #[cfg(not(target_os = "macos"))]
         Cmd::ZeroShot { .. }
+        | Cmd::J5Export { .. }
         | Cmd::ZeroShotFreeze { .. }
         | Cmd::BridgeFeatures { .. }
         | Cmd::LetterRows { .. }
