@@ -21,3 +21,11 @@ Re-widens ruling 12 for job-model-lora-quick2 only: redacted Vani train rows of 
 employer names, titles and locations as posted) and their labels go to one Colab VM under EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS.
 Held-out, val, heldout_owner, owner labels, posting-door signatures, the events snapshot, posting keys, teacher readings and the target
 summary still never leave the Mac. Rows are deleted from the VM before session stop. No adapter is published.
+
+## Second set (same session, ~20:10Z), verbatim
+
+1. **Q:** Merge branch wave3/quick2-gate into main (fast-forward, no push)? It holds the gate code (exporter and driver tables, gate-rows scope, MPS fallback, per-slot verdict), the amendment, ledger rows, the gate report and your rulings.
+   **Owner chose:** "Merge, no push"
+
+2. **Q:** The HF dataset lappi-decision-data-2026 holds 79 files that exist only there, including held-out and val files from an old code-pool build (pool/.build-b/.../heldout.json, val.json). What should happen to it?
+   **Owner chose:** "Restore, then delete"
