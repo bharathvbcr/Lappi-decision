@@ -75,6 +75,14 @@ REGISTRATION_FORMAT: Final[str] = "lappi-job-preregistration.v1"
 REGISTRATION_REL: Final[str] = "campaign/job-model-j5-lora-quick-preregistered.json"
 #: The one registration this driver binds to. Tests repoint it; nothing else does.
 REGISTRATION_PATH: Path = REPO / REGISTRATION_REL
+#: Committed registrations whose arm has stopped, by repo-relative path, with where the stop is
+#: recorded. Every model mode refuses them (rule 2: a stop is reported, not worked around).
+STOPPED_REGISTRATIONS: Final[Mapping[str, str]] = {
+    REGISTRATION_REL: (
+        "stopped at smoke step 2 (any fixed-probe top-1 flip): "
+        "ledger/job-model-j5-quick-2026-11-19.jsonl kind job-model-j5-quick-smoke-verdict"
+    ),
+}
 ROWS_FORMAT: Final[str] = "qd-j5-colab-rows.v1"
 RUN_TARGET: Final[str] = f"cloud-train-rows:{EXCEPTION_ID}"
 ROWS_SCOPES: Final[tuple[str, ...]] = ("train", "synthetic-only", "parity-floor")
@@ -217,6 +225,15 @@ def load_registration(path: Path) -> Registration:
     if ".draft." in path.name.lower():
         raise JobLoraRefusal(
             f"--registration {path.name} is a draft: a run binds to a registration"
+        )
+    try:
+        rel = path.resolve().relative_to(REPO.resolve()).as_posix()
+    except ValueError:
+        rel = None
+    if rel in STOPPED_REGISTRATIONS:
+        raise JobLoraRefusal(
+            f"--registration {rel}: the arm is {STOPPED_REGISTRATIONS[rel]}; "
+            "a stopped arm does not run again (rule 2)"
         )
     if path.resolve() != REGISTRATION_PATH.resolve():
         raise JobLoraRefusal(

@@ -195,10 +195,14 @@ def ledger_rows(out: Path) -> list[dict]:
 # --- the doors -----------------------------------------------------------------------------------
 
 
-def test_the_real_registration_loads_and_a_draft_a_copy_and_a_wrong_exception_do_not(
+def test_the_registration_s_fields_load_and_a_draft_a_copy_and_a_wrong_exception_do_not(
     tmp_path, monkeypatch
 ):
-    reg = drv.load_registration(REAL_REGISTRATION)
+    # The committed file is stopped (test below); its fields are read through a repointed copy.
+    bound = tmp_path / "registration.json"
+    bound.write_text(REAL_REGISTRATION.read_text(encoding="utf-8"), encoding="utf-8")
+    monkeypatch.setattr(drv, "REGISTRATION_PATH", bound)
+    reg = drv.load_registration(bound)
     assert (reg.epochs, reg.batch_tokens, reg.seeds) == (
         3,
         16384,
@@ -221,6 +225,19 @@ def test_the_real_registration_loads_and_a_draft_a_copy_and_a_wrong_exception_do
         monkeypatch.setattr(drv, "REGISTRATION_PATH", tmp_path / "r.json")
         with pytest.raises(drv.JobLoraRefusal, match=why):
             drv.load_registration(tmp_path / "r.json")
+
+
+@pytest.mark.parametrize("mode", ["train", "smoke-parity", "smoke-logits"])
+def test_the_stopped_j5_registration_is_refused_by_every_model_mode(tmp_path, snapshot, mode):
+    """J5 stopped at its smoke step 2 (ledger kind job-model-j5-quick-smoke-verdict). Rule 2: a stop
+    is reported, not worked around, so no model mode runs on the committed file again."""
+    with pytest.raises(drv.JobLoraRefusal, match="stopped"):
+        drv.load_registration(REAL_REGISTRATION)
+    out = tmp_path / "out"
+    cfg = cfg_for(tmp_path / "rows", snapshot, out, REAL_REGISTRATION, mode=mode)
+    with pytest.raises(drv.JobLoraRefusal, match="stopped"):
+        drv.run(cfg)
+    assert not out.exists()
 
 
 def test_a_good_export_is_admitted(world):

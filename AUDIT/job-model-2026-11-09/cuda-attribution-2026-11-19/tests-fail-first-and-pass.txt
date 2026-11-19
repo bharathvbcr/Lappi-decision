@@ -1,0 +1,101 @@
+=== started 2026-11-19T16:00:46Z HEAD b87e082b869d7d3909a75d7bed3337b5f51040f0
+ M python/tests/test_job_lora_run.py
+ M tools/job_lora_run.py
+?? python/tests/test_cuda_attribution_run.py
+?? tools/cuda_attribution_run.py
+=== prefix-stopped: /Users/bharath/.local/bin/uv run --no-project --python /Users/bharath/.venvs/ml/bin/python --with pytest --with hypothesis -- python -m pytest -q -o addopts= --rootdir /Users/bharath/Code/research/Lappi-decision/build/wt-j5 /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_job_lora_run.py -k stopped or fields_load
+.FFF                                                                     [100%]
+=================================== FAILURES ===================================
+____ test_the_stopped_j5_registration_is_refused_by_every_model_mode[train] ____
+
+tmp_path = PosixPath('/private/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/pytest-of-bharath/pytest-11/test_the_stopped_j5_registrati0')
+snapshot = PosixPath('/private/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/pytest-of-bharath/pytest-11/j5-tiny0/snapshot')
+mode = 'train'
+
+    @pytest.mark.parametrize("mode", ["train", "smoke-parity", "smoke-logits"])
+    def test_the_stopped_j5_registration_is_refused_by_every_model_mode(tmp_path, snapshot, mode):
+        """J5 stopped at its smoke step 2 (ledger kind job-model-j5-quick-smoke-verdict). Rule 2: a stop
+        is reported, not worked around, so no model mode runs on the committed file again."""
+>       with pytest.raises(drv.JobLoraRefusal, match="stopped"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE JobLoraRefusal
+
+build/wt-j5/python/tests/test_job_lora_run.py:234: Failed
+_ test_the_stopped_j5_registration_is_refused_by_every_model_mode[smoke-parity] _
+
+tmp_path = PosixPath('/private/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/pytest-of-bharath/pytest-11/test_the_stopped_j5_registrati1')
+snapshot = PosixPath('/private/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/pytest-of-bharath/pytest-11/j5-tiny0/snapshot')
+mode = 'smoke-parity'
+
+    @pytest.mark.parametrize("mode", ["train", "smoke-parity", "smoke-logits"])
+    def test_the_stopped_j5_registration_is_refused_by_every_model_mode(tmp_path, snapshot, mode):
+        """J5 stopped at its smoke step 2 (ledger kind job-model-j5-quick-smoke-verdict). Rule 2: a stop
+        is reported, not worked around, so no model mode runs on the committed file again."""
+>       with pytest.raises(drv.JobLoraRefusal, match="stopped"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE JobLoraRefusal
+
+build/wt-j5/python/tests/test_job_lora_run.py:234: Failed
+_ test_the_stopped_j5_registration_is_refused_by_every_model_mode[smoke-logits] _
+
+tmp_path = PosixPath('/private/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/pytest-of-bharath/pytest-11/test_the_stopped_j5_registrati2')
+snapshot = PosixPath('/private/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/pytest-of-bharath/pytest-11/j5-tiny0/snapshot')
+mode = 'smoke-logits'
+
+    @pytest.mark.parametrize("mode", ["train", "smoke-parity", "smoke-logits"])
+    def test_the_stopped_j5_registration_is_refused_by_every_model_mode(tmp_path, snapshot, mode):
+        """J5 stopped at its smoke step 2 (ledger kind job-model-j5-quick-smoke-verdict). Rule 2: a stop
+        is reported, not worked around, so no model mode runs on the committed file again."""
+>       with pytest.raises(drv.JobLoraRefusal, match="stopped"):
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       Failed: DID NOT RAISE JobLoraRefusal
+
+build/wt-j5/python/tests/test_job_lora_run.py:234: Failed
+=========================== short test summary info ============================
+FAILED build/wt-j5/python/tests/test_job_lora_run.py::test_the_stopped_j5_registration_is_refused_by_every_model_mode[train]
+FAILED build/wt-j5/python/tests/test_job_lora_run.py::test_the_stopped_j5_registration_is_refused_by_every_model_mode[smoke-parity]
+FAILED build/wt-j5/python/tests/test_job_lora_run.py::test_the_stopped_j5_registration_is_refused_by_every_model_mode[smoke-logits]
+3 failed, 1 passed, 48 deselected in 3.28s
+=== prefix-stopped RC=1
+=== prefix-attribution: /Users/bharath/.local/bin/uv run --no-project --python /Users/bharath/.venvs/ml/bin/python --with pytest --with hypothesis -- python -m pytest -q -o addopts= --rootdir /Users/bharath/Code/research/Lappi-decision/build/wt-j5 /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_cuda_attribution_run.py
+
+==================================== ERRORS ====================================
+__________ ERROR collecting python/tests/test_cuda_attribution_run.py __________
+ImportError while importing test module '/Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_cuda_attribution_run.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+../../../.local/share/uv/python/cpython-3.14.10-macos-aarch64-none/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+build/wt-j5/python/tests/test_cuda_attribution_run.py:34: in <module>
+    import cuda_attribution_run as att  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   ModuleNotFoundError: No module named 'cuda_attribution_run'
+=========================== short test summary info ============================
+ERROR build/wt-j5/python/tests/test_cuda_attribution_run.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 1.08s
+=== prefix-attribution RC=2
+=== restored; diff-stat:
+ python/tests/test_job_lora_run.py | 21 +++++++++++++++++++--
+ tools/job_lora_run.py             | 17 +++++++++++++++++
+ 2 files changed, 36 insertions(+), 2 deletions(-)
+=== post-driver: /Users/bharath/.local/bin/uv run --no-project --python /Users/bharath/.venvs/ml/bin/python --with pytest --with hypothesis -- python -m pytest -q -o addopts= --rootdir /Users/bharath/Code/research/Lappi-decision/build/wt-j5 /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_job_lora_run.py
+....................................................                     [100%]
+=============================== warnings summary ===============================
+python/tests/test_job_lora_run.py::test_a_toy_readout_loss_goes_down
+  /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_job_lora_run.py:470: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+  Consider using tensor.detach() first. (Triggered internally at /Users/runner/work/pytorch/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:821.)
+    first = float(drv.choice_loss(lin(x), emb, batch))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+52 passed, 1 warning in 9.18s
+=== post-driver RC=0
+=== post-attribution: /Users/bharath/.local/bin/uv run --no-project --python /Users/bharath/.venvs/ml/bin/python --with pytest --with hypothesis -- python -m pytest -q -o addopts= --rootdir /Users/bharath/Code/research/Lappi-decision/build/wt-j5 /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_cuda_attribution_run.py
+.......                                                                  [100%]
+7 passed in 2.22s
+=== post-attribution RC=0
+=== ruff: /Users/bharath/.local/bin/uv run --no-project --with ruff -- ruff check /Users/bharath/Code/research/Lappi-decision/build/wt-j5/tools/job_lora_run.py /Users/bharath/Code/research/Lappi-decision/build/wt-j5/tools/cuda_attribution_run.py /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_job_lora_run.py /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_cuda_attribution_run.py
+All checks passed!
+=== ruff RC=0
+=== ALL DONE 2026-11-19T16:01:05Z
