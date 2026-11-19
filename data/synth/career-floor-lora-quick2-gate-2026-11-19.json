@@ -1,0 +1,13 @@
+{
+  "format": "qd-job-floor-config.v1",
+  "kind": "career",
+  "generator": "qd_prep::synth_career::generate, called directly by the floor entry (no template split, no option shuffle, no leak probe, no decontamination)",
+  "seed": 20261119,
+  "min_distinct_per_cell": 200,
+  "rows_per_template_min": 1,
+  "rows_per_template_max": 10000,
+  "max_rows": 400000,
+  "distinct": "sha256 of the context bytes, Target roles header included, per (slot, class) cell, after exact-duplicate removal",
+  "output_format": "qd-job-floor.v1",
+  "registered_by": "campaign/job-model-lora-quick2-preregistered.json gate.rows (the successor quick arm's CUDA-vs-MPS gate rows; differs from career-floor-j4-2026-11-14.json only in seed and registered_by)"
+}
