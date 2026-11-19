@@ -796,5 +796,12 @@
     "join": "the Lappi join runs on a metrics-side qd-heads build. It reads arm c's records at the same base and set after checking records_sha256 and row_index_sha256 against their scores row, the held-out cache's index.jsonl, and BINN's logits; it applies each seed's frozen temperature and writes records under kinds of its own. For the BINN sub-arms only, it checks the held-out cache's report and layout sha256 against the features row and that the row names the step-3 build, and does not require the running build to be that build. The head path's check is unchanged",
     "order": "1 the BINN frozen rows and the supplement row (they do not wait on this section). 2 J4 step 8, unchanged. 3 this section committed alone. 4 the score, prove, wrapper and join code with tests, including the refusals above. 5 the proof row per base. 6 one read per sub-arm, base and test set. 7 the BINN report rows",
     "deviation_from_ruling_text": "wrapper and join: the job-model-j4-heldout-features row records no layout.json sha256, so the code checks the held-out cache's report.json sha256 and vec.f32 sha256 against that row (and vec.f32's size against distinct texts x width), instead of report and layout. This is stricter on the vectors read and changes no value, comparison or set."
+  },
+  "amendment_2026_11_19_j5_quick_supplement": {
+    "dated_utc": "2026-11-19",
+    "ruled_by": "the owner and Fable, 2026-11-19 (AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-r12-amend-and-j5.md, commit 3922744e)",
+    "kind": "record only; supplement",
+    "text": "Admits the separately registered arm e_quick (campaign/job-model-j5-lora-quick-preregistered.json, exception EXC-2026-11-19-J5-COLAB-TRAIN-ROWS) to one held-out read per test set (test_time pooled, test_employer) through a job-model-j5-quick-supplement row written after its job-model-j5-quick-frozen row. e_quick is not arm e; it changes no comparison, default, metric, operating point, verdict, threshold, cap, seed, split, arm or held-out set of this file, and no J4 decision reads it. The q1 condition 'never off the Mac' is superseded, by the owner, for the qd-j5-colab-rows.v1 train projection only; held-out, val, heldout_owner and the arm-d summary stay on the Mac.",
+    "read_before_writing": "the J4 step-8 verdict strings, the owner flag on seniority, the BINN readings, and the role_fit arm-d-vs-Haiku refuter comparison's numbers already recorded in amendment_2026_11_16_j4_binn_arm_scorer.read_before_writing"
   }
 }
