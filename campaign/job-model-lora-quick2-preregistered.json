@@ -176,5 +176,32 @@
       "comparison": "the per-slot comparison and its tests are committed before either logits file exists; it is run once, and its output is a ledger row"
     },
     "driver_shape": "tools/job_lora_run.py binds a closed table of two registrations (J5, stopped; this one), as trainer.tool says; the J5 stop is a row of that table. qd-heads j5-export binds the same two by their exception field."
+  },
+  "amendment_2026_11_19_exception_in_force_and_training_readings": {
+    "written_utc": "2026-11-19",
+    "kind": "record-only. No committed value is edited; no bound, seed, cap, dtype, selection rule, held-out set or stop condition is moved (kill_and_stop.rule_2, kill_and_stop.amendments). Committed alone, before the door code, the train export and any training or scoring step of this arm.",
+    "written_before": "any train export, any Vani row leaving the Mac, any training step and any val or held-out forward of this arm. Written after the synthetic gate passed (ledger verdict row 27a96f1b) and after the owner's answers.",
+    "ruled_by": "the owner (AskUserQuestion 2026-11-19 ~20:10Z: 'Yes, quick2 only', 'As registered', 'One read'; AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-quick2-r12-and-heldout.md, commit 9176a151) and Fable (claude-fable-5-2) for the readings (AUDIT/job-model-2026-11-09/fable-ruling-2026-11-19-quick2-training-design.md), recorded by the lead",
+    "exception_in_force": {
+      "id": "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS",
+      "status": "in force from this commit for the train scope only (exception_status's condition is met: the owner's R12-scope answer naming this id and the role_fit labels / titles and locations answer, both recorded verbatim with a security-impact statement). Synthetic scopes keep stating no exception.",
+      "security_impact": "Re-widens ruling 12 for job-model-lora-quick2 only: redacted Vani train rows of the four career.jd slots (posting text rule-redacted; employer names, titles and locations as posted) and their labels go to one Colab VM under this exception. Held-out, val, heldout_owner, owner labels, posting-door signatures, the events snapshot, posting keys, teacher readings and the target summary still never leave the Mac. Rows are deleted from the VM before session stop. No adapter is published.",
+      "door": "qd-preflight's cloud-train-rows door admits this id only for a qd-j5-colab-rows.v1 train-scope manifest naming this registration, split train, redacted true, run_target cloud-train-rows:<this id>, the pool pin 4168c44e…, exact vani-agreed sources and the four career.jd families"
+    },
+    "training_readings": {
+      "per_seed_cap_s": 32400,
+      "total_cap_s": 97200,
+      "projection": "After seed 0, a Mac-side projection row (kind job-model-lora-quick2-projection) computes P = 3 x W x N / R with N = 3 x the train export's counts.tokens (sum of id lengths), R = seed 0's real_tokens and W = seed 0's train_wall_s. If seed 0 completed, R must equal N and P = 3W. The arm stops after seed 0 if and only if P > 97,200 s (hardware_and_budget.wall_clock_cap). A seed 0 that hits its 9 h cap stops the arm. Session time and meter units are recorded beside, never used.",
+      "seed_order": "seeds run 0, 1, 2 in sequence; seeds 1 and 2 are admitted only on a 'continue' projection row and only if the prior seeds' completed rows name the same rows manifest, and only if prior train_wall_s plus the asked cap stays within 97,200 s",
+      "death": "a session that dies before a seed's completed row gets one identical retry from step 0; its wall time counts toward the 27 h; a second death stops the arm",
+      "shape": "train scope, CUDA, bf16, TF32 off read back, fla / causal-conv1d read back, seeds {0,1,2}, the registered 3 epochs and 16,384-token batch budget, an adapter at each epoch end; no --epochs, --max-batch-tokens or --max-steps"
+    },
+    "scoring_readings": {
+      "forward": "every val and held-out forward runs on the Mac on MPS through the torch path the gate bounded, bf16, with no fp32 fallback (stricter than gate.scorer_dtype: selection must not mix dtypes and fp32 MPS was never gated). A forward that raises makes that forward's step one identical retry; a second failure makes the arm val-only (for a held-out read) or stops it (for val).",
+      "prompt": "the bare render (empty target summary), as registered; arm d's frozen rows were vani_header_verified, so every comparison with arm d is labelled 'bare vs arm d's summary prompt'; eval descriptions are raw, train descriptions redacted, and that is labelled too",
+      "rows": "val and held-out prompts are rendered and forwarded on the Mac only, in a label-free format under a held-out path segment that every training producer refuses; labels are joined on the Mac after the forward",
+      "selection": "as registered: one epoch from {1,2,3} by the unweighted mean of val macro-F1 over the 3 seeds x 4 slots, ties to the earlier epoch; per-seed per-slot temperature by the J4 calibrate procedure; a non-finite letter logit among a row's first K stops the arm",
+      "death": "a forward that dies before its logits row: the partial directory is moved aside and recorded, a death row is written, one identical retry"
+    }
   }
 }
