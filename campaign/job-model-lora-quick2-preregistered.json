@@ -114,5 +114,67 @@
     "rule_2": "no threshold, seed count, held-out set or bar in this file is moved after it is committed",
     "amendments": "an amendment is a new dated key committed alone; it never edits a committed value",
     "stop": "any refusal by the door, the exporter screens or the dispatch check, and any gate stop condition (gate.stop), stops the arm; it is reported, not worked around"
+  },
+  "amendment_2026_11_19_gate_readings_and_row_pins": {
+    "written_utc": "2026-11-19",
+    "kind": "record-only. Readings of text this file leaves open, and pins of the gate rows. No committed value is edited; no bound, slot, seed, dtype, row rule or stop condition is moved (kill_and_stop.rule_2, kill_and_stop.amendments). Committed alone.",
+    "written_before": "any export under this registration, any CUDA or MPS step of this arm, any adapter and any logit. Written after one generation of the gate rows (counts only; no model was involved) and after the attribution report was read (AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/RESULT.md). No value here was chosen from an attribution number (gate.attribution_relation).",
+    "ruled_by": "the owner ('Build the gate', AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-after-attribution.md) and Fable (claude-fable-5-2), read-only ruling of 2026-11-19 on these readings (AUDIT/job-model-2026-11-09/fable-ruling-2026-11-19-quick2-gate-readings.md); a recommendation recorded by the lead, not an owner ruling",
+    "registration_sha256_note": "this commit changes this file's sha256, which every rows manifest binds. Every export of this arm is made after this commit. No further amendment is committed between the first export and the comparison.",
+    "scorer_dtype_reading": {
+      "trigger": "the scorer is fp32 only if an exception raised by torch, transformers or the MPS backend escapes the model load or the forward at bf16 on MPS. An MPS out-of-memory RuntimeError is such an exception.",
+      "not_a_trigger": "the driver's own refusals (JobLoraRefusal: a pin, admission, vocabulary, wall-clock cap or non-finite check), a signal (RunTerminated), KeyboardInterrupt and SystemExit. No logit value, finite or not, selects the dtype.",
+      "non_finite": "a non-finite value among a row's first K letter logits, on either side, with or without an exception, is gate.stop's non-finite logit: the arm stops. Columns past K are padding and are not read.",
+      "fp32_once": "the fp32 forward is attempted once, recorded as a departure with the bf16 exception's type and message, and is then the one MPS forward. If it raises, the arm stops. No third dtype, device or kernel is tried.",
+      "environment": "PYTORCH_ENABLE_MPS_FALLBACK is unset for the MPS forward and its state is in the Mac environment row; if it is set, the forward does not start."
+    },
+    "death_before_logits_reading": {
+      "rule": "gate.no_rerun's retry applies to each side separately: the CUDA session once, the MPS process once. A death is any end of the process before its logits file is written (a signal, memguard, the tools/mac_heavy.sh footprint cap, a wall-clock cap, a host or VM loss), whatever the cause; the cause is recorded when known and never decides the retry.",
+      "written_means": "the run's terminal ledger row is 'completed' and carries logits_sha256. A logits.f32 left by a dead process without that row is not a result: it is moved aside, its size and sha256 are recorded, and it is never read.",
+      "retry": "identical: same code commit, rows manifest, adapter sha256 (MPS), dtype, device, seed and batch budget. A ledger row records the death before the retry starts (written by hand when SIGKILL left none). A second death on the same side stops the arm.",
+      "cuda_adapter": "a retried CUDA session trains the gate adapter again. The MPS forward loads the adapter whose sha256 the surviving CUDA index.json names; an adapter from a dead session is never used.",
+      "mps_bounds": "the MPS forward runs under tools/mac_heavy.sh with a 1 h wall-clock cap, the gate's registered figure. At most three MPS process starts can occur: bf16, its one retry, and one fp32 attempt after a torch exception; the fp32 attempt has no retry of its own if the bf16 retry was used.",
+      "tf32": "a CUDA TF32 read-back that is not off (matmul allow_tf32 False, cudnn allow_tf32 False, float32 matmul precision 'highest') refuses before step 0 and counts as the CUDA session's death. No logit produced under another TF32 state is used."
+    },
+    "gate_rows_pins": {
+      "generation": "one generation, by the kept J4 qd-prep binary with the committed config; no reseed, no config change and no second draw. A slot under 500 rows after the filter is not_run and the arm stops before any export (gate.rows.minimum, gate.stop, unchanged).",
+      "qd_prep_binary_sha256": "a49af5a66109d3d95b10871a42a3047113ca10660350f8c150fba89a1df44350",
+      "qd_prep_binary_note": "hashed on the Mac before use (shasum -a 256 on the executable copy of build/job-model-2026-11-09/bin/qd-prep-a49af5a6…, which ran job-floor at 2026-11-19T19:08:26Z: R*=44, 3,967 rows). crates/qd-prep/src/synth_career.rs and job_floor.rs are unchanged since 1cf80684 (git log); other qd-prep files changed after it, which is why the kept binary and not a rebuild is used.",
+      "config_sha256": "7c6c00b2fe31c43ebb1c471fcf3d9e00fc81e3250d6c20c3c9108e6c66d654f0",
+      "floor_rows_jsonl_sha256": "69001cf4f73a467afee136c1fee2e1f6fdb2905f89740e4b80f5b045cc679abc",
+      "floor_report_json_sha256": "50762d2faaf1bb22d5b30b1add516a91c1c4c547b2b24eed46e717237141ec22",
+      "rows_generated": 3967,
+      "filter_key": "a row is dropped if its context_sha256 is in the set of context_sha256 values of the J4 floor rows.jsonl (pin 8c8a8472bdd9f54c27662b7b24c339ec9cc933729653adcc39e6d694d4b51311), regardless of slot or class; each context_sha256 is recomputed from the context bytes and must equal the stored field",
+      "rows_dropped": 123,
+      "filtered_rows_sha256": "40d3dc7952bc478bbbbe42ef1f84fa52629bd547b224977bbebfba78c55c67d3",
+      "filtered_rows_are": "the kept qd-job-floor.v1 lines, in generation order, each followed by a newline",
+      "n_slot_after_filter": {
+        "career.jd_role_fit": 1099,
+        "career.jd_sponsorship": 931,
+        "career.jd_work_mode": 779,
+        "career.jd_seniority": 1035
+      },
+      "allowed_flips": {
+        "career.jd_role_fit": 5,
+        "career.jd_sponsorship": 4,
+        "career.jd_work_mode": 3,
+        "career.jd_seniority": 5
+      },
+      "not_run_slots": [],
+      "export_pin": "the gate-rows export's rows.jsonl and manifest sha256 are appended to the ledger before upload; the exporter holds the generated rows to floor_rows_jsonl_sha256 and the kept lines to filtered_rows_sha256 and n_slot_after_filter, and the comparison refuses if a slot's row count differs from n_slot_after_filter"
+    },
+    "bound_arithmetic": {
+      "test": "a slot passes if and only if flips * 200 <= n_slot, in integers. This is exactly flips <= floor(0.005 x n_slot) and exactly agreement >= 0.995.",
+      "argmax": "numpy argmax (lowest index on ties) over the row's first K logits as stored in little-endian f32, the same on both sides; no tie is special-cased",
+      "reported_only": "the pooled agreement and the largest absolute logit difference; neither enters the verdict"
+    },
+    "gate_run_readings": {
+      "adapter": "tools/job_lora_run.py train mode over the synthetic-only export of the J4 floor (slot prompts, bare context), --max-steps 50, seed 0, bf16, batch at most 16,384 tokens, lora_schedule built over the 50 steps, one adapter file at step 50 with its sha256 in the ledger. The export's rows sha256 is recorded before upload.",
+      "cuda_logits": "smoke-logits on CUDA, bf16, fla / causal-conv1d kernels read back, TF32 off read back, over the gate-rows export with that adapter loaded by sha256, 16,384 batch tokens",
+      "mps_logits": "smoke-logits on MPS over the same gate-rows manifest and the same adapter sha256, 16,384 batch tokens, after the Mac environment row",
+      "same_inputs": "the comparison refuses unless both index.json files name the same rows_manifest_sha256, the same ordinals and the same adapter_sha256",
+      "comparison": "the per-slot comparison and its tests are committed before either logits file exists; it is run once, and its output is a ledger row"
+    },
+    "driver_shape": "tools/job_lora_run.py binds a closed table of two registrations (J5, stopped; this one), as trainer.tool says; the J5 stop is a row of that table. qd-heads j5-export binds the same two by their exception field."
   }
 }
