@@ -87,5 +87,11 @@
     "rule_2": "no threshold, seed count, held-out set or bar in this file is moved after it is committed",
     "amendments": "an amendment is a new dated key committed alone; it never edits a committed value",
     "stop": "any refusal by the door, the exporter screens, the dispatch check or the smoke's flip condition stops the arm; it is reported, not worked around"
+  },
+  "amendment_2026_11_19_env_pin_and_parity_input": {
+    "dated_utc": "2026-11-19",
+    "kind": "record only; written before any J5 export, upload, CUDA step or J5 metric",
+    "text": "trainer.environment names stack/train.lock as the environment; its parenthetical misquoted the torch pin. The lock is authoritative: #    uv pip compile /Users/bharath/Code/research/qwen-decision/stack/train.in --override /Users/bharath/Code/research/qwen-decision/stack/train.override.in --python-platform x86_64-manylinux_2_28 --python-version 3.12 --emit-index-url --output-file / [... omitted end of long line]; causal-conv1d==1.7.0; flash-linear-attention==0.5.2; python-dateutil==2.9.0.post0;     # via python-dateutil; torch==2.10.0+cu128; transformers==5.17.0. stack/README.md records why torch is 2.10.0 (causal-conv1d 1.7.0 has no prebuilt wheel for torch 2.11). No other value changes.",
+    "also_recorded": "smoke_before_any_vani_row step 2's 'floor contexts' are the bare posting renders that features/2b/floor/vec.f32 was computed from (format qd-j4-posting-features.v1: one vector per floor row, last real token of the rendered bare posting, post-final-norm; read from its report.json and crates/qd-span-extract/src/posting_forward.rs:277), not the per-slot prompts; the parity input is aligned to that file's index.jsonl."
   }
 }
