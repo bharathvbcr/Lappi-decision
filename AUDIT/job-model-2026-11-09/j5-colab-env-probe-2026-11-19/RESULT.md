@@ -27,5 +27,11 @@ Failures on the way, all recorded:
 4. The registration's parenthetical said torch 2.11.0; the lock pins 2.10.0
    (amendment_2026_11_19_env_pin_and_parity_input, 188f9a33).
 
+Driver tests after the parity-floor scope (1ece6394, 4b0533f6; tar a65e45ef...): a fresh A100
+(`j5-pt3-0`), the same setup (PIN CHECK OK), `pytest python/tests/test_job_lora_run.py`: 47 passed,
+2 skipped (`pytest-pinned-env-parity-scope.txt`); session stopped after the log was downloaded.
+That the new parity test fails on the code before 1ece6394 is read from the code (it asserts a
+refusal the old `check_config` did not have), not run.
+
 Cost: the Colab meter is shared with another agent's three G4 sessions (30.15 units/h while this ran),
 so this probe's own units are not separable from the balance (2,397.01 -> 2,391.85 over the probe).
