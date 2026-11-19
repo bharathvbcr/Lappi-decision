@@ -55,3 +55,9 @@ The owner chose **"Restore, then delete (Recommended)"** ("Download the 7,852 HF
   **12882 match.** The other 7: `.gitattributes` and four `mac-heavy.lock.d.q/*` files absent
   (not restored, above); `mac-heavy.lock.d/owner` differs in size (the live lock of the run holding it now);
   `.DS_Store` differs in hash (Finder metadata, rewritten locally). No data file is missing or differs.
+
+## Deleted
+
+`Bharathvbcr/lappi-decision-build-2026` was deleted at about 2026-11-19T14:23:44.518Z with huggingface_hub HfApi.delete_repo, after asserting the
+remote head was still 4aa65105080479c17c43a09212790df0a6aa9163 (the revision listed and restored). A follow-up dataset_info call returned
+RepositoryNotFoundError. `lappi-decision-data-2026` and `qd-campaign-archive-2026` were not touched and remain uninspected.
