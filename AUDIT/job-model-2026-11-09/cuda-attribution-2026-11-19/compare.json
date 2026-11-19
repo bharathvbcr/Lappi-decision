@@ -1,0 +1,431 @@
+{
+  "not_completed": {},
+  "pairs": {
+    "a1-as-found-fla vs a2-fla-tf32-off": {
+      "flipped_rows": 0,
+      "max_row_rel_l2": 0.0,
+      "mean_row_rel_l2": 0.0,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 0
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": false,
+      "top1_flips": 0
+    },
+    "a1-as-found-fla vs a3-fla-tf32-off-repeat": {
+      "flipped_rows": 0,
+      "max_row_rel_l2": 0.0,
+      "mean_row_rel_l2": 0.0,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 0
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": false,
+      "top1_flips": 0
+    },
+    "a1-as-found-fla vs a4-fla-tf32-on": {
+      "flipped_rows": 2,
+      "max_row_rel_l2": 0.0009207235351123105,
+      "mean_row_rel_l2": 0.0003924060090909389,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 2
+    },
+    "a1-as-found-fla vs a5-reference-all-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014163895625449348,
+      "mean_row_rel_l2": 0.0006130936687567225,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a1-as-found-fla vs a6-reference-chunk-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014164183744235634,
+      "mean_row_rel_l2": 0.0006130910525519392,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a1-as-found-fla vs a7-reference-conv-tf32-off": {
+      "flipped_rows": 2,
+      "max_row_rel_l2": 0.00035803912633260485,
+      "mean_row_rel_l2": 0.00019112129014713198,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 2
+    },
+    "a2-fla-tf32-off vs a3-fla-tf32-off-repeat": {
+      "flipped_rows": 0,
+      "max_row_rel_l2": 0.0,
+      "mean_row_rel_l2": 0.0,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 0
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": false,
+      "top1_flips": 0
+    },
+    "a2-fla-tf32-off vs a4-fla-tf32-on": {
+      "flipped_rows": 2,
+      "max_row_rel_l2": 0.0009207235351123105,
+      "mean_row_rel_l2": 0.0003924060090909389,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 2
+    },
+    "a2-fla-tf32-off vs a5-reference-all-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014163895625449348,
+      "mean_row_rel_l2": 0.0006130936687567225,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a2-fla-tf32-off vs a6-reference-chunk-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014164183744235634,
+      "mean_row_rel_l2": 0.0006130910525519392,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a2-fla-tf32-off vs a7-reference-conv-tf32-off": {
+      "flipped_rows": 2,
+      "max_row_rel_l2": 0.00035803912633260485,
+      "mean_row_rel_l2": 0.00019112129014713198,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 2
+    },
+    "a3-fla-tf32-off-repeat vs a4-fla-tf32-on": {
+      "flipped_rows": 2,
+      "max_row_rel_l2": 0.0009207235351123105,
+      "mean_row_rel_l2": 0.0003924060090909389,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 2
+    },
+    "a3-fla-tf32-off-repeat vs a5-reference-all-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014163895625449348,
+      "mean_row_rel_l2": 0.0006130936687567225,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a3-fla-tf32-off-repeat vs a6-reference-chunk-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014164183744235634,
+      "mean_row_rel_l2": 0.0006130910525519392,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a3-fla-tf32-off-repeat vs a7-reference-conv-tf32-off": {
+      "flipped_rows": 2,
+      "max_row_rel_l2": 0.00035803912633260485,
+      "mean_row_rel_l2": 0.00019112129014713198,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 2
+    },
+    "a4-fla-tf32-on vs a5-reference-all-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0015170194042622772,
+      "mean_row_rel_l2": 0.000691402567145036,
+      "per_slot_flips": {
+        "role_fit": 2,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a4-fla-tf32-on vs a6-reference-chunk-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0015167192870912292,
+      "mean_row_rel_l2": 0.0006913979214809353,
+      "per_slot_flips": {
+        "role_fit": 2,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a4-fla-tf32-on vs a7-reference-conv-tf32-off": {
+      "flipped_rows": 2,
+      "max_row_rel_l2": 0.0009223234409858545,
+      "mean_row_rel_l2": 0.0003927350512868103,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 0
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 2
+    },
+    "a5-reference-all-tf32-off vs a6-reference-chunk-tf32-off": {
+      "flipped_rows": 0,
+      "max_row_rel_l2": 2.5934962706531023e-06,
+      "mean_row_rel_l2": 1.5902195896354471e-06,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 0
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": false,
+      "top1_flips": 0
+    },
+    "a5-reference-all-tf32-off vs a7-reference-conv-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0013985936762790207,
+      "mean_row_rel_l2": 0.0006136356624133799,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 2,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a6-reference-chunk-tf32-off vs a7-reference-conv-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.001398550859495595,
+      "mean_row_rel_l2": 0.0006136333043836312,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 2,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    }
+  },
+  "reference": {
+    "path": "/Users/bharath/Code/research/Lappi-decision/build/job-model-2026-11-09/features/2b/floor/vec.f32",
+    "sha256": "3ee7c76f23a97de6df2722c0671c3247ea4a32060f17091ecb43f86bd4a0d34c"
+  },
+  "vs_reference": {
+    "a1-as-found-fla": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014171938624837988,
+      "mean_row_rel_l2": 0.0006131125458058965,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a2-fla-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014171938624837988,
+      "mean_row_rel_l2": 0.0006131125458058965,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a3-fla-tf32-off-repeat": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0014171938624837988,
+      "mean_row_rel_l2": 0.0006131125458058965,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 2
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a4-fla-tf32-on": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.00151684908443994,
+      "mean_row_rel_l2": 0.00069141851939746,
+      "per_slot_flips": {
+        "role_fit": 2,
+        "seniority": 0,
+        "sponsorship": 1,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    },
+    "a5-reference-all-tf32-off": {
+      "flipped_rows": 0,
+      "max_row_rel_l2": 2.7109739238846725e-06,
+      "mean_row_rel_l2": 1.6799961006669356e-06,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 0
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": false,
+      "top1_flips": 0
+    },
+    "a6-reference-chunk-tf32-off": {
+      "flipped_rows": 0,
+      "max_row_rel_l2": 3.1344011732602576e-06,
+      "mean_row_rel_l2": 1.6752389552688923e-06,
+      "per_slot_flips": {
+        "role_fit": 0,
+        "seniority": 0,
+        "sponsorship": 0,
+        "work_mode": 0
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": false,
+      "top1_flips": 0
+    },
+    "a7-reference-conv-tf32-off": {
+      "flipped_rows": 4,
+      "max_row_rel_l2": 0.0013994462074916401,
+      "mean_row_rel_l2": 0.0006136548101963078,
+      "per_slot_flips": {
+        "role_fit": 1,
+        "seniority": 0,
+        "sponsorship": 2,
+        "work_mode": 1
+      },
+      "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
+      "rows": 4041,
+      "stop_condition_met": true,
+      "top1_flips": 4
+    }
+  }
+}
