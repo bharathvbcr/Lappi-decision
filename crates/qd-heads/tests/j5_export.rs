@@ -17,7 +17,9 @@ const EXC: &str = "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS";
 const BASE_PIN: &str = "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d";
 
 fn fixture(name: &str) -> Vec<Value> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/j5").join(name);
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/j5")
+        .join(name);
     std::fs::read_to_string(&path)
         .unwrap()
         .lines()
@@ -35,7 +37,11 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn jsonl(rows: &[Value]) -> String {
-    rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n"
+    rows.iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
 }
 
 /// A WordLevel tokenizer: every letter A..P and Z one token, every other word [UNK].
@@ -119,25 +125,48 @@ fn world(name: &str, case: Case) -> World {
     }
     let registration = root.join("registration.json");
     std::fs::write(&registration, reg.to_string()).unwrap();
-    World { root, registration, tokenizer, floor, report, agreed }
+    World {
+        root,
+        registration,
+        tokenizer,
+        floor,
+        report,
+        agreed,
+    }
 }
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 
-fn export(w: &World, out_name: &str, synthetic_only: bool, door_pin: Option<&str>) -> Result<Summary, String> {
+fn export(
+    w: &World,
+    out_name: &str,
+    synthetic_only: bool,
+    door_pin: Option<&str>,
+) -> Result<Summary, String> {
     let rows = if synthetic_only {
         Rows::SyntheticOnly
     } else {
-        Rows::Train(PoolPaths { report: &w.report, agreed_rows: &w.agreed })
+        Rows::Train(PoolPaths {
+            report: &w.report,
+            agreed_rows: &w.agreed,
+        })
     };
     export_rows(w, out_name, rows, door_pin)
 }
 
-fn export_rows(w: &World, out_name: &str, rows: Rows<'_>, door_pin: Option<&str>) -> Result<Summary, String> {
+fn export_rows(
+    w: &World,
+    out_name: &str,
+    rows: Rows<'_>,
+    door_pin: Option<&str>,
+) -> Result<Summary, String> {
     let out = w.root.join(out_name);
     // The registration's pool pin, read from it rather than from the pool file, which a
     // synthetic-only or parity-floor case removes.
-    let agreed_pin = read_json(&w.registration)["rows"]["train_real"]["rows_sha256"].as_str().unwrap().to_owned();
+    let agreed_pin = read_json(&w.registration)["rows"]["train_real"]["rows_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     j5_export::run(&Inputs {
         registration: &w.registration,
         tokenizer: &w.tokenizer,
@@ -164,8 +193,14 @@ fn rows_of(out: &Path) -> Vec<Value> {
 fn refused_and_clean(w: &World, r: Result<Summary, String>, needle: &str) {
     let e = r.expect_err("the export must refuse");
     assert!(e.contains(needle), "{e:?} lacks {needle:?}");
-    assert!(!w.root.join("out").exists(), "an export dir was left behind");
-    assert!(!w.root.join("out.mac-index.jsonl").exists(), "an index file was left behind");
+    assert!(
+        !w.root.join("out").exists(),
+        "an export dir was left behind"
+    );
+    assert!(
+        !w.root.join("out.mac-index.jsonl").exists(),
+        "an index file was left behind"
+    );
 }
 
 #[test]
@@ -178,10 +213,16 @@ fn the_projection_has_exactly_the_registered_keys_and_no_identity() {
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
-    assert_eq!(names, BTreeSet::from(["manifest.json".to_owned(), "rows.jsonl".to_owned()]));
+    assert_eq!(
+        names,
+        BTreeSet::from(["manifest.json".to_owned(), "rows.jsonl".to_owned()])
+    );
     let body = std::fs::read_to_string(out.join("rows.jsonl")).unwrap();
     let want: BTreeSet<&str> = ROW_KEYS.into_iter().collect();
-    assert_eq!(want, BTreeSet::from(["i", "slot", "source", "ids", "label", "k", "letters"]));
+    assert_eq!(
+        want,
+        BTreeSet::from(["i", "slot", "source", "ids", "label", "k", "letters"])
+    );
     let tok = tokenizers::Tokenizer::from_bytes(tokenizer_json().as_bytes()).unwrap();
     let letters = zero_shot::letter_ids(&tok).unwrap();
     let specs = synth_career::fixture().unwrap();
@@ -189,25 +230,52 @@ fn the_projection_has_exactly_the_registered_keys_and_no_identity() {
         let keys: BTreeSet<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, want, "row {i}");
         assert_eq!(v["i"], json!(i as u64));
-        let spec = specs.iter().find(|s| s.task == v["slot"].as_str().unwrap()).unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.task == v["slot"].as_str().unwrap())
+            .unwrap();
         let k = spec.options.len();
         assert_eq!(v["k"], json!(k));
         assert!(v["label"].as_u64().unwrap() < k as u64);
-        let got: Vec<u64> = v["letters"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap()).collect();
+        let got: Vec<u64> = v["letters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap())
+            .collect();
         let exp: Vec<u64> = letters[..k].iter().map(|&x| u64::from(x)).collect();
         assert_eq!(got, exp, "row {i} letters are the first k of letter_ids");
-        assert_eq!(v["source"], json!(if i < 8 { "real" } else { "synthetic" }), "real rows first");
+        assert_eq!(
+            v["source"],
+            json!(if i < 8 { "real" } else { "synthetic" }),
+            "real rows first"
+        );
     }
     // Nothing that names a posting, a teacher, a reading or the text travels.
     for forbidden in [
-        "posting_key", "fixture:key", "teacher", "reading", "row_version", "title", "location",
-        "Fixture", "context", "vani-agreed", "id\":\"",
+        "posting_key",
+        "fixture:key",
+        "teacher",
+        "reading",
+        "row_version",
+        "title",
+        "location",
+        "Fixture",
+        "context",
+        "vani-agreed",
+        "id\":\"",
     ] {
-        assert!(!body.contains(forbidden), "rows.jsonl carries {forbidden:?}");
+        assert!(
+            !body.contains(forbidden),
+            "rows.jsonl carries {forbidden:?}"
+        );
     }
     let manifest = std::fs::read_to_string(out.join("manifest.json")).unwrap();
     for forbidden in ["fixture:key", "Fixture", "teacher"] {
-        assert!(!manifest.contains(forbidden), "manifest.json carries {forbidden:?}");
+        assert!(
+            !manifest.contains(forbidden),
+            "manifest.json carries {forbidden:?}"
+        );
     }
 }
 
@@ -220,7 +288,10 @@ fn a_real_rows_ids_are_arm_ds_bare_render() {
     let added = zero_shot::added_ids(&tok);
     let specs = synth_career::fixture().unwrap();
     for (i, a) in fixture("agreed-rows.jsonl").iter().enumerate() {
-        let spec = specs.iter().find(|s| s.task == a["family_id"].as_str().unwrap()).unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.task == a["family_id"].as_str().unwrap())
+            .unwrap();
         let p = zero_shot::build_prompt(
             &tok,
             &added,
@@ -231,9 +302,18 @@ fn a_real_rows_ids_are_arm_ds_bare_render() {
             "",
         )
         .unwrap();
-        let got: Vec<u32> = rows[i]["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
+        let got: Vec<u32> = rows[i]["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap() as u32)
+            .collect();
         assert_eq!(got, p.ids, "row {i} is zero_shot::build_prompt's ids");
-        let label = spec.options.iter().position(|o| o == a["label"].as_str().unwrap()).unwrap();
+        let label = spec
+            .options
+            .iter()
+            .position(|o| o == a["label"].as_str().unwrap())
+            .unwrap();
         assert_eq!(rows[i]["label"], json!(label));
     }
 }
@@ -246,23 +326,39 @@ fn the_manifest_states_the_registered_facts_and_hashes_its_rows_file() {
     let m = read_json(&out.join("manifest.json"));
     assert_eq!(m["format"], "qd-j5-colab-rows.v1");
     assert_eq!(m["exception"], EXC);
-    assert_eq!(m["registration"], "campaign/job-model-j5-lora-quick-preregistered.json");
+    assert_eq!(
+        m["registration"],
+        "campaign/job-model-j5-lora-quick-preregistered.json"
+    );
     assert_eq!(m["split"], "train");
     assert_eq!(m["redacted"], json!(true));
     assert_eq!(m["run_target"], format!("cloud-train-rows:{EXC}"));
     assert_eq!(m["rows_scope"], "train");
     assert_eq!(m["code_commit"], COMMIT);
     assert_eq!(m["pins"]["base_safetensors_sha256"], BASE_PIN);
-    assert_eq!(m["pins"]["tokenizer_json_sha256"], sha256_hex(tokenizer_json().as_bytes()));
-    assert_eq!(m["registration_sha256"], sha256_hex(&std::fs::read(&w.registration).unwrap()));
+    assert_eq!(
+        m["pins"]["tokenizer_json_sha256"],
+        sha256_hex(tokenizer_json().as_bytes())
+    );
+    assert_eq!(
+        m["registration_sha256"],
+        sha256_hex(&std::fs::read(&w.registration).unwrap())
+    );
     let body = std::fs::read(out.join("rows.jsonl")).unwrap();
-    assert_eq!(m["files"], json!([{"name": "rows.jsonl", "sha256": sha256_hex(&body), "bytes": body.len()}]));
+    assert_eq!(
+        m["files"],
+        json!([{"name": "rows.jsonl", "sha256": sha256_hex(&body), "bytes": body.len()}])
+    );
     assert_eq!(m["files"][0]["sha256"], json!(s.rows_sha256));
     assert_eq!(m["counts"]["rows"], 16);
     assert_eq!(m["counts"]["by_source"], json!({"real": 8, "synthetic": 8}));
     assert_eq!(m["counts"]["by_slot"].as_object().unwrap().len(), 4);
     assert_eq!(m["counts"]["by_slot"]["career.jd_role_fit"], 4);
-    let longest = rows_of(&out).iter().map(|r| r["ids"].as_array().unwrap().len()).max().unwrap();
+    let longest = rows_of(&out)
+        .iter()
+        .map(|r| r["ids"].as_array().unwrap().len())
+        .max()
+        .unwrap();
     assert_eq!(m["counts"]["max_len"], longest);
 }
 
@@ -271,7 +367,10 @@ fn the_mac_index_sits_outside_the_export_and_maps_ordinals_to_rows() {
     let w = world("index", Case::default());
     let s = export(&w, "out", false, None).unwrap();
     assert_eq!(s.index, w.root.join("out.mac-index.jsonl"));
-    assert!(!s.index.starts_with(w.root.join("out")), "inside the export dir");
+    assert!(
+        !s.index.starts_with(w.root.join("out")),
+        "inside the export dir"
+    );
     let lines: Vec<Value> = std::fs::read_to_string(&s.index)
         .unwrap()
         .lines()
@@ -328,9 +427,24 @@ fn a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context() {
     let added = zero_shot::added_ids(&tok);
     let specs = synth_career::fixture().unwrap();
     for (i, f) in fixture("floor-rows.jsonl").iter().enumerate() {
-        let spec = specs.iter().find(|s| s.task == f["family"].as_str().unwrap()).unwrap();
-        let (p, _) = zero_shot::build_prompt_from_context(&tok, &added, spec, f["context"].as_str().unwrap(), false).unwrap();
-        let got: Vec<u32> = rows[i]["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
+        let spec = specs
+            .iter()
+            .find(|s| s.task == f["family"].as_str().unwrap())
+            .unwrap();
+        let (p, _) = zero_shot::build_prompt_from_context(
+            &tok,
+            &added,
+            spec,
+            f["context"].as_str().unwrap(),
+            false,
+        )
+        .unwrap();
+        let got: Vec<u32> = rows[i]["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap() as u32)
+            .collect();
         assert_eq!(got, p.ids, "floor row {i}");
         assert_eq!(rows[i]["label"], f["class_index"]);
     }
@@ -353,12 +467,26 @@ fn parity_floor_rows_are_the_bare_contexts_cut_as_the_floor_features_were() {
     let specs = synth_career::fixture().unwrap();
     for (i, f) in floor.iter().enumerate() {
         let context = f["context"].as_str().unwrap();
-        let want = qd_span_extract::posting_features::cut_verbatim(&tok, context).unwrap().tokens;
-        let got: Vec<u32> = rows[i]["ids"].as_array().unwrap().iter().map(|x| x.as_u64().unwrap() as u32).collect();
-        assert_eq!(got, want, "floor row {i}: ids are the bare context, cut as the J4 floor features cut it");
+        let want = qd_span_extract::posting_features::cut_verbatim(&tok, context)
+            .unwrap()
+            .tokens;
+        let got: Vec<u32> = rows[i]["ids"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x.as_u64().unwrap() as u32)
+            .collect();
+        assert_eq!(
+            got, want,
+            "floor row {i}: ids are the bare context, cut as the J4 floor features cut it"
+        );
         // Not the slot prompt the synthetic-only scope writes for the same line.
-        let spec = specs.iter().find(|s| s.task == f["family"].as_str().unwrap()).unwrap();
-        let (p, _) = zero_shot::build_prompt_from_context(&tok, &added, spec, context, false).unwrap();
+        let spec = specs
+            .iter()
+            .find(|s| s.task == f["family"].as_str().unwrap())
+            .unwrap();
+        let (p, _) =
+            zero_shot::build_prompt_from_context(&tok, &added, spec, context, false).unwrap();
         assert_ne!(got, p.ids, "floor row {i}");
         // Line order is feature order: row i is floor line i + 1.
         assert_eq!(rows[i]["i"], json!(i));
@@ -388,9 +516,15 @@ fn the_cli_refuses_parity_floor_with_pool_files_or_with_synthetic_only() {
             .output()
             .unwrap()
     };
-    let pool = base(&["--parity-floor", "--agreed-rows", w.agreed.to_str().unwrap()]);
+    let pool = base(&[
+        "--parity-floor",
+        "--agreed-rows",
+        w.agreed.to_str().unwrap(),
+    ]);
     assert_eq!(pool.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&pool.stderr).contains("--parity-floor never opens a pool file"));
+    assert!(
+        String::from_utf8_lossy(&pool.stderr).contains("--parity-floor never opens a pool file")
+    );
     let two = base(&["--parity-floor", "--synthetic-only"]);
     assert_eq!(two.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&two.stderr).contains("two scopes"));
@@ -399,22 +533,38 @@ fn the_cli_refuses_parity_floor_with_pool_files_or_with_synthetic_only() {
 
 #[test]
 fn a_pin_that_does_not_match_its_bytes_refuses() {
-    for (which, needle) in [("agreed", "the agreed rows hashes"), ("report", "the pool report hashes"), ("floor", "the floor rows hashes")] {
+    for (which, needle) in [
+        ("agreed", "the agreed rows hashes"),
+        ("report", "the pool report hashes"),
+        ("floor", "the floor rows hashes"),
+    ] {
         let w = world(
             &format!("pin-{which}"),
-            Case { pin_override: Some((which, "00".repeat(32))), ..Case::default() },
+            Case {
+                pin_override: Some((which, "00".repeat(32))),
+                ..Case::default()
+            },
         );
         // The pool report records the real agreed hash, so an agreed-pin override fails there or
         // at the file: either way no row is read and nothing is written.
         let e = export(&w, "out", false, None).expect_err(which);
-        assert!(e.contains(needle) || e.contains("registered pin"), "{which}: {e}");
+        assert!(
+            e.contains(needle) || e.contains("registered pin"),
+            "{which}: {e}"
+        );
         assert!(!w.root.join("out").exists() && !w.root.join("out.mac-index.jsonl").exists());
     }
 }
 
 #[test]
 fn a_held_out_path_segment_refuses_inputs_and_output() {
-    let w = world("heldout-in", Case { pool_dir: Some("heldout"), ..Case::default() });
+    let w = world(
+        "heldout-in",
+        Case {
+            pool_dir: Some("heldout"),
+            ..Case::default()
+        },
+    );
     let e = export(&w, "out", false, None).unwrap_err();
     assert!(e.contains("held-out"), "{e}");
     assert!(!w.root.join("out").exists());
@@ -428,52 +578,117 @@ fn a_row_whose_split_is_not_train_refuses() {
     for split in ["val", "test_time", "heldout_owner"] {
         let mut rows = fixture("agreed-rows.jsonl");
         rows[3]["split"] = json!(split);
-        let w = world(&format!("split-{split}"), Case { agreed: Some(rows), ..Case::default() });
-        refused_and_clean(&w, export(&w, "out", false, None), "agreed rows line 4: split is not train");
+        let w = world(
+            &format!("split-{split}"),
+            Case {
+                agreed: Some(rows),
+                ..Case::default()
+            },
+        );
+        refused_and_clean(
+            &w,
+            export(&w, "out", false, None),
+            "agreed rows line 4: split is not train",
+        );
     }
 }
 
 #[test]
 fn a_family_outside_the_four_slots_refuses() {
-    for family in ["career.kb_match", "career.jd_triage", "knowledge.multiple_choice"] {
+    for family in [
+        "career.kb_match",
+        "career.jd_triage",
+        "knowledge.multiple_choice",
+    ] {
         let mut rows = fixture("agreed-rows.jsonl");
         rows[0]["family_id"] = json!(family);
-        let w = world("family", Case { agreed: Some(rows), ..Case::default() });
-        refused_and_clean(&w, export(&w, "out", false, None), "outside the four career.jd slots");
+        let w = world(
+            "family",
+            Case {
+                agreed: Some(rows),
+                ..Case::default()
+            },
+        );
+        refused_and_clean(
+            &w,
+            export(&w, "out", false, None),
+            "outside the four career.jd slots",
+        );
     }
     let mut floor = fixture("floor-rows.jsonl");
     floor[0]["family"] = json!("career.kb_match");
-    let w = world("family-floor", Case { floor: Some(floor), ..Case::default() });
-    refused_and_clean(&w, export(&w, "out", false, None), "outside the four career.jd slots");
+    let w = world(
+        "family-floor",
+        Case {
+            floor: Some(floor),
+            ..Case::default()
+        },
+    );
+    refused_and_clean(
+        &w,
+        export(&w, "out", false, None),
+        "outside the four career.jd slots",
+    );
 }
 
 #[test]
 fn a_source_that_is_not_exactly_vani_agreed_refuses() {
-    for source in ["vani-agreed/sonnet-single", "vani-agreed/d1-single", "synthetic"] {
+    for source in [
+        "vani-agreed/sonnet-single",
+        "vani-agreed/d1-single",
+        "synthetic",
+    ] {
         let mut rows = fixture("agreed-rows.jsonl");
         rows[2]["source"] = json!(source);
         rows[2]["source_id"] = json!(source);
-        let w = world("source", Case { agreed: Some(rows), ..Case::default() });
-        refused_and_clean(&w, export(&w, "out", false, None), "source is not exactly vani-agreed");
+        let w = world(
+            "source",
+            Case {
+                agreed: Some(rows),
+                ..Case::default()
+            },
+        );
+        refused_and_clean(
+            &w,
+            export(&w, "out", false, None),
+            "source is not exactly vani-agreed",
+        );
     }
 }
 
 #[test]
 fn a_secret_like_string_or_residual_pii_in_a_title_or_location_refuses() {
     let cases = [
-        ("title", "Engineer sk-ant-aaaaaaaaaaaaaaaaaaaa", "credential-shaped"),
-        ("location", "ghp_abcdefghijklmnopqrstuv", "credential-shaped"),
+        (
+            "title",
+            "Engineer sk-ant-aaaaaaaaaaaaaaaaaaaa",
+            "credential-shaped",
+        ),
+        (
+            "location",
+            "ghp_abcdefghijklmnopqrstuv",
+            "credential-shaped",
+        ),
         ("title", "Engineer jane@example.org", "email"),
         ("location", "Testville +1 (415) 555-0100", "phone"),
     ];
     for (field, value, needle) in cases {
         let mut rows = fixture("agreed-rows.jsonl");
         rows[5][field] = json!(value);
-        let w = world(&format!("secret-{field}"), Case { agreed: Some(rows), ..Case::default() });
+        let w = world(
+            &format!("secret-{field}"),
+            Case {
+                agreed: Some(rows),
+                ..Case::default()
+            },
+        );
         let e = export(&w, "out", false, None).unwrap_err();
         assert!(e.contains(needle), "{field}: {e}");
         assert!(e.contains("row 5"), "names the ordinal: {e}");
-        assert!(!e.contains(value) && !e.contains("aaaaaaaa"), "the error names no text: {e}");
+        assert!(
+            !e.contains(value) && !e.contains("aaaaaaaa"),
+            "the error names no text: {e}"
+        );
         assert!(!w.root.join("out").exists() && !w.root.join("out.mac-index.jsonl").exists());
     }
 }
@@ -481,30 +696,71 @@ fn a_secret_like_string_or_residual_pii_in_a_title_or_location_refuses() {
 #[test]
 fn a_secret_in_a_floor_context_refuses_too() {
     let mut floor = fixture("floor-rows.jsonl");
-    let ctx = floor[1]["context"].as_str().unwrap().replace("Fixture Role", "AKIAABCDEFGHIJKLMNOP Role");
+    let ctx = floor[1]["context"]
+        .as_str()
+        .unwrap()
+        .replace("Fixture Role", "AKIAABCDEFGHIJKLMNOP Role");
     floor[1]["context"] = json!(ctx);
-    let w = world("secret-floor", Case { floor: Some(floor), ..Case::default() });
+    let w = world(
+        "secret-floor",
+        Case {
+            floor: Some(floor),
+            ..Case::default()
+        },
+    );
     let e = export(&w, "out", false, None).unwrap_err();
-    assert!(e.contains("credential-shaped") && e.contains("row 9"), "{e}");
+    assert!(
+        e.contains("credential-shaped") && e.contains("row 9"),
+        "{e}"
+    );
 }
 
 #[test]
 fn a_label_outside_the_options_or_a_floor_class_mismatch_refuses() {
     let mut rows = fixture("agreed-rows.jsonl");
     rows[1]["label"] = json!("not_an_option");
-    let w = world("label", Case { agreed: Some(rows), ..Case::default() });
-    refused_and_clean(&w, export(&w, "out", false, None), "a label outside the slot's options");
+    let w = world(
+        "label",
+        Case {
+            agreed: Some(rows),
+            ..Case::default()
+        },
+    );
+    refused_and_clean(
+        &w,
+        export(&w, "out", false, None),
+        "a label outside the slot's options",
+    );
     let mut floor = fixture("floor-rows.jsonl");
     floor[0]["class"] = json!("not_a_class");
-    let w = world("class", Case { floor: Some(floor), ..Case::default() });
-    refused_and_clean(&w, export(&w, "out", false, None), "class and class_index disagree");
+    let w = world(
+        "class",
+        Case {
+            floor: Some(floor),
+            ..Case::default()
+        },
+    );
+    refused_and_clean(
+        &w,
+        export(&w, "out", false, None),
+        "class and class_index disagree",
+    );
 }
 
 #[test]
 fn a_path_named_summary_txt_is_never_read() {
-    let w = world("summary", Case { floor_name: Some("summary.txt"), ..Case::default() });
+    let w = world(
+        "summary",
+        Case {
+            floor_name: Some("summary.txt"),
+            ..Case::default()
+        },
+    );
     let e = export(&w, "out", true, None).unwrap_err();
-    assert!(e.contains("summary.txt") && e.contains("target summary"), "{e}");
+    assert!(
+        e.contains("summary.txt") && e.contains("target summary"),
+        "{e}"
+    );
 }
 
 #[test]
@@ -512,7 +768,10 @@ fn the_door_is_called_before_anything_is_written() {
     let w = world("door", Case::default());
     let other = "ff".repeat(32);
     let e = export(&w, "out", false, Some(&other)).unwrap_err();
-    assert!(e.contains("cloud-train-rows door") && e.contains("pool pin"), "{e}");
+    assert!(
+        e.contains("cloud-train-rows door") && e.contains("pool pin"),
+        "{e}"
+    );
     assert!(!w.root.join("out").exists() && !w.root.join("out.mac-index.jsonl").exists());
 }
 
@@ -526,10 +785,19 @@ fn an_existing_output_or_index_is_not_overwritten() {
 
 #[test]
 fn the_compiled_pool_pin_and_exception_are_the_registrations() {
-    let reg = read_json(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../../campaign/job-model-j5-lora-quick-preregistered.json"));
+    let reg = read_json(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../campaign/job-model-j5-lora-quick-preregistered.json"),
+    );
     assert_eq!(reg["exception"], qd_preflight::pool_policy::J5_EXCEPTION_ID);
-    assert_eq!(reg["rows"]["train_real"]["rows_sha256"], qd_preflight::pool_policy::J5_AGREED_ROWS_SHA256);
-    assert_eq!(reg["export"]["format"], qd_preflight::pool_policy::J5_EXPORT_FORMAT);
+    assert_eq!(
+        reg["rows"]["train_real"]["rows_sha256"],
+        qd_preflight::pool_policy::J5_AGREED_ROWS_SHA256
+    );
+    assert_eq!(
+        reg["export"]["format"],
+        qd_preflight::pool_policy::J5_EXPORT_FORMAT
+    );
 }
 
 #[test]
@@ -550,9 +818,15 @@ fn the_cli_refuses_synthetic_only_with_pool_files_and_a_full_export_without_them
             .output()
             .unwrap()
     };
-    let both = base(&["--synthetic-only", "--pool-report", w.report.to_str().unwrap()]);
+    let both = base(&[
+        "--synthetic-only",
+        "--pool-report",
+        w.report.to_str().unwrap(),
+    ]);
     assert_eq!(both.status.code(), Some(2));
-    assert!(String::from_utf8_lossy(&both.stderr).contains("--synthetic-only never opens a pool file"));
+    assert!(
+        String::from_utf8_lossy(&both.stderr).contains("--synthetic-only never opens a pool file")
+    );
     let neither = base(&[]);
     assert_eq!(neither.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&neither.stderr).contains("a full export needs"));

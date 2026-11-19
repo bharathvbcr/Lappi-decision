@@ -164,8 +164,14 @@ fn pin_of(reg: &Value, pointer: &str) -> Result<String, String> {
         .pointer(pointer)
         .and_then(Value::as_str)
         .ok_or_else(|| format!("the registration has no string at {pointer}"))?;
-    if s.len() != 64 || !s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
-        return Err(format!("the registration's {pointer} is not a lowercase sha256"));
+    if s.len() != 64
+        || !s
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(format!(
+            "the registration's {pointer} is not a lowercase sha256"
+        ));
     }
     Ok(s.to_owned())
 }
@@ -195,7 +201,9 @@ fn held_to_pin(what: &str, bytes: &[u8], want: &str) -> Result<(), String> {
     if got == want {
         Ok(())
     } else {
-        Err(format!("{what} hashes to {got}, not its registered pin {want}"))
+        Err(format!(
+            "{what} hashes to {got}, not its registered pin {want}"
+        ))
     }
 }
 
@@ -221,10 +229,14 @@ fn spec_for<'a>(specs: &'a [Spec], family: &str) -> Result<&'a Spec, String> {
 fn screen(what: &str, text: &str) -> Result<(), String> {
     let kinds = residual(text);
     if !kinds.is_empty() {
-        return Err(format!("{what} still carries {kinds:?} after the pool's redaction"));
+        return Err(format!(
+            "{what} still carries {kinds:?} after the pool's redaction"
+        ));
     }
     if let Some(prefix) = qd_runtime::caller_record::secret_like_prefix(text) {
-        return Err(format!("{what} carries a credential-shaped string (prefix {prefix:?})"));
+        return Err(format!(
+            "{what} carries a credential-shaped string (prefix {prefix:?})"
+        ));
     }
     Ok(())
 }
@@ -263,8 +275,14 @@ fn real_rows(
     if report["format"].as_str() != Some(POOL_REPORT_FORMAT) {
         return Err(format!("the pool report is not {POOL_REPORT_FORMAT}"));
     }
-    if report.pointer("/pools/agreed/source").and_then(Value::as_str) != Some(VANI_AGREED_SOURCE) {
-        return Err(format!("the pool report's agreed pool is not source {VANI_AGREED_SOURCE}"));
+    if report
+        .pointer("/pools/agreed/source")
+        .and_then(Value::as_str)
+        != Some(VANI_AGREED_SOURCE)
+    {
+        return Err(format!(
+            "the pool report's agreed pool is not source {VANI_AGREED_SOURCE}"
+        ));
     }
     let recorded = report
         .pointer("/pools/agreed/files/rows.jsonl/sha256")
@@ -282,7 +300,8 @@ fn real_rows(
         .pointer("/pools/agreed/files/rows.jsonl/rows")
         .and_then(Value::as_u64)
         .ok_or("the pool report records no row count for agreed/rows.jsonl")?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| "the agreed rows are not UTF-8".to_owned())?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| "the agreed rows are not UTF-8".to_owned())?;
     let mut out = Vec::new();
     for (n, raw) in text.lines().enumerate() {
         let at = format!("agreed rows line {}", n + 1);
@@ -291,7 +310,9 @@ fn real_rows(
             return Err(format!("{at}: split is not train"));
         }
         let family = text_of(&v, "family_id", &at)?;
-        let slot_name = slot_of_family(&family).map_err(|e| format!("{at}: {e}"))?.to_owned();
+        let slot_name = slot_of_family(&family)
+            .map_err(|e| format!("{at}: {e}"))?
+            .to_owned();
         if v["slot"].as_str() != Some(slot_name.as_str()) {
             return Err(format!("{at}: slot disagrees with family_id"));
         }
@@ -316,8 +337,9 @@ fn real_rows(
             text_of(&v, "context", &at)?,
         );
         let (rendered_context, byte_cut) = synth_career::render(&title, &location, &context, "");
-        let (prompt, prompt_text) = zero_shot::build_prompt_from_context(tok, added, spec, &rendered_context, byte_cut)
-            .map_err(|r| format!("{at}: {r}"))?;
+        let (prompt, prompt_text) =
+            zero_shot::build_prompt_from_context(tok, added, spec, &rendered_context, byte_cut)
+                .map_err(|r| format!("{at}: {r}"))?;
         let ordinal = first + out.len() as u64;
         let (ids, k, letters) = project(
             spec,
@@ -368,30 +390,41 @@ fn floor_rows(
 ) -> Result<Vec<Projected>, String> {
     let bytes = read(path, MAX_ROWS_BYTES, "the floor rows")?;
     held_to_pin("the floor rows", &bytes, &pins.floor_rows)?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| "the floor rows are not UTF-8".to_owned())?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|_| "the floor rows are not UTF-8".to_owned())?;
     let mut out = Vec::new();
     for (n, raw) in text.lines().enumerate() {
         let at = format!("floor rows line {}", n + 1);
         let v: Value = serde_json::from_str(raw).map_err(|_| format!("{at}: not JSON"))?;
         let family = text_of(&v, "family", &at)?;
-        let slot_name = slot_of_family(&family).map_err(|e| format!("{at}: {e}"))?.to_owned();
+        let slot_name = slot_of_family(&family)
+            .map_err(|e| format!("{at}: {e}"))?
+            .to_owned();
         if v["slot"].as_str() != Some(slot_name.as_str()) {
             return Err(format!("{at}: slot disagrees with family"));
         }
         let spec = spec_for(specs, &family).map_err(|e| format!("{at}: {e}"))?;
         let label = usize::try_from(
-            v["class_index"].as_u64().ok_or_else(|| format!("{at}: no class_index"))?,
+            v["class_index"]
+                .as_u64()
+                .ok_or_else(|| format!("{at}: no class_index"))?,
         )
         .map_err(|_| format!("{at}: class_index overflows"))?;
         if spec.options.get(label).map(String::as_str) != v["class"].as_str() {
-            return Err(format!("{at}: class and class_index disagree with the fixture"));
+            return Err(format!(
+                "{at}: class and class_index disagree with the fixture"
+            ));
         }
         let context = text_of(&v, "context", &at)?;
         if context.len() > synth_career::MAX_CONTEXT_BYTES {
-            return Err(format!("{at}: a context over the render's {} bytes", synth_career::MAX_CONTEXT_BYTES));
+            return Err(format!(
+                "{at}: a context over the render's {} bytes",
+                synth_career::MAX_CONTEXT_BYTES
+            ));
         }
-        let (prompt, prompt_text) = zero_shot::build_prompt_from_context(tok, added, spec, &context, false)
-            .map_err(|r| format!("{at}: {r}"))?;
+        let (prompt, prompt_text) =
+            zero_shot::build_prompt_from_context(tok, added, spec, &context, false)
+                .map_err(|r| format!("{at}: {r}"))?;
         let ordinal = first + out.len() as u64;
         let (ids, k, letters) = project(
             spec,
@@ -403,7 +436,9 @@ fn floor_rows(
             &format!("row {ordinal} ({at})"),
         )?;
         let ids = if bare {
-            cut_verbatim(tok, &context).map_err(|e| format!("row {ordinal} ({at}): {e}"))?.tokens
+            cut_verbatim(tok, &context)
+                .map_err(|e| format!("row {ordinal} ({at}): {e}"))?
+                .tokens
         } else {
             ids
         };
@@ -455,7 +490,10 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     }
     let index = index_path(io.out)?;
     if index.exists() {
-        return Err(format!("{} exists; refusing to overwrite it", index.display()));
+        return Err(format!(
+            "{} exists; refusing to overwrite it",
+            index.display()
+        ));
     }
     let (pins, registration_sha256) = read_registration(io.registration)?;
     let tok_bytes = read(io.tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
@@ -472,7 +510,16 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     };
     let first = rows.len() as u64;
     let bare = matches!(io.rows, Rows::ParityFloor);
-    rows.extend(floor_rows(io.floor_rows, &pins, &tok, &added, &letters, &specs, first, bare)?);
+    rows.extend(floor_rows(
+        io.floor_rows,
+        &pins,
+        &tok,
+        &added,
+        &letters,
+        &specs,
+        first,
+        bare,
+    )?);
 
     let mut by_slot: BTreeMap<&str, u64> = BTreeMap::new();
     let (mut real, mut synthetic, mut max_len) = (0u64, 0u64, 0usize);

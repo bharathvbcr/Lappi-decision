@@ -759,7 +759,10 @@ pub fn check(inputs: &Inputs) -> Verdict {
     // Under the exception the target the manifest declares is the export manifest's, not a train
     // manifest's: the export manifest is no shard set's manifest and has no snapshot hash.
     if let Some(Ok(m)) = exception.as_ref().map(|e| &e.manifest) {
-        manifest_target = m.get("run_target").and_then(Value::as_str).map(str::to_owned);
+        manifest_target = m
+            .get("run_target")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
     }
     tiers.push(tier_mac_only(
         entries.as_deref(),
