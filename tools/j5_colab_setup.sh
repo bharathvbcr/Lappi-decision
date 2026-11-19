@@ -46,8 +46,14 @@ PY="$VENV/bin/python"
 NOCC="$(mktemp)"
 grep -v '^causal-conv1d==' "$LOCK" > "$NOCC"
 export MAX_JOBS=4   # bounds a source build's parallel nvcc jobs, as the Containerfile does
-uv pip install --python "$PY" -r "$NOCC" || fail "the lock's pins did not install (no fallback to Colab's torch)"
-uv pip install --python "$PY" --no-build-isolation "causal-conv1d==$(sed -n 's/^causal-conv1d==\([^ ]*\).*/\1/p' "$LOCK")" \
+# The lock was compiled with --override stack/train.override.in (triton 3.7.1 over torch's declared
+# ==3.6.0; the file records the measured reason), so installing it needs the same override, or uv
+# reports torch's triton equality and the lock's triton pin as unsatisfiable (measured 2026-11-19
+# on a Colab A100: "torch==2.10.0+cu128 depends on triton==3.6.0 ... you require triton==3.7.1").
+OVR="$REPO/stack/train.override.in"
+[ -f "$OVR" ] || fail "$OVR is missing: upload stack/ with the code"
+uv pip install --python "$PY" --override "$OVR" -r "$NOCC" || fail "the lock's pins did not install (no fallback to Colab's torch)"
+uv pip install --python "$PY" --override "$OVR" --no-build-isolation "causal-conv1d==$(sed -n 's/^causal-conv1d==\([^ ]*\).*/\1/p' "$LOCK")" \
   || fail "causal-conv1d did not install (a prebuilt wheel was expected for this torch; see stack/README.md 4a)"
 rm -f "$NOCC"
 
