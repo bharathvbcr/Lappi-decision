@@ -39,13 +39,17 @@ use std::path::{Path, PathBuf};
 use qd_prep::blake2b::Keyed;
 use qd_prep::decisions::{Candidate, Gold, TargetSet};
 use qd_prep::exact_short::{ShortTargets, word_count};
+use qd_prep::heldout::refuse_training_input;
 use qd_prep::pool;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub use crate::tristate::{TriState, aggregate};
 
-use crate::pool_policy::{RunTarget, check_run_target, is_vani_agreed};
+use crate::pool_policy::{
+    J5_AGREED_ROWS_SHA256, RunTarget, VaniRow, check_cloud_train_rows, check_run_target,
+    is_exact_vani_agreed, is_vani_agreed, merge_targets,
+};
 
 /// The exit code of a verdict that found a benchmark target in the train set.
 pub const EXIT_FAILED: u8 = 1;
@@ -199,6 +203,9 @@ struct Entry {
     family_id: String,
     /// The row is a `vani-agreed` row ([`is_vani_agreed`]).
     vani_agreed: bool,
+    /// Every field of it that names `vani-agreed` names exactly that, no sub-source
+    /// ([`is_exact_vani_agreed`]); only the `cloud-train-rows` exception reads this.
+    exact_vani: bool,
 }
 
 #[derive(Deserialize)]
@@ -275,6 +282,11 @@ fn read_manifest(
             vani_agreed: is_vani_agreed(&e.source_id)
                 || e.source.as_deref().is_some_and(is_vani_agreed)
                 || e.licence_id.as_deref().is_some_and(is_vani_agreed),
+            exact_vani: is_exact_vani_agreed(
+                std::iter::once(e.source_id.as_str())
+                    .chain(e.source.as_deref())
+                    .chain(e.licence_id.as_deref()),
+            ),
             id: e.row_id,
             source_id: e.source_id,
             family_id: e.family_id,
@@ -462,16 +474,48 @@ fn tier_ngram(
     )
 }
 
+/// What the `cloud-train-rows` exception reads besides the rows: the export manifest the run
+/// states (`--manifest`) and the pool pin it must carry. Absent for every other target.
+struct Exception {
+    manifest: Result<Value, String>,
+    pool_pin: &'static str,
+}
+
+/// The export manifest of a `cloud-train-rows` run, read from `--manifest` as JSON. The train
+/// and manifest paths are first held to the training-input rule (no held-out path segment): the
+/// exception admits train rows only, and a path that says otherwise is refused. Any failure is an
+/// `Err`, which the tier reports as a refusal, never as a pass.
+fn read_exception(inputs: &Inputs) -> Exception {
+    let manifest = (|| {
+        refuse_training_input(&inputs.train, "--train")?;
+        let path = inputs
+            .manifest
+            .as_deref()
+            .ok_or("a cloud-train-rows run needs its export manifest (--manifest FILE)")?;
+        refuse_training_input(path, "--manifest")?;
+        read_json::<Value>(path)
+    })();
+    Exception {
+        manifest,
+        pool_pin: J5_AGREED_ROWS_SHA256,
+    }
+}
+
 /// Ruling 12 (owner, 2026-10-20): real Vani rows never leave the Mac. Rows of the `vani-agreed`
 /// source in a pool whose run is not stated to train on the Mac are a hit. The run's target is
 /// the command line's (`--run-target`) and the manifest's own `run_target`; either saying `cloud`
 /// is a cloud run, and an unstated target is read as not-Mac. Rows that cannot be read make the
 /// tier `NOT_RUN`, never clean.
+///
+/// The one exception is `--run-target cloud-train-rows:<id>` ([`check_cloud_train_rows`]): it is
+/// judged on the rows' exact sources, their families and the export manifest, and every failure of
+/// that judgment is a hit (at least one), so a refused exception can never read as a pass.
 fn tier_mac_only(
     entries: Option<&[Entry]>,
     why: &str,
     flag: Option<RunTarget>,
     manifest: Option<&str>,
+    exception: Option<&Exception>,
 ) -> Tier {
     let name = "mac_only";
     let Some(entries) = entries else {
@@ -481,12 +525,40 @@ fn tier_mac_only(
         Ok(t) => t,
         Err(e) => return Tier::not_run(name, format!("the train manifest's run_target: {e}")),
     };
-    let target = match (flag, declared) {
-        (Some(RunTarget::Cloud), _) | (_, Some(RunTarget::Cloud)) => Some(RunTarget::Cloud),
-        (Some(RunTarget::Mac), _) | (_, Some(RunTarget::Mac)) => Some(RunTarget::Mac),
-        (None, None) => None,
-    };
     let hit: Vec<&Entry> = entries.iter().filter(|e| e.vani_agreed).collect();
+    let refused = |detail: String| {
+        Tier::ran(
+            name,
+            hit.len().max(1) as u64,
+            hit.iter().map(|e| e.id.clone()).collect(),
+            detail,
+        )
+    };
+    let target = match merge_targets(flag, declared) {
+        Ok(t) => t,
+        Err(detail) => return refused(detail),
+    };
+    if let Some(RunTarget::CloudTrainRows { exception: id }) = &target {
+        let Some(ex) = exception else {
+            return refused("a cloud-train-rows run was not given its export manifest".into());
+        };
+        let manifest = match &ex.manifest {
+            Ok(m) => m,
+            Err(e) => return refused(format!("the export manifest: {e}")),
+        };
+        let rows: Vec<VaniRow> = hit
+            .iter()
+            .map(|e| VaniRow {
+                id: e.id.clone(),
+                exact_source: e.exact_vani,
+                family_id: e.family_id.clone(),
+            })
+            .collect();
+        return match check_cloud_train_rows(id, &rows, Some(manifest), ex.pool_pin) {
+            Ok(detail) => Tier::ran(name, 0, Vec::new(), detail),
+            Err(detail) => refused(detail),
+        };
+    }
     match check_run_target(hit.len() as u64, target) {
         Ok(detail) => Tier::ran(name, 0, Vec::new(), detail),
         Err(detail) => Tier::ran(
@@ -659,6 +731,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
             rows.iter()
                 .map(|r| Entry {
                     vani_agreed: is_vani_agreed(&r.source_id),
+                    exact_vani: is_exact_vani_agreed([r.source_id.as_str()]),
                     id: r.id.clone(),
                     source_id: r.source_id.clone(),
                     family_id: r.family_id.clone(),
@@ -681,11 +754,19 @@ pub fn check(inputs: &Inputs) -> Verdict {
     tiers.push(tier_ngram(examples.as_deref(), &text_why, &targets, inputs));
     let (exact_tier, embedded) = tier_exact_short(examples.as_deref(), &text_why, &targets, n);
     tiers.push(exact_tier);
+    let exception = matches!(inputs.run_target, Some(RunTarget::CloudTrainRows { .. }))
+        .then(|| read_exception(inputs));
+    // Under the exception the target the manifest declares is the export manifest's, not a train
+    // manifest's: the export manifest is no shard set's manifest and has no snapshot hash.
+    if let Some(Ok(m)) = exception.as_ref().map(|e| &e.manifest) {
+        manifest_target = m.get("run_target").and_then(Value::as_str).map(str::to_owned);
+    }
     tiers.push(tier_mac_only(
         entries.as_deref(),
         &entries_why,
-        inputs.run_target,
+        inputs.run_target.clone(),
         manifest_target.as_deref(),
+        exception.as_ref(),
     ));
 
     let exact_ran = tiers[3].state.did_run();

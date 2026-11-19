@@ -15,7 +15,30 @@
 //!   `licence_histogram`. A manifest whose rows cannot be read is never "clean": the callers map
 //!   a [`PolicyError`] to `FAIL` (release) or `NOT_RUN` (train data), never to a pass.
 //!
-//! Nothing here widens access: every function either leaves a verdict as it was or refuses.
+//! Nothing here widens access: every function either leaves a verdict as it was or refuses, with
+//! one exception, bound below.
+//!
+//! # The one bound exception: `cloud-train-rows:EXC-2026-11-19-J5-COLAB-TRAIN-ROWS`
+//!
+//! Owner ruling 2026-11-19 ("Amend: train rows") and Fable's ruling of the same day (item 4,
+//! `AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-r12-amend-and-j5.md`) let a projection of
+//! the agreed train rows go to one Colab VM for the J5 quick LoRA arm
+//! (`campaign/job-model-j5-lora-quick-preregistered.json`). [`RunTarget::CloudTrainRows`] is that
+//! door. [`check_cloud_train_rows`] admits `vani-agreed` rows on it only when every one of these
+//! holds: the exception id is the compiled [`J5_EXCEPTION_ID`]; every vani row's source is exactly
+//! `vani-agreed` (no sub-source: [`is_vani_agreed`] admits prefixes, this check does not); every
+//! vani row is one of the four `career.jd_*` families; and the export manifest states
+//! `format: qd-j5-colab-rows.v1`, `split: train`, `redacted: true`, its own `run_target`, and the
+//! pool pin. Plain `cloud` and an unstated target refuse as they always did.
+//!
+//! **Security-impact statement (Fable item 4, verbatim).** "This change lets redacted,
+//! door-screened, two-teacher-agreed TRAIN posting text and labels for the four career.jd slots
+//! leave the Mac to one Colab VM under EXC-2026-11-19-J5-COLAB-TRAIN-ROWS. It widens ruling 12 for
+//! that set only. It does not admit held-out, val, heldout_owner, kb_match, KB-digest or
+//! target-summary bytes, single-reader rows, posting keys, teacher readings or signatures.
+//! Residual risk: redaction is rule-based, so employer names, titles and locations travel as
+//! posted, and Google can read VM disk. Rows are deleted from the VM before session stop, and no
+//! adapter is published (adapter_visibility private)."
 
 use qd_prep::vani_pool::VANI_AGREED_SOURCE;
 use serde_json::Value;
@@ -34,11 +57,33 @@ pub enum Visibility {
     Private,
 }
 
+/// The one exception id the door admits (Fable's ruling of 2026-11-19, item 5). A second
+/// exception is a new constant and a new ruling, never a flag.
+pub const J5_EXCEPTION_ID: &str = "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS";
+/// The export format the exception admits.
+pub const J5_EXPORT_FORMAT: &str = "qd-j5-colab-rows.v1";
+/// The pool pin: sha256 of the pool-v2 `agreed/rows.jsonl` the exception covers
+/// (`rows.train_real.rows_sha256` of the J5 registration).
+pub const J5_AGREED_ROWS_SHA256: &str =
+    "4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148";
+/// The four families the exception admits; `career.kb_match` is not one of them.
+pub const J5_FAMILIES: [&str; 4] = [
+    "career.jd_role_fit",
+    "career.jd_sponsorship",
+    "career.jd_work_mode",
+    "career.jd_seniority",
+];
+/// The `--run-target` prefix of the exception.
+const CLOUD_TRAIN_ROWS_PREFIX: &str = "cloud-train-rows:";
+
 /// Where a run trains. A run whose target is not stated is neither: see [`check_run_target`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RunTarget {
     Mac,
     Cloud,
+    /// `cloud-train-rows:<exception id>`. The id is carried as stated and judged by
+    /// [`check_cloud_train_rows`], so a wrong id is a refusal with a reason, not a usage error.
+    CloudTrainRows { exception: String },
 }
 
 impl RunTarget {
@@ -46,10 +91,49 @@ impl RunTarget {
         match raw {
             "mac" => Ok(RunTarget::Mac),
             "cloud" => Ok(RunTarget::Cloud),
-            other => Err(PolicyError(format!(
-                "run target must be 'mac' or 'cloud', got {other:?}"
-            ))),
+            other => match other.strip_prefix(CLOUD_TRAIN_ROWS_PREFIX) {
+                Some(id) if !id.trim().is_empty() => Ok(RunTarget::CloudTrainRows {
+                    exception: id.to_owned(),
+                }),
+                Some(_) => Err(PolicyError(
+                    "run target 'cloud-train-rows:' names no exception id".into(),
+                )),
+                None => Err(PolicyError(format!(
+                    "run target must be 'mac', 'cloud' or 'cloud-train-rows:<exception id>', got {other:?}"
+                ))),
+            },
         }
+    }
+
+    /// The text [`RunTarget::parse`] reads back.
+    pub fn render(&self) -> String {
+        match self {
+            RunTarget::Mac => "mac".to_owned(),
+            RunTarget::Cloud => "cloud".to_owned(),
+            RunTarget::CloudTrainRows { exception } => format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"),
+        }
+    }
+}
+
+/// The run's target from the command line's flag and the manifest's own `run_target`. Either
+/// saying `cloud` is a cloud run. Two stated targets that differ are a conflict and refuse: an
+/// export manifest that names another exception (or the Mac) than the flag is not the run the flag
+/// describes. One stated target stands alone, except that `cloud-train-rows` needs the manifest
+/// to state it too (see [`check_cloud_train_rows`]).
+pub fn merge_targets(
+    flag: Option<RunTarget>,
+    declared: Option<RunTarget>,
+) -> Result<Option<RunTarget>, String> {
+    match (flag, declared) {
+        (Some(RunTarget::Cloud), _) | (_, Some(RunTarget::Cloud)) => Ok(Some(RunTarget::Cloud)),
+        (Some(a), Some(b)) if a == b => Ok(Some(a)),
+        (Some(a), Some(b)) => Err(format!(
+            "--run-target {} but the manifest says run_target {}: two different targets are not a stated one",
+            a.render(),
+            b.render()
+        )),
+        (Some(a), None) => Ok(Some(a)),
+        (None, b) => Ok(b),
     }
 }
 
@@ -98,6 +182,23 @@ pub fn is_vani_agreed(source: &str) -> bool {
     let key = source.trim().to_lowercase();
     key.strip_prefix(VANI_AGREED_SOURCE)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':', '.', '-', '_', ' ']))
+}
+
+/// True when every field of a row that names the `vani-agreed` source (by [`is_vani_agreed`])
+/// names exactly `vani-agreed`, byte for byte: no sub-source (`vani-agreed/sonnet-single`), no
+/// case or spacing variant. False when no field names it at all, so a caller asks this only of a
+/// row [`is_vani_agreed`] already found.
+pub fn is_exact_vani_agreed<'a>(fields: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut any = false;
+    for f in fields {
+        if is_vani_agreed(f) {
+            if f != VANI_AGREED_SOURCE {
+                return false;
+            }
+            any = true;
+        }
+    }
+    any
 }
 
 /// A count and a few ids.
@@ -225,13 +326,97 @@ pub fn check_visibility(findings: &Findings, visibility: Visibility) -> Result<S
     }
 }
 
+/// A `vani-agreed` row as the exception door reads it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VaniRow {
+    pub id: String,
+    /// [`is_exact_vani_agreed`] over the row's source fields.
+    pub exact_source: bool,
+    pub family_id: String,
+}
+
+/// The exception door ([`RunTarget::CloudTrainRows`]): `Ok(detail)` only when the exception id,
+/// every vani row and the export manifest are all what the module doc says. `manifest` is the
+/// export manifest (`qd-j5-colab-rows.v1`); `pool_pin` is the sha256 its
+/// `pins.agreed_rows_sha256` must equal (the binaries pass [`J5_AGREED_ROWS_SHA256`]; only tests
+/// pass another). Every failure is an `Err` naming what failed, never a row's text.
+pub fn check_cloud_train_rows(
+    exception: &str,
+    rows: &[VaniRow],
+    manifest: Option<&Value>,
+    pool_pin: &str,
+) -> Result<String, String> {
+    if exception != J5_EXCEPTION_ID {
+        return Err(format!(
+            "run target names exception {exception:?}; the only bound exception is {J5_EXCEPTION_ID}"
+        ));
+    }
+    let Some(manifest) = manifest else {
+        return Err("a cloud-train-rows run needs its export manifest (--manifest); none was given".into());
+    };
+    let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
+    let expect = |key: &str, want: &str| match text(manifest, key) {
+        Some(got) if got == want => Ok(()),
+        Some(got) => Err(format!("the export manifest's {key} is {got:?}, not {want:?}")),
+        None => Err(format!("the export manifest states no string {key}")),
+    };
+    expect("format", J5_EXPORT_FORMAT)?;
+    expect("exception", J5_EXCEPTION_ID)?;
+    expect("split", "train")?;
+    expect("run_target", &format!("{CLOUD_TRAIN_ROWS_PREFIX}{J5_EXCEPTION_ID}"))?;
+    if manifest.get("redacted") != Some(&Value::Bool(true)) {
+        return Err("the export manifest does not state redacted: true".into());
+    }
+    match manifest.pointer("/pins/agreed_rows_sha256").and_then(Value::as_str) {
+        Some(got) if got == pool_pin => {}
+        Some(got) => {
+            return Err(format!(
+                "the export manifest's agreed_rows_sha256 pin is {got}, not the pool pin {pool_pin}"
+            ));
+        }
+        None => return Err("the export manifest states no pins.agreed_rows_sha256".into()),
+    }
+    let sub: Vec<&str> = rows.iter().filter(|r| !r.exact_source).map(|r| r.id.as_str()).collect();
+    if !sub.is_empty() {
+        return Err(format!(
+            "{} vani rows whose source is not exactly {VANI_AGREED_SOURCE} (a sub-source is a single-reader pool), first {:?}",
+            sub.len(),
+            &sub[..sub.len().min(SAMPLE_IDS)]
+        ));
+    }
+    let other: Vec<&str> = rows
+        .iter()
+        .filter(|r| !J5_FAMILIES.contains(&r.family_id.as_str()))
+        .map(|r| r.id.as_str())
+        .collect();
+    if !other.is_empty() {
+        return Err(format!(
+            "{} vani rows outside the four career.jd families (kb_match and every other family stay on the Mac), first {:?}",
+            other.len(),
+            &other[..other.len().min(SAMPLE_IDS)]
+        ));
+    }
+    Ok(format!(
+        "{} vani-agreed rows, every one exactly {VANI_AGREED_SOURCE} in a career.jd family, under {J5_EXCEPTION_ID} \
+         (train, redacted, {J5_EXPORT_FORMAT}, pool pin {pool_pin})",
+        rows.len()
+    ))
+}
+
 /// Ruling 12: real Vani rows never leave the Mac. `target` is `None` when the run did not say
 /// where it trains, which is read as not-Mac: unproven is refused.
+///
+/// This is the count-only form: it knows nothing of the rows' sources or the export manifest, so
+/// it refuses [`RunTarget::CloudTrainRows`] outright. A run on the exception goes through
+/// [`check_cloud_train_rows`], which is given the evidence the exception needs.
 pub fn check_run_target(vani_agreed_rows: u64, target: Option<RunTarget>) -> Result<String, String> {
     match (vani_agreed_rows, target) {
         (0, _) => Ok("no vani-agreed row is in the pool".to_owned()),
         (n, Some(RunTarget::Mac)) => Ok(format!(
             "{n} vani-agreed rows, and the run is stated to train on the Mac"
+        )),
+        (n, Some(RunTarget::CloudTrainRows { exception })) => Err(format!(
+            "{n} vani-agreed rows on cloud-train-rows:{exception}, which this check cannot judge without the rows' sources and the export manifest (check_cloud_train_rows)"
         )),
         (n, Some(RunTarget::Cloud)) => Err(format!(
             "{n} vani-agreed rows in a cloud run: real Vani rows never leave the Mac (ruling 12)"
