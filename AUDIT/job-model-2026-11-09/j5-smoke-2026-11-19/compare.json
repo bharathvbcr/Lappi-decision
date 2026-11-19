@@ -1,0 +1,209 @@
+{
+ "reference_vec_sha256": "3ee7c76f23a97de6df2722c0671c3247ea4a32060f17091ecb43f86bd4a0d34c",
+ "parity-bf16": {
+  "ledger_rows": 2,
+  "kinds": [
+   "job-model-j5-quick-smoke-parity",
+   "job-model-j5-quick-smoke-parity"
+  ],
+  "status": "completed",
+  "termination": "steps_exhausted",
+  "files": [
+   "index.json",
+   "ledger.jsonl",
+   "vec.f32"
+  ],
+  "kernels": "{\"causal_conv1d_fn\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_fn\", \"causal_conv1d_update\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_update\", \"chunk_gated_delta_rule\": \"fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule\", \"recurrent_gated_delta_rule\": \"fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule\"}",
+  "attn": "sdpa",
+  "vec_sha_matches_row": true,
+  "compare_to_J4_floor": {
+   "rows": 4041,
+   "max_row_rel_l2": 0.013133298981387447,
+   "mean_row_rel_l2": 0.007994169161988286,
+   "top1_flips": 89,
+   "flipped_rows": 84,
+   "per_slot_flips": {
+    "role_fit": 22,
+    "sponsorship": 29,
+    "work_mode": 28,
+    "seniority": 10
+   },
+   "stop_condition_met": true,
+   "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests"
+  },
+  "forward_wall_s": 68.000511539
+ },
+ "parity-fp32": {
+  "ledger_rows": 2,
+  "kinds": [
+   "job-model-j5-quick-smoke-parity",
+   "job-model-j5-quick-smoke-parity"
+  ],
+  "status": "completed",
+  "termination": "steps_exhausted",
+  "files": [
+   "index.json",
+   "ledger.jsonl",
+   "vec.f32"
+  ],
+  "kernels": "{\"causal_conv1d_fn\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_fn\", \"causal_conv1d_update\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_update\", \"chunk_gated_delta_rule\": \"fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule\", \"recurrent_gated_delta_rule\": \"fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule\"}",
+  "attn": "sdpa",
+  "vec_sha_matches_row": true,
+  "compare_to_J4_floor": {
+   "rows": 4041,
+   "max_row_rel_l2": 0.0014171938624837988,
+   "mean_row_rel_l2": 0.0006131125458058965,
+   "top1_flips": 4,
+   "flipped_rows": 4,
+   "per_slot_flips": {
+    "role_fit": 1,
+    "sponsorship": 1,
+    "work_mode": 2,
+    "seniority": 0
+   },
+   "stop_condition_met": true,
+   "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests"
+  },
+  "forward_wall_s": 124.53189474199996
+ },
+ "train50": {
+  "ledger_rows": 2,
+  "kinds": [
+   "job-model-j5-quick-train",
+   "job-model-j5-quick-train"
+  ],
+  "status": "completed",
+  "termination": "max_steps",
+  "files": [
+   "adapter-step50.safetensors",
+   "ledger.jsonl",
+   "loss-log.jsonl"
+  ],
+  "kernels": "{\"causal_conv1d_fn\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_fn\", \"causal_conv1d_update\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_update\", \"chunk_gated_delta_rule\": \"fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule\", \"recurrent_gated_delta_rule\": \"fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule\"}",
+  "attn": "sdpa",
+  "adapters": [
+   {
+    "epoch": null,
+    "file": "adapter-step50.safetensors",
+    "sha256": "6058d62863c712f52c729b97f20a6b537f7999d4f4d7e31389e0645d5737a4ed",
+    "step": 50
+   }
+  ],
+  "adapter_sha_ok": [
+   true
+  ],
+  "keys": [
+   "adapters",
+   "attn_implementation",
+   "base_safetensors_sha256",
+   "batch_plan_sha256",
+   "batching",
+   "code",
+   "device",
+   "dtype",
+   "dtype_map_sha256",
+   "ends_run_id",
+   "environment",
+   "epochs",
+   "exception",
+   "family",
+   "final_loss",
+   "gradient_checkpointing",
+   "kind",
+   "label",
+   "lora",
+   "lora_a_digest",
+   "loss_log",
+   "loss_log_partial",
+   "optimizer_steps",
+   "padded_tokens",
+   "padded_tokens_per_s",
+   "pins",
+   "quick",
+   "quick_reason",
+   "real_tokens",
+   "registration",
+   "rows",
+   "rows_files",
+   "rows_manifest_sha256",
+   "rows_scope",
+   "run_id",
+   "seed",
+   "status",
+   "termination",
+   "tokens_per_s",
+   "total_steps_planned",
+   "train.linear_attention_kernels",
+   "train_wall_s",
+   "ts_utc",
+   "wall_s"
+  ],
+  "train_wall_s": 252.18694963199994,
+  "tokens_per_s": 2834.960338127193
+ },
+ "logits-cuda": {
+  "ledger_rows": 2,
+  "kinds": [
+   "job-model-j5-quick-smoke-logits",
+   "job-model-j5-quick-smoke-logits"
+  ],
+  "status": "completed",
+  "termination": "steps_exhausted",
+  "files": [
+   "index.json",
+   "ledger.jsonl",
+   "logits.f32"
+  ],
+  "kernels": "{\"causal_conv1d_fn\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_fn\", \"causal_conv1d_update\": \"causal_conv1d.causal_conv1d_interface.causal_conv1d_update\", \"chunk_gated_delta_rule\": \"fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule\", \"recurrent_gated_delta_rule\": \"fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule\"}",
+  "attn": "sdpa",
+  "keys": [
+   "adapter_sha256",
+   "attn_implementation",
+   "base_safetensors_sha256",
+   "batching",
+   "code",
+   "device",
+   "dtype",
+   "dtype_map_sha256",
+   "ends_run_id",
+   "environment",
+   "exception",
+   "family",
+   "kind",
+   "label",
+   "logits_sha256",
+   "lora",
+   "lora_a_digest",
+   "pins",
+   "quick",
+   "quick_reason",
+   "registration",
+   "rows",
+   "rows_files",
+   "rows_manifest_sha256",
+   "rows_scope",
+   "run_id",
+   "seed",
+   "status",
+   "termination",
+   "train.linear_attention_kernels",
+   "ts_utc",
+   "wall_s"
+  ]
+ },
+ "bf16_vs_fp32": {
+  "rows": 4041,
+  "max_row_rel_l2": 0.013018093219464873,
+  "mean_row_rel_l2": 0.00799160799481599,
+  "top1_flips": 91,
+  "flipped_rows": 85,
+  "per_slot_flips": {
+   "role_fit": 21,
+   "sponsorship": 30,
+   "work_mode": 30,
+   "seniority": 10
+  },
+  "stop_condition_met": true,
+  "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests"
+ }
+}

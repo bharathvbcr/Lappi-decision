@@ -1,0 +1,83 @@
+{
+ "parity-fp32": {
+  "n": 4,
+  "max_margin_pct": 0.0015,
+  "worst": [
+   {
+    "row": 2305,
+    "slot": "role_fit",
+    "ref_margin": 0.02045997599429228,
+    "margin_pct": 0.001,
+    "score_shift": 0.08508946625250502
+   },
+   {
+    "row": 3911,
+    "slot": "sponsorship",
+    "ref_margin": 0.04955698741495951,
+    "margin_pct": 0.001,
+    "score_shift": 0.052159478007453686
+   },
+   {
+    "row": 2351,
+    "slot": "work_mode",
+    "ref_margin": 0.025666360665834276,
+    "margin_pct": 0.0015,
+    "score_shift": 0.03656166511154879
+   },
+   {
+    "row": 3490,
+    "slot": "work_mode",
+    "ref_margin": 0.01326055217320743,
+    "margin_pct": 0.0007,
+    "score_shift": 0.04467673201844846
+   }
+  ]
+ },
+ "parity-bf16": {
+  "n": 89,
+  "max_margin_pct": 0.074,
+  "worst": [
+   {
+    "row": 157,
+    "slot": "work_mode",
+    "ref_margin": 1.280741262832679,
+    "margin_pct": 0.074,
+    "score_shift": 0.7050940915990775
+   },
+   {
+    "row": 3259,
+    "slot": "work_mode",
+    "ref_margin": 1.0821079287072877,
+    "margin_pct": 0.0629,
+    "score_shift": 0.6597475734525702
+   },
+   {
+    "row": 853,
+    "slot": "work_mode",
+    "ref_margin": 1.0716453932078736,
+    "margin_pct": 0.0621,
+    "score_shift": 1.1326616657473076
+   },
+   {
+    "row": 3760,
+    "slot": "work_mode",
+    "ref_margin": 0.8129266415929592,
+    "margin_pct": 0.0488,
+    "score_shift": 1.0620305465828537
+   },
+   {
+    "row": 3313,
+    "slot": "role_fit",
+    "ref_margin": 1.6924115793941468,
+    "margin_pct": 0.0426,
+    "score_shift": 1.187512812388654
+   }
+  ]
+ },
+ "ref_margin_median_by_slot": {
+  "role_fit": 20.113255650761726,
+  "sponsorship": 19.103064483378184,
+  "work_mode": 7.8364508058769005,
+  "seniority": 5.920355235096798
+ }
+}
