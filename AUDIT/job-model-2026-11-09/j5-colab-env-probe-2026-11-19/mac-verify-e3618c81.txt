@@ -1,0 +1,978 @@
+=== started 2026-11-19T11:36:17Z
+=== wt-j5 HEAD e3618c81d73c698ee69ee14138ce505255fab91a
+=== wt-j5-before HEAD baf730a9285eb456141b5391760a6ff512c74bd9
+=== before-door: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-j5-before/Cargo.toml -p qd-preflight --test pool_policy_gates
+    Updating crates.io index
+ Downloading crates ...
+  Downloaded crypto-common v0.2.2
+  Downloaded block-buffer v0.12.1
+  Downloaded clap_derive v4.6.4
+  Downloaded digest v0.11.3
+  Downloaded sha2 v0.11.0
+  Downloaded hybrid-array v0.4.15
+  Downloaded const-oid v0.10.2
+  Downloaded clap v4.6.6
+  Downloaded clap_builder v4.6.6
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling serde_core v1.0.229
+   Compiling typenum v1.20.1
+   Compiling syn v3.0.5
+   Compiling hybrid-array v0.4.15
+   Compiling utf8parse v0.2.2
+   Compiling libc v0.2.189
+   Compiling anstyle-parse v1.0.0
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.229
+   Compiling anstyle v1.0.14
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling colorchoice v1.0.5
+   Compiling anstyle-query v1.1.5
+   Compiling anstream v1.0.0
+   Compiling serde_derive v1.0.229
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling serde_json v1.0.151
+   Compiling cfg-if v1.0.4
+   Compiling heck v0.5.0
+   Compiling thiserror v2.0.20
+   Compiling strsim v0.11.1
+   Compiling clap_lex v1.1.0
+   Compiling const-oid v0.10.2
+   Compiling digest v0.11.3
+   Compiling clap_builder v4.6.6
+   Compiling clap_derive v4.6.4
+   Compiling cpufeatures v0.3.1
+   Compiling thiserror-impl v2.0.20
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.18
+   Compiling sha2 v0.11.0
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5-before/crates/qd-lang)
+   Compiling clap v4.6.6
+   Compiling base64 v0.23.1
+   Compiling anyhow v1.0.104
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5-before/crates/qd-runtime)
+   Compiling libloading v0.8.9
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5-before/crates/qd-prep)
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5-before/crates/qd-export)
+   Compiling qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5-before/crates/qd-preflight)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 27.42s
+     Running tests/pool_policy_gates.rs (.gitpulse/scratch/target-j5-before/debug/build/qd-preflight/afe58e7ea1370226/out/pool_policy_gates-afe58e7ea1370226)
+
+running 26 tests
+test an_unknown_run_target_is_a_usage_error ... ok
+test an_exception_id_that_is_not_the_bound_one_is_refused ... FAILED
+test a_bound_exception_admits_exact_agreed_train_rows ... FAILED
+test an_input_path_with_a_heldout_segment_is_refused_under_the_exception ... FAILED
+test a_missing_manifest_is_refused_under_the_exception ... FAILED
+test a_family_outside_the_four_is_refused_under_the_exception ... FAILED
+test a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused ... FAILED
+test a_manifest_that_does_not_state_the_exception_target_is_refused ... FAILED
+test vani_agreed_rows_in_a_run_that_does_not_say_where_it_trains_are_a_hit ... ok
+test vani_agreed_rows_in_a_run_stated_to_be_on_the_mac_pass_this_tier ... ok
+test vani_agreed_rows_in_a_cloud_run_are_a_hit ... ok
+test single_reader_sub_sources_are_refused_under_the_exception ... FAILED
+test an_exception_with_no_id_is_a_usage_error ... ok
+test a_release_manifest_that_says_public_overrides_a_private_train_manifest ... ok
+test a_by_sa_licence_only_the_histogram_counts_still_refuses_a_public_release ... ok
+test a_public_release_with_no_restricted_row_passes ... ok
+test a_manifest_that_never_says_private_is_public_and_is_refused ... ok
+test an_unreadable_train_manifest_is_not_run_never_a_pass ... ok
+test a_public_release_trained_on_a_by_sa_row_is_refused ... ok
+test a_private_release_may_carry_by_sa_research_only_and_vani_agreed_rows ... ok
+test a_train_manifest_that_is_not_the_one_the_release_records_is_refused ... ok
+test plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand ... FAILED
+test an_unrecognised_visibility_is_refused_not_guessed ... ok
+test a_research_only_row_and_a_vani_agreed_row_each_refuse_a_public_release ... ok
+test a_manifest_with_no_entries_or_an_unreadable_entry_is_refused ... ok
+test the_job_pools_single_reader_sources_are_fenced_to_the_mac_like_agreed_rows ... ok
+
+failures:
+
+---- an_exception_id_that_is_not_the_bound_one_is_refused stdout ----
+
+thread 'an_exception_id_that_is_not_the_bound_one_is_refused' (22590577) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+wrong id everywhere: (Some(2), "")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_bound_exception_admits_exact_agreed_train_rows stdout ----
+
+thread 'a_bound_exception_admits_exact_agreed_train_rows' (22590563) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:440:5:
+(Some(2), "")
+
+---- an_input_path_with_a_heldout_segment_is_refused_under_the_exception stdout ----
+
+thread 'an_input_path_with_a_heldout_segment_is_refused_under_the_exception' (22590579) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+heldout directory: (Some(2), "")
+
+---- a_missing_manifest_is_refused_under_the_exception stdout ----
+
+thread 'a_missing_manifest_is_refused_under_the_exception' (22590570) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+no --manifest: (Some(2), "")
+
+---- a_family_outside_the_four_is_refused_under_the_exception stdout ----
+
+thread 'a_family_outside_the_four_is_refused_under_the_exception' (22590565) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+career.kb_match: (Some(2), "")
+
+---- a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused stdout ----
+
+thread 'a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused' (22590567) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+val split: (Some(2), "")
+
+---- a_manifest_that_does_not_state_the_exception_target_is_refused stdout ----
+
+thread 'a_manifest_that_does_not_state_the_exception_target_is_refused' (22590566) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+no run_target: (Some(2), "")
+
+---- single_reader_sub_sources_are_refused_under_the_exception stdout ----
+
+thread 'single_reader_sub_sources_are_refused_under_the_exception' (22590648) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+vani-agreed/sonnet-single: (Some(2), "")
+
+---- plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand stdout ----
+
+thread 'plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand' (22590647) panicked at crates/qd-preflight/tests/pool_policy_gates.rs:428:5:
+manifest says cloud: (Some(2), "")
+
+
+failures:
+    a_bound_exception_admits_exact_agreed_train_rows
+    a_family_outside_the_four_is_refused_under_the_exception
+    a_manifest_that_does_not_state_the_exception_target_is_refused
+    a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused
+    a_missing_manifest_is_refused_under_the_exception
+    an_exception_id_that_is_not_the_bound_one_is_refused
+    an_input_path_with_a_heldout_segment_is_refused_under_the_exception
+    plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand
+    single_reader_sub_sources_are_refused_under_the_exception
+
+test result: FAILED. 17 passed; 9 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+error: test failed, to rerun pass `-p qd-preflight --test pool_policy_gates`
+=== before-door RC=101
+=== door: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-j5/Cargo.toml -p qd-preflight --test pool_policy_gates
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling typenum v1.20.1
+   Compiling syn v3.0.5
+   Compiling serde_core v1.0.229
+   Compiling hybrid-array v0.4.15
+   Compiling libc v0.2.189
+   Compiling utf8parse v0.2.2
+   Compiling anstyle-parse v1.0.0
+   Compiling zmij v1.0.23
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling serde v1.0.229
+   Compiling colorchoice v1.0.5
+   Compiling anstyle-query v1.1.5
+   Compiling anstyle v1.0.14
+   Compiling anstream v1.0.0
+   Compiling serde_derive v1.0.229
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling heck v0.5.0
+   Compiling thiserror v2.0.20
+   Compiling strsim v0.11.1
+   Compiling clap_lex v1.1.0
+   Compiling const-oid v0.10.2
+   Compiling serde_json v1.0.151
+   Compiling cfg-if v1.0.4
+   Compiling digest v0.11.3
+   Compiling clap_builder v4.6.6
+   Compiling clap_derive v4.6.4
+   Compiling cpufeatures v0.3.1
+   Compiling thiserror-impl v2.0.20
+   Compiling memchr v2.8.3
+   Compiling itoa v1.0.18
+   Compiling sha2 v0.11.0
+   Compiling clap v4.6.6
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-lang)
+   Compiling base64 v0.23.1
+   Compiling anyhow v1.0.104
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-runtime)
+   Compiling libloading v0.8.9
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-prep)
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-export)
+   Compiling qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-preflight)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 24.55s
+     Running tests/pool_policy_gates.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/afe58e7ea1370226/out/pool_policy_gates-afe58e7ea1370226)
+
+running 26 tests
+test an_unknown_run_target_is_a_usage_error ... ok
+test a_missing_manifest_is_refused_under_the_exception ... ok
+test a_bound_exception_admits_exact_agreed_train_rows ... ok
+test an_exception_with_no_id_is_a_usage_error ... ok
+test an_unreadable_train_manifest_is_not_run_never_a_pass ... ok
+test a_manifest_that_never_says_private_is_public_and_is_refused ... ok
+test a_train_manifest_that_is_not_the_one_the_release_records_is_refused ... ok
+test a_private_release_may_carry_by_sa_research_only_and_vani_agreed_rows ... ok
+test a_public_release_with_no_restricted_row_passes ... ok
+test a_by_sa_licence_only_the_histogram_counts_still_refuses_a_public_release ... ok
+test a_release_manifest_that_says_public_overrides_a_private_train_manifest ... ok
+test a_public_release_trained_on_a_by_sa_row_is_refused ... ok
+test an_input_path_with_a_heldout_segment_is_refused_under_the_exception ... ok
+test a_manifest_that_does_not_state_the_exception_target_is_refused ... ok
+test vani_agreed_rows_in_a_run_stated_to_be_on_the_mac_pass_this_tier ... ok
+test vani_agreed_rows_in_a_run_that_does_not_say_where_it_trains_are_a_hit ... ok
+test an_exception_id_that_is_not_the_bound_one_is_refused ... ok
+test vani_agreed_rows_in_a_cloud_run_are_a_hit ... ok
+test a_research_only_row_and_a_vani_agreed_row_each_refuse_a_public_release ... ok
+test a_manifest_with_no_entries_or_an_unreadable_entry_is_refused ... ok
+test an_unrecognised_visibility_is_refused_not_guessed ... ok
+test a_family_outside_the_four_is_refused_under_the_exception ... ok
+test plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand ... ok
+test single_reader_sub_sources_are_refused_under_the_exception ... ok
+test a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused ... ok
+test the_job_pools_single_reader_sources_are_fenced_to_the_mac_like_agreed_rows ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+=== door RC=0
+=== preflight-all: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-j5/Cargo.toml -p qd-preflight
+   Compiling qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-preflight)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.79s
+     Running unittests src/lib.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/859d3df636e9de3b/out/qd_preflight-859d3df636e9de3b)
+
+running 65 tests
+test cite::tests::file_dates_come_from_the_name_then_the_directory ... ok
+test cite::tests::uuid_and_prefix_tokens_are_found_and_hashes_are_not ... ok
+test cite::tests::measured_numbers_are_decimals_percentages_and_counts ... ok
+test parity_judge::tests::short_long_and_non_finite_logs_are_not_run ... ok
+test parity_judge::tests::a_late_divergence_fails_on_the_ema ... ok
+test parity_judge::tests::the_ema_carries_the_early_steps ... ok
+test cite::tests::dates_versions_shas_lines_and_identifiers_are_not ... ok
+test parity_judge::tests::late_steps_over_two_hundredths_pass_while_the_ema_holds ... ok
+test pin::tests::a_detached_head_resolves ... ok
+test parity_judge::tests::one_early_step_over_the_bound_fails_at_that_step ... ok
+test parity_judge::tests::a_constant_offset_inside_the_bound_passes ... ok
+test pin::tests::a_different_head_fails_with_exit_1_naming_both_shas ... ok
+test parity_judge::tests::the_report_cites_the_registration_nothing_supersedes ... ok
+test pin::tests::a_ref_that_escapes_the_git_dir_is_refused ... ok
+test pin::tests::a_symlinked_checkout_resolves ... ok
+test parity_judge::tests::a_missing_log_makes_the_verdict_not_run ... ok
+test pin::tests::a_packed_ref_resolves_when_there_is_no_loose_file ... ok
+test pin::tests::a_loose_ref_resolves ... ok
+test pin::tests::the_allowance_is_closed_and_cites_a_commit_for_every_entry ... ok
+test prereg_bind::tests::a_bad_command_line_is_exit_2_with_no_result_line ... ok
+test pin::tests::an_absent_sibling_is_not_run_with_exit_3_never_a_pass ... ok
+test pin::tests::a_matching_head_passes_with_exit_0 ... ok
+test pin::tests::a_gitdir_file_with_commondir_resolves_a_linked_worktree ... ok
+test pin::tests::a_missing_or_malformed_lock_is_not_run ... ok
+test pin::tests::an_unborn_or_malformed_head_is_an_error_not_a_sha ... ok
+test parity_judge::tests::the_command_line_exit_codes ... ok
+test prereg_bind::tests::cited_paths_finds_records_and_skips_globs_and_sentence_dots ... ok
+test release_check::tests::a_table_row_and_a_full_block_are_both_extracted ... ok
+test release_check::tests::base64_is_canonical_with_padding ... ok
+test release_check::tests::shapes_count_the_reserved_row ... ok
+test train_data::tests::a_clean_examples_file_passes_only_when_every_tier_ran ... ok
+test train_data::tests::a_copied_long_target_fails_and_names_the_row ... ok
+test train_data::tests::a_manifest_that_is_not_the_sets_is_not_run ... ok
+test train_data::tests::a_shard_set_manifest_with_benchmark_rows_fails_without_any_text ... ok
+test train_data::tests::a_row_whose_whole_stripped_text_is_a_short_target_is_caught_by_the_exact_tier ... ok
+test pin::tests::a_sibling_git_cannot_read_is_not_run_never_a_pass ... ok
+test train_data::tests::a_shard_set_without_text_is_not_run_not_pass ... ok
+test train_data::tests::clinc_digest_matches_python_blake2b_8_of_the_stripped_utterance ... ok
+test train_data::tests::an_unreadable_target_set_is_not_run ... ok
+test tristate::tests::a_failure_is_not_overridden_by_a_later_not_run ... ok
+test tristate::tests::aggregate_over_zero_checks_is_not_a_pass ... ok
+test tristate::tests::a_not_run_payload_with_passed_is_refused_on_the_way_in ... ok
+test tristate::tests::all_passing_inputs_pass ... ok
+test tristate::tests::any_not_run_blocks_the_aggregate ... ok
+test tristate::tests::an_unknown_state_is_refused ... ok
+test train_data::tests::a_short_target_inside_a_longer_text_is_a_counted_residual_not_a_hit ... ok
+test tristate::tests::not_run_serializes_without_a_passed_field ... ok
+test tristate::tests::one_failing_input_fails_the_aggregate ... ok
+test tristate::tests::ran_always_carries_passed ... ok
+test tristate::tests::ran_without_passed_is_refused ... ok
+test pin::tests::a_pin_with_no_delta_report_fails ... ok
+test pin::tests::a_clean_pinned_sibling_with_a_delta_report_passes ... ok
+test pin::tests::a_dirty_tracked_file_fails_and_names_it_but_an_untracked_one_does_not ... ok
+test prereg_bind::tests::an_uncommitted_registration_fails ... ok
+test prereg_bind::tests::a_shard_set_with_another_hash_fails ... ok
+test base_fresh::tests::git_that_cannot_answer_is_not_run_never_a_pass ... ok
+test prereg_bind::tests::a_head_that_is_not_a_commit_is_not_run ... ok
+test prereg_bind::tests::a_shard_set_with_no_readable_header_is_not_run_not_a_pass ... ok
+test prereg_bind::tests::a_committed_clean_registration_on_the_pinned_shards_passes ... ok
+test prereg_bind::tests::a_modified_registration_fails ... ok
+test prereg_bind::tests::a_modified_cited_decision_record_fails ... ok
+test prereg_bind::tests::a_cited_record_missing_from_the_checkout_is_not_run ... ok
+test base_fresh::tests::a_branch_that_contains_main_passes_even_with_its_own_commits ... ok
+test base_fresh::tests::a_branch_cut_from_an_old_main_fails_and_counts_the_missing_commits ... ok
+test prereg_bind::tests::a_run_head_older_than_the_registration_commit_fails ... ok
+
+test result: ok. 65 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.84s
+
+     Running unittests src/bin/qd-base-fresh.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/4fbababc3837687c/out/qd_base_fresh-4fbababc3837687c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/qd-cite.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/65cb01ea16be851f/out/qd_cite-65cb01ea16be851f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/qd-parity-judge.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/833830beaf1fc919/out/qd_parity_judge-833830beaf1fc919)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/qd-pin.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/4b55bd36c742106e/out/qd_pin-4b55bd36c742106e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/2977857b9194a957/out/qd_preflight-2977857b9194a957)
+
+running 20 tests
+test artifacts::tests::a_missing_manifest_is_not_run_not_a_pass ... ok
+test cuda::tests::a_not_run_probe_never_reports_a_pass ... ok
+test tests::a_card_large_enough_passes_and_names_the_smallest ... ok
+test tests::a_missing_probe_makes_the_device_count_not_run ... ok
+test tests::a_card_too_small_for_the_job_is_refused_before_the_money_is_spent ... ok
+test tests::an_absent_memory_requirement_does_not_run_rather_than_passing ... ok
+test tests::a_nonsense_requirement_fails_rather_than_being_ignored ... ok
+test tests::enough_devices_passes ... ok
+test tests::the_smallest_card_decides_not_the_largest ... ok
+test artifacts::tests::an_empty_manifest_verifies_nothing ... ok
+test tests::too_few_devices_fails_rather_than_not_running ... ok
+test artifacts::tests::a_malformed_manifest_fails_rather_than_being_ignored ... ok
+test tests::the_whole_gate_refuses_a_box_whose_cards_are_too_small ... ok
+test tests::zero_devices_fails_the_memory_check_rather_than_passing_vacuously ... ok
+test cuda::tests::probing_a_host_without_cuda_is_not_run_not_a_failure ... ok
+test tests::on_a_host_without_cuda_the_overall_gate_is_not_run ... ok
+test artifacts::tests::an_unreadable_artifact_fails_rather_than_being_skipped ... ok
+test artifacts::tests::hashing_matches_a_known_vector ... ok
+test artifacts::tests::matching_digests_pass ... ok
+test artifacts::tests::a_changed_file_fails_with_both_digests ... ok
+
+test result: ok. 20 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/bin/qd-prereg-bind.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/46c7749f604306cd/out/qd_prereg_bind-46c7749f604306cd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/qd-release-check.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/6a1b381078c231ed/out/qd_release_check-6a1b381078c231ed)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/qd-train-data.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/0c12dd8341678a0f/out/qd_train_data-0c12dd8341678a0f)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/build_requests.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/34bccfba3ffc4ce5/out/build_requests-34bccfba3ffc4ce5)
+
+running 7 tests
+test a_release_that_records_no_shapes_is_not_run_and_writes_nothing ... ok
+test a_pair_with_fewer_rows_than_asked_is_reported_and_fails ... ok
+test nothing_outside_the_admitted_pairs_is_emitted ... ok
+test it_emits_per_shape_requests_for_exactly_the_admitted_pairs ... ok
+test duplicate_requests_count_once ... ok
+test per_shape_is_required_and_zero_is_refused ... ok
+test the_output_does_not_depend_on_the_input_order_and_repeats_byte_for_byte ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/cite.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/121b868b2d113de6/out/cite-121b868b2d113de6)
+
+running 9 tests
+test a_root_with_no_ledger_is_not_run_never_a_pass ... ok
+test historical_files_are_not_flagged_and_the_count_says_so ... ok
+test an_uncited_measured_number_in_a_new_handoff_fails ... ok
+test an_id_that_resolves_to_nothing_fails_even_beside_a_number ... ok
+test dates_versions_shas_lines_and_identifiers_are_not_measured_numbers ... ok
+test a_fenced_code_block_is_not_prose ... ok
+test a_table_row_needs_its_own_citation ... ok
+test each_kind_of_citation_in_the_same_paragraph_passes ... ok
+test a_registered_constant_quoted_with_its_value_is_not_a_measured_number ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+
+     Running tests/exact_short_parity.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/e0a0f656e1b2d6fa/out/exact_short_parity-e0a0f656e1b2d6fa)
+
+running 1 test
+test builder_and_gate_give_the_same_verdict_on_a_shared_case_table ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/pool_policy_gates.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/afe58e7ea1370226/out/pool_policy_gates-afe58e7ea1370226)
+
+running 26 tests
+test a_public_release_trained_on_a_by_sa_row_is_refused ... ok
+test a_by_sa_licence_only_the_histogram_counts_still_refuses_a_public_release ... ok
+test a_private_release_may_carry_by_sa_research_only_and_vani_agreed_rows ... ok
+test a_manifest_that_never_says_private_is_public_and_is_refused ... ok
+test a_public_release_with_no_restricted_row_passes ... ok
+test a_release_manifest_that_says_public_overrides_a_private_train_manifest ... ok
+test a_train_manifest_that_is_not_the_one_the_release_records_is_refused ... ok
+test an_unreadable_train_manifest_is_not_run_never_a_pass ... ok
+test a_manifest_with_no_entries_or_an_unreadable_entry_is_refused ... ok
+test a_research_only_row_and_a_vani_agreed_row_each_refuse_a_public_release ... ok
+test an_unrecognised_visibility_is_refused_not_guessed ... ok
+test an_unknown_run_target_is_a_usage_error ... ok
+test vani_agreed_rows_in_a_cloud_run_are_a_hit ... ok
+test a_missing_manifest_is_refused_under_the_exception ... ok
+test a_bound_exception_admits_exact_agreed_train_rows ... ok
+test vani_agreed_rows_in_a_run_stated_to_be_on_the_mac_pass_this_tier ... ok
+test vani_agreed_rows_in_a_run_that_does_not_say_where_it_trains_are_a_hit ... ok
+test an_exception_with_no_id_is_a_usage_error ... ok
+test a_manifest_that_does_not_state_the_exception_target_is_refused ... ok
+test an_input_path_with_a_heldout_segment_is_refused_under_the_exception ... ok
+test plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand ... ok
+test an_exception_id_that_is_not_the_bound_one_is_refused ... ok
+test a_family_outside_the_four_is_refused_under_the_exception ... ok
+test single_reader_sub_sources_are_refused_under_the_exception ... ok
+test the_job_pools_single_reader_sources_are_fenced_to_the_mac_like_agreed_rows ... ok
+test a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused ... ok
+
+test result: ok. 26 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+
+     Running tests/release_check.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/fa97f7316ccf5889/out/release_check-fa97f7316ccf5889)
+
+running 13 tests
+test the_request_shape_counts_the_reserved_noul_row ... ok
+test an_unreadable_input_is_not_run_never_a_pass ... ok
+test a_release_whose_every_family_shape_and_example_was_answered_through_the_socket_passes ... ok
+test a_replay_that_fell_back_in_process_is_not_the_product_path ... ok
+test a_family_that_was_only_ever_refused_is_not_served ... ok
+test a_documented_example_that_was_never_replayed_fails ... ok
+test a_replay_with_the_wrong_weight_hash_fails ... ok
+test a_release_that_records_no_admitted_shapes_cannot_pass ... ok
+test a_documented_example_refused_with_an_undocumented_kind_fails ... ok
+test headline_figures_are_over_the_admitted_families_with_numerators_and_denominators ... ok
+test n_counts_distinct_requests_not_repeats ... ok
+test a_replay_through_a_qd_that_fell_back_in_process_is_recorded_as_such_and_fails_the_check ... ok
+test one_replay_command_produces_a_results_file_the_check_accepts ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/release_check_binding.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/9a4b544c82a43e2d/out/release_check_binding-9a4b544c82a43e2d)
+
+running 4 tests
+test a_release_exported_without_a_ledger_fails_the_line_and_names_the_reason ... ok
+test verified_true_without_the_recorded_sha_is_not_a_binding ... ok
+test a_release_bound_to_the_ledger_passes_the_line ... ok
+test a_release_with_no_ledger_binding_block_fails_the_line ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/release_check_train_manifest.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/96948a63bdaa2571/out/release_check_train_manifest-96948a63bdaa2571)
+
+running 8 tests
+test a_ledger_that_does_not_name_the_manifests_sha_fails_the_line ... ok
+test no_ft_ledger_is_notrun_with_its_own_reason_never_a_pass ... ok
+test a_manifest_edited_after_the_export_fails_the_line ... ok
+test a_tampered_manifest_makes_the_whole_check_exit_one_not_zero_or_three ... ok
+test an_untouched_manifest_with_its_ledger_passes_the_line ... ok
+test an_unreadable_ledger_fails_the_line_and_differs_from_a_missing_flag ... ok
+test a_release_with_no_train_manifest_block_fails_the_line ... ok
+test a_manifest_moved_since_the_export_passes_with_the_override_and_fails_without_it ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+
+     Running tests/schema_compat.rs (.gitpulse/scratch/target-j5/debug/build/qd-preflight/53be9815d58b75ac/out/schema_compat-53be9815d58b75ac)
+
+running 6 tests
+test a_missing_interpreter_fails_rather_than_skipping ... ok
+test not_run_matches_python_byte_for_byte ... ok
+test python_refuses_what_rust_would_never_emit ... ok
+test ran_matches_python ... ok
+test ran_with_coverage_matches_python ... ok
+test a_linked_worktree_resolves_the_main_checkouts_venv ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+
+   Doc-tests qd_preflight
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== preflight-all RC=0
+=== heads-j5: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-j5/Cargo.toml -p qd-heads --test j5_export
+ Downloading crates ...
+  Downloaded base64 v0.13.1
+  Downloaded macro_rules_attribute-proc_macro v0.2.3
+  Downloaded ahash v0.8.12
+  Downloaded derive_builder_macro v0.20.2
+  Downloaded darling_macro v0.20.11
+  Downloaded macro_rules_attribute v0.2.3
+  Downloaded monostate v0.1.18
+  Downloaded monostate-impl v0.1.18
+  Downloaded rayon-cond v0.4.0
+  Downloaded dary_heap v0.3.9
+  Downloaded onig v6.5.3
+  Downloaded pastey v0.2.3
+  Downloaded derive_builder v0.20.2
+  Downloaded derive_builder_core v0.20.2
+  Downloaded darling v0.20.11
+  Downloaded paste v1.0.15
+  Downloaded minimal-lexical v0.2.1
+  Downloaded darling_core v0.20.11
+  Downloaded unicode-normalization-alignments v0.1.12
+  Downloaded compact_str v0.9.1
+  Downloaded unicode-segmentation v1.13.3
+  Downloaded unicode_categories v0.1.1
+  Downloaded nom v7.1.3
+  Downloaded esaxx-rs v0.1.10
+  Downloaded tokenizers v0.22.2
+  Downloaded zerocopy v0.8.57
+  Downloaded spm_precompiled v0.1.4
+  Downloaded onig_sys v69.9.3
+   Compiling libc v0.2.189
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling ojas-core v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-core)
+   Compiling objc2 v0.6.4
+   Compiling syn v2.0.119
+   Compiling objc2-encode v4.1.0
+   Compiling bitflags v2.13.2
+   Compiling crossbeam-utils v0.8.23
+   Compiling ojas-io v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-io)
+   Compiling getrandom v0.3.4
+   Compiling ident_case v1.0.1
+   Compiling fnv v1.0.7
+   Compiling crossbeam-epoch v0.9.21
+   Compiling zerocopy v0.8.57
+   Compiling darling_core v0.20.11
+   Compiling serde_json v1.0.151
+   Compiling block2 v0.6.2
+   Compiling cpufeatures v0.3.1
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.12
+   Compiling crossbeam-deque v0.8.8
+   Compiling cc v1.4.5
+   Compiling sha2 v0.11.0
+   Compiling darling_macro v0.20.11
+   Compiling objc2-core-foundation v0.3.2
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-lang)
+   Compiling rayon-core v1.13.0
+   Compiling tessl v0.2.0 (/Users/bharath/Code/research/Lappi-decision/build/tessl)
+   Compiling rustversion v1.0.23
+   Compiling pkg-config v0.3.34
+   Compiling onig_sys v69.9.3
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-runtime)
+   Compiling objc2-foundation v0.3.2
+   Compiling darling v0.20.11
+   Compiling dispatch2 v0.3.1
+   Compiling ojas-kernels v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-kernels)
+   Compiling ojas-simd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-simd)
+   Compiling either v1.18.0
+   Compiling version_check v0.9.5
+   Compiling ahash v0.8.12
+   Compiling ojas-cpu v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-cpu)
+   Compiling objc2-metal v0.3.2
+   Compiling derive_builder_core v0.20.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_core v0.9.5
+   Compiling ojas-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-train)
+   Compiling ojas-device v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-device)
+   Compiling aho-corasick v1.1.5
+   Compiling esaxx-rs v0.1.10
+   Compiling minimal-lexical v0.2.1
+   Compiling regex-syntax v0.8.11
+   Compiling paste v1.0.15
+   Compiling once_cell v1.21.4
+   Compiling nom v7.1.3
+   Compiling regex-automata v0.4.18
+   Compiling rand_chacha v0.9.0
+   Compiling castaway v0.2.4
+   Compiling derive_builder_macro v0.20.2
+   Compiling rayon v1.12.0
+   Compiling ojas-autograd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-autograd)
+   Compiling itertools v0.14.0
+   Compiling ojas-data v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-data)
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-export)
+   Compiling monostate-impl v0.1.18
+   Compiling pastey v0.2.3
+   Compiling smallvec v1.16.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling ojas-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-metal)
+   Compiling ryu v1.0.23
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling base64 v0.13.1
+   Compiling static_assertions v1.1.0
+   Compiling compact_str v0.9.1
+   Compiling spm_precompiled v0.1.4
+   Compiling macro_rules_attribute v0.2.3
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling monostate v0.1.18
+   Compiling ojas-model v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-model)
+   Compiling rayon-cond v0.4.0
+   Compiling regex v1.13.1
+   Compiling derive_builder v0.20.2
+   Compiling rand v0.9.5
+   Compiling onig v6.5.3
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-prep)
+   Compiling dary_heap v0.3.9
+   Compiling unicode_categories v0.1.1
+   Compiling log v0.4.34
+   Compiling tokenizers v0.22.2
+   Compiling ojas-qwen35 v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-qwen35)
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-train)
+   Compiling qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-preflight)
+   Compiling qd-span-extract v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-span-extract)
+   Compiling qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-heads)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1m 30s
+     Running tests/j5_export.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/f635c0590f892294/out/j5_export-f635c0590f892294)
+
+running 22 tests
+test the_compiled_pool_pin_and_exception_are_the_registrations ... ok
+test a_path_named_summary_txt_is_never_read ... ok
+test a_real_rows_ids_are_arm_ds_bare_render ... FAILED
+test a_held_out_path_segment_refuses_inputs_and_output ... ok
+test a_secret_in_a_floor_context_refuses_too ... ok
+test the_door_is_called_before_anything_is_written ... ok
+test synthetic_only_writes_floor_rows_and_opens_no_pool_file ... ok
+test a_label_outside_the_options_or_a_floor_class_mismatch_refuses ... ok
+test a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context ... ok
+test parity_floor_rows_are_the_bare_contexts_cut_as_the_floor_features_were ... ok
+test the_mac_index_sits_outside_the_export_and_maps_ordinals_to_rows ... ok
+test an_existing_output_or_index_is_not_overwritten ... ok
+test the_manifest_states_the_registered_facts_and_hashes_its_rows_file ... ok
+test the_projection_has_exactly_the_registered_keys_and_no_identity ... ok
+test a_row_whose_split_is_not_train_refuses ... ok
+test a_source_that_is_not_exactly_vani_agreed_refuses ... ok
+test a_pin_that_does_not_match_its_bytes_refuses ... ok
+test a_family_outside_the_four_slots_refuses ... ok
+test a_secret_like_string_or_residual_pii_in_a_title_or_location_refuses ... ok
+test two_runs_are_byte_equal ... ok
+test the_cli_refuses_synthetic_only_with_pool_files_and_a_full_export_without_them ... ok
+test the_cli_refuses_parity_floor_with_pool_files_or_with_synthetic_only ... ok
+
+failures:
+
+---- a_real_rows_ids_are_arm_ds_bare_render stdout ----
+
+thread 'a_real_rows_ids_are_arm_ds_bare_render' (22719488) panicked at crates/qd-heads/tests/j5_export.rs:285:36:
+called `Result::unwrap()` on an `Err` value: "the pool report /var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/qd-j5-42203-parity/pool-v2/report.json: No such file or directory (os error 2)"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_real_rows_ids_are_arm_ds_bare_render
+
+test result: FAILED. 21 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+error: test failed, to rerun pass `-p qd-heads --test j5_export`
+=== heads-j5 RC=101
+=== heads-all: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-j5/Cargo.toml -p qd-heads
+   Compiling qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-heads)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 7.20s
+     Running unittests src/lib.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/26545e0dc267421e/out/qd_heads-26545e0dc267421e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/725f26e7f829ed2b/out/qd_heads-725f26e7f829ed2b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/arm_d.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/dc93c9568869e88a/out/arm_d-dc93c9568869e88a)
+
+running 9 tests
+test untied_configs_refuse_and_tied_ones_pass ... ok
+test letters_are_one_token_each_and_distinct_or_refused ... ok
+test the_context_branch_is_held_to_its_files ... ok
+test letter_rows_are_exact_and_refuse_bad_files ... ok
+test the_bridge_row_is_equal_only_on_vec_f32 ... ok
+test prompts_count_cuts_and_added_tokens_and_refuse_a_frame_hit ... ok
+test a_tampered_test_file_or_snapshot_refuses ... ok
+test val_then_freeze_then_test_once_with_every_refusal ... ok
+test the_step3_heldout_bridge_row_admits_arm_d_and_one_equal_row_is_required ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.24s
+
+     Running tests/binn.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/603336745ee17d0d/out/binn-603336745ee17d0d)
+
+running 7 tests
+test an_export_whose_file_differs_from_its_meta_is_refused ... ok
+test a_cell_whose_recorded_f1_disagrees_with_its_logits_or_claims_another_label_is_refused ... ok
+test the_grid_runs_in_order_and_a_better_narrow_width_extends_twice ... ok
+test completed_cells_are_read_on_resume_not_rerun ... ok
+test ties_go_to_the_smaller_width_then_no_weights_and_a_diverged_seed_is_not_selectable ... ok
+test a_wide_best_extends_once_when_the_step_is_worse_and_reports_edge_best_after_two ... ok
+test freezing_needs_every_selection_and_the_rerun_and_the_supplement_needs_both_bases ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.35s
+
+     Running tests/binn_heldout.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/3a0a14c77c4b3e8b/out/binn_heldout-3a0a14c77c4b3e8b)
+
+running 8 tests
+test the_reading_is_one_way ... ok
+test a_cell_that_differs_from_the_frozen_row_is_refused ... ok
+test a_read_without_the_supplement_row_is_refused ... ok
+test the_join_refuses_arm_c_records_that_differ_from_their_row ... ok
+test the_wrapper_refuses_a_cache_the_step3_build_did_not_extract_or_that_changed ... ok
+test one_read_per_sub_arm_then_the_join_maps_lines_through_the_index ... ok
+test the_join_refuses_an_index_that_does_not_map_exactly_arm_cs_lines ... ok
+test a_read_needs_a_proof_row_naming_this_scorer_and_wrapper_that_reads_equal ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.33s
+
+     Running tests/decisions.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/b7e7897401a4ccac/out/decisions-b7e7897401a4ccac)
+
+running 14 tests
+test size_pick_labels_read_only_decided_comparisons ... ok
+test the_interval_takes_the_registered_indices_and_counts_undefined ... ok
+test ece_uses_equal_mass_bins_sorted_with_ties_by_row ... ok
+test seed_ece_breaks_ties_by_row_index_not_by_draw_order ... ok
+test thresholds_are_read_or_unattainable_or_refused ... ok
+test the_bootstrap_uniform_is_numpys_default_rng_random ... ok
+test comparator_states_are_counted_not_refused ... ok
+test tampered_or_misaligned_records_refuse ... ok
+test the_refuters_head_arm_is_chosen_on_val_with_the_registered_ties ... ok
+test a_better_2b_picks_2b_and_better_heads_learned ... ok
+test a_0_8b_above_2b_picks_2b_and_is_flagged_for_the_owner ... ok
+test a_noisy_size_comparison_is_underpowered_and_defaults_to_2b ... ok
+test equal_bases_pick_0_8b_and_identical_heads_learned_nothing has been running for over 60 seconds
+test the_refuter_is_pursued_only_when_the_head_and_arm_d_are_both_below_the_ceiling has been running for over 60 seconds
+test equal_bases_pick_0_8b_and_identical_heads_learned_nothing ... ok
+test the_refuter_is_pursued_only_when_the_head_and_arm_d_are_both_below_the_ceiling ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 99.73s
+
+     Running tests/fit.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/4b03b875687bd209/out/fit-4b03b875687bd209)
+
+running 5 tests
+test a_label_outside_the_fixture_refuses_without_naming_it ... ok
+test matched_rows_control_keeps_only_keys_with_a_d1_row ... ok
+test the_crosscheck_export_is_arm_c_role_fit_only_written_once_and_read_only ... ok
+test the_binn_export_is_c_or_c_synth_read_only_written_once_and_the_heads_standardisation ... ok
+test an_arm_fits_every_slot_and_writes_read_only_heads_and_rows ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.44s
+
+     Running tests/floors.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/fdf0304c5d3a2d4d/out/floors-fdf0304c5d3a2d4d)
+
+running 4 tests
+test the_majority_is_the_most_frequent_option_and_a_tie_goes_to_the_lowest_index ... ok
+test a_bad_row_refuses_without_naming_its_label ... ok
+test agreed_rows_off_their_pin_or_a_missing_amendment_refuse ... ok
+test arm_a_val_runs_once_writes_a_read_only_report_and_rows_without_class_balance ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/gate.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/b836bb917db7bc25/out/gate-b836bb917db7bc25)
+
+running 14 tests
+test a_held_out_build_root_refuses ... ok
+test the_cap_rows_fixture_refuses ... ok
+test a_row_without_a_binary_refuses ... ok
+test a_floor_from_any_binary_but_b2_refuses ... ok
+test a_redaction_row_without_the_registered_prefix_refuses ... ok
+test the_fixture_admits_every_arm ... ok
+test a_floor_that_is_not_the_ledgered_floor_refuses ... ok
+test a_split_other_than_train_or_val_refuses ... ok
+test caches_off_their_pins_refuse ... ok
+test a_cache_needs_exactly_one_matching_row_and_a_byte_identical_copy_is_excluded_by_path ... ok
+test a_synthetic_cache_in_the_val_role_and_a_real_floor_refuse ... ok
+test a_supplement_that_is_not_pass_or_from_another_binary_refuses ... ok
+test two_binaries_need_an_equal_bridge_naming_exactly_them ... ok
+test a_cut_or_overlong_cache_needs_a_passing_cap_parity_row ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running tests/j5_export.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/f635c0590f892294/out/j5_export-f635c0590f892294)
+
+running 22 tests
+test the_compiled_pool_pin_and_exception_are_the_registrations ... ok
+test a_real_rows_ids_are_arm_ds_bare_render ... FAILED
+test a_secret_in_a_floor_context_refuses_too ... ok
+test a_path_named_summary_txt_is_never_read ... ok
+test a_held_out_path_segment_refuses_inputs_and_output ... ok
+test the_mac_index_sits_outside_the_export_and_maps_ordinals_to_rows ... ok
+test the_door_is_called_before_anything_is_written ... ok
+test a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context ... ok
+test a_label_outside_the_options_or_a_floor_class_mismatch_refuses ... ok
+test parity_floor_rows_are_the_bare_contexts_cut_as_the_floor_features_were ... ok
+test synthetic_only_writes_floor_rows_and_opens_no_pool_file ... ok
+test an_existing_output_or_index_is_not_overwritten ... ok
+test a_pin_that_does_not_match_its_bytes_refuses ... ok
+test a_row_whose_split_is_not_train_refuses ... ok
+test the_projection_has_exactly_the_registered_keys_and_no_identity ... ok
+test the_manifest_states_the_registered_facts_and_hashes_its_rows_file ... ok
+test a_source_that_is_not_exactly_vani_agreed_refuses ... ok
+test a_family_outside_the_four_slots_refuses ... ok
+test a_secret_like_string_or_residual_pii_in_a_title_or_location_refuses ... ok
+test two_runs_are_byte_equal ... ok
+test the_cli_refuses_parity_floor_with_pool_files_or_with_synthetic_only ... ok
+test the_cli_refuses_synthetic_only_with_pool_files_and_a_full_export_without_them ... ok
+
+failures:
+
+---- a_real_rows_ids_are_arm_ds_bare_render stdout ----
+
+thread 'a_real_rows_ids_are_arm_ds_bare_render' (22753802) panicked at crates/qd-heads/tests/j5_export.rs:285:36:
+called `Result::unwrap()` on an `Err` value: "the pool report /var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/qd-j5-47084-parity/pool-v2/report.json: No such file or directory (os error 2)"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_real_rows_ids_are_arm_ds_bare_render
+
+test result: FAILED. 21 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
+
+error: test failed, to rerun pass `-p qd-heads --test j5_export`
+=== heads-all RC=101
+=== heads-release: cargo build --release --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-j5/Cargo.toml -p qd-heads -p qd-preflight
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.189
+   Compiling syn v3.0.5
+   Compiling serde_core v1.0.229
+   Compiling cfg-if v1.0.4
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling memchr v2.8.3
+   Compiling typenum v1.20.1
+   Compiling hybrid-array v0.4.15
+   Compiling utf8parse v0.2.2
+   Compiling zmij v1.0.23
+   Compiling anstyle-parse v1.0.0
+   Compiling itoa v1.0.18
+   Compiling serde_json v1.0.151
+   Compiling thiserror v2.0.20
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling anstyle v1.0.14
+   Compiling colorchoice v1.0.5
+   Compiling anstream v1.0.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling thiserror-impl v2.0.20
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.0
+   Compiling strsim v0.11.1
+   Compiling const-oid v0.10.2
+   Compiling digest v0.11.3
+   Compiling clap_builder v4.6.6
+   Compiling clap_derive v4.6.4
+   Compiling cpufeatures v0.3.1
+   Compiling sha2 v0.11.0
+   Compiling clap v4.6.6
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-lang)
+   Compiling base64 v0.23.1
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-runtime)
+   Compiling ojas-core v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-core)
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-export)
+   Compiling anyhow v1.0.104
+   Compiling objc2 v0.6.4
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-prep)
+   Compiling syn v2.0.119
+   Compiling bitflags v2.13.2
+   Compiling objc2-encode v4.1.0
+   Compiling libloading v0.8.9
+   Compiling crossbeam-utils v0.8.23
+   Compiling ojas-io v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-io)
+   Compiling qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-preflight)
+   Compiling crossbeam-epoch v0.9.21
+   Compiling ident_case v1.0.1
+   Compiling fnv v1.0.7
+   Compiling zerocopy v0.8.57
+   Compiling getrandom v0.3.4
+   Compiling darling_core v0.20.11
+   Compiling block2 v0.6.2
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.12
+   Compiling crossbeam-deque v0.8.8
+   Compiling cc v1.4.5
+   Compiling darling_macro v0.20.11
+   Compiling objc2-core-foundation v0.3.2
+   Compiling rustversion v1.0.23
+   Compiling pkg-config v0.3.34
+   Compiling rayon-core v1.13.0
+   Compiling tessl v0.2.0 (/Users/bharath/Code/research/Lappi-decision/build/tessl)
+   Compiling onig_sys v69.9.3
+   Compiling objc2-foundation v0.3.2
+   Compiling darling v0.20.11
+   Compiling dispatch2 v0.3.1
+   Compiling ojas-kernels v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-kernels)
+   Compiling either v1.18.0
+   Compiling version_check v0.9.5
+   Compiling ojas-simd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-simd)
+   Compiling ojas-cpu v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-cpu)
+   Compiling objc2-metal v0.3.2
+   Compiling ahash v0.8.12
+   Compiling derive_builder_core v0.20.2
+   Compiling rand_core v0.9.5
+   Compiling ppv-lite86 v0.2.21
+   Compiling ojas-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-train)
+   Compiling ojas-device v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-device)
+   Compiling aho-corasick v1.1.5
+   Compiling paste v1.0.15
+   Compiling once_cell v1.21.4
+   Compiling esaxx-rs v0.1.10
+   Compiling minimal-lexical v0.2.1
+   Compiling regex-syntax v0.8.11
+   Compiling regex-automata v0.4.18
+   Compiling nom v7.1.3
+   Compiling rand_chacha v0.9.0
+   Compiling castaway v0.2.4
+   Compiling derive_builder_macro v0.20.2
+   Compiling rayon v1.12.0
+   Compiling ojas-autograd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-autograd)
+   Compiling itertools v0.14.0
+   Compiling ojas-data v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-data)
+   Compiling monostate-impl v0.1.18
+   Compiling pastey v0.2.3
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling ojas-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-metal)
+   Compiling base64 v0.13.1
+   Compiling static_assertions v1.1.0
+   Compiling smallvec v1.16.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling ryu v1.0.23
+   Compiling compact_str v0.9.1
+   Compiling spm_precompiled v0.1.4
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling macro_rules_attribute v0.2.3
+   Compiling monostate v0.1.18
+   Compiling ojas-model v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-model)
+   Compiling rayon-cond v0.4.0
+   Compiling derive_builder v0.20.2
+   Compiling onig v6.5.3
+   Compiling rand v0.9.5
+   Compiling regex v1.13.1
+   Compiling dary_heap v0.3.9
+   Compiling log v0.4.34
+   Compiling unicode_categories v0.1.1
+   Compiling tokenizers v0.22.2
+   Compiling ojas-qwen35 v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-qwen35)
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-train)
+   Compiling qd-span-extract v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-span-extract)
+   Compiling qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-j5/crates/qd-heads)
+    Finished `release` profile [optimized] target(s) in 3m 30s
+=== heads-release RC=0
+=== pytest-driver: /Users/bharath/.local/bin/uv run --no-project --python /Users/bharath/.venvs/ml/bin/python --with pytest --with hypothesis -- python -m pytest -q -o addopts= --rootdir /Users/bharath/Code/research/Lappi-decision/build/wt-j5 /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_job_lora_run.py
+Downloading pygments (1.2MiB)
+ Downloaded pygments
+Installed 7 packages in 9ms
+.................................................                        [100%]
+=============================== warnings summary ===============================
+python/tests/test_job_lora_run.py::test_a_toy_readout_loss_goes_down
+  /Users/bharath/Code/research/Lappi-decision/build/wt-j5/python/tests/test_job_lora_run.py:453: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+  Consider using tensor.detach() first. (Triggered internally at /Users/runner/work/pytorch/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:821.)
+    first = float(drv.choice_loss(lin(x), emb, batch))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+49 passed, 1 warning in 15.01s
+=== pytest-driver RC=0
+=== ALL DONE

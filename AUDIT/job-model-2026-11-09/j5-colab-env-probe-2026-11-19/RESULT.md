@@ -33,5 +33,15 @@ Driver tests after the parity-floor scope (1ece6394, 4b0533f6; tar a65e45ef...):
 That the new parity test fails on the code before 1ece6394 is read from the code (it asserts a
 refusal the old `check_config` did not have), not run.
 
+Mac verification under tools/mac_heavy.sh (the lock granted 11:36Z after 8,260 s of load wait):
+- at e3618c81 (`mac-verify-e3618c81.txt`): the door tests fail 9 of 26 on the pre-door code
+  (wt-j5-before at baf730a9, RC 101) and pass on j5/integrate; qd-preflight all pass; the release
+  build of qd-heads and qd-preflight passes; the driver pytest in the Mac ml venv passes (49);
+  qd-heads j5_export failed 1 of 22: the new parity-floor case reused another case's scratch dir
+  name and the two clobbered each other in parallel.
+- at 2edfec4b (`mac-verify-2edfec4b.txt`), after renaming it: qd-heads all pass (j5_export 22 of
+  22) and the release build passes. Cargo.lock gains only qd-heads -> qd-preflight (a workspace
+  crate; no package added).
+
 Cost: the Colab meter is shared with another agent's three G4 sessions (30.15 units/h while this ran),
 so this probe's own units are not separable from the balance (2,397.01 -> 2,391.85 over the probe).
