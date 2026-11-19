@@ -15,6 +15,9 @@
 //!   step-3 build's bridge, the head freeze and its val proof, the manifest, held-out features and
 //!   the read-once scorer.
 //!
+//! * [`j5_export`]: the J5 quick LoRA arm's `qd-j5-colab-rows.v1` export, the one entry through which
+//!   train rows leave the Mac (`EXC-2026-11-19-J5-COLAB-TRAIN-ROWS`).
+//!
 //! macOS only (qd-span-extract's posting-features readers are).
 
 #[cfg(target_os = "macos")]
@@ -33,6 +36,8 @@ pub mod gate;
 pub mod head_apply;
 #[cfg(target_os = "macos")]
 pub mod heldout;
+#[cfg(target_os = "macos")]
+pub mod j5_export;
 #[cfg(target_os = "macos")]
 pub mod load;
 #[cfg(target_os = "macos")]

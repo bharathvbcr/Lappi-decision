@@ -5,6 +5,12 @@
 //!   `private` is public. BY-SA stays admissible for a private adapter (v1's pools read it).
 //! * `qd-train-data` has a `mac_only` tier (owner ruling 12): `vani-agreed` rows in a pool whose
 //!   run is cloud, or does not say it is on the Mac, are a hit.
+//! * The one bound exception, `--run-target cloud-train-rows:EXC-2026-11-19-J5-COLAB-TRAIN-ROWS`
+//!   (Fable's ruling of 2026-11-19, item 4): exact `vani-agreed` train rows of the four career.jd
+//!   families pass the tier only with an export manifest that states split train, redacted true,
+//!   the format and the pool pin; every other shape is a hit. These cases carry their literals
+//!   (the id, the pool pin) on purpose, so they say what the door is bound to rather than echo
+//!   the constants it is compiled with.
 //!
 //! Every release case asserts on the `adapter_visibility` line itself, so the other checks' verdicts
 //! (the results file holds only a header) cannot hide or fake it.
@@ -332,4 +338,207 @@ fn the_job_pools_single_reader_sources_are_fenced_to_the_mac_like_agreed_rows() 
             "{source}: {line:?}"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// qd-train-data: the cloud-train-rows exception
+
+const EXC: &str = "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS";
+const POOL_PIN: &str = "4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148";
+
+fn export_manifest() -> Value {
+    json!({
+        "format": "qd-j5-colab-rows.v1",
+        "exception": EXC,
+        "registration": "campaign/job-model-j5-lora-quick-preregistered.json",
+        "split": "train",
+        "redacted": true,
+        "run_target": format!("cloud-train-rows:{EXC}"),
+        "pins": {"agreed_rows_sha256": POOL_PIN},
+    })
+}
+
+fn pool_row(id: &str, source: &str, family: &str) -> Value {
+    json!({"id": id, "source_id": source, "family_id": family,
+           "context": "a posting about a senior platform role", "options": ["senior", "mid"]})
+}
+
+/// What one exception run printed.
+struct Door {
+    code: Option<i32>,
+    tier: String,
+}
+
+/// `qd-train-data` over `rows` (examples.jsonl, under `subdir` when given) with `--run-target
+/// target` and, when given, `manifest` as `--manifest`.
+fn door(rows: &[Value], manifest: Option<&Value>, target: Option<&str>, subdir: Option<&str>) -> Door {
+    let mut d = tmp();
+    if let Some(s) = subdir {
+        d = d.join(s);
+        std::fs::create_dir_all(&d).unwrap();
+    }
+    let examples = d.join("examples.jsonl");
+    std::fs::write(
+        &examples,
+        rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n",
+    )
+    .unwrap();
+    let targets = d.join("targets.jsonl");
+    std::fs::write(
+        &targets,
+        json!({"id": "t0", "text": "lighthouse keepers counting migrating cranes over a frozen northern estuary at dawn"}).to_string() + "\n",
+    )
+    .unwrap();
+    let mut cmd = Command::new(TRAIN_DATA_BIN);
+    cmd.arg("--train")
+        .arg(&examples)
+        .arg("--target")
+        .arg(format!("t={}", targets.display()));
+    if let Some(m) = manifest {
+        let path = d.join("manifest.json");
+        std::fs::write(&path, m.to_string()).unwrap();
+        cmd.arg("--manifest").arg(path);
+    }
+    if let Some(t) = target {
+        cmd.args(["--run-target", t]);
+    }
+    let out = cmd.output().unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let tier = stdout
+        .lines()
+        .find(|l| l.starts_with("tier mac_only"))
+        .unwrap_or("")
+        .to_owned();
+    Door { code: out.status.code(), tier }
+}
+
+fn exception_target() -> String {
+    format!("cloud-train-rows:{EXC}")
+}
+
+fn agreed_rows() -> Vec<Value> {
+    vec![
+        pool_row("v0", "vani-agreed", "career.jd_seniority"),
+        pool_row("v1", "vani-agreed", "career.jd_role_fit"),
+        pool_row("s0", "lappi/synth-career", "career.jd_seniority"),
+    ]
+}
+
+fn refused(d: &Door, why: &str) {
+    assert!(
+        d.tier.starts_with("tier mac_only: FAILED hits="),
+        "{why}: {d:?}",
+        d = (d.code, &d.tier)
+    );
+    assert_ne!(d.code, Some(0), "{why}: exit code");
+}
+
+#[test]
+fn a_bound_exception_admits_exact_agreed_train_rows() {
+    let m = export_manifest();
+    let d = door(&agreed_rows(), Some(&m), Some(&exception_target()), None);
+    assert!(d.tier.starts_with("tier mac_only: PASS hits=0"), "{:?}", (d.code, &d.tier));
+    assert!(d.tier.contains(EXC), "names the exception: {:?}", d.tier);
+}
+
+#[test]
+fn an_exception_id_that_is_not_the_bound_one_is_refused() {
+    // The flag and the manifest agree with each other, and both are wrong.
+    let other = "EXC-2026-11-19-SOMETHING-ELSE";
+    let mut m = export_manifest();
+    m["exception"] = json!(other);
+    m["run_target"] = json!(format!("cloud-train-rows:{other}"));
+    let d = door(&agreed_rows(), Some(&m), Some(&format!("cloud-train-rows:{other}")), None);
+    refused(&d, "wrong id everywhere");
+    // The flag is right and the manifest names another exception.
+    let mut m = export_manifest();
+    m["exception"] = json!(other);
+    refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), "manifest exception");
+    // The flag is wrong and the manifest is right.
+    let d = door(&agreed_rows(), Some(&export_manifest()), Some(&format!("cloud-train-rows:{other}")), None);
+    refused(&d, "flag id differs from the manifest's run_target");
+}
+
+#[test]
+fn an_exception_with_no_id_is_a_usage_error() {
+    for target in ["cloud-train-rows:", "cloud-train-rows", "cloud-train-rows: "] {
+        let d = door(&agreed_rows(), Some(&export_manifest()), Some(target), None);
+        assert_eq!(d.code, Some(2), "{target:?}");
+    }
+}
+
+#[test]
+fn single_reader_sub_sources_are_refused_under_the_exception() {
+    for source in ["vani-agreed/sonnet-single", "vani-agreed/d1-single", "Vani-Agreed", "vani-agreed "] {
+        let mut rows = agreed_rows();
+        rows.push(pool_row("x0", source, "career.jd_seniority"));
+        let d = door(&rows, Some(&export_manifest()), Some(&exception_target()), None);
+        refused(&d, source);
+        assert!(d.tier.contains("x0"), "names the row: {:?}", d.tier);
+    }
+}
+
+#[test]
+fn a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused() {
+    let cases: [(&str, fn(&mut Value)); 8] = [
+        ("val split", |m| m["split"] = json!("val")),
+        ("no split", |m| { m.as_object_mut().unwrap().remove("split"); }),
+        ("redacted missing", |m| { m.as_object_mut().unwrap().remove("redacted"); }),
+        ("redacted false", |m| m["redacted"] = json!(false)),
+        ("redacted a string", |m| m["redacted"] = json!("true")),
+        ("another format", |m| m["format"] = json!("qd-j5-colab-rows.v2")),
+        ("another pool pin", |m| m["pins"]["agreed_rows_sha256"] = json!("00".repeat(32))),
+        ("no pool pin", |m| { m["pins"].as_object_mut().unwrap().remove("agreed_rows_sha256"); }),
+    ];
+    for (name, mutate) in cases {
+        let mut m = export_manifest();
+        mutate(&mut m);
+        refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), name);
+    }
+}
+
+#[test]
+fn a_manifest_that_does_not_state_the_exception_target_is_refused() {
+    let mut m = export_manifest();
+    m.as_object_mut().unwrap().remove("run_target");
+    refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), "no run_target");
+    let mut m = export_manifest();
+    m["run_target"] = json!("mac");
+    refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), "run_target mac");
+}
+
+#[test]
+fn a_missing_manifest_is_refused_under_the_exception() {
+    refused(&door(&agreed_rows(), None, Some(&exception_target()), None), "no --manifest");
+}
+
+#[test]
+fn plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand() {
+    let m = export_manifest();
+    refused(&door(&agreed_rows(), Some(&m), Some("cloud"), None), "plain cloud");
+    refused(&door(&agreed_rows(), Some(&m), None, None), "unstated");
+    // A cloud manifest under the exception flag is still a cloud run.
+    let mut c = export_manifest();
+    c["run_target"] = json!("cloud");
+    refused(&door(&agreed_rows(), Some(&c), Some(&exception_target()), None), "manifest says cloud");
+}
+
+#[test]
+fn a_family_outside_the_four_is_refused_under_the_exception() {
+    for family in ["career.kb_match", "career.jd_triage", "knowledge.multiple_choice"] {
+        let mut rows = agreed_rows();
+        rows.push(pool_row("k0", "vani-agreed", family));
+        let d = door(&rows, Some(&export_manifest()), Some(&exception_target()), None);
+        refused(&d, family);
+    }
+}
+
+#[test]
+fn an_input_path_with_a_heldout_segment_is_refused_under_the_exception() {
+    let m = export_manifest();
+    let d = door(&agreed_rows(), Some(&m), Some(&exception_target()), Some("heldout"));
+    refused(&d, "heldout directory");
+    // The same rows and manifest, in a directory that is not held-out, pass.
+    let ok = door(&agreed_rows(), Some(&m), Some(&exception_target()), Some("train"));
+    assert!(ok.tier.starts_with("tier mac_only: PASS hits=0"), "{:?}", (ok.code, &ok.tier));
 }

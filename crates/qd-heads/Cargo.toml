@@ -28,6 +28,11 @@ path = "src/main.rs"
 clap.workspace = true
 qd-export = { path = "../qd-export" }
 qd-prep = { path = "../qd-prep" }
+# The workspace's own crate, not a third-party package (no Cargo.lock package is added): j5-export
+# calls qd_preflight::pool_policy::check_cloud_train_rows in-process, so the manifest it writes is
+# judged by the same door `qd-train-data` runs, not by a second copy of the rules. No cycle:
+# qd-preflight depends on qd-prep and qd-export only.
+qd-preflight = { path = "../qd-preflight" }
 qd-runtime = { path = "../qd-runtime" }
 qd-span-extract = { path = "../qd-span-extract" }
 qd-train = { path = "../qd-train" }

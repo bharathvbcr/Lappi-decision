@@ -7,12 +7,15 @@
 //! qd-train-data --train SHARD_DIR_OR_EXAMPLES.jsonl --target NAME=FILE [--target ...]
 //!               [--examples EXAMPLES.jsonl] [--manifest TRAIN.json]
 //!               [--forbid-family FAMILY ...] [--n 8] [--threshold 0.5] [--threads N]
-//!               [--run-target mac|cloud]
+//!               [--run-target mac|cloud|cloud-train-rows:EXC-ID]
 //! ```
 //!
 //! See `qd_preflight::train_data` for the five tiers and what each needs. `--run-target` is the
 //! fifth tier's input (`mac_only`, owner ruling 12): a train set holding `vani-agreed` rows is
 //! refused unless the run is stated to train on the Mac. Omitting it is not a Mac run.
+//! `cloud-train-rows:EXC-2026-11-19-J5-COLAB-TRAIN-ROWS` is the one bound exception
+//! (`qd_preflight::pool_policy`): it needs `--manifest` to be the export manifest
+//! (`qd-j5-colab-rows.v1`) and admits only rows whose source is exactly `vani-agreed`.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -116,7 +119,7 @@ fn usage(msg: &str) -> ExitCode {
     eprintln!("qd-train-data: {msg}");
     eprintln!(
         "usage: qd-train-data --train SHARD_DIR|EXAMPLES.jsonl --target NAME=FILE [--target ...] \
-         [--examples FILE] [--manifest FILE] [--forbid-family F] [--n 8] [--threshold 0.5] [--threads N] [--run-target mac|cloud]"
+         [--examples FILE] [--manifest FILE] [--forbid-family F] [--n 8] [--threshold 0.5] [--threads N] [--run-target mac|cloud|cloud-train-rows:EXC-ID]"
     );
     ExitCode::from(2)
 }

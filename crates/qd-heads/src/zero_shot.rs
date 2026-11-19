@@ -243,6 +243,21 @@ pub fn build_prompt(
     summary: &str,
 ) -> Result<Prompt, PromptRefusal> {
     let (context, byte_cut) = synth_career::render(title, location, description, summary);
+    build_prompt_from_context(tok, added, spec, &context, byte_cut).map(|(prompt, _)| prompt)
+}
+
+/// [`build_prompt`] for a context that is already rendered (`synth_career::render`'s output, or
+/// a synthetic floor row's context, which is that output byte for byte), with `byte_cut` as the
+/// render reported it. Also returns the prompt's text (the frame around the escaped context) for
+/// the screens that read text; the text is never written by arm d. One body for both callers, so
+/// the ids a pool row and a floor row get are cut and framed identically.
+pub fn build_prompt_from_context(
+    tok: &tokenizers::Tokenizer,
+    added: &HashSet<u32>,
+    spec: &Spec,
+    context: &str,
+    byte_cut: bool,
+) -> Result<(Prompt, String), PromptRefusal> {
     let wire = json!({
         "schema_version": SCHEMA_VERSION,
         "task": spec.task,
@@ -261,6 +276,7 @@ pub fn build_prompt(
     let prompt = rendered
         .prompt_for(&spec.slot)
         .ok_or(PromptRefusal::NoSlot)?;
+    let prompt_text = prompt.to_owned();
     let r = rendered.context_region();
     let head = prompt.get(..r.start).ok_or(PromptRefusal::Region)?;
     let ctx = prompt.get(r.clone()).ok_or(PromptRefusal::Region)?;
@@ -286,14 +302,17 @@ pub fn build_prompt(
     let mut ids = a;
     ids.extend(b);
     ids.extend(c);
-    Ok(Prompt {
-        ids,
-        frame_tokens: frame,
-        context_tokens_full,
-        byte_cut,
-        frame_cut,
-        context_added_token,
-    })
+    Ok((
+        Prompt {
+            ids,
+            frame_tokens: frame,
+            context_tokens_full,
+            byte_cut,
+            frame_cut,
+            context_added_token,
+        },
+        prompt_text,
+    ))
 }
 
 /// The ids of every added token the tokenizer declares.
