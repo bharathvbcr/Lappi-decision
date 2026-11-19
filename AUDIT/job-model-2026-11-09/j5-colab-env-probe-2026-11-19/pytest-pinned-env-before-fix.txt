@@ -1,0 +1,1253 @@
+.........................s......F.FFF.FFFF..s..                          [100%]
+=================================== FAILURES ===================================
+__ test_the_last_position_vector_of_a_right_padded_batch_equals_the_row_alone __
+
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+
+    def test_the_last_position_vector_of_a_right_padded_batch_equals_the_row_alone(snapshot):
+        loaded = tiny_model(snapshot)
+        model = loaded.tower.model.eval()
+        rows = [drv.parse_row(r, r["i"], "t") for r in make_rows(6, seed=3)]
+        with torch.no_grad():
+>           together = drv.last_hidden(model, drv.collate(rows, list(range(6)), "cpu"))
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+python/tests/test_job_lora_run.py:463: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:109: in __call__
+    return super().__call__(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[-0.0143, -0.0119,  0.0980,  ..., -0.0272,  0.0421, -0.0535],
+         [-0.0392, -0.1526,  0.0974,  ..., -0.1...94,  0.0456,  ..., -0.1920,  0.0000,  0.0000],
+         [ 0.0190, -0.0327,  0.1737,  ...,  0.0299,  0.0000,  0.0000]]])
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...3, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]],
+       requires_grad=True)
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[-1.1086e+03,  1.5905e-42,  1.3036e-12,  ...,  2.4887e-42,
+           4.1478e-43,  2.4915e-42],
+         [ 4....1.3062e-12],
+         [ 0.0000e+00,  3.7835e-44,  0.0000e+00,  ...,  4.4842e-44,
+           0.0000e+00,  0.0000e+00]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+_ test_a_tiny_train_run_writes_adapter_only_checkpoints_a_loss_log_and_a_quick_row _
+
+world = (PosixPath('/tmp/pytest-of-root/pytest-0/test_a_tiny_train_run_writes_a0'), PosixPath('/tmp/pytest-of-root/pytest-0/test_a_tiny_train_run_writes_a0/registration.json'), 'e2caf13b3d3848ce48a0538016f25f1b34d57861af615ba7afe384976831240d')
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+
+    def test_a_tiny_train_run_writes_adapter_only_checkpoints_a_loss_log_and_a_quick_row(
+        world, snapshot
+    ):
+>       out, row = run_train(world, snapshot, make_rows(24), epochs=2)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+python/tests/test_job_lora_run.py:496: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/tests/test_job_lora_run.py:490: in run_train
+    return out, drv.run(cfg_for(d, snapshot, out, reg, **over))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1236: in run
+    extra = _run_mode(cfg, reg, adm, stored, epochs, budget, spec_from_checkpoint)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1377: in _run_mode
+    result = train_adapter(
+tools/job_lora_run.py:753: in train_adapter
+    loss = choice_loss(last_hidden(model, batch), embedding, batch)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:108: in __call__
+    return self._gradient_checkpointing_func(partial(super().__call__, **kwargs), *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/utils/checkpoint.py:512: in checkpoint
+    ret = function(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[-0.0282, -0.1261,  0.1620,  ..., -0.0916, -0.1098,  0.1342],
+         [-0.1941,  0.1735, -0.2598,  ..., -0.1... 0.0798],
+         [ 0.0530, -0.1177,  0.0272,  ...,  0.0939, -0.1103,  0.0757]]],
+       grad_fn=<TransposeBackward0>)
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...   [-2.5250e-03,  8.1028e-03, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]])
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,...,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+----------------------------- Captured stderr call -----------------------------
+[transformers] `use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`.
+------------------------------ Captured log call -------------------------------
+WARNING  transformers.utils.generic:logging.py:340 `use_cache=True` is incompatible with gradient checkpointing. Setting `use_cache=False`.
+_____________________ test_the_loss_goes_down_on_a_toy_set _____________________
+
+world = (PosixPath('/tmp/pytest-of-root/pytest-0/test_the_loss_goes_down_on_a_t0'), PosixPath('/tmp/pytest-of-root/pytest-0/test_the_loss_goes_down_on_a_t0/registration.json'), 'e2caf13b3d3848ce48a0538016f25f1b34d57861af615ba7afe384976831240d')
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+
+    def test_the_loss_goes_down_on_a_toy_set(world, snapshot):
+>       out, _row = run_train(world, snapshot, make_rows(16, seed=5), epochs=40, max_batch_tokens=48)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+python/tests/test_job_lora_run.py:534: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/tests/test_job_lora_run.py:490: in run_train
+    return out, drv.run(cfg_for(d, snapshot, out, reg, **over))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1236: in run
+    extra = _run_mode(cfg, reg, adm, stored, epochs, budget, spec_from_checkpoint)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1377: in _run_mode
+    result = train_adapter(
+tools/job_lora_run.py:753: in train_adapter
+    loss = choice_loss(last_hidden(model, batch), embedding, batch)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:108: in __call__
+    return self._gradient_checkpointing_func(partial(super().__call__, **kwargs), *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/utils/checkpoint.py:512: in checkpoint
+    ret = function(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[-6.8883e-02,  1.6834e-01, -1.1947e-02,  0.0000e+00,  0.0000e+00],
+         [ 5.0599e-02, -2.1706e-02, -1.525...01],
+         [ 9.7051e-03,  1.8442e-01, -2.1196e-02,  3.1599e-02, -9.6772e-03]]],
+       grad_fn=<TransposeBackward0>)
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...   [-2.5250e-03,  8.1028e-03, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]])
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan],
+         ....     ...,
+         [nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+_ test_the_wall_clock_cap_stops_the_run_and_writes_a_killed_row_and_no_finished_log _
+
+world = (PosixPath('/tmp/pytest-of-root/pytest-0/test_the_wall_clock_cap_stops_0'), PosixPath('/tmp/pytest-of-root/pytest-0/test_the_wall_clock_cap_stops_0/registration.json'), 'e2caf13b3d3848ce48a0538016f25f1b34d57861af615ba7afe384976831240d')
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7a705131b5f0>
+
+    def test_the_wall_clock_cap_stops_the_run_and_writes_a_killed_row_and_no_finished_log(
+        world, snapshot, monkeypatch
+    ):
+        real = drv.train_adapter
+        ticks = iter(range(0, 10_000, 5))
+        monkeypatch.setattr(
+            drv, "train_adapter", lambda *a, **k: real(*a, **k, clock=lambda: float(next(ticks)))
+        )
+>       out, row = run_train(world, snapshot, make_rows(24), epochs=3, wall_clock_cap_s=12.0)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+python/tests/test_job_lora_run.py:548: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/tests/test_job_lora_run.py:490: in run_train
+    return out, drv.run(cfg_for(d, snapshot, out, reg, **over))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1236: in run
+    extra = _run_mode(cfg, reg, adm, stored, epochs, budget, spec_from_checkpoint)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1377: in _run_mode
+    result = train_adapter(
+python/tests/test_job_lora_run.py:546: in <lambda>
+    drv, "train_adapter", lambda *a, **k: real(*a, **k, clock=lambda: float(next(ticks)))
+                                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:753: in train_adapter
+    loss = choice_loss(last_hidden(model, batch), embedding, batch)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:108: in __call__
+    return self._gradient_checkpointing_func(partial(super().__call__, **kwargs), *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/utils/checkpoint.py:512: in checkpoint
+    ret = function(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[-0.0282, -0.1261,  0.1620,  ..., -0.0916, -0.1098,  0.1342],
+         [-0.1941,  0.1735, -0.2598,  ..., -0.1... 0.0798],
+         [ 0.0530, -0.1177,  0.0272,  ...,  0.0939, -0.1103,  0.0757]]],
+       grad_fn=<TransposeBackward0>)
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...   [-2.5250e-03,  8.1028e-03, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]])
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,...,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+___________ test_max_steps_is_a_synthetic_only_smoke_and_is_recorded ___________
+
+world = (PosixPath('/tmp/pytest-of-root/pytest-0/test_max_steps_is_a_synthetic_0'), PosixPath('/tmp/pytest-of-root/pytest-0/test_max_steps_is_a_synthetic_0/registration.json'), 'e2caf13b3d3848ce48a0538016f25f1b34d57861af615ba7afe384976831240d')
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+
+    def test_max_steps_is_a_synthetic_only_smoke_and_is_recorded(world, snapshot):
+        with pytest.raises(drv.JobLoraRefusal, match="max-steps"):
+            run_train(world, snapshot, make_rows(24), max_steps=4, name="e1", out="o1")
+>       out, row = run_train(
+            world,
+            snapshot,
+            make_rows(24),
+            scope="synthetic-only",
+            max_steps=4,
+            epochs=3,
+            max_batch_tokens=32,
+            name="e2",
+            out="o2",
+        )
+
+python/tests/test_job_lora_run.py:567: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/tests/test_job_lora_run.py:490: in run_train
+    return out, drv.run(cfg_for(d, snapshot, out, reg, **over))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1236: in run
+    extra = _run_mode(cfg, reg, adm, stored, epochs, budget, spec_from_checkpoint)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1377: in _run_mode
+    result = train_adapter(
+tools/job_lora_run.py:753: in train_adapter
+    loss = choice_loss(last_hidden(model, batch), embedding, batch)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:108: in __call__
+    return self._gradient_checkpointing_func(partial(super().__call__, **kwargs), *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/utils/checkpoint.py:512: in checkpoint
+    ret = function(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[-8.5436e-02, -7.4195e-02,  1.6154e-02,  ..., -6.9912e-03,
+          -5.3493e-02,  0.0000e+00],
+         [-3....e-02, -8.6679e-03,  3.6621e-02,  ..., -2.3258e-02,
+           1.4933e-01,  3.6074e-03]]], grad_fn=<TransposeBackward0>)
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...   [-2.5250e-03,  8.1028e-03, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]])
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,...,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+__________________ test_an_existing_result_is_not_overwritten __________________
+
+world = (PosixPath('/tmp/pytest-of-root/pytest-0/test_an_existing_result_is_not0'), PosixPath('/tmp/pytest-of-root/pytest-0/test_an_existing_result_is_not0/registration.json'), 'e2caf13b3d3848ce48a0538016f25f1b34d57861af615ba7afe384976831240d')
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+
+    def test_an_existing_result_is_not_overwritten(world, snapshot):
+>       run_train(world, snapshot, make_rows(8), epochs=1)
+
+python/tests/test_job_lora_run.py:587: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+python/tests/test_job_lora_run.py:490: in run_train
+    return out, drv.run(cfg_for(d, snapshot, out, reg, **over))
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1236: in run
+    extra = _run_mode(cfg, reg, adm, stored, epochs, budget, spec_from_checkpoint)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1377: in _run_mode
+    result = train_adapter(
+tools/job_lora_run.py:753: in train_adapter
+    loss = choice_loss(last_hidden(model, batch), embedding, batch)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:108: in __call__
+    return self._gradient_checkpointing_func(partial(super().__call__, **kwargs), *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/utils/checkpoint.py:512: in checkpoint
+    ret = function(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[-8.8046e-02,  4.2123e-02, -7.6050e-02,  ...,  0.0000e+00,
+           0.0000e+00,  0.0000e+00],
+         [ 4....e-02,  5.6132e-02, -9.2085e-02,  ...,  2.1751e-02,
+          -6.0673e-02,  3.6074e-03]]], grad_fn=<TransposeBackward0>)
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...   [-2.5250e-03,  8.1028e-03, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]])
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,...,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+_ test_smoke_parity_writes_vectors_independent_of_the_batch_budget_and_names_the_rule _
+
+world = (PosixPath('/tmp/pytest-of-root/pytest-0/test_smoke_parity_writes_vecto0'), PosixPath('/tmp/pytest-of-root/pytest-0/test_smoke_parity_writes_vecto0/registration.json'), 'e2caf13b3d3848ce48a0538016f25f1b34d57861af615ba7afe384976831240d')
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+
+    def test_smoke_parity_writes_vectors_independent_of_the_batch_budget_and_names_the_rule(
+        world, snapshot
+    ):
+        tmp, reg, base_sha = world
+        rows = make_rows(10, seed=2)
+        d = write_export(tmp, rows, reg, base_sha, scope="synthetic-only")
+        outs = []
+        for budget, name in ((24, "p1"), (400, "p2")):
+            out = tmp / name
+>           row = drv.run(cfg_for(d, snapshot, out, reg, mode="smoke-parity", max_batch_tokens=budget))
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+python/tests/test_job_lora_run.py:604: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tools/job_lora_run.py:1236: in run
+    extra = _run_mode(cfg, reg, adm, stored, epochs, budget, spec_from_checkpoint)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1285: in _run_mode
+    vecs = forward_rows(
+tools/job_lora_run.py:980: in forward_rows
+    hidden = last_hidden(model, batch)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:109: in __call__
+    return super().__call__(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[-1.6996e-01, -1.1947e-02,  4.2123e-02, -6.8883e-02,  0.0000e+00,
+           0.0000e+00],
+         [-1.1433e-...     -9.4845e-05],
+         [ 8.1808e-02, -2.7773e-02, -7.6411e-02, -2.7773e-02,  1.2768e-01,
+          -9.2085e-02]]])
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...3, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]],
+       requires_grad=True)
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[nan, nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan, n...    [nan, nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan, nan],
+         [nan, nan, nan, nan, nan, nan]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+__________ test_smoke_logits_loads_a_pinned_adapter_and_counts_flips ___________
+
+world = (PosixPath('/tmp/pytest-of-root/pytest-0/test_smoke_logits_loads_a_pinn0'), PosixPath('/tmp/pytest-of-root/pytest-0/test_smoke_logits_loads_a_pinn0/registration.json'), 'e2caf13b3d3848ce48a0538016f25f1b34d57861af615ba7afe384976831240d')
+snapshot = PosixPath('/tmp/pytest-of-root/pytest-0/j5-tiny0/snapshot')
+
+    def test_smoke_logits_loads_a_pinned_adapter_and_counts_flips(world, snapshot):
+        tmp, reg, base_sha = world
+        d = write_export(tmp, make_rows(12, seed=4), reg, base_sha, scope="synthetic-only")
+        tr = tmp / "tr"
+>       trow = drv.run(cfg_for(d, snapshot, tr, reg, max_steps=4, epochs=2, max_batch_tokens=32))
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+python/tests/test_job_lora_run.py:624: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tools/job_lora_run.py:1236: in run
+    extra = _run_mode(cfg, reg, adm, stored, epochs, budget, spec_from_checkpoint)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:1377: in _run_mode
+    result = train_adapter(
+tools/job_lora_run.py:753: in train_adapter
+    loss = choice_loss(last_hidden(model, batch), embedding, batch)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^
+tools/job_lora_run.py:524: in last_hidden
+    out = model(input_ids=batch["ids"], attention_mask=batch["mask"]).last_hidden_state
+          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/generic.py:1068: in wrapper
+    output = func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/utils/output_capturing.py:286: in wrapper
+    outputs = func(self, *args, **kwargs)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:1292: in forward
+    hidden_states = decoder_layer(
+../j5-venv/lib/python3.12/site-packages/transformers/modeling_layers.py:108: in __call__
+    return self._gradient_checkpointing_func(partial(super().__call__, **kwargs), *args)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/utils/checkpoint.py:512: in checkpoint
+    ret = function(*args, **kwargs)
+          ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:889: in forward
+    hidden_states = self.linear_attn(
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1776: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/nn/modules/module.py:1787: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/accelerate.py:1010: in wrapped
+    output = forward_func(self, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/transformers/models/qwen3_5/modeling_qwen3_5.py:590: in forward
+    mixed_qkv = causal_conv1d_fn(
+../j5-venv/lib/python3.12/site-packages/transformers/integrations/hub_kernels.py:885: in wrapped
+    return implementation(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:117: in causal_conv1d_fn
+    return CausalConv1dFn.apply(
+../j5-venv/lib/python3.12/site-packages/torch/autograd/function.py:583: in apply
+    return super().apply(*args, **kwargs)  # type: ignore[misc]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/causal_conv1d_interface.py:53: in forward
+    out = causal_conv1d_fwd_function(
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:104: in causal_conv1d_fwd_function
+    _causal_conv1d_fwd_cpp(
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:698: in __call__
+    return self._opoverload(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:819: in __call__
+    return self._op(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:112: in autograd_impl
+    result = forward_no_grad(*args, Metadata(keyset, keyword_only_args))
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/autograd.py:41: in forward_no_grad
+    result = op.redispatch(keyset & _C._after_autograd_keyset, *args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_ops.py:826: in redispatch
+    return self._handle.redispatch_boxed(keyset, *args, **kwargs)  # type: ignore[return-value]
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:662: in adinplaceorview_impl
+    return original_kernel.call_boxed(keyset, *args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:347: in backend_impl
+    result = self._backend_fns[device_type](*args, **kwargs)
+             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_compile.py:54: in inner
+    return disable_fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_dynamo/eval_frame.py:1181: in _fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+../j5-venv/lib/python3.12/site-packages/torch/_library/custom_ops.py:382: in wrapped_fn
+    return fn(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+x = tensor([[[ 0.0371,  0.1155,  0.1049,  ...,  0.0077,  0.0000,  0.0000],
+         [ 0.1837, -0.0628,  0.1620,  ..., -0.0...-0.1041],
+         [-0.0885,  0.1277,  0.0561,  ...,  0.0299,  0.0015,  0.0712]]],
+       grad_fn=<TransposeBackward0>)
+weight = tensor([[ 2.3504e-02,  2.5647e-02,  2.0121e-02,  7.1167e-03],
+        [-1.4204e-02, -2.1978e-02,  6.9098e-03,  1.1909e...   [-2.5250e-03,  8.1028e-03, -1.1038e-02,  3.5516e-02],
+        [-4.8120e-02,  3.7394e-03,  4.9349e-03,  1.6565e-02]])
+bias = None, seq_idx = None, initial_states = None
+out = tensor([[[nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,...,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan],
+         [nan, nan, nan,  ..., nan, nan, nan]]])
+final_states_out = None, silu_activation = True
+
+    @torch.library.custom_op(f"{LIBRARY_NAME}::_causal_conv1d_fwd_cpp", mutates_args={"out", "final_states_out"})
+    def _causal_conv1d_fwd_cpp(
+        x: torch.Tensor,
+        weight: torch.Tensor,
+        bias: torch.Tensor | None,
+        seq_idx: torch.Tensor | None,
+        initial_states: torch.Tensor | None,
+        out: torch.Tensor,
+        final_states_out: torch.Tensor | None,
+        silu_activation: bool,
+    ) -> None:
+>       causal_conv1d_cuda.causal_conv1d_fwd(
+            x,
+            weight,
+            bias,
+            seq_idx,
+            initial_states,
+            out,
+            final_states_out,
+            silu_activation,
+        )
+E       RuntimeError: Expected x.is_cuda() to be true, but got false.  (Could this error message be improved?  If so, please report an enhancement request to PyTorch.)
+
+../j5-venv/lib/python3.12/site-packages/causal_conv1d/cpp_functions.py:22: RuntimeError
+=============================== warnings summary ===============================
+python/tests/test_job_lora_run.py::test_a_toy_readout_loss_goes_down
+  /content/repo/python/tests/test_job_lora_run.py:418: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+  Consider using tensor.detach() first. (Triggered internally at /pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:836.)
+    first = float(drv.choice_loss(lin(x), emb, batch))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED python/tests/test_job_lora_run.py::test_the_last_position_vector_of_a_right_padded_batch_equals_the_row_alone
+FAILED python/tests/test_job_lora_run.py::test_a_tiny_train_run_writes_adapter_only_checkpoints_a_loss_log_and_a_quick_row
+FAILED python/tests/test_job_lora_run.py::test_the_loss_goes_down_on_a_toy_set
+FAILED python/tests/test_job_lora_run.py::test_the_wall_clock_cap_stops_the_run_and_writes_a_killed_row_and_no_finished_log
+FAILED python/tests/test_job_lora_run.py::test_max_steps_is_a_synthetic_only_smoke_and_is_recorded
+FAILED python/tests/test_job_lora_run.py::test_an_existing_result_is_not_overwritten
+FAILED python/tests/test_job_lora_run.py::test_smoke_parity_writes_vectors_independent_of_the_batch_budget_and_names_the_rule
+FAILED python/tests/test_job_lora_run.py::test_smoke_logits_loads_a_pinned_adapter_and_counts_flips
+8 failed, 37 passed, 2 skipped, 1 warning in 14.16s
