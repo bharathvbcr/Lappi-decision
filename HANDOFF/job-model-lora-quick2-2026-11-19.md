@@ -1,4 +1,18 @@
-# HANDOFF: next wave after the J5 stop (successor registration, attribution diagnostic), 2026-11-19
+# HANDOFF: next wave after the J5 stop (successor registration, attribution diagnostic, synthetic gate), 2026-11-19
+
+## Update 20:06Z: the quick2 synthetic gate PASSED
+- Verdict row (kind job-model-lora-quick2-gate-verdict) in ledger/job-model-lora-quick2-2026-11-19.jsonl; report
+  AUDIT/job-model-2026-11-09/lora-quick2-gate-2026-11-19/RESULT.md. role_fit 4/1099 flips (allowed 5), sponsorship 0/931,
+  work_mode 0/779, seniority 0/1035; MPS stayed bf16.
+- Owner rulings after the attribution (AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-after-attribution.md): build the gate (done),
+  merge (main fast-forwarded to c41cd879, not pushed), door refuses the stopped J5 exception (done, 8b4613e3 + c41cd879), inspect the data
+  archive (done: 79 HF-only files incl. held-out/val; GAP-DATA-HF-ARCHIVE-HOLDS-HELDOUT-OFF-MAC-2026-11-19).
+- Branch wave3/quick2-gate (worktree build/wt-j5), not merged: Fable's readings ruling, the record-only amendment b3a37d53, the gate code
+  b0019532 (+ two test fixes), ledger rows, the gate report.
+- **Next, owner only:** R12 scope naming EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS; role_fit labels and titles/locations; the held-out
+  read; then the door constant, the train export and three seeds (27 h cap, about 182 units). Also: merge wave3/quick2-gate; the data
+  archive (delete, restore-then-delete, or keep).
+
 
 ## Measured
 - ledger/cuda-fla-attribution-quick-2026-11-19.jsonl: started c8a8b86e, arms 9c7d89ae, 20ef65b6, 3078d810, 1c4ac25c, b57885e3, c2f2ae59, cdf905b4, ended 5bb682cb, then the Mac compare row.
@@ -55,6 +69,6 @@
 
 ## First command for the next lane
 ```
-jq -c 'select(.kind=="cuda-attribution-compare") | .vs_reference | map_values(.max_row_rel_l2)' ledger/cuda-fla-attribution-quick-2026-11-19.jsonl
+jq -c 'select(.kind=="job-model-lora-quick2-gate-verdict") | {gate, per_slot}' ledger/job-model-lora-quick2-2026-11-19.jsonl
 ```
-(on branch wave2/attribution, worktree build/wt-j5)
+(on branch wave3/quick2-gate, worktree build/wt-j5)
