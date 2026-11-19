@@ -1,0 +1,35 @@
+{
+  "t0": 1795080650.6396766,
+  "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
+  "pin_ok": true,
+  "environment": {
+    "python": "3.12.3",
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "host": "b15f01ca11ce",
+    "torch": "2.10.0+cu128",
+    "cuda": "12.8",
+    "device": "cuda",
+    "transformers": "5.17.0",
+    "safetensors": "0.8.0",
+    "flash-linear-attention": "0.5.2",
+    "fla-core": "0.5.2",
+    "causal-conv1d": "1.7.0",
+    "numpy": "2.5.2",
+    "gpu": "NVIDIA A100-SXM4-40GB"
+  },
+  "linear_attention_kernels_checked": {
+    "chunk_gated_delta_rule": "fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule",
+    "recurrent_gated_delta_rule": "fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule",
+    "causal_conv1d_fn": "causal_conv1d.causal_conv1d_interface.causal_conv1d_fn",
+    "causal_conv1d_update": "causal_conv1d.causal_conv1d_interface.causal_conv1d_update"
+  },
+  "linear_attention_kernels_bound": {
+    "chunk_gated_delta_rule": "fla.ops.gated_delta_rule.chunk.chunk_gated_delta_rule",
+    "recurrent_gated_delta_rule": "fla.ops.gated_delta_rule.fused_recurrent.fused_recurrent_gated_delta_rule",
+    "causal_conv1d_fn": "causal_conv1d.causal_conv1d_interface.causal_conv1d_fn",
+    "causal_conv1d_update": "causal_conv1d.causal_conv1d_interface.causal_conv1d_update"
+  },
+  "forward_2048_s": 46.761043071746826,
+  "hidden_finite": true,
+  "refused": null
+}
