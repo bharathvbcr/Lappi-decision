@@ -452,6 +452,195 @@ fn a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context() {
     }
 }
 
+/// Floor-format rows with their real context_sha256 (the fixture's are placeholders).
+fn with_sha(rows: Vec<Value>) -> Vec<Value> {
+    rows.into_iter()
+        .map(|mut r| {
+            let sha = sha256_hex(r["context"].as_str().unwrap().as_bytes());
+            r["context_sha256"] = json!(sha);
+            r
+        })
+        .collect()
+}
+
+/// The successor's world: the J4-format floor (real context shas), a gate file of the floor's own
+/// rows (all dropped) plus as many new contexts, and a quick2 registration whose amendment pins
+/// them; `edit` may change the amendment's pins before the registration is written.
+fn quick2_world(name: &str, edit: impl FnOnce(&mut Value)) -> (World, PathBuf) {
+    let floor = with_sha(fixture("floor-rows.jsonl"));
+    let w = world(
+        name,
+        Case {
+            floor: Some(floor.clone()),
+            ..Case::default()
+        },
+    );
+    let fresh = with_sha(
+        floor
+            .iter()
+            .map(|r| {
+                let mut r = r.clone();
+                let c = r["context"]
+                    .as_str()
+                    .unwrap()
+                    .replace("patience number", "gate number");
+                r["context"] = json!(c);
+                r
+            })
+            .collect(),
+    );
+    let gate_rows: Vec<Value> = floor.iter().chain(fresh.iter()).cloned().collect();
+    let gate_body = jsonl(&gate_rows);
+    let gate = w.root.join("gate").join("rows.jsonl");
+    std::fs::create_dir_all(gate.parent().unwrap()).unwrap();
+    std::fs::write(&gate, &gate_body).unwrap();
+    let kept = jsonl(&fresh);
+    let mut n_slot = Map::new();
+    for r in &fresh {
+        let f = r["family"].as_str().unwrap().to_owned();
+        let n = n_slot.get(&f).and_then(Value::as_u64).unwrap_or(0) + 1;
+        n_slot.insert(f, json!(n));
+    }
+    let mut reg = read_json(&w.registration);
+    reg["exception"] = json!(QUICK2_EXC);
+    reg["amendment_2026_11_19_gate_readings_and_row_pins"] = json!({"gate_rows_pins": {
+        "floor_rows_jsonl_sha256": sha256_hex(gate_body.as_bytes()),
+        "filtered_rows_sha256": sha256_hex(kept.as_bytes()),
+        "n_slot_after_filter": n_slot,
+    }});
+    edit(&mut reg);
+    std::fs::write(&w.registration, reg.to_string()).unwrap();
+    (w, gate)
+}
+
+const QUICK2_EXC: &str = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS";
+
+fn run_with(w: &World, rows: Rows<'_>, stopped: &[(&str, &str)]) -> Result<Summary, String> {
+    j5_export::run(&Inputs {
+        registration: &w.registration,
+        tokenizer: &w.tokenizer,
+        floor_rows: &w.floor,
+        rows,
+        out: &w.root.join("out"),
+        code_commit: COMMIT,
+        door_pool_pin: "00",
+        door_stopped: stopped,
+    })
+}
+
+#[test]
+fn quick2_gate_rows_drop_every_j4_floor_context_and_state_no_exception() {
+    let (w, gate) = quick2_world("quick2-gate", |_| {});
+    let s = run_with(
+        &w,
+        Rows::GateRows(&gate),
+        qd_preflight::pool_policy::STOPPED_EXCEPTIONS,
+    )
+    .unwrap();
+    assert_eq!((s.rows, s.real, s.synthetic), (8, 0, 8));
+    let out = w.root.join("out");
+    let m = read_json(&out.join("manifest.json"));
+    assert!(m["exception"].is_null(), "{m}");
+    assert_eq!(
+        m["registration"],
+        "campaign/job-model-lora-quick2-preregistered.json"
+    );
+    assert_eq!(m["rows_scope"], "gate-rows");
+    assert_eq!(m["synthetic"], true);
+    assert_eq!(m["counts"]["dropped_as_j4_floor"], 8);
+    assert_eq!(
+        m["pins"]["gate_rows_sha256"],
+        sha256_hex(&std::fs::read(&gate).unwrap())
+    );
+    assert!(m.get("redacted").is_none() && m["pins"].get("agreed_rows_sha256").is_none());
+    let index = std::fs::read_to_string(s.index).unwrap();
+    assert!(
+        index.lines().all(|l| l.contains("\"pool\":\"gate\"")),
+        "{index}"
+    );
+    for r in rows_of(&out) {
+        assert_eq!(r["source"], "synthetic");
+    }
+}
+
+#[test]
+fn quick2_admits_no_train_or_parity_scope_and_j5_admits_no_gate_rows() {
+    let (w, _gate) = quick2_world("quick2-scopes", |_| {});
+    let train = Rows::Train(PoolPaths {
+        report: &w.report,
+        agreed_rows: &w.agreed,
+    });
+    refused_and_clean(&w, run_with(&w, train, &[]), "admits no train");
+    refused_and_clean(
+        &w,
+        run_with(&w, Rows::ParityFloor, &[]),
+        "admits no parity-floor",
+    );
+    let j5 = world("j5-no-gate", Case::default());
+    let r = run_with(&j5, Rows::GateRows(&j5.floor), &[]);
+    refused_and_clean(&j5, r, "admits no gate-rows");
+}
+
+#[test]
+fn quick2_synthetic_only_needs_no_door_and_states_no_exception() {
+    let (w, _gate) = quick2_world("quick2-synth", |_| {});
+    run_with(
+        &w,
+        Rows::SyntheticOnly,
+        qd_preflight::pool_policy::STOPPED_EXCEPTIONS,
+    )
+    .unwrap();
+    let m = read_json(&w.root.join("out").join("manifest.json"));
+    assert!(
+        m["exception"].is_null() && m["rows_scope"] == "synthetic-only",
+        "{m}"
+    );
+}
+
+#[test]
+fn a_gate_export_refuses_any_pin_or_count_it_does_not_hold() {
+    let key = "/amendment_2026_11_19_gate_readings_and_row_pins/gate_rows_pins";
+    let cases: [(&str, Box<dyn FnOnce(&mut Value)>, &str); 4] = [
+        (
+            "gate-pin",
+            Box::new(move |r: &mut Value| {
+                *r.pointer_mut(&format!("{key}/floor_rows_jsonl_sha256"))
+                    .unwrap() = json!("ab".repeat(32));
+            }),
+            "the gate rows hashes",
+        ),
+        (
+            "gate-filtered",
+            Box::new(move |r: &mut Value| {
+                *r.pointer_mut(&format!("{key}/filtered_rows_sha256"))
+                    .unwrap() = json!("ab".repeat(32));
+            }),
+            "the filtered gate rows hashes",
+        ),
+        (
+            "gate-count",
+            Box::new(move |r: &mut Value| {
+                *r.pointer_mut(&format!("{key}/n_slot_after_filter/career.jd_seniority"))
+                    .unwrap() = json!(3);
+            }),
+            "per family",
+        ),
+        (
+            "gate-none",
+            Box::new(|r: &mut Value| {
+                r.as_object_mut()
+                    .unwrap()
+                    .remove("amendment_2026_11_19_gate_readings_and_row_pins");
+            }),
+            "pins no gate rows",
+        ),
+    ];
+    for (name, edit, why) in cases {
+        let (w, gate) = quick2_world(name, edit);
+        refused_and_clean(&w, run_with(&w, Rows::GateRows(&gate), &[]), why);
+    }
+}
+
 #[test]
 fn the_compiled_stopped_list_refuses_every_j5_export_and_leaves_nothing_behind() {
     // Owner ruling 2026-11-19 ("Refuse it"): the J5 arm is stopped, so its exception admits no

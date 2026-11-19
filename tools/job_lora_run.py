@@ -75,19 +75,76 @@ REGISTRATION_FORMAT: Final[str] = "lappi-job-preregistration.v1"
 REGISTRATION_REL: Final[str] = "campaign/job-model-j5-lora-quick-preregistered.json"
 #: The one registration this driver binds to. Tests repoint it; nothing else does.
 REGISTRATION_PATH: Path = REPO / REGISTRATION_REL
-#: Committed registrations whose arm has stopped, by repo-relative path, with where the stop is
-#: recorded. Every model mode refuses them (rule 2: a stop is reported, not worked around).
-STOPPED_REGISTRATIONS: Final[Mapping[str, str]] = {
-    REGISTRATION_REL: (
+QUICK2_NAME: Final[str] = "job-model-lora-quick2-2026-11-19"
+QUICK2_REL: Final[str] = "campaign/job-model-lora-quick2-preregistered.json"
+#: The successor's registration. Tests repoint it; nothing else does.
+QUICK2_REGISTRATION_PATH: Path = REPO / QUICK2_REL
+QUICK2_EXCEPTION_ID: Final[str] = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS"
+#: Where the successor's record-only amendment pins the gate rows.
+QUICK2_AMENDMENT: Final[str] = "amendment_2026_11_19_gate_readings_and_row_pins"
+#: The gate adapter: 50 LoRA steps at seed 0 (gate.adapter).
+QUICK2_GATE_STEPS: Final[int] = 50
+QUICK2_GATE_SEED: Final[int] = 0
+#: gate.rows.minimum: a slot with fewer rows is not_run, never pass.
+QUICK2_MIN_ROWS_PER_SLOT: Final[int] = 500
+#: gate.bound: flips <= floor(0.005 n), in integers flips * 200 <= n.
+QUICK2_FLIP_DENOMINATOR: Final[int] = 200
+
+
+@dataclasses.dataclass(frozen=True)
+class Binding:
+    """One row of the closed registration table."""
+
+    name: str
+    rel: str
+    family: str
+    kind_prefix: str
+    #: The exception id the registration names.
+    exception: str
+    #: Whether rows may travel under it; the successor's is named, not in force.
+    exception_in_force: bool
+    scopes: tuple[str, ...]
+    #: Where the stop is recorded, for a stopped arm; every model mode refuses it.
+    stopped: str | None = None
+
+
+J5_BINDING: Final[Binding] = Binding(
+    name=REGISTRATION_NAME,
+    rel=REGISTRATION_REL,
+    family=FAMILY,
+    kind_prefix="job-model-j5-quick",
+    exception=EXCEPTION_ID,
+    exception_in_force=True,
+    scopes=("train", "synthetic-only", "parity-floor"),
+    stopped=(
         "stopped at smoke step 2 (any fixed-probe top-1 flip): "
         "ledger/job-model-j5-quick-2026-11-19.jsonl kind job-model-j5-quick-smoke-verdict"
     ),
+)
+QUICK2_BINDING: Final[Binding] = Binding(
+    name=QUICK2_NAME,
+    rel=QUICK2_REL,
+    family="job-model-lora-quick2",
+    kind_prefix="job-model-lora-quick2",
+    exception=QUICK2_EXCEPTION_ID,
+    exception_in_force=False,
+    scopes=("synthetic-only", "gate-rows"),
+)
+#: The closed table: a registration this driver runs is one of these files, nothing else.
+REGISTRATIONS: Final[tuple[Binding, ...]] = (J5_BINDING, QUICK2_BINDING)
+#: Committed registrations whose arm has stopped, by repo-relative path (from the table).
+STOPPED_REGISTRATIONS: Final[Mapping[str, str]] = {
+    b.rel: b.stopped for b in REGISTRATIONS if b.stopped is not None
 }
+
+
+def _bound_path(binding: Binding) -> Path:
+    return REGISTRATION_PATH if binding is J5_BINDING else QUICK2_REGISTRATION_PATH
 ROWS_FORMAT: Final[str] = "qd-j5-colab-rows.v1"
 RUN_TARGET: Final[str] = f"cloud-train-rows:{EXCEPTION_ID}"
-ROWS_SCOPES: Final[tuple[str, ...]] = ("train", "synthetic-only", "parity-floor")
-#: The scopes whose rows must all be synthetic (neither opens a pool file on the Mac).
-SYNTHETIC_SCOPES: Final[tuple[str, ...]] = ("synthetic-only", "parity-floor")
+ROWS_SCOPES: Final[tuple[str, ...]] = ("train", "synthetic-only", "parity-floor", "gate-rows")
+#: The scopes whose rows must all be synthetic (none opens a pool file on the Mac).
+SYNTHETIC_SCOPES: Final[tuple[str, ...]] = ("synthetic-only", "parity-floor", "gate-rows")
 SLOTS: Final[tuple[str, ...]] = (
     "career.jd_role_fit",
     "career.jd_sponsorship",
@@ -102,6 +159,7 @@ MODES: Final[tuple[str, ...]] = (
     "smoke-logits",
     "compare-parity",
     "compare-logits",
+    "compare-gate",
 )
 DEVICES: Final[tuple[str, ...]] = ("cuda", "mps", "cpu")
 DTYPES: Final[tuple[str, ...]] = ("bf16", "fp32")
@@ -198,6 +256,9 @@ class Registration:
     seeds: tuple[int, ...]
     epochs: int
     batch_tokens: int
+    binding: Binding = J5_BINDING
+    #: The successor's gate pins (its amendment's gate_rows_pins), when present.
+    gate: Mapping[str, Any] | None = None
 
     @property
     def pins(self) -> dict[str, str]:
@@ -220,7 +281,8 @@ def _looks_like_draft(path: Path, data: Mapping[str, Any]) -> bool:
 
 
 def load_registration(path: Path) -> Registration:
-    """The registration is exactly ``REGISTRATION_PATH``, non-draft, and names this exception."""
+    """One row of the closed table (``REGISTRATIONS``): exactly its bound file, non-draft, its name
+    and its exception. A stopped row is refused by every model mode."""
     path = Path(path)
     if ".draft." in path.name.lower():
         raise JobLoraRefusal(
@@ -235,10 +297,13 @@ def load_registration(path: Path) -> Registration:
             f"--registration {rel}: the arm is {STOPPED_REGISTRATIONS[rel]}; "
             "a stopped arm does not run again (rule 2)"
         )
-    if path.resolve() != REGISTRATION_PATH.resolve():
+    binding = next(
+        (b for b in REGISTRATIONS if path.resolve() == _bound_path(b).resolve()), None
+    )
+    if binding is None:
         raise JobLoraRefusal(
-            f"--registration {path} is not exactly {REGISTRATION_PATH}: "
-            "this driver binds to one file"
+            f"--registration {path} is not exactly {REGISTRATION_PATH} or "
+            f"{QUICK2_REGISTRATION_PATH}: this driver binds to the files of its table"
         )
     try:
         raw = path.read_bytes()
@@ -250,15 +315,19 @@ def load_registration(path: Path) -> Registration:
         raise JobLoraRefusal(f"{path}: not a JSON object")
     if _looks_like_draft(path, data):
         raise JobLoraRefusal(f"{path} is a draft (status/draft field): not a registration")
-    if data.get("format") != REGISTRATION_FORMAT or data.get("name") != REGISTRATION_NAME:
+    if data.get("format") != REGISTRATION_FORMAT or data.get("name") != binding.name:
         raise JobLoraRefusal(
-            f"{path}: format/name are not {REGISTRATION_FORMAT!r}/{REGISTRATION_NAME!r}"
+            f"{path}: format/name are not {REGISTRATION_FORMAT!r}/{binding.name!r}"
         )
-    if data.get("exception") != EXCEPTION_ID:
-        raise JobLoraRefusal(f"{path}: exception is not {EXCEPTION_ID!r}")
+    if data.get("exception") != binding.exception:
+        raise JobLoraRefusal(f"{path}: exception is not {binding.exception!r}")
     label = data.get("label_on_every_row")
     if not isinstance(label, str) or not label.strip():
         raise JobLoraRefusal(f"{path}: label_on_every_row is missing")
+    gate = None
+    if binding is QUICK2_BINDING:
+        amendment = data.get(QUICK2_AMENDMENT)
+        gate = amendment.get("gate_rows_pins") if isinstance(amendment, dict) else None
     try:
         trainer = data["trainer"]
         seeds = tuple(trainer["seeds"])
@@ -275,6 +344,8 @@ def load_registration(path: Path) -> Registration:
             seeds=seeds,
             epochs=epochs,
             batch_tokens=batch_tokens,
+            binding=binding,
+            gate=gate,
         )
         pins = reg.pins
     except (KeyError, TypeError, AttributeError, ValueError) as exc:
@@ -354,27 +425,55 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         raise JobLoraRefusal(f"{manifest_path}: not a JSON object")
     if manifest.get("format") != ROWS_FORMAT:
         raise JobLoraRefusal(f"manifest format is {manifest.get('format')!r}, not {ROWS_FORMAT!r}")
-    if manifest.get("exception") != EXCEPTION_ID:
+    binding = reg.binding
+    # The successor states no exception: it holds none in force and exports synthetic rows only.
+    want_exception = binding.exception if binding.exception_in_force else None
+    if manifest.get("exception") != want_exception:
         raise JobLoraRefusal(
-            f"manifest exception is {manifest.get('exception')!r}, not {EXCEPTION_ID!r}"
+            f"manifest exception is {manifest.get('exception')!r}, not {want_exception!r}"
         )
-    if manifest.get("registration") != REGISTRATION_REL:
+    if manifest.get("registration") != binding.rel:
         raise JobLoraRefusal(f"manifest registration is {manifest.get('registration')!r}")
     if manifest.get("registration_sha256") != reg.sha256:
         raise JobLoraRefusal("manifest registration_sha256 is not the registration file's sha256")
-    if manifest.get("split") != "train" or manifest.get("redacted") is not True:
-        raise JobLoraRefusal("manifest must state split 'train' and redacted true")
-    if manifest.get("run_target") != RUN_TARGET:
+    if binding.exception_in_force:
+        if manifest.get("split") != "train" or manifest.get("redacted") is not True:
+            raise JobLoraRefusal("manifest must state split 'train' and redacted true")
+        want_target = f"cloud-train-rows:{binding.exception}"
+    else:
+        if manifest.get("split") != "train" or manifest.get("synthetic") is not True:
+            raise JobLoraRefusal("manifest must state split 'train' and synthetic true")
+        want_target = "cloud"
+    if manifest.get("run_target") != want_target:
         raise JobLoraRefusal(
-            f"manifest run_target is {manifest.get('run_target')!r}, not {RUN_TARGET!r}"
+            f"manifest run_target is {manifest.get('run_target')!r}, not {want_target!r}"
         )
     scope = manifest.get("rows_scope")
-    if scope not in ROWS_SCOPES:
-        raise JobLoraRefusal(f"manifest rows_scope {scope!r} is not one of {list(ROWS_SCOPES)}")
+    if scope not in binding.scopes:
+        raise JobLoraRefusal(
+            f"manifest rows_scope {scope!r} is not one of {list(binding.scopes)} "
+            f"({binding.name})"
+        )
     pins = manifest.get("pins")
     if not isinstance(pins, dict):
         raise JobLoraRefusal("manifest has no pins object")
-    for name, want in reg.pins.items():
+    want_pins = dict(reg.pins)
+    if not binding.exception_in_force:
+        # No pool file is read: the pool pins are not the export's to state.
+        want_pins.pop("agreed_rows_sha256")
+        want_pins.pop("pool_report_sha256")
+        for name in ("agreed_rows_sha256", "pool_report_sha256"):
+            if name in pins:
+                raise JobLoraRefusal(f"manifest pin {name} names a pool file; this arm reads none")
+    if scope == "gate-rows":
+        gate = reg.gate
+        if not isinstance(gate, dict):
+            raise JobLoraRefusal(
+                f"{binding.rel} pins no gate rows ({QUICK2_AMENDMENT} is absent)"
+            )
+        want_pins["gate_rows_sha256"] = gate.get("floor_rows_jsonl_sha256")
+        want_pins["gate_filtered_rows_sha256"] = gate.get("filtered_rows_sha256")
+    for name, want in want_pins.items():
         if pins.get(name) != want:
             raise JobLoraRefusal(
                 f"manifest pin {name} is {pins.get(name)!r}, the registration's is {want}"
@@ -428,6 +527,15 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         )
     if scope in SYNTHETIC_SCOPES and any(r.source != "synthetic" for r in rows):
         raise JobLoraRefusal(f"rows_scope {scope} but a row's source is not synthetic")
+    if not reg.binding.exception_in_force and any(r.source != "synthetic" for r in rows):
+        raise JobLoraRefusal(f"{reg.binding.name} reads synthetic rows only")
+    if scope == "gate-rows":
+        pinned = (reg.gate or {}).get("n_slot_after_filter")
+        got = {s: sum(r.slot == s for r in rows) for s in SLOTS}
+        if not isinstance(pinned, dict) or {s: pinned.get(s) for s in SLOTS} != got:
+            raise JobLoraRefusal(
+                f"gate rows count {got} per slot, not the amendment's {pinned!r}"
+            )
     return RowsAdmission(
         rows_dir, manifest, hashlib.sha256(manifest_bytes).hexdigest(), scope, tuple(rows)
     )
@@ -629,6 +737,164 @@ def check_kernels(device: str, bound: Mapping[str, str]) -> dict[str, str]:
     from lora_reference_run import check_linear_attention_kernels
 
     return dict(check_linear_attention_kernels(device, bound))
+
+
+def _common(loaded: LoadedBase, budget: int) -> dict[str, Any]:
+    return {
+        "train.linear_attention_kernels": json.dumps(loaded.kernels, sort_keys=True),
+        "base_safetensors_sha256": loaded.stored.safetensors_sha256,
+        "dtype_map_sha256": loaded.stored.dtype_map_sha256,
+        "attn_implementation": loaded.tower.attn_implementation,
+        "batching": {"max_batch_tokens": budget, "shuffle_window": SHUFFLE_WINDOW},
+    }
+
+
+TF32_MODES: Final[tuple[str, ...]] = ("as-found", "off", "on")
+
+
+def tf32_state() -> dict[str, Any]:
+    import torch
+
+    return {
+        "cuda_matmul_allow_tf32": bool(torch.backends.cuda.matmul.allow_tf32),
+        "cudnn_allow_tf32": bool(torch.backends.cudnn.allow_tf32),
+        "float32_matmul_precision": torch.get_float32_matmul_precision(),
+    }
+
+
+def set_tf32(mode: str) -> dict[str, Any]:
+    """Set the TF32 flags (``as-found`` sets nothing) and read them back; a read-back that is not
+    the asked state refuses."""
+    import torch
+
+    if mode not in TF32_MODES:
+        raise JobLoraRefusal(f"tf32 mode {mode!r}")
+    if mode != "as-found":
+        on = mode == "on"
+        torch.backends.cuda.matmul.allow_tf32 = on
+        torch.backends.cudnn.allow_tf32 = on
+        torch.set_float32_matmul_precision("high" if on else "highest")
+    state = tf32_state()
+    want = {"on": (True, True, "high"), "off": (False, False, "highest")}.get(mode)
+    if want is not None and tuple(state.values()) != want:
+        raise JobLoraRefusal(f"TF32 read-back {state} is not the asked {mode!r}")
+    return state
+
+
+#: What never selects the MPS scorer's dtype: the driver's own refusals and the ways a run is
+#: stopped (amendment_2026_11_19_gate_readings_and_row_pins.scorer_dtype_reading.not_a_trigger).
+NOT_A_DTYPE_TRIGGER: Final[tuple[type[BaseException], ...]] = (
+    JobLoraRefusal,
+    RunTerminated,
+    KeyboardInterrupt,
+    SystemExit,
+)
+
+
+def with_fp32_fallback(
+    attempt: Callable[[str], Any], *, release: Callable[[], None] = lambda: None
+) -> tuple[Any, str, dict[str, str] | None]:
+    """``attempt("bf16")``; only if torch, transformers or the backend raises out of it, one
+    ``attempt("fp32")``, recorded as a departure. An fp32 raise propagates: the arm stops."""
+    try:
+        return attempt("bf16"), "bf16", None
+    except NOT_A_DTYPE_TRIGGER:
+        raise
+    except Exception as exc:  # the registered trigger: any library exception
+        departure = {
+            "bf16_exception": f"{type(exc).__name__}: {exc}"[:2000],
+            "rule": f"{QUICK2_AMENDMENT}.scorer_dtype_reading",
+        }
+    release()
+    return attempt("fp32"), "fp32", departure
+
+
+def mps_gate_logits(
+    cfg: RunConfig,
+    adm: RowsAdmission,
+    budget: int,
+    spec_from_checkpoint: Callable[[Path], Any] | None,
+) -> dict[str, Any]:
+    """The score side of the quick2 gate: the same adapter and gate rows on MPS, bf16, with the
+    registered fp32 fallback on a library exception only."""
+    import gc
+
+    import torch
+
+    from qd_train import lora
+
+    if os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK"):
+        raise JobLoraRefusal(
+            "PYTORCH_ENABLE_MPS_FALLBACK is set: unsupported MPS ops would run on the CPU "
+            "silently; unset it before the gate's MPS forward"
+        )
+    assert cfg.adapter is not None and cfg.adapter_sha256 is not None
+    rows = adm.rows
+    widest = max(len(r.ids) for r in rows)
+    seen: dict[str, Any] = {}
+
+    def attempt(dtype: str) -> Any:
+        loaded = load_base(
+            cfg.base,
+            device=cfg.device,
+            dtype=dtype,
+            width=widest,
+            spec_from_checkpoint=spec_from_checkpoint,
+        )
+        seen["common"] = _common(loaded, budget)
+        model = loaded.tower.model
+        check_rows_fit_vocab(rows, loaded.tower.vocab_size)
+        torch.manual_seed(cfg.seed)
+        lora.attach_lora(model, seed=cfg.seed)
+        load_adapter(model, cfg.adapter, cfg.adapter_sha256)
+        seen["model"] = model
+        return forward_rows(
+            model,
+            rows,
+            device=cfg.device,
+            max_batch_tokens=budget,
+            cap_s=cfg.wall_clock_cap_s,
+            want="logits",
+        )
+
+    def release() -> None:
+        seen.pop("model", None)
+        gc.collect()
+        if hasattr(torch, "mps") and hasattr(torch.mps, "empty_cache"):
+            torch.mps.empty_cache()
+
+    logits, used, departure = with_fp32_fallback(attempt, release=release)
+    return {
+        **seen["common"],
+        **write_logits(cfg, adm, logits, used),
+        "scorer_dtype": used,
+        "scorer_dtype_departure": departure,
+        "pytorch_enable_mps_fallback": os.environ.get("PYTORCH_ENABLE_MPS_FALLBACK"),
+    }
+
+
+def write_logits(cfg: RunConfig, adm: RowsAdmission, logits: Any, dtype: str) -> dict[str, Any]:
+    rows = adm.rows
+    path = cfg.out / "logits.f32"
+    logits.astype("<f4").tofile(path)
+    index = {
+        "format": LOGITS_FORMAT,
+        "n": len(rows),
+        "kmax": int(logits.shape[1]),
+        "k": [r.k for r in rows],
+        "slots": [r.slot for r in rows],
+        "ordinals": [r.i for r in rows],
+        "rows_manifest_sha256": adm.manifest_sha256,
+        "adapter_sha256": cfg.adapter_sha256,
+        "dtype": dtype,
+        "device": cfg.device,
+    }
+    (cfg.out / "index.json").write_text(json.dumps(index, sort_keys=True), encoding="utf-8")
+    return {
+        "logits_sha256": file_sha256(path),
+        "adapter_sha256": cfg.adapter_sha256,
+        "termination": "steps_exhausted",
+    }
 
 
 def checkpointing_state(model: Any) -> dict[str, Any]:
@@ -934,6 +1200,137 @@ def compare_logits(logits_a: Any, logits_b: Any, k: Sequence[int]) -> dict[str, 
     return {"rows": int(a.shape[0]), "argmax_flips": flips, "max_abs_diff": worst}
 
 
+def gate_verdict(
+    logits_cuda: Any,
+    logits_mps: Any,
+    k: Sequence[int],
+    slots: Sequence[str],
+    pinned_n: Mapping[str, Any],
+) -> dict[str, Any]:
+    """The quick2 gate: per slot, letter argmax over each row's first K, CUDA vs MPS. A slot passes
+    iff flips * 200 <= n (gate.bound in integers) and n >= 500 (else not_run). A non-finite value
+    among a row's first K, on either side, stops the arm. Pooled agreement is reported only."""
+    import numpy as np
+
+    a = np.asarray(logits_cuda, dtype=np.float32)
+    b = np.asarray(logits_mps, dtype=np.float32)
+    if a.shape != b.shape or a.ndim != 2 or a.shape[0] != len(k) or len(k) != len(slots):
+        raise JobLoraRefusal(f"cannot compare logits of shape {a.shape} and {b.shape}")
+    per: dict[str, dict[str, Any]] = {}
+    non_finite: list[int] = []
+    worst = 0.0
+    for s in SLOTS:
+        idx = [n for n, sl in enumerate(slots) if sl == s]
+        if len(idx) != pinned_n.get(s):
+            raise JobLoraRefusal(
+                f"{s}: {len(idx)} rows, not the amendment's n_slot {pinned_n.get(s)!r}"
+            )
+        flips = 0
+        for n in idx:
+            ra, rb = a[n, : k[n]], b[n, : k[n]]
+            if not (np.isfinite(ra).all() and np.isfinite(rb).all()):
+                non_finite.append(n)
+                continue
+            flips += int(np.argmax(ra) != np.argmax(rb))
+            worst = max(worst, float(np.abs(ra - rb).max()))
+        n_slot = len(idx)
+        if n_slot < QUICK2_MIN_ROWS_PER_SLOT:
+            verdict = "not_run"
+        else:
+            verdict = "pass" if flips * QUICK2_FLIP_DENOMINATOR <= n_slot else "fail"
+        per[s] = {
+            "n": n_slot,
+            "flips": flips,
+            "allowed_flips": n_slot // QUICK2_FLIP_DENOMINATOR,
+            "agreement": (n_slot - flips) / n_slot if n_slot else None,
+            "verdict": verdict,
+        }
+    total = sum(p["n"] for p in per.values())
+    reasons = [f"{s}: {p['verdict']}" for s, p in per.items() if p["verdict"] != "pass"]
+    if non_finite:
+        reasons.append(
+            f"non-finite letter logits on {len(non_finite)} row(s), first {non_finite[:8]}"
+        )
+    return {
+        "per_slot": per,
+        "pooled_agreement_reported_only": (total - sum(p["flips"] for p in per.values())) / total
+        if total
+        else None,
+        "max_abs_diff_reported_only": worst,
+        "non_finite_rows": len(non_finite),
+        "gate": "pass" if not reasons else "stop",
+        "stop_reasons": reasons,
+        "bound": "per slot flips * 200 <= n (agreement >= 0.995); n < 500 is not_run",
+    }
+
+
+def run_compare_gate(
+    registration: Path, dir_cuda: Path, dir_mps: Path, train_ledger: Path, ledger: Path
+) -> dict[str, Any]:
+    """Once: refuse unless both sides read the same gate rows with the adapter the quick2 train row
+    wrote, then write one verdict row."""
+    reg = load_registration(registration)
+    if reg.binding is not QUICK2_BINDING or not isinstance(reg.gate, dict):
+        raise JobLoraRefusal("compare-gate is the quick2 gate, with its amendment's pins")
+    kind = f"{QUICK2_BINDING.kind_prefix}-gate-verdict"
+    if Path(ledger).exists() and any(
+        json.loads(line).get("kind") == kind
+        for line in Path(ledger).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ):
+        raise JobLoraRefusal(f"{ledger} already holds a {kind} row: the comparison runs once")
+    idx = []
+    for d, device in ((dir_cuda, "cuda"), (dir_mps, "mps")):
+        index = _loads((Path(d) / "index.json").read_text(encoding="utf-8"), str(d))
+        if index.get("format") != LOGITS_FORMAT or index.get("device") != device:
+            raise JobLoraRefusal(f"{d}: not a {device} {LOGITS_FORMAT} directory")
+        idx.append(index)
+    a_idx, b_idx = idx
+    for key in ("rows_manifest_sha256", "ordinals", "slots", "k", "adapter_sha256", "kmax"):
+        if a_idx.get(key) != b_idx.get(key):
+            raise JobLoraRefusal(f"the two sides differ in {key}")
+    trains = [
+        json.loads(line)
+        for line in Path(train_ledger).read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    done = [
+        r
+        for r in trains
+        if r.get("kind") == f"{QUICK2_BINDING.kind_prefix}-train"
+        and r.get("status") == "completed"
+        and r.get("registration", {}).get("sha256") == reg.sha256
+    ]
+    if len(done) != 1 or not done[0].get("adapters"):
+        raise JobLoraRefusal(f"{train_ledger}: not exactly one completed quick2 train row")
+    adapter = done[0]["adapters"][-1]["sha256"]
+    if a_idx["adapter_sha256"] != adapter:
+        raise JobLoraRefusal("the logits were not made with the quick2 train row's adapter")
+    a = read_f32_matrix(Path(dir_cuda) / "logits.f32", a_idx["kmax"])
+    b = read_f32_matrix(Path(dir_mps) / "logits.f32", b_idx["kmax"])
+    result = gate_verdict(a, b, a_idx["k"], a_idx["slots"], reg.gate["n_slot_after_filter"])
+    row = {
+        "family": QUICK2_BINDING.family,
+        "kind": kind,
+        "quick": True,
+        "quick_reason": "quick (rule 8): the successor's synthetic gate; cannot promote",
+        "label": reg.label,
+        "exception": None,
+        "registration": {"path": QUICK2_REL, "sha256": reg.sha256, "name": QUICK2_NAME},
+        "cuda_logits_sha256": file_sha256(Path(dir_cuda) / "logits.f32"),
+        "mps_logits_sha256": file_sha256(Path(dir_mps) / "logits.f32"),
+        "mps_dtype": b_idx.get("dtype"),
+        "rows_manifest_sha256": a_idx["rows_manifest_sha256"],
+        "adapter_sha256": adapter,
+        "cites_train_run_id": done[0].get("run_id"),
+        "run_id": str(uuid.uuid4()),
+        "ts_utc": datetime.now(UTC).isoformat(),
+        **result,
+    }
+    append_row(Path(ledger), row)
+    return row
+
+
 def read_f32_matrix(path: Path, width: int) -> Any:
     import numpy as np
 
@@ -1089,6 +1486,8 @@ def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[
             "parity-floor rows directory, and a parity-floor directory (bare contexts, not slot "
             "prompts) is read by no other mode"
         )
+    if reg.binding is QUICK2_BINDING:
+        return check_quick2_config(cfg, adm)
     departures = []
     if cfg.epochs is not None and cfg.epochs != reg.epochs:
         departures.append(f"epochs {cfg.epochs} (registered {reg.epochs})")
@@ -1101,6 +1500,36 @@ def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[
     if cfg.dtype != "bf16" or cfg.device != "cuda":
         departures.append(f"device/dtype {cfg.device}/{cfg.dtype} (registered: cuda bf16)")
     return departures
+
+
+def check_quick2_config(cfg: RunConfig, adm: RowsAdmission) -> list[str]:
+    """The successor's synthetic gate: the 50-step gate adapter on CUDA over the J4 floor, and
+    letter logits over the gate rows on CUDA or (the score side) MPS. bf16 on the command line;
+    fp32 on MPS only through the registered fallback (``mps_logits_with_fallback``)."""
+    if cfg.dtype != "bf16":
+        raise JobLoraRefusal("job-model-lora-quick2 runs bf16 (an MPS fp32 is the fallback only)")
+    if cfg.mode == "train":
+        if adm.scope != "synthetic-only" or cfg.device != "cuda":
+            raise JobLoraRefusal(
+                "the quick2 gate adapter trains on CUDA over a synthetic-only (J4 floor) export"
+            )
+        if cfg.max_steps != QUICK2_GATE_STEPS or cfg.seed != QUICK2_GATE_SEED:
+            raise JobLoraRefusal(
+                f"the quick2 gate adapter is --max-steps {QUICK2_GATE_STEPS} at seed "
+                f"{QUICK2_GATE_SEED} (gate.adapter)"
+            )
+        if cfg.epochs is not None or cfg.max_batch_tokens is not None:
+            raise JobLoraRefusal("the quick2 gate adapter runs the registered schedule and budget")
+        return []
+    if cfg.mode == "smoke-logits":
+        if adm.scope != "gate-rows" or cfg.device not in ("cuda", "mps"):
+            raise JobLoraRefusal(
+                "quick2 smoke-logits reads a gate-rows export on CUDA or MPS"
+            )
+        if cfg.max_batch_tokens is not None:
+            raise JobLoraRefusal("the quick2 forwards use the registered 16,384-token budget")
+        return []
+    raise JobLoraRefusal(f"mode {cfg.mode} is not part of the quick2 gate")
 
 
 def check_out_fresh(out: Path) -> None:
@@ -1172,20 +1601,21 @@ def environment(device: str) -> dict[str, Any]:
 def base_row(
     cfg: RunConfig, reg: Registration, adm: RowsAdmission, kind: str, departures: list[str]
 ) -> dict[str, Any]:
+    b = reg.binding
     reasons = [
-        "quick (rule 8): exploratory J5 arm; cannot promote",
+        f"quick (rule 8): exploratory {b.name}; cannot promote",
         f"mode {cfg.mode}",
         f"rows_scope {adm.scope}",
         *departures,
     ]
     return {
-        "family": FAMILY,
+        "family": b.family,
         "kind": kind,
         "quick": True,
         "quick_reason": "; ".join(reasons),
         "label": reg.label,
-        "exception": EXCEPTION_ID,
-        "registration": {"path": REGISTRATION_REL, "sha256": reg.sha256, "name": REGISTRATION_NAME},
+        "exception": b.exception if b.exception_in_force else None,
+        "registration": {"path": b.rel, "sha256": reg.sha256, "name": b.name},
         "rows_manifest_sha256": adm.manifest_sha256,
         "rows_scope": adm.scope,
         "rows": adm.manifest["counts"],
@@ -1218,11 +1648,7 @@ def run(
     widest = max(len(r.ids) for r in rows)
     if widest > budget:
         raise JobLoraRefusal(f"a {widest}-token row exceeds --max-batch-tokens {budget}")
-    kind = {
-        "train": "job-model-j5-quick-train",
-        "smoke-parity": "job-model-j5-quick-smoke-parity",
-        "smoke-logits": "job-model-j5-quick-smoke-logits",
-    }[cfg.mode]
+    kind = f"{reg.binding.kind_prefix}-{cfg.mode}"
     ledger = cfg.out / "ledger.jsonl"
     cfg.out.mkdir(parents=True, exist_ok=True)
     head = base_row(cfg, reg, adm, kind, departures)
@@ -1288,6 +1714,12 @@ def _run_mode(
     from qd_train import lora
 
     rows = adm.rows
+    quick2 = reg.binding is QUICK2_BINDING
+    # The successor's CUDA side runs with TF32 off, set and read back before step 0
+    # (amendment_2026_11_19_gate_readings_and_row_pins.death_before_logits_reading.tf32).
+    tf32 = set_tf32("off") if quick2 and cfg.device == "cuda" else None
+    if quick2 and cfg.mode == "smoke-logits" and cfg.device == "mps":
+        return mps_gate_logits(cfg, adm, budget, spec_from_checkpoint)
     widest = max(len(r.ids) for r in rows)
     loaded = load_base(
         cfg.base,
@@ -1298,13 +1730,9 @@ def _run_mode(
     )
     model = loaded.tower.model
     check_rows_fit_vocab(rows, loaded.tower.vocab_size)
-    common: dict[str, Any] = {
-        "train.linear_attention_kernels": json.dumps(loaded.kernels, sort_keys=True),
-        "base_safetensors_sha256": loaded.stored.safetensors_sha256,
-        "dtype_map_sha256": loaded.stored.dtype_map_sha256,
-        "attn_implementation": loaded.tower.attn_implementation,
-        "batching": {"max_batch_tokens": budget, "shuffle_window": SHUFFLE_WINDOW},
-    }
+    common = _common(loaded, budget)
+    if tf32 is not None:
+        common["tf32"] = tf32
     if cfg.device == "cpu":
         torch.use_deterministic_algorithms(True)
     if cfg.mode == "smoke-parity":
@@ -1379,26 +1807,7 @@ def _run_mode(
             cap_s=cfg.wall_clock_cap_s,
             want="logits",
         )
-        path = cfg.out / "logits.f32"
-        logits.astype("<f4").tofile(path)
-        index = {
-            "format": LOGITS_FORMAT,
-            "n": len(rows),
-            "kmax": int(logits.shape[1]),
-            "k": [r.k for r in rows],
-            "ordinals": [r.i for r in rows],
-            "rows_manifest_sha256": adm.manifest_sha256,
-            "adapter_sha256": cfg.adapter_sha256,
-            "dtype": cfg.dtype,
-            "device": cfg.device,
-        }
-        (cfg.out / "index.json").write_text(json.dumps(index, sort_keys=True), encoding="utf-8")
-        return {
-            **common,
-            "logits_sha256": file_sha256(path),
-            "adapter_sha256": cfg.adapter_sha256,
-            "termination": "steps_exhausted",
-        }
+        return {**common, **write_logits(cfg, adm, logits, cfg.dtype)}
     # load_text_tower leaves train mode on; train_adapter reads it back and refuses otherwise.
     model.train()
     result = train_adapter(
@@ -1472,11 +1881,21 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     p.add_argument("--compare-a", type=Path)
     p.add_argument("--compare-b", type=Path)
+    p.add_argument("--train-ledger", type=Path, help="compare-gate: the quick2 train run's ledger")
+    p.add_argument("--ledger", type=Path, help="compare-gate: where its one verdict row goes")
     return p.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     a = parse_args(argv)
+    if a.mode == "compare-gate":
+        need = ("registration", "compare_a", "compare_b", "train_ledger", "ledger")
+        missing = [n for n in need if getattr(a, n) is None]
+        if missing:
+            raise JobLoraRefusal(f"compare-gate needs {missing}")
+        row = run_compare_gate(a.registration, a.compare_a, a.compare_b, a.train_ledger, a.ledger)
+        print(json.dumps(row, indent=2, sort_keys=True))
+        return 0 if row["gate"] == "pass" else 4
     if a.mode.startswith("compare-"):
         if a.compare_a is None or a.compare_b is None:
             raise JobLoraRefusal("compare modes need --compare-a and --compare-b")

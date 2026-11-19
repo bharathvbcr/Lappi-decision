@@ -56,7 +56,7 @@ KERNELS: Final[tuple[str, ...]] = (
     "chunk_gated_delta_rule",
     "recurrent_gated_delta_rule",
 )
-TF32_MODES: Final[tuple[str, ...]] = ("as-found", "off", "on")
+TF32_MODES: Final[tuple[str, ...]] = drv.TF32_MODES
 DTYPE: Final[str] = "fp32"
 MAX_BATCH_TOKENS: Final[int] = 16384
 
@@ -157,32 +157,16 @@ def admit_rows(rows_dir: Path, reg: Registration) -> tuple[drv.Row, ...]:
     return tuple(rows)
 
 
-def tf32_state() -> dict[str, Any]:
-    import torch
-
-    return {
-        "cuda_matmul_allow_tf32": bool(torch.backends.cuda.matmul.allow_tf32),
-        "cudnn_allow_tf32": bool(torch.backends.cudnn.allow_tf32),
-        "float32_matmul_precision": torch.get_float32_matmul_precision(),
-    }
+#: The TF32 flags' one implementation lives in the driver, which the quick2 gate shares.
+tf32_state = drv.tf32_state
 
 
 def set_tf32(mode: str) -> dict[str, Any]:
     """Set the registered TF32 flags (``as-found`` sets nothing) and read them back."""
-    import torch
-
-    if mode not in TF32_MODES:
-        raise AttributionRefusal(f"tf32 mode {mode!r}")
-    if mode != "as-found":
-        on = mode == "on"
-        torch.backends.cuda.matmul.allow_tf32 = on
-        torch.backends.cudnn.allow_tf32 = on
-        torch.set_float32_matmul_precision("high" if on else "highest")
-    state = tf32_state()
-    want = {"on": (True, True, "high"), "off": (False, False, "highest")}.get(mode)
-    if want is not None and tuple(state.values()) != want:
-        raise AttributionRefusal(f"TF32 read-back {state} is not the registered {mode!r}")
-    return state
+    try:
+        return drv.set_tf32(mode)
+    except drv.JobLoraRefusal as exc:
+        raise AttributionRefusal(str(exc)) from exc
 
 
 def module_functions() -> dict[str, str]:

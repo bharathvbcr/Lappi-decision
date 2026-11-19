@@ -32,6 +32,14 @@
 //! (amendment_2026_11_19_env_pin_and_parity_input). The driver reads a parity-floor directory in
 //! smoke-parity only and never trains on it.
 //!
+//! **Two registrations (a closed table, [`Bound`]).** The stopped J5 arm (its exception's manifests
+//! go through the door, which now refuses that exception) and the successor
+//! `job-model-lora-quick2` (`campaign/job-model-lora-quick2-preregistered.json`), which names an
+//! exception it does not hold in force: it exports synthetic rows only, in two scopes,
+//! `synthetic-only` (the J4 floor, for its 50-step gate adapter) and `gate-rows` (its generated gate
+//! floor minus every context the J4 floor holds, held to the pins its gate amendment records, as
+//! slot prompts). Its manifests state no exception, no pool pin and `synthetic: true`.
+//!
 //! Output: `<out>/{rows.jsonl, manifest.json}` and nothing else, plus `<out>.mac-index.jsonl`
 //! beside the directory, never inside it: it maps each ordinal back to its source row (pool line,
 //! row id, posting key, row_version_sha256) and never uploads. No error names a row's text.
@@ -57,6 +65,41 @@ use crate::zero_shot::{self, Prompt};
 
 /// The registration the exception is bound to, as the manifest names it.
 pub const REGISTRATION_REL: &str = "campaign/job-model-j5-lora-quick-preregistered.json";
+/// The successor quick arm's registration (job-model-lora-quick2-2026-11-19).
+pub const QUICK2_REGISTRATION_REL: &str = "campaign/job-model-lora-quick2-preregistered.json";
+/// The exception the successor names and does not hold in force: it exports synthetic rows only,
+/// states no exception in its manifests, and never reaches the cloud-train-rows door.
+pub const QUICK2_EXCEPTION_ID: &str = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS";
+/// Where the successor's record-only amendment pins the gate rows.
+const QUICK2_GATE_PINS: &str = "/amendment_2026_11_19_gate_readings_and_row_pins/gate_rows_pins";
+
+/// The registration an export is bound to: a closed table of two, keyed by the registration's
+/// `exception` field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Bound {
+    /// The stopped J5 arm: train, synthetic-only and parity-floor, every one through the door
+    /// (which refuses its stopped exception).
+    J5,
+    /// The successor's synthetic gate: synthetic-only (the J4 floor, for the 50-step gate adapter)
+    /// and gate-rows. No pool file, no door, no exception in force.
+    Quick2,
+}
+
+impl Bound {
+    pub fn registration_rel(self) -> &'static str {
+        match self {
+            Bound::J5 => REGISTRATION_REL,
+            Bound::Quick2 => QUICK2_REGISTRATION_REL,
+        }
+    }
+
+    pub fn admits(self, scope: &str) -> bool {
+        match self {
+            Bound::J5 => matches!(scope, "train" | "synthetic-only" | "parity-floor"),
+            Bound::Quick2 => matches!(scope, "synthetic-only" | "gate-rows"),
+        }
+    }
+}
 const REGISTRATION_FORMAT: &str = "lappi-job-preregistration.v1";
 const POOL_REPORT_FORMAT: &str = "qd-job-pool.v2";
 /// The keys of one `rows.jsonl` line, exactly. Nothing that names a posting, a teacher or a
@@ -100,6 +143,9 @@ pub enum Rows<'a> {
     /// The floor only, each row's ids its bare context as `cut_verbatim` cut it for the J4 floor
     /// features (the CUDA parity smoke's input).
     ParityFloor,
+    /// The successor's gate rows: the generated gate floor (`qd-prep job-floor`, its own config),
+    /// minus every row whose context the J4 floor holds, as slot prompts.
+    GateRows(&'a Path),
 }
 
 impl Rows<'_> {
@@ -109,6 +155,7 @@ impl Rows<'_> {
             Rows::Train(_) => "train",
             Rows::SyntheticOnly => "synthetic-only",
             Rows::ParityFloor => "parity-floor",
+            Rows::GateRows(_) => "gate-rows",
         }
     }
 }
@@ -130,6 +177,44 @@ struct Pins {
     pool_report: String,
     floor_rows: String,
     base_safetensors: String,
+    /// The successor's gate pins, from its amendment (absent for J5).
+    gate: Option<GatePins>,
+}
+
+struct GatePins {
+    /// `qd-prep job-floor`'s rows.jsonl, before the filter.
+    generated: String,
+    /// The kept lines (each with its newline), after the filter.
+    filtered: String,
+    /// Rows per family after the filter.
+    n_slot: BTreeMap<String, u64>,
+}
+
+fn gate_pins(reg: &Value) -> Result<Option<GatePins>, String> {
+    let Some(g) = reg.pointer(QUICK2_GATE_PINS) else {
+        return Ok(None);
+    };
+    let at = |key: &str| pin_of(reg, &format!("{QUICK2_GATE_PINS}/{key}"));
+    let counts = g
+        .get("n_slot_after_filter")
+        .and_then(Value::as_object)
+        .ok_or("the gate pins state no n_slot_after_filter object")?;
+    let mut n_slot = BTreeMap::new();
+    for family in J5_FAMILIES {
+        let n = counts
+            .get(family)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| format!("the gate pins state no integer count for {family}"))?;
+        n_slot.insert(family.to_owned(), n);
+    }
+    if counts.len() != J5_FAMILIES.len() {
+        return Err("the gate pins count a family outside the four".into());
+    }
+    Ok(Some(GatePins {
+        generated: at("floor_rows_jsonl_sha256")?,
+        filtered: at("filtered_rows_sha256")?,
+        n_slot,
+    }))
 }
 
 /// One projected row and the Mac-side identity of its source.
@@ -179,23 +264,33 @@ fn pin_of(reg: &Value, pointer: &str) -> Result<String, String> {
     Ok(s.to_owned())
 }
 
-fn read_registration(path: &Path) -> Result<(Pins, String), String> {
+fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
     let bytes = read(path, MAX_SMALL_BYTES, "the registration")?;
     let reg: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("the registration: not JSON: {e}"))?;
     if reg["format"].as_str() != Some(REGISTRATION_FORMAT) {
         return Err(format!("the registration is not {REGISTRATION_FORMAT}"));
     }
-    if reg["exception"].as_str() != Some(J5_EXCEPTION_ID) {
-        return Err(format!("the registration does not name {J5_EXCEPTION_ID}"));
-    }
+    let bound = match reg["exception"].as_str() {
+        Some(J5_EXCEPTION_ID) => Bound::J5,
+        Some(QUICK2_EXCEPTION_ID) => Bound::Quick2,
+        _ => {
+            return Err(format!(
+                "the registration names neither {J5_EXCEPTION_ID} nor {QUICK2_EXCEPTION_ID}"
+            ));
+        }
+    };
     let pins = Pins {
         agreed_rows: pin_of(&reg, "/rows/train_real/rows_sha256")?,
         pool_report: pin_of(&reg, "/rows/train_real/pool_report_sha256")?,
         floor_rows: pin_of(&reg, "/rows/train_synthetic/rows_sha256")?,
         base_safetensors: pin_of(&reg, "/base/safetensors_sha256")?,
+        gate: match bound {
+            Bound::Quick2 => gate_pins(&reg)?,
+            Bound::J5 => None,
+        },
     };
-    Ok((pins, sha256_hex(&bytes)))
+    Ok((bound, pins, sha256_hex(&bytes)))
 }
 
 /// `Err` unless `bytes` hash to `want`.
@@ -381,9 +476,69 @@ fn real_rows(
     Ok(out)
 }
 
-fn floor_rows(
-    path: &Path,
-    pins: &Pins,
+/// The J4 floor's text, held to its registered pin.
+fn floor_text(path: &Path, pins: &Pins) -> Result<String, String> {
+    let bytes = read(path, MAX_ROWS_BYTES, "the floor rows")?;
+    held_to_pin("the floor rows", &bytes, &pins.floor_rows)?;
+    String::from_utf8(bytes).map_err(|_| "the floor rows are not UTF-8".to_owned())
+}
+
+/// One `qd-job-floor.v1` line's context sha256, recomputed from its bytes and held to the line's
+/// own `context_sha256`.
+fn context_sha(v: &Value, at: &str) -> Result<String, String> {
+    let context = text_of(v, "context", at)?;
+    let got = sha256_hex(context.as_bytes());
+    if v["context_sha256"].as_str() != Some(got.as_str()) {
+        return Err(format!("{at}: context_sha256 is not the context's sha256"));
+    }
+    Ok(got)
+}
+
+/// The gate rows: the generated gate floor held to its pin, minus every line whose context the J4
+/// floor holds (any slot or class), the kept lines held to the filtered pin and per-family counts.
+/// Returns the kept text and the dropped count.
+fn gate_text(gate: &Path, floor: &str, pins: &Pins) -> Result<(String, u64), String> {
+    let gp = pins
+        .gate
+        .as_ref()
+        .ok_or("the registration pins no gate rows (its gate amendment is absent)")?;
+    let mut j4 = std::collections::HashSet::new();
+    for (n, raw) in floor.lines().enumerate() {
+        let at = format!("floor rows line {}", n + 1);
+        let v: Value = serde_json::from_str(raw).map_err(|_| format!("{at}: not JSON"))?;
+        j4.insert(context_sha(&v, &at)?);
+    }
+    let bytes = read(gate, MAX_ROWS_BYTES, "the gate rows")?;
+    held_to_pin("the gate rows", &bytes, &gp.generated)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "the gate rows are not UTF-8".to_owned())?;
+    let (mut kept, mut dropped) = (String::new(), 0u64);
+    let mut n_slot: BTreeMap<String, u64> = BTreeMap::new();
+    for (n, raw) in text.lines().enumerate() {
+        let at = format!("gate rows line {}", n + 1);
+        let v: Value = serde_json::from_str(raw).map_err(|_| format!("{at}: not JSON"))?;
+        if j4.contains(&context_sha(&v, &at)?) {
+            dropped += 1;
+            continue;
+        }
+        *n_slot.entry(text_of(&v, "family", &at)?).or_default() += 1;
+        kept.push_str(raw);
+        kept.push('\n');
+    }
+    held_to_pin("the filtered gate rows", kept.as_bytes(), &gp.filtered)?;
+    if n_slot != gp.n_slot {
+        return Err(format!(
+            "the filtered gate rows count {n_slot:?} per family, not the pinned {:?}",
+            gp.n_slot
+        ));
+    }
+    Ok((kept, dropped))
+}
+
+/// Floor-format lines (`qd-job-floor.v1`) as projected rows; `pool` names them in the index.
+#[allow(clippy::too_many_arguments)]
+fn render_floor(
+    text: &str,
+    pool: &str,
     tok: &tokenizers::Tokenizer,
     added: &std::collections::HashSet<u32>,
     letters: &[u32],
@@ -391,13 +546,9 @@ fn floor_rows(
     first: u64,
     bare: bool,
 ) -> Result<Vec<Projected>, String> {
-    let bytes = read(path, MAX_ROWS_BYTES, "the floor rows")?;
-    held_to_pin("the floor rows", &bytes, &pins.floor_rows)?;
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| "the floor rows are not UTF-8".to_owned())?;
     let mut out = Vec::new();
     for (n, raw) in text.lines().enumerate() {
-        let at = format!("floor rows line {}", n + 1);
+        let at = format!("{pool} rows line {}", n + 1);
         let v: Value = serde_json::from_str(raw).map_err(|_| format!("{at}: not JSON"))?;
         let family = text_of(&v, "family", &at)?;
         let slot_name = slot_of_family(&family)
@@ -453,14 +604,14 @@ fn floor_rows(
             k,
             letters,
             index: json!({
-                "i": ordinal, "pool": "floor", "line": n + 1, "slot": family,
+                "i": ordinal, "pool": pool, "line": n + 1, "slot": family,
                 "r": v["r"], "context_sha256": v["context_sha256"],
             }),
             vani: None,
         });
     }
     if out.is_empty() {
-        return Err("the floor rows hold no line".into());
+        return Err(format!("the {pool} rows hold no line"));
     }
     Ok(out)
 }
@@ -498,7 +649,14 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             index.display()
         ));
     }
-    let (pins, registration_sha256) = read_registration(io.registration)?;
+    let (bound, pins, registration_sha256) = read_registration(io.registration)?;
+    let scope = io.rows.scope();
+    if !bound.admits(scope) {
+        return Err(format!(
+            "{} admits no {scope} export",
+            bound.registration_rel()
+        ));
+    }
     let tok_bytes = read(io.tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
     let tokenizer_sha256 = sha256_hex(&tok_bytes);
     let tok = tokenizers::Tokenizer::from_bytes(&tok_bytes)
@@ -509,19 +667,20 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
 
     let mut rows = match &io.rows {
         Rows::Train(pool) => real_rows(pool, &pins, &tok, &added, &letters, &specs, 0)?,
-        Rows::SyntheticOnly | Rows::ParityFloor => Vec::new(),
+        Rows::SyntheticOnly | Rows::ParityFloor | Rows::GateRows(_) => Vec::new(),
     };
     let first = rows.len() as u64;
     let bare = matches!(io.rows, Rows::ParityFloor);
-    rows.extend(floor_rows(
-        io.floor_rows,
-        &pins,
-        &tok,
-        &added,
-        &letters,
-        &specs,
-        first,
-        bare,
+    let floor = floor_text(io.floor_rows, &pins)?;
+    let (text, pool, dropped) = match &io.rows {
+        Rows::GateRows(gate) => {
+            let (kept, dropped) = gate_text(gate, &floor, &pins)?;
+            (kept, "gate", Some(dropped))
+        }
+        _ => (floor, "floor", None),
+    };
+    rows.extend(render_floor(
+        &text, pool, &tok, &added, &letters, &specs, first, bare,
     )?);
 
     let mut by_slot: BTreeMap<&str, u64> = BTreeMap::new();
@@ -544,40 +703,83 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     }
     let body = joined(&lines);
     let rows_sha256 = sha256_hex(body.as_bytes());
-    let manifest = json!({
-        "format": J5_EXPORT_FORMAT,
-        "exception": J5_EXCEPTION_ID,
-        "registration": REGISTRATION_REL,
-        "registration_sha256": registration_sha256,
-        "split": "train",
-        "redacted": true,
-        "run_target": format!("cloud-train-rows:{J5_EXCEPTION_ID}"),
-        "rows_scope": io.rows.scope(),
-        "pins": {
-            "agreed_rows_sha256": pins.agreed_rows,
-            "pool_report_sha256": pins.pool_report,
-            "floor_rows_sha256": pins.floor_rows,
-            "base_safetensors_sha256": pins.base_safetensors,
-            "tokenizer_json_sha256": tokenizer_sha256,
-        },
-        "counts": {
-            "rows": rows.len() as u64,
-            "by_slot": by_slot,
-            "by_source": {"real": real, "synthetic": synthetic},
-            "max_len": max_len,
-        },
-        "files": [{"name": "rows.jsonl", "sha256": rows_sha256, "bytes": body.len() as u64}],
-        "code_commit": io.code_commit,
+    let counts = json!({
+        "rows": rows.len() as u64,
+        "by_slot": by_slot,
+        "by_source": {"real": real, "synthetic": synthetic},
+        "max_len": max_len,
     });
+    let files_entry =
+        json!([{"name": "rows.jsonl", "sha256": rows_sha256, "bytes": body.len() as u64}]);
     let vani: Vec<VaniRow> = rows.iter().filter_map(|r| r.vani.clone()).collect();
-    check_cloud_train_rows(
-        J5_EXCEPTION_ID,
-        &vani,
-        Some(&manifest),
-        io.door_pool_pin,
-        io.door_stopped,
-    )
-    .map_err(|e| format!("the export manifest does not pass the cloud-train-rows door: {e}"))?;
+    let manifest = match bound {
+        Bound::J5 => {
+            let manifest = json!({
+                "format": J5_EXPORT_FORMAT,
+                "exception": J5_EXCEPTION_ID,
+                "registration": REGISTRATION_REL,
+                "registration_sha256": registration_sha256,
+                "split": "train",
+                "redacted": true,
+                "run_target": format!("cloud-train-rows:{J5_EXCEPTION_ID}"),
+                "rows_scope": scope,
+                "pins": {
+                    "agreed_rows_sha256": pins.agreed_rows,
+                    "pool_report_sha256": pins.pool_report,
+                    "floor_rows_sha256": pins.floor_rows,
+                    "base_safetensors_sha256": pins.base_safetensors,
+                    "tokenizer_json_sha256": tokenizer_sha256,
+                },
+                "counts": counts,
+                "files": files_entry,
+                "code_commit": io.code_commit,
+            });
+            check_cloud_train_rows(
+                J5_EXCEPTION_ID,
+                &vani,
+                Some(&manifest),
+                io.door_pool_pin,
+                io.door_stopped,
+            )
+            .map_err(|e| {
+                format!("the export manifest does not pass the cloud-train-rows door: {e}")
+            })?;
+            manifest
+        }
+        Bound::Quick2 => {
+            // Synthetic rows only: no exception is in force, so no row of a pool may be here.
+            if !vani.is_empty() || real != 0 {
+                return Err(
+                    "a quick2 export holds a pool row; it exports synthetic rows only".into(),
+                );
+            }
+            let mut p = json!({
+                "floor_rows_sha256": pins.floor_rows,
+                "base_safetensors_sha256": pins.base_safetensors,
+                "tokenizer_json_sha256": tokenizer_sha256,
+            });
+            let mut c = counts;
+            if let (Some(gp), Some(dropped)) = (&pins.gate, dropped) {
+                p["gate_rows_sha256"] = json!(gp.generated);
+                p["gate_filtered_rows_sha256"] = json!(gp.filtered);
+                c["dropped_as_j4_floor"] = json!(dropped);
+            }
+            json!({
+                "format": J5_EXPORT_FORMAT,
+                "exception": Value::Null,
+                "registration": QUICK2_REGISTRATION_REL,
+                "registration_sha256": registration_sha256,
+                "split": "train",
+                "synthetic": true,
+                "run_target": "cloud",
+                "rows_scope": scope,
+                "pins": p,
+                "counts": c,
+                "files": files_entry,
+                "code_commit": io.code_commit,
+            })
+        }
+    };
 
     let index_body = joined(&index_lines);
     files::write_new_file(&index, index_body.as_bytes())?;

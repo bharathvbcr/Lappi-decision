@@ -786,3 +786,331 @@ def test_compare_logits_counts_argmax_flips_over_the_valid_options_only():
     assert drv.compare_logits(a, b, [2, 2])["argmax_flips"] == 1
     with pytest.raises(drv.JobLoraRefusal, match="non-finite"):
         drv.compare_logits(a, b, [3, 3])
+
+
+# --- the successor's synthetic gate (job-model-lora-quick2) ------------------------------------
+
+REAL_QUICK2 = REPO / drv.QUICK2_REL
+QUICK2_STEPS = drv.QUICK2_GATE_STEPS
+
+
+def fake_quick2(tmp: Path, monkeypatch: pytest.MonkeyPatch, base_sha: str, n_slot: dict,
+                gate_sha: str = HEX, filtered_sha: str = HEX) -> Path:
+    """The real quick2 registration with the tiny base pin and a gate amendment, repointed as the
+    table's quick2 file (the one seam tests use)."""
+    data = json.loads(REAL_QUICK2.read_text(encoding="utf-8"))
+    data["base"]["safetensors_sha256"] = base_sha
+    data[drv.QUICK2_AMENDMENT] = {"gate_rows_pins": {
+        "floor_rows_jsonl_sha256": gate_sha,
+        "filtered_rows_sha256": filtered_sha,
+        "n_slot_after_filter": n_slot,
+    }}
+    path = tmp / "quick2.json"
+    path.write_text(json.dumps(data, indent=1), encoding="utf-8")
+    monkeypatch.setattr(drv, "QUICK2_REGISTRATION_PATH", path)
+    return path
+
+
+def n_slot_of(rows: list[dict]) -> dict:
+    return {s: sum(r["slot"] == s for r in rows) for s in drv.SLOTS}
+
+
+def write_quick2_export(tmp: Path, rows: list[dict], reg: Path, base_sha: str, *,
+                        scope: str = "gate-rows", edit=None, name: str = "q2") -> Path:
+    d = tmp / name
+    d.mkdir()
+    (d / "rows.jsonl").write_text(
+        "\n".join(json.dumps(r, separators=(",", ":")) for r in rows) + "\n", encoding="utf-8"
+    )
+    data = json.loads(reg.read_text(encoding="utf-8"))
+    pins = {
+        "floor_rows_sha256": data["rows"]["train_synthetic"]["rows_sha256"],
+        "base_safetensors_sha256": base_sha,
+        "tokenizer_json_sha256": HEX,
+    }
+    if scope == "gate-rows":
+        g = data[drv.QUICK2_AMENDMENT]["gate_rows_pins"]
+        pins["gate_rows_sha256"] = g["floor_rows_jsonl_sha256"]
+        pins["gate_filtered_rows_sha256"] = g["filtered_rows_sha256"]
+    manifest = {
+        "format": drv.ROWS_FORMAT,
+        "exception": None,
+        "registration": drv.QUICK2_REL,
+        "registration_sha256": sha(reg),
+        "split": "train",
+        "synthetic": True,
+        "run_target": "cloud",
+        "rows_scope": scope,
+        "pins": pins,
+        "counts": {
+            "rows": len(rows),
+            "by_slot": {s: n for s, n in n_slot_of(rows).items() if n},
+            "by_source": {s: sum(r["source"] == s for r in rows) for s in drv.SOURCES},
+            "max_len": max(len(r["ids"]) for r in rows),
+        },
+        "files": [{"name": "rows.jsonl", "sha256": sha(d / "rows.jsonl"),
+                   "bytes": (d / "rows.jsonl").stat().st_size}],
+        "code_commit": "0" * 40,
+    }
+    if edit:
+        edit(manifest)
+    (d / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def q2world(tmp_path, monkeypatch, snapshot):
+    base_sha = sha(snapshot / "model.safetensors")
+    rows = make_rows(12)
+    reg = fake_quick2(tmp_path, monkeypatch, base_sha, n_slot_of(rows))
+    return tmp_path, reg, base_sha, rows
+
+
+def test_the_table_binds_two_files_keeps_j5_stopped_and_loads_quick2_with_its_gate_pins(
+    q2world, tmp_path
+):
+    _, reg_path, _, rows = q2world
+    reg = drv.load_registration(reg_path)
+    assert reg.binding is drv.QUICK2_BINDING and reg.gate["n_slot_after_filter"] == n_slot_of(rows)
+    assert {b.name for b in drv.REGISTRATIONS} == {drv.REGISTRATION_NAME, drv.QUICK2_NAME}
+    stopped = drv.STOPPED_REGISTRATIONS
+    assert stopped == {drv.REGISTRATION_REL: drv.J5_BINDING.stopped}
+    with pytest.raises(drv.JobLoraRefusal, match="stopped"):
+        drv.load_registration(REAL_REGISTRATION)
+    copy = tmp_path / "elsewhere.json"
+    copy.write_text(reg_path.read_text(encoding="utf-8"), encoding="utf-8")
+    with pytest.raises(drv.JobLoraRefusal, match="exactly"):
+        drv.load_registration(copy)
+    data = json.loads(reg_path.read_text(encoding="utf-8"))
+    for edit, why in (({"exception": drv.EXCEPTION_ID}, "exception"),
+                      ({"name": drv.REGISTRATION_NAME}, "name")):
+        reg_path.write_text(json.dumps({**data, **edit}), encoding="utf-8")
+        with pytest.raises(drv.JobLoraRefusal, match=why):
+            drv.load_registration(reg_path)
+
+
+def test_quick2_admits_its_gate_rows_and_refuses_what_it_does_not_hold(q2world):
+    tmp, reg_path, base_sha, rows = q2world
+    reg = drv.load_registration(reg_path)
+    adm = drv.admit_rows(write_quick2_export(tmp, rows, reg_path, base_sha), reg)
+    assert adm.scope == "gate-rows" and len(adm.rows) == 12
+    cases = [
+        ("j5-exc", lambda m: m.update(exception=drv.EXCEPTION_ID), None, "exception"),
+        ("train", lambda m: m.update(rows_scope="train"), None, "rows_scope"),
+        ("parity", lambda m: m.update(rows_scope="parity-floor"), None, "rows_scope"),
+        ("pool-pin", lambda m: m["pins"].update(agreed_rows_sha256=HEX), None, "pool file"),
+        ("gate-pin", lambda m: m["pins"].update(gate_rows_sha256="cd" * 32), None, "gate_rows"),
+        ("target", lambda m: m.update(run_target=drv.RUN_TARGET), None, "run_target"),
+        ("synthetic", lambda m: m.pop("synthetic"), None, "synthetic true"),
+    ]
+    for name, edit, _rows, why in cases:
+        d = write_quick2_export(tmp, rows, reg_path, base_sha, edit=edit, name=name)
+        with pytest.raises(drv.JobLoraRefusal, match=why):
+            drv.admit_rows(d, reg)
+    fewer = rows[:-1]
+    d = write_quick2_export(tmp, fewer, reg_path, base_sha, name="fewer")
+    with pytest.raises(drv.JobLoraRefusal, match="per slot"):
+        drv.admit_rows(d, reg)
+    real = make_rows(12, source="real")
+    d = write_quick2_export(tmp, real, reg_path, base_sha, name="real")
+    with pytest.raises(drv.JobLoraRefusal, match="synthetic"):
+        drv.admit_rows(d, reg)
+
+
+def test_quick2_config_is_the_registered_gate_shape(q2world, snapshot):
+    tmp, reg_path, base_sha, rows = q2world
+    reg = drv.load_registration(reg_path)
+    gate = drv.admit_rows(write_quick2_export(tmp, rows, reg_path, base_sha, name="g"), reg)
+    floor = drv.admit_rows(
+        write_quick2_export(tmp, rows, reg_path, base_sha, scope="synthetic-only", name="f"), reg
+    )
+    out = tmp / "out"
+    train = dict(mode="train", device="cuda", dtype="bf16", seed=0, epochs=None,
+                 max_batch_tokens=None, max_steps=QUICK2_STEPS)
+    cfg = cfg_for(floor.directory, snapshot, out, reg_path, **train)
+    assert drv.check_config(cfg, reg, floor) == []
+    logits = dict(mode="smoke-logits", device="mps", dtype="bf16", seed=0, epochs=None,
+                  max_batch_tokens=None, adapter=tmp / "a.safetensors", adapter_sha256=HEX)
+    cfg = cfg_for(gate.directory, snapshot, out, reg_path, **logits)
+    assert drv.check_config(cfg, reg, gate) == []
+    for over, adm, why in (
+        ({**train, "max_steps": QUICK2_STEPS - 1}, floor, "max-steps"),
+        ({**train, "dtype": "fp32"}, floor, "bf16"),
+        ({**train, "device": "cpu"}, floor, "CUDA"),
+        ({**train, "seed": 1}, floor, "seed"),
+        (train, gate, "synthetic-only"),
+        ({**logits, "device": "cpu"}, gate, "CUDA or MPS"),
+        (logits, floor, "gate-rows"),
+        ({**logits, "max_batch_tokens": 64}, gate, "budget"),
+    ):
+        with pytest.raises(drv.JobLoraRefusal, match=why):
+            drv.check_config(cfg_for(adm.directory, snapshot, out, reg_path, **over), reg, adm)
+
+
+def test_the_fp32_fallback_fires_only_on_a_library_exception_and_only_once():
+    calls: list[str] = []
+    released: list[int] = []
+
+    def attempt_with(bf16_error, fp32_error=None):
+        def attempt(dtype):
+            calls.append(dtype)
+            err = bf16_error if dtype == "bf16" else fp32_error
+            if err is not None:
+                raise err
+            return dtype
+        return attempt
+
+    assert drv.with_fp32_fallback(attempt_with(None)) == ("bf16", "bf16", None)
+    out, used, dep = drv.with_fp32_fallback(
+        attempt_with(RuntimeError("MPS backend out of memory")), release=lambda: released.append(1)
+    )
+    assert (out, used) == ("fp32", "fp32") and "RuntimeError" in dep["bf16_exception"]
+    assert released == [1]
+    for err in (drv.JobLoraRefusal("wall-clock cap"), drv.RunTerminated("SIGTERM"),
+                KeyboardInterrupt()):
+        calls.clear()
+        with pytest.raises(type(err)):
+            drv.with_fp32_fallback(attempt_with(err))
+        assert calls == ["bf16"], "a refusal or a stop never selects the dtype"
+    with pytest.raises(ValueError, match="fp32 too"):
+        drv.with_fp32_fallback(attempt_with(RuntimeError("x"), ValueError("fp32 too")))
+
+
+def gate_arrays(n_per: dict, flips: dict, *, k: int = 3):
+    slots, a_rows, b_rows = [], [], []
+    for s, n in n_per.items():
+        for j in range(n):
+            a = np.array([2.0, 1.0, 0.0], dtype=np.float32)
+            b = a.copy()
+            if j < flips.get(s, 0):
+                b = np.array([0.0, 2.0, 1.0], dtype=np.float32)
+            slots.append(s)
+            a_rows.append(a)
+            b_rows.append(b)
+    return np.stack(a_rows), np.stack(b_rows), [k] * len(slots), slots
+
+
+def test_the_gate_verdict_is_per_slot_in_integers_with_not_run_and_non_finite_stops():
+    n = {s: 600 for s in drv.SLOTS}
+    a, b, k, slots = gate_arrays(n, {drv.SLOTS[0]: 3})
+    v = drv.gate_verdict(a, b, k, slots, n)
+    assert v["gate"] == "pass" and v["per_slot"][drv.SLOTS[0]]["allowed_flips"] == 3
+    a, b, k, slots = gate_arrays(n, {drv.SLOTS[1]: 4})
+    v = drv.gate_verdict(a, b, k, slots, n)
+    assert v["gate"] == "stop" and v["per_slot"][drv.SLOTS[1]]["verdict"] == "fail"
+    small = {**n, drv.SLOTS[2]: 499}
+    a, b, k, slots = gate_arrays(small, {})
+    v = drv.gate_verdict(a, b, k, slots, small)
+    assert v["gate"] == "stop" and v["per_slot"][drv.SLOTS[2]]["verdict"] == "not_run"
+    a, b, k, slots = gate_arrays(n, {})
+    b[5, 1] = np.nan
+    assert drv.gate_verdict(a, b, k, slots, n)["gate"] == "stop"
+    a, b, k, slots = gate_arrays(n, {})
+    k = [2] * len(slots)
+    b[5, 2] = np.nan  # past K: padding, not read
+    assert drv.gate_verdict(a, b, k, slots, n)["gate"] == "pass"
+    with pytest.raises(drv.JobLoraRefusal, match="n_slot"):
+        drv.gate_verdict(a, b, k, slots, {**n, drv.SLOTS[3]: 601})
+
+
+def test_the_gate_comparison_runs_once_and_only_with_the_quick2_train_rows_adapter(q2world):
+    tmp, reg_path, _, _ = q2world
+    n = {s: 600 for s in drv.SLOTS}
+    data = json.loads(reg_path.read_text(encoding="utf-8"))
+    data[drv.QUICK2_AMENDMENT]["gate_rows_pins"]["n_slot_after_filter"] = n
+    reg_path.write_text(json.dumps(data), encoding="utf-8")
+    reg = drv.load_registration(reg_path)
+    a, b, k, slots = gate_arrays(n, {})
+    adapter = "ad" * 32
+
+    def side(name, arr, device, adapter_sha=adapter):
+        d = tmp / name
+        d.mkdir()
+        arr.astype("<f4").tofile(d / "logits.f32")
+        (d / "index.json").write_text(json.dumps({
+            "format": drv.LOGITS_FORMAT, "n": len(k), "kmax": 3, "k": k, "slots": slots,
+            "ordinals": list(range(len(k))), "rows_manifest_sha256": HEX,
+            "adapter_sha256": adapter_sha, "dtype": "bf16", "device": device,
+        }), encoding="utf-8")
+        return d
+
+    cuda, mps = side("cuda", a, "cuda"), side("mps", b, "mps")
+    train = tmp / "train-ledger.jsonl"
+    train.write_text(json.dumps({
+        "kind": "job-model-lora-quick2-train", "status": "completed", "run_id": "r1",
+        "registration": {"sha256": reg.sha256}, "adapters": [{"sha256": adapter}],
+    }) + "\n", encoding="utf-8")
+    ledger = tmp / "gate-ledger.jsonl"
+    other = side("other", b, "mps", adapter_sha="ee" * 32)
+    with pytest.raises(drv.JobLoraRefusal, match="adapter_sha256"):
+        drv.run_compare_gate(reg_path, cuda, other, train, ledger)
+    with pytest.raises(drv.JobLoraRefusal, match="mps"):
+        drv.run_compare_gate(reg_path, cuda, cuda, train, ledger)
+    row = drv.run_compare_gate(reg_path, cuda, mps, train, ledger)
+    assert row["gate"] == "pass" and row["kind"] == "job-model-lora-quick2-gate-verdict"
+    assert len(ledger.read_text().splitlines()) == 1
+    with pytest.raises(drv.JobLoraRefusal, match="runs once"):
+        drv.run_compare_gate(reg_path, cuda, mps, train, ledger)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="not run: the gate adapter is CUDA-only")
+def test_the_quick2_gate_adapter_trains_50_steps_on_cuda_with_tf32_off(q2world, snapshot):
+    tmp, reg_path, base_sha, _ = q2world
+    rows = make_rows(400)
+    data = json.loads(reg_path.read_text(encoding="utf-8"))
+    reg_path.write_text(json.dumps(data), encoding="utf-8")
+    floor = write_quick2_export(tmp, rows, reg_path, base_sha, scope="synthetic-only", name="f")
+    out = tmp / "out"
+    term = drv.run(cfg_for(floor, snapshot, out, reg_path, device="cuda", dtype="bf16",
+                           epochs=None, max_steps=QUICK2_STEPS))
+    assert term["status"] == "completed" and term["kind"] == "job-model-lora-quick2-train"
+    assert term["tf32"] == {"cuda_matmul_allow_tf32": False, "cudnn_allow_tf32": False,
+                            "float32_matmul_precision": "highest"}
+    assert term["optimizer_steps"] == QUICK2_STEPS and term["exception"] is None
+
+
+def _tiny_adapter(tmp, monkeypatch, snapshot):
+    """An adapter from the (repointed, unstopped) J5 driver path on CPU: 2 steps on tiny rows."""
+    base_sha = sha(snapshot / "model.safetensors")
+    reg = fake_registration(tmp, monkeypatch, base_sha)
+    d = write_export(tmp, make_rows(16), reg, base_sha, scope="synthetic-only", name="adapter-rows")
+    out = tmp / "adapter-out"
+    term = drv.run(cfg_for(d, snapshot, out, reg, max_steps=2))
+    ad = term["adapters"][-1]
+    return out / ad["file"], ad["sha256"]
+
+
+@pytest.mark.skipif(
+    not (hasattr(torch.backends, "mps") and torch.backends.mps.is_available()),
+    reason="not run: no MPS on this host",
+)
+@pytest.mark.parametrize("fail_bf16", [False, True])
+def test_quick2_logits_on_mps_record_the_scorer_dtype_and_take_fp32_only_on_a_raise(
+    q2world, monkeypatch, snapshot, fail_bf16
+):
+    tmp, reg_path, base_sha, rows = q2world
+    adapter, adapter_sha = _tiny_adapter(tmp, monkeypatch, snapshot)
+    gate = write_quick2_export(tmp, rows, reg_path, base_sha, name="gate")
+    if fail_bf16:
+        real = drv.load_base
+
+        def flaky(*a, **k):
+            if k.get("dtype") == "bf16":
+                raise RuntimeError("injected MPS failure")
+            return real(*a, **k)
+
+        monkeypatch.setattr(drv, "load_base", flaky)
+    monkeypatch.delenv("PYTORCH_ENABLE_MPS_FALLBACK", raising=False)
+    out = tmp / "mps-out"
+    term = drv.run(cfg_for(gate, snapshot, out, reg_path, mode="smoke-logits", device="mps",
+                           dtype="bf16", epochs=None, adapter=adapter, adapter_sha256=adapter_sha))
+    assert term["status"] == "completed" and term["kind"] == "job-model-lora-quick2-smoke-logits"
+    assert term["scorer_dtype"] == ("fp32" if fail_bf16 else "bf16")
+    assert (term["scorer_dtype_departure"] is not None) == fail_bf16
+    index = json.loads((out / "index.json").read_text())
+    assert index["device"] == "mps" and index["slots"] == [r["slot"] for r in rows]
+    monkeypatch.setenv("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+    with pytest.raises(drv.JobLoraRefusal, match="PYTORCH_ENABLE_MPS_FALLBACK"):
+        drv.run(cfg_for(gate, snapshot, tmp / "mps-out2", reg_path, mode="smoke-logits",
+                        device="mps", dtype="bf16", epochs=None, adapter=adapter,
+                        adapter_sha256=adapter_sha))

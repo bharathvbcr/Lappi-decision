@@ -252,6 +252,11 @@ enum Cmd {
         /// (the CUDA parity smoke; never trained on): no pool file is opened.
         #[arg(long)]
         parity_floor: bool,
+        /// The successor's gate rows (`qd-prep job-floor`'s rows.jsonl under the gate config),
+        /// filtered against --floor-rows, as slot prompts (job-model-lora-quick2 only): no pool
+        /// file is opened.
+        #[arg(long)]
+        gate_rows: Option<PathBuf>,
         /// A new directory: rows.jsonl and manifest.json.
         #[arg(long)]
         out: PathBuf,
@@ -1420,11 +1425,15 @@ fn main() -> ExitCode {
             agreed_rows,
             synthetic_only,
             parity_floor,
+            gate_rows,
             out,
         } => {
             use qd_heads::j5_export::{PoolPaths, Rows};
             let no_pool = pool_report.is_none() && agreed_rows.is_none();
             let rows = match (synthetic_only, parity_floor, &pool_report, &agreed_rows) {
+                _ if gate_rows.is_some() && (synthetic_only || parity_floor) => Err("--gate-rows is its own scope: drop --synthetic-only and --parity-floor".to_owned()),
+                _ if gate_rows.is_some() && !no_pool => Err("--gate-rows never opens a pool file: drop --pool-report and --agreed-rows".to_owned()),
+                _ if gate_rows.is_some() => Ok(Rows::GateRows(gate_rows.as_deref().expect("checked"))),
                 (true, true, _, _) => Err("--synthetic-only and --parity-floor are two scopes: pass one".to_owned()),
                 (true, false, _, _) if no_pool => Ok(Rows::SyntheticOnly),
                 (true, false, _, _) => Err("--synthetic-only never opens a pool file: drop --pool-report and --agreed-rows".to_owned()),
