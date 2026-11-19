@@ -1,0 +1,96 @@
+{
+  "format": "lappi-job-preregistration.v1",
+  "name": "cuda-fla-attribution-quick-2026-11-19",
+  "written_utc": "2026-11-19",
+  "status": "A stand-alone quick diagnostic by the owner's ruling 'Run it' (AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-next-wave.md). Not an arm: it trains nothing, enters no decision, cannot reopen the stopped J5 arm, and is never cited as gate evidence for job-model-lora-quick2-2026-11-19, whose gate was committed before this file (8e7157b6). Binding from its commit; written before any number of its own exists.",
+  "exception": null,
+  "ruled_by": "the owner ('Run it', 2026-11-19) and Fable (claude-fable-5-2): AUDIT/job-model-2026-11-09/fable-ruling-2026-11-19-successor-and-attribution.md section 3",
+  "label_on_every_row": "quick; diagnostic; no pass bar; designed after the J5 smoke's parity numbers were read; cannot promote (rules 2, 8)",
+  "read_before_writing": "every J5 smoke number (AUDIT/job-model-2026-11-09/j5-smoke-2026-11-19/compare.json, margins.json, SMOKE.md), the J5 ledger rows (ledger/job-model-j5-quick-2026-11-19.jsonl), and both Fable rulings of 2026-11-19. The question it asks was chosen because J5's fp32 CUDA-fla vectors sat 1.42e-3 (max row rel-L2) from ojas, about 300 times further than ojas from a torch-CPU fp32 oracle (ledger/job-model-j4-2026-11-13.jsonl:85).",
+  "question": "On the same A100 and the same rows, how far apart are the 2B final-norm last-token vectors under fla vs transformers' torch reference kernels, with TF32 off and on, and which kernel carries the difference? Reported as numbers only; no cause is named.",
+  "rows": {
+    "what": "the J5 parity-floor rows: the 4,041 J4 synthetic floor contexts, bare, cut as features/2b/floor/vec.f32 was (format qd-j5-colab-rows.v1, scope parity-floor). Synthetic only; already forwarded on CUDA by J5 runs f553a0b6 and 701b8629.",
+    "rows_jsonl_sha256": "84952b069e21182930b73b276d5f7b42d3b64089fd73a69e5ca8f8e93590f9d9",
+    "rows": 4041,
+    "admission": "by this sha256 pin and the row count; every row's source is synthetic. The J5 export manifest is not consulted (its registration is stopped); no re-export, no new export of any kind.",
+    "never": "no slot prompt, no gate row of job-model-lora-quick2, no pool, val, held-out or owner file, no Vani row"
+  },
+  "base": {
+    "model": "Qwen/Qwen3.5-2B-Base",
+    "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d"
+  },
+  "arms": [
+    {
+      "id": "a1-as-found-fla",
+      "kernels_on_reference": [],
+      "tf32": "as-found (not set; read back)",
+      "note": "repeats J5 run 701b8629's setting; its vec sha256 is compared to 701b8629's 5d5627b0f9182e919675c43d8b33ac5cdaac0725192f4aa8dd3e9350a993e801, match or mismatch reported"
+    },
+    {
+      "id": "a2-fla-tf32-off",
+      "kernels_on_reference": [],
+      "tf32": "off"
+    },
+    {
+      "id": "a3-fla-tf32-off-repeat",
+      "kernels_on_reference": [],
+      "tf32": "off",
+      "note": "the same-session noise floor against a2"
+    },
+    {
+      "id": "a4-fla-tf32-on",
+      "kernels_on_reference": [],
+      "tf32": "on"
+    },
+    {
+      "id": "a5-reference-all-tf32-off",
+      "kernels_on_reference": [
+        "causal_conv1d_fn",
+        "causal_conv1d_update",
+        "chunk_gated_delta_rule",
+        "recurrent_gated_delta_rule"
+      ],
+      "tf32": "off"
+    },
+    {
+      "id": "a6-reference-chunk-tf32-off",
+      "kernels_on_reference": [
+        "chunk_gated_delta_rule"
+      ],
+      "tf32": "off"
+    },
+    {
+      "id": "a7-reference-conv-tf32-off",
+      "kernels_on_reference": [
+        "causal_conv1d_fn"
+      ],
+      "tf32": "off"
+    }
+  ],
+  "tf32_settings": {
+    "off": "torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False; torch.set_float32_matmul_precision('highest')",
+    "on": "torch.backends.cuda.matmul.allow_tf32 = True; torch.backends.cudnn.allow_tf32 = True; torch.set_float32_matmul_precision('high')",
+    "recorded": "as found and as set, read back, on every arm row"
+  },
+  "dtype": "fp32 for every arm, on CUDA; one model load; eval, no grad; seed 0 recorded",
+  "kernel_binding": "a kernel on the reference is the module-level function in transformers.models.qwen3_5.modeling_qwen3_5 rebound to its unwrapped torch reference for that arm; the others are restored to the functions bound at load (fla / causal-conv1d). Each arm reads the binding back through qd_train.backbone.linear_attention_kernels before its forward; a read-back that is not the arm's stated binding makes that arm failed, never run on another binding. The rebind is unverified until the A100 read-back and a vector differing from a2 show it.",
+  "outputs": "on the VM: one vec-<arm>.f32 per completed arm, its sha256, wall time, TF32 read-back and kernel read-back in a ledger row. On the Mac after download: max and mean row rel-L2 and fixed-probe top-1 flips for every pair of completed arms, and every arm against features/2b/floor/vec.f32 (ojas da2e81e).",
+  "pass_bar": "none. No verdict, no named cause.",
+  "not_run": "an arm the cap cuts, or that never starts, is not_run; a not_run arm is reported as such, never as a result",
+  "may_not_touch": "any adapter, any letter logits, any slot prompt, the lora_quick2 gate rows, MPS, a Vani row, or any J5 value",
+  "tool": "tools/cuda_attribution_run.py (new; reuses tools/job_lora_run.py's row parser, base load, forward and comparison, which are imported, not copied)",
+  "environment": "stack/train.lock in a Python 3.12 uv venv on the VM, as J5 (torch 2.10.0+cu128, transformers 5.17.0, flash-linear-attention 0.5.2, causal-conv1d 1.7.0); if it will not install, stop and report",
+  "hardware_and_budget": {
+    "runtime": "Google Colab Pro+ A100-SXM4-40GB via the colab CLI 0.7.5",
+    "rate": "6.73 compute units per A100-hour (colab usage, 2026-11-17)",
+    "cost_estimate": "about 7 units for the 1 h cap (J5's fp32 forward of these rows took 125 s; the reference chunk kernel may be far slower, so later arms may be not_run)",
+    "wall_clock_cap": "1 h for the whole session including install and load; the forward loop gets what remains",
+    "sessions": "one session and one retry",
+    "auto_terminate": "rows and outputs deleted from the VM, then colab stop, after the outputs and ledger are downloaded and their sha256 recorded on the Mac"
+  },
+  "ledger": "ledger/cuda-fla-attribution-quick-2026-11-19.jsonl",
+  "kill_and_stop": {
+    "rule_2": "nothing in this file is moved after it is committed",
+    "amendments": "an amendment is a new dated key committed alone; it never edits a committed value"
+  }
+}
