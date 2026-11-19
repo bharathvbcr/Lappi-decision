@@ -42,3 +42,16 @@ Among the HF-only files are held-out and validation material: `job-data-v2/heldo
 **Consequence.** The owner's "Delete it" was conditioned (by the lead session's question) on checking contents first.
 Deleting the whole repo now would destroy the only copy of 7852 files. Nothing was deleted; the
 question goes back to the owner.
+
+## Owner ruling and restore (2026-11-19, ~14:09Z-14:23Z)
+
+The owner chose **"Restore, then delete (Recommended)"** ("Download the 7,852 HF-only files back into build/ (5.5 GB;
+67 GB free), verify every hash, then delete the whole HF repo."), recorded in owner-ruling-2026-11-19-next-wave.md.
+
+- Restored with huggingface_hub snapshot_download at revision 4aa65105080479c17c43a09212790df0a6aa9163, allow_patterns = the 7,846 HF-only paths,
+  local_dir = build/, after asserting none of them existed locally. Not restored, on purpose: `.gitattributes` (written by
+  the HF upload) and the five `mac-heavy.lock.d*` files (a restored lock directory would block every heavy job).
+- Re-verified every one of the 12889 archive files against build/ (size, then sha256 / git blob sha1):
+  **12882 match.** The other 7: `.gitattributes` and four `mac-heavy.lock.d.q/*` files absent
+  (not restored, above); `mac-heavy.lock.d/owner` differs in size (the live lock of the run holding it now);
+  `.DS_Store` differs in hash (Finder metadata, rewritten locally). No data file is missing or differs.
