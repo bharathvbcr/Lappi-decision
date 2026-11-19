@@ -175,6 +175,8 @@ fn export_rows(
         out: &out,
         code_commit: COMMIT,
         door_pool_pin: door_pin.unwrap_or(&agreed_pin),
+        // The projection is tested on its own; the stop is tested below with the compiled list.
+        door_stopped: &[],
     })
 }
 
@@ -447,6 +449,37 @@ fn a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context() {
             .collect();
         assert_eq!(got, p.ids, "floor row {i}");
         assert_eq!(rows[i]["label"], f["class_index"]);
+    }
+}
+
+#[test]
+fn the_compiled_stopped_list_refuses_every_j5_export_and_leaves_nothing_behind() {
+    // Owner ruling 2026-11-19 ("Refuse it"): the J5 arm is stopped, so its exception admits no
+    // export, synthetic scopes included; the binary passes STOPPED_EXCEPTIONS.
+    let w = world("stopped-door", Case::default());
+    let agreed_pin = read_json(&w.registration)["rows"]["train_real"]["rows_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for rows in [
+        Rows::Train(PoolPaths {
+            report: &w.report,
+            agreed_rows: &w.agreed,
+        }),
+        Rows::SyntheticOnly,
+        Rows::ParityFloor,
+    ] {
+        let r = j5_export::run(&Inputs {
+            registration: &w.registration,
+            tokenizer: &w.tokenizer,
+            floor_rows: &w.floor,
+            rows,
+            out: &w.root.join("out"),
+            code_commit: COMMIT,
+            door_pool_pin: &agreed_pin,
+            door_stopped: qd_preflight::pool_policy::STOPPED_EXCEPTIONS,
+        });
+        refused_and_clean(&w, r, "stopped");
     }
 }
 

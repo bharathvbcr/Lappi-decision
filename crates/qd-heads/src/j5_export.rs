@@ -81,6 +81,9 @@ pub struct Inputs<'a> {
     /// The sha256 the door requires of the manifest's `pins.agreed_rows_sha256`. The binary passes
     /// the compiled pool pin; only tests pass another.
     pub door_pool_pin: &'a str,
+    /// The exceptions the door refuses as stopped. The binary passes
+    /// `qd_preflight::pool_policy::STOPPED_EXCEPTIONS`; only tests pass another.
+    pub door_stopped: &'a [(&'a str, &'a str)],
 }
 
 pub struct PoolPaths<'a> {
@@ -567,8 +570,14 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         "code_commit": io.code_commit,
     });
     let vani: Vec<VaniRow> = rows.iter().filter_map(|r| r.vani.clone()).collect();
-    check_cloud_train_rows(J5_EXCEPTION_ID, &vani, Some(&manifest), io.door_pool_pin)
-        .map_err(|e| format!("the export manifest does not pass the cloud-train-rows door: {e}"))?;
+    check_cloud_train_rows(
+        J5_EXCEPTION_ID,
+        &vani,
+        Some(&manifest),
+        io.door_pool_pin,
+        io.door_stopped,
+    )
+    .map_err(|e| format!("the export manifest does not pass the cloud-train-rows door: {e}"))?;
 
     let index_body = joined(&index_lines);
     files::write_new_file(&index, index_body.as_bytes())?;

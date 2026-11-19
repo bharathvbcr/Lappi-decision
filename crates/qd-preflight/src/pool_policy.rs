@@ -39,6 +39,11 @@
 //! Residual risk: redaction is rule-based, so employer names, titles and locations travel as
 //! posted, and Google can read VM disk. Rows are deleted from the VM before session stop, and no
 //! adapter is published (adapter_visibility private)."
+//!
+//! **Stopped (owner ruling 2026-11-19, "Refuse it").** The J5 arm stopped at its smoke step 2, so
+//! its exception is in [`STOPPED_EXCEPTIONS`] and the door now admits nothing under it. Security
+//! impact: this narrows access only; no row that was refused before is admitted, and every export
+//! the exception admitted is now refused.
 
 use qd_prep::vani_pool::VANI_AGREED_SOURCE;
 use serde_json::Value;
@@ -60,6 +65,14 @@ pub enum Visibility {
 /// The one exception id the door admits (Fable's ruling of 2026-11-19, item 5). A second
 /// exception is a new constant and a new ruling, never a flag.
 pub const J5_EXCEPTION_ID: &str = "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS";
+/// Exceptions whose arm has stopped, with where the stop is recorded. [`check_cloud_train_rows`]
+/// refuses them after every other check, so a manifest that fails for another reason still names
+/// that reason. Owner ruling 2026-11-19 "Refuse it"
+/// (`AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-after-attribution.md`).
+pub const STOPPED_EXCEPTIONS: &[(&str, &str)] = &[(
+    J5_EXCEPTION_ID,
+    "the J5 quick arm stopped at its smoke step 2: ledger/job-model-j5-quick-2026-11-19.jsonl kind job-model-j5-quick-smoke-verdict",
+)];
 /// The export format the exception admits.
 pub const J5_EXPORT_FORMAT: &str = "qd-j5-colab-rows.v1";
 /// The pool pin: sha256 of the pool-v2 `agreed/rows.jsonl` the exception covers
@@ -339,12 +352,15 @@ pub struct VaniRow {
 /// every vani row and the export manifest are all what the module doc says. `manifest` is the
 /// export manifest (`qd-j5-colab-rows.v1`); `pool_pin` is the sha256 its
 /// `pins.agreed_rows_sha256` must equal (the binaries pass [`J5_AGREED_ROWS_SHA256`]; only tests
-/// pass another). Every failure is an `Err` naming what failed, never a row's text.
+/// pass another). `stopped` lists the exceptions that admit nothing (the binaries pass
+/// [`STOPPED_EXCEPTIONS`]; only tests pass another). Every failure is an `Err` naming what failed,
+/// never a row's text.
 pub fn check_cloud_train_rows(
     exception: &str,
     rows: &[VaniRow],
     manifest: Option<&Value>,
     pool_pin: &str,
+    stopped: &[(&str, &str)],
 ) -> Result<String, String> {
     if exception != J5_EXCEPTION_ID {
         return Err(format!(
@@ -394,6 +410,11 @@ pub fn check_cloud_train_rows(
             "{} vani rows outside the four career.jd families (kb_match and every other family stay on the Mac), first {:?}",
             other.len(),
             &other[..other.len().min(SAMPLE_IDS)]
+        ));
+    }
+    if let Some((_, why)) = stopped.iter().find(|(id, _)| *id == exception) {
+        return Err(format!(
+            "exception {exception} is stopped ({why}); a stopped exception admits nothing"
         ));
     }
     Ok(format!(

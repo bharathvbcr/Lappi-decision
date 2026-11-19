@@ -1444,6 +1444,7 @@ fn main() -> ExitCode {
                     out: &out,
                     code_commit: &code_commit,
                     door_pool_pin: qd_preflight::pool_policy::J5_AGREED_ROWS_SHA256,
+                    door_stopped: qd_preflight::pool_policy::STOPPED_EXCEPTIONS,
                 })?;
                 println!(
                     "j5-export ({scope}): {} rows ({} real, {} synthetic), longest {} tokens; rows.jsonl sha256 {}; {} (index {}, Mac only)",

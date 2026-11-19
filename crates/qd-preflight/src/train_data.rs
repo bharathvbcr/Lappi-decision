@@ -47,8 +47,8 @@ use serde_json::{Value, json};
 pub use crate::tristate::{TriState, aggregate};
 
 use crate::pool_policy::{
-    J5_AGREED_ROWS_SHA256, RunTarget, VaniRow, check_cloud_train_rows, check_run_target,
-    is_exact_vani_agreed, is_vani_agreed, merge_targets,
+    J5_AGREED_ROWS_SHA256, RunTarget, STOPPED_EXCEPTIONS, VaniRow, check_cloud_train_rows,
+    check_run_target, is_exact_vani_agreed, is_vani_agreed, merge_targets,
 };
 
 /// The exit code of a verdict that found a benchmark target in the train set.
@@ -554,7 +554,13 @@ fn tier_mac_only(
                 family_id: e.family_id.clone(),
             })
             .collect();
-        return match check_cloud_train_rows(id, &rows, Some(manifest), ex.pool_pin) {
+        return match check_cloud_train_rows(
+            id,
+            &rows,
+            Some(manifest),
+            ex.pool_pin,
+            STOPPED_EXCEPTIONS,
+        ) {
             Ok(detail) => Tier::ran(name, 0, Vec::new(), detail),
             Err(detail) => refused(detail),
         };

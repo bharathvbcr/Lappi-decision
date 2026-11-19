@@ -434,11 +434,46 @@ fn refused(d: &Door, why: &str) {
 }
 
 #[test]
-fn a_bound_exception_admits_exact_agreed_train_rows() {
+fn the_stopped_j5_exception_refuses_even_exact_agreed_train_rows() {
+    // The J5 arm stopped at its smoke step 2; the owner ruled the door refuses its exception
+    // (AUDIT/job-model-2026-11-09/owner-ruling-2026-11-19-after-attribution.md, "Refuse it").
     let m = export_manifest();
     let d = door(&agreed_rows(), Some(&m), Some(&exception_target()), None);
-    assert!(d.tier.starts_with("tier mac_only: PASS hits=0"), "{:?}", (d.code, &d.tier));
-    assert!(d.tier.contains(EXC), "names the exception: {:?}", d.tier);
+    refused(&d, "stopped exception");
+    assert!(d.tier.contains("stopped"), "names the stop: {:?}", d.tier);
+}
+
+fn vani(id: &str, family: &str) -> qd_preflight::pool_policy::VaniRow {
+    qd_preflight::pool_policy::VaniRow {
+        id: id.into(),
+        exact_source: true,
+        family_id: family.into(),
+    }
+}
+
+#[test]
+fn the_door_admits_exact_agreed_train_rows_only_when_the_exception_is_not_stopped() {
+    use qd_preflight::pool_policy::{STOPPED_EXCEPTIONS, check_cloud_train_rows};
+    let rows = [
+        vani("v0", "career.jd_seniority"),
+        vani("v1", "career.jd_role_fit"),
+    ];
+    let m = export_manifest();
+    let ok = check_cloud_train_rows(EXC, &rows, Some(&m), POOL_PIN, &[]).expect("admitted");
+    assert!(ok.contains(EXC), "names the exception: {ok:?}");
+    let e = check_cloud_train_rows(EXC, &rows, Some(&m), POOL_PIN, STOPPED_EXCEPTIONS)
+        .expect_err("a stopped exception admits nothing");
+    assert!(e.contains("stopped"), "{e:?}");
+    assert!(
+        STOPPED_EXCEPTIONS.iter().any(|(id, _)| *id == EXC),
+        "the J5 exception is compiled as stopped"
+    );
+    // Another reason to refuse is still named first: the stop is checked last.
+    let mut bad = export_manifest();
+    bad["redacted"] = json!(false);
+    let e =
+        check_cloud_train_rows(EXC, &rows, Some(&bad), POOL_PIN, STOPPED_EXCEPTIONS).unwrap_err();
+    assert!(e.contains("redacted"), "{e:?}");
 }
 
 #[test]
