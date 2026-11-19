@@ -573,7 +573,14 @@ fn an_input_path_with_a_heldout_segment_is_refused_under_the_exception() {
     let m = export_manifest();
     let d = door(&agreed_rows(), Some(&m), Some(&exception_target()), Some("heldout"));
     refused(&d, "heldout directory");
-    // The same rows and manifest, in a directory that is not held-out, pass.
+    assert!(
+        !d.tier.contains("stopped"),
+        "the held-out refusal is its own, not the stop: {:?}",
+        d.tier
+    );
+    // The same rows and manifest, in a directory that is not held-out, reach the door, which
+    // refuses them only because the J5 exception is stopped (owner ruling 2026-11-19, "Refuse it").
     let ok = door(&agreed_rows(), Some(&m), Some(&exception_target()), Some("train"));
-    assert!(ok.tier.starts_with("tier mac_only: PASS hits=0"), "{:?}", (ok.code, &ok.tier));
+    refused(&ok, "stopped exception");
+    assert!(ok.tier.contains("stopped"), "{:?}", (ok.code, &ok.tier));
 }
