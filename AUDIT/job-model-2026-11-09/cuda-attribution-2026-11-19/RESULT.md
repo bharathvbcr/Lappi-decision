@@ -56,9 +56,16 @@ No cause is named (registration `pass_bar`); the table says what each binding me
 
 - It cannot reopen J5 and is not gate evidence for job-model-lora-quick2 (registration `attribution_relation`). The
   successor's gate, bound and dtype were committed before these numbers existed and are not changed by them.
-- It is a forecast for the successor's gate: the successor trains on CUDA with fla and scores on the Mac with the torch
-  reference, the pair that differs here by about 1.4e-3 at fp32 (bf16 not measured here). The owner may end the arm on
-  reading this; any change to the gate would be a third registration with a new owner yes.
+- It bears on the successor's gate, which compares CUDA with fla against the Mac's torch reference: see the forecast facts
+  below. The owner may end the arm on reading this; any change to the gate would be a third registration with a new owner yes.
+
+## Forecast facts for the successor's gate (put side by side, none decides it)
+
+- fla vs torch reference on CUDA, fp32, TF32 off (a2 vs a6): max row rel-L2 1.42e-3, 4 fixed-probe flips in
+  16,164 (agreement 0.99975; per slot {"role_fit":1,"seniority":0,"sponsorship":1,"work_mode":2}), above the gate's 0.995 on this probe.
+- J5's CUDA bf16 vs CUDA fp32 on the same rows: 91 flips in 16,164 (0.9944), below 0.995.
+- The gate itself (bf16 on both sides, CUDA fla vs Mac torch-MPS, letter argmax over K on fresh rows, after 50 LoRA steps) is
+  unmeasured. The probe is a random projection, not the letter readout.
 
 ## Cost
 

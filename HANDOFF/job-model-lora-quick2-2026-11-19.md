@@ -20,8 +20,7 @@
 - HF dataset Bharathvbcr/lappi-decision-build-2026 deleted after a hash-verified restore into build/ (GAP-JOB-HF-ARCHIVE-… closed).
 
 ## Open
-- **Owner, before the successor's gate is built:** the attribution forecasts that the successor's CUDA (fla) vs Mac (torch reference)
-  comparison differs at about 1.4e-3 at fp32 (bf16 unmeasured). Proceed to the synthetic gate as registered, or end the successor arm.
+- **Owner, before the successor's gate is built:** read the forecast facts below. Proceed to the synthetic gate as registered, or end the successor arm.
   The gate, bound (0.995 per slot) and dtype are not changed by these numbers (rule 2; any change is a third registration).
 - If proceeding (Fable's order, step 7): exporter gate-rows scope with its own pin and tests; driver registration table admitting
   job-model-lora-quick2 (J5 stays stopped) with a per-slot comparison; generate the gate rows (qd-prep job-floor with the committed config,
@@ -30,6 +29,29 @@
   titles/locations; the held-out read. lappi-decision-data-2026 and qd-campaign-archive-2026 are uninspected.
 - Gaps: GAP-J5-NEXTWAVE-NAV-GITPULSE-DEFERRED-NO-WT-INDEX-2026-11-19, GAP-J5-ORDERING-RULING-NAV-NO-WT-STORE-GITPULSE-DEFERRED-2026-11-19.
 - Merge wave2/attribution to main and any push: owner's call.
+
+## Forecast facts for the successor's gate (put side by side, none decides it)
+
+- fla vs torch reference on CUDA, fp32, TF32 off (a2 vs a6): max row rel-L2 1.42e-3, 4 fixed-probe flips in
+  16,164 (agreement 0.99975; per slot {"role_fit":1,"seniority":0,"sponsorship":1,"work_mode":2}), above the gate's 0.995 on this probe.
+- J5's CUDA bf16 vs CUDA fp32 on the same rows: 91 flips in 16,164 (0.9944), below 0.995.
+- The gate itself (bf16 on both sides, CUDA fla vs Mac torch-MPS, letter argmax over K on fresh rows, after 50 LoRA steps) is
+  unmeasured. The probe is a random projection, not the letter readout.
+
+## Departures from Fable's section 3 (disclosed)
+- Rows were admitted by their sha256 pin and count, not re-exported under the new registration (the J5 manifest is not consulted).
+- A separate tool (tools/cuda_attribution_run.py) plus a path-keyed stopped-registration refusal in the J5 driver, instead of a
+  registration table in the driver. The successor registration's trainer.tool text still describes the table; when the successor's
+  driver work is done it must match that text or record a dated amendment.
+- The HF dataset was deleted without first asking peer sessions whether anything depended on it (none was known; its author is unknown).
+- The VM's "7 passed" rests on the cell's printed tail; /content/attr-tests-vm.log was not downloaded before the VM was cleaned.
+- Scope of the merge gate: qd-preflight, qd-heads, the driver pytest and ruff. A grep (not -uu) found no test enumerating campaign/*.json
+  or data/synth/ (only test_training_launchers_marker.py globs campaign/*.sh); the wider suite was not run.
+
+## Not enforced on main yet
+- main's tools/job_lora_run.py still loads the stopped J5 registration (the refusal is on wave2/attribution, unmerged).
+- The door (crates/qd-preflight/src/pool_policy.rs) and the exporter still admit EXC-2026-11-19-J5-COLAB-TRAIN-ROWS on every branch;
+  refusing a stopped exception there is a security change for the owner to approve.
 
 ## First command for the next lane
 ```
