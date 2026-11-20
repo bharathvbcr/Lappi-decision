@@ -1,0 +1,199 @@
+=== started 2026-11-20T08:18:18Z gate=b2d340650b05e3d01d063ccd51e176e0d1257522
+=== heads-all: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-train-gate/Cargo.toml -p qd-heads
+   Compiling qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-train-gate/crates/qd-heads)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.95s
+     Running unittests src/lib.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/26545e0dc267421e/out/qd_heads-26545e0dc267421e)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/main.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/725f26e7f829ed2b/out/qd_heads-725f26e7f829ed2b)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/arm_d.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/dc93c9568869e88a/out/arm_d-dc93c9568869e88a)
+
+running 9 tests
+test untied_configs_refuse_and_tied_ones_pass ... ok
+test the_context_branch_is_held_to_its_files ... ok
+test the_bridge_row_is_equal_only_on_vec_f32 ... ok
+test letter_rows_are_exact_and_refuse_bad_files ... ok
+test letters_are_one_token_each_and_distinct_or_refused ... ok
+test prompts_count_cuts_and_added_tokens_and_refuse_a_frame_hit ... ok
+test a_tampered_test_file_or_snapshot_refuses ... ok
+test val_then_freeze_then_test_once_with_every_refusal ... ok
+test the_step3_heldout_bridge_row_admits_arm_d_and_one_equal_row_is_required ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.15s
+
+     Running tests/binn.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/603336745ee17d0d/out/binn-603336745ee17d0d)
+
+running 7 tests
+test an_export_whose_file_differs_from_its_meta_is_refused ... ok
+test a_cell_whose_recorded_f1_disagrees_with_its_logits_or_claims_another_label_is_refused ... ok
+test the_grid_runs_in_order_and_a_better_narrow_width_extends_twice ... ok
+test completed_cells_are_read_on_resume_not_rerun ... ok
+test ties_go_to_the_smaller_width_then_no_weights_and_a_diverged_seed_is_not_selectable ... ok
+test a_wide_best_extends_once_when_the_step_is_worse_and_reports_edge_best_after_two ... ok
+test freezing_needs_every_selection_and_the_rerun_and_the_supplement_needs_both_bases ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+     Running tests/binn_heldout.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/3a0a14c77c4b3e8b/out/binn_heldout-3a0a14c77c4b3e8b)
+
+running 8 tests
+test the_reading_is_one_way ... ok
+test a_read_without_the_supplement_row_is_refused ... ok
+test a_cell_that_differs_from_the_frozen_row_is_refused ... ok
+test the_wrapper_refuses_a_cache_the_step3_build_did_not_extract_or_that_changed ... ok
+test the_join_refuses_arm_c_records_that_differ_from_their_row ... ok
+test the_join_refuses_an_index_that_does_not_map_exactly_arm_cs_lines ... ok
+test one_read_per_sub_arm_then_the_join_maps_lines_through_the_index ... ok
+test a_read_needs_a_proof_row_naming_this_scorer_and_wrapper_that_reads_equal ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s
+
+     Running tests/decisions.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/b7e7897401a4ccac/out/decisions-b7e7897401a4ccac)
+
+running 14 tests
+test thresholds_are_read_or_unattainable_or_refused ... ok
+test ece_uses_equal_mass_bins_sorted_with_ties_by_row ... ok
+test seed_ece_breaks_ties_by_row_index_not_by_draw_order ... ok
+test size_pick_labels_read_only_decided_comparisons ... ok
+test the_interval_takes_the_registered_indices_and_counts_undefined ... ok
+test the_bootstrap_uniform_is_numpys_default_rng_random ... ok
+test comparator_states_are_counted_not_refused ... ok
+test tampered_or_misaligned_records_refuse ... ok
+test the_refuters_head_arm_is_chosen_on_val_with_the_registered_ties ... ok
+test a_0_8b_above_2b_picks_2b_and_is_flagged_for_the_owner ... ok
+test a_better_2b_picks_2b_and_better_heads_learned ... ok
+test a_noisy_size_comparison_is_underpowered_and_defaults_to_2b ... ok
+test equal_bases_pick_0_8b_and_identical_heads_learned_nothing ... ok
+test the_refuter_is_pursued_only_when_the_head_and_arm_d_are_both_below_the_ceiling has been running for over 60 seconds
+test the_refuter_is_pursued_only_when_the_head_and_arm_d_are_both_below_the_ceiling ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 79.41s
+
+     Running tests/fit.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/4b03b875687bd209/out/fit-4b03b875687bd209)
+
+running 5 tests
+test a_label_outside_the_fixture_refuses_without_naming_it ... ok
+test matched_rows_control_keeps_only_keys_with_a_d1_row ... ok
+test the_crosscheck_export_is_arm_c_role_fit_only_written_once_and_read_only ... ok
+test the_binn_export_is_c_or_c_synth_read_only_written_once_and_the_heads_standardisation ... ok
+test an_arm_fits_every_slot_and_writes_read_only_heads_and_rows ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.58s
+
+     Running tests/floors.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/fdf0304c5d3a2d4d/out/floors-fdf0304c5d3a2d4d)
+
+running 4 tests
+test the_majority_is_the_most_frequent_option_and_a_tie_goes_to_the_lowest_index ... ok
+test a_bad_row_refuses_without_naming_its_label ... ok
+test agreed_rows_off_their_pin_or_a_missing_amendment_refuse ... ok
+test arm_a_val_runs_once_writes_a_read_only_report_and_rows_without_class_balance ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/gate.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/b836bb917db7bc25/out/gate-b836bb917db7bc25)
+
+running 14 tests
+test a_held_out_build_root_refuses ... ok
+test the_cap_rows_fixture_refuses ... ok
+test a_redaction_row_without_the_registered_prefix_refuses ... ok
+test a_row_without_a_binary_refuses ... ok
+test a_floor_from_any_binary_but_b2_refuses ... ok
+test the_fixture_admits_every_arm ... ok
+test a_split_other_than_train_or_val_refuses ... ok
+test a_synthetic_cache_in_the_val_role_and_a_real_floor_refuse ... ok
+test a_cache_needs_exactly_one_matching_row_and_a_byte_identical_copy_is_excluded_by_path ... ok
+test caches_off_their_pins_refuse ... ok
+test a_floor_that_is_not_the_ledgered_floor_refuses ... ok
+test a_supplement_that_is_not_pass_or_from_another_binary_refuses ... ok
+test a_cut_or_overlong_cache_needs_a_passing_cap_parity_row ... ok
+test two_binaries_need_an_equal_bridge_naming_exactly_them ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+
+     Running tests/j5_export.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/f635c0590f892294/out/j5_export-f635c0590f892294)
+
+running 29 tests
+test a_quick2_train_export_is_refused_until_its_exception_is_in_force ... ok
+test quick2_admits_no_parity_scope_nor_train_before_in_force_and_j5_admits_no_gate_rows ... ok
+test a_path_named_summary_txt_is_never_read ... ok
+test a_held_out_path_segment_refuses_inputs_and_output ... ok
+test a_secret_in_a_floor_context_refuses_too ... ok
+test a_label_outside_the_options_or_a_floor_class_mismatch_refuses ... ok
+test the_compiled_pool_pin_and_exception_are_the_registrations ... ok
+test a_pin_that_does_not_match_its_bytes_refuses ... ok
+test quick2_synthetic_only_needs_no_door_and_states_no_exception ... ok
+test synthetic_only_writes_floor_rows_and_opens_no_pool_file ... ok
+test a_quick2_train_export_goes_through_the_door_under_its_own_exception_and_counts_tokens ... ok
+test quick2_gate_rows_drop_every_j4_floor_context_and_state_no_exception ... ok
+test a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context ... ok
+test a_real_rows_ids_are_arm_ds_bare_render ... ok
+test an_existing_output_or_index_is_not_overwritten ... ok
+test parity_floor_rows_are_the_bare_contexts_cut_as_the_floor_features_were ... ok
+test a_gate_export_refuses_any_pin_or_count_it_does_not_hold ... ok
+test a_row_whose_split_is_not_train_refuses ... ok
+test a_source_that_is_not_exactly_vani_agreed_refuses ... ok
+test the_door_is_called_before_anything_is_written ... ok
+test a_family_outside_the_four_slots_refuses ... ok
+test a_secret_like_string_or_residual_pii_in_a_title_or_location_refuses ... ok
+test the_compiled_stopped_list_refuses_every_j5_export_and_leaves_nothing_behind ... ok
+test the_manifest_states_the_registered_facts_and_hashes_its_rows_file ... ok
+test the_projection_has_exactly_the_registered_keys_and_no_identity ... ok
+test the_mac_index_sits_outside_the_export_and_maps_ordinals_to_rows ... ok
+test two_runs_are_byte_equal ... ok
+test the_cli_refuses_parity_floor_with_pool_files_or_with_synthetic_only ... ok
+test the_cli_refuses_synthetic_only_with_pool_files_and_a_full_export_without_them ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+
+     Running tests/step11.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/860fd4532bac4e10/out/step11-860fd4532bac4e10)
+
+running 10 tests
+test targets_take_the_registered_bases_only ... ok
+test the_head_file_label_is_the_trainers ... ok
+test the_manifest_lists_every_frozen_row_once ... ok
+test the_val_proof_is_bit_equal_or_refused ... ok
+test head_files_read_back_and_apply_exactly_as_the_trainer_does ... ok
+test freeze_heads_refuses_a_second_row_and_any_after_the_manifest ... ok
+test arm_a_refuses_when_its_val_proof_is_unequal ... ok
+test an_interrupted_pass_left_nothing_and_reruns ... ok
+test a_head_proved_by_another_binary_than_the_scorer_refuses ... ok
+test heldout_features_then_every_scoring_pass_reads_once ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+
+   Doc-tests qd_heads
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== heads-all RC=0
+=== release: cargo build --release --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-train-gate/Cargo.toml -p qd-heads -p qd-preflight
+    Finished `release` profile [optimized] target(s) in 1.18s
+=== release RC=0
+=== pytest-driver: /Users/bharath/.local/bin/uv run --no-project --python /Users/bharath/.venvs/ml/bin/python --with pytest --with hypothesis -- python -m pytest -q -o addopts= --rootdir /Users/bharath/Code/research/Lappi-decision/build/wt-train-gate /Users/bharath/Code/research/Lappi-decision/build/wt-train-gate/python/tests/test_job_lora_run.py -rs
+..........................................................s.......s      [100%]
+=============================== warnings summary ===============================
+python/tests/test_job_lora_run.py::test_a_toy_readout_loss_goes_down
+  /Users/bharath/Code/research/Lappi-decision/build/wt-train-gate/python/tests/test_job_lora_run.py:470: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.
+  Consider using tensor.detach() first. (Triggered internally at /Users/runner/work/pytorch/pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:821.)
+    first = float(drv.choice_loss(lin(x), emb, batch))
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+SKIPPED [1] build/wt-train-gate/python/tests/test_job_lora_run.py:1056: not run: the gate adapter is CUDA-only
+SKIPPED [1] build/wt-train-gate/python/tests/test_job_lora_run.py:1269: not run: a quick2 seed is CUDA-only
+65 passed, 2 skipped, 1 warning in 9.32s
+=== pytest-driver RC=0
+=== ruff: /Users/bharath/.local/bin/uv run --no-project --with ruff -- ruff check /Users/bharath/Code/research/Lappi-decision/build/wt-train-gate/tools/job_lora_run.py /Users/bharath/Code/research/Lappi-decision/build/wt-train-gate/python/tests/test_job_lora_run.py
+All checks passed!
+=== ruff RC=0
+=== ALL DONE 2026-11-20T08:20:01Z

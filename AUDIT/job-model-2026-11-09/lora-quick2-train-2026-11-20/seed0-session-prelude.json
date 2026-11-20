@@ -1,0 +1,46 @@
+[
+ [
+  "tars",
+  "fc690826d48b3e2d5bc44ff6c2141be54fdc8d748b15932dc5ae82c6cf2b92c6  /private/tmp/claude-501/-Users-bharath-Code-research-Lappi-decision/a613d58d-226d-4122-860f-ca8d21e2465e/scratchpad/q2-train-code.tar\n4eb040ecea334a437f03199735a3d9207e167fec2cffe0a902430eb83aa1d3a3  /private/tmp/claude-501/-Users-bharath-Code-research-Lappi-decision/a613d58d-226d-4122-860f-ca8d21e2465e/scratchpad/q2-train-rows.tar"
+ ],
+ [
+  "tarlist",
+  "train/\ntrain/rows.jsonl\ntrain/manifest.json"
+ ],
+ [
+  "usage_before",
+  "Current balance: 1763.01 compute units\nUsage rate: 20.10/hr\nActive assignments: 2"
+ ],
+ [
+  "new",
+  "[colab] Creating session 'q2-seed0'...\n[colab] Session READY."
+ ],
+ [
+  "upload_code",
+  "ode-research-Lappi-decision/a613d58d-226d-4122-860f-ca8d21e2465e/scratchpad/q2-train-code.tar' to '/content/j5-code.tar'"
+ ],
+ [
+  "setup",
+  "7.0)\nflash-linear-attention==0.5.2  (lock 0.5.2)\nfla-core==0.5.2  (lock 0.5.2)\ncausal-conv1d==1.7.0  (lock 1.7.0)\ntriton==3.7.1  (lock 3.7.1)\nsafetensors==0.8.0  (lock 0.8.0)\nnumpy==2.5.2  (lock 2.5.2)\npython 3.12.3 | torch 2.10.0+cu128 | cuda 12.8 | available True | NVIDIA A100-SXM4-40GB\ntorch from /content/j5-venv/lib/python3.12/site-packages/torch/__init__.py\nPIN CHECK OK\nj5_colab_setup: OK. venv /content/j5-venv. Next: /content/j5-venv/bin/python tools/job_lora_run.py --mode smoke-parity ..."
+ ],
+ [
+  "upload_rows",
+  "de-research-Lappi-decision/a613d58d-226d-4122-860f-ca8d21e2465e/scratchpad/q2-train-rows.tar' to '/content/q2-train.tar'"
+ ],
+ [
+  "rows",
+  "c6f8c0924e1d10b18183c9fe481b4fa3e82ab4677c6687333595e52d9251b35f  /content/rows/train/manifest.json\nb0c7254aadfab4a89561466005f3274993f8979a60b82fc0339c24b82ac92f38  /content/rows/train/rows.jsonl\nROWS_OK"
+ ],
+ [
+  "base",
+  "r rate limits and faster downloads.\nBASE /root/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B-Base/snapshots/b1485b2fa6dfa1287294f269f5fb618e03d52d7c"
+ ],
+ [
+  "vm_tests",
+  "INSTALL_RC=0\nTEST_RC=0\n..............................s..................s.........ss......      [100%]\n=============================== warnings summary ===============================\npython/tests/test_job_lora_run.py::test_a_toy_readout_loss_goes_down\n  /content/repo/python/tests/test_job_lora_run.py:470: UserWarning: Converting a tensor with requires_grad=True to a scalar may lead to unexpected behavior.\n  Consider using tensor.detach() first. (Triggered internally at /pytorch/torch/csrc/autograd/generated/python_variable_methods.cpp:836.)\n    first = float(drv.choice_loss(lin(x), emb, batch))\n\n-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html\n63 passed, 4 skipped, 1 warning in 165.43s (0:02:45)"
+ ],
+ [
+  "t_s",
+  288.626
+ ]
+]
