@@ -1,0 +1,1712 @@
+//! The Mac-side scorer's wrapper for the job-model-lora-quick2 arm (Fable's design ruling of
+//! 2026-11-19, section 3; the registration's `amendment_2026_11_19_exception_in_force_and_training_readings.
+//! scoring_readings`): render, select, freeze, supplement, the held-out door, the join and the report.
+//!
+//! The forward is not here. It is `tools/job_lora_score.py` (MPS, bf16, no fp32 fallback), run per
+//! adapter on label-free rows. This module owns what surrounds it:
+//!
+//! * [`render`]: val and held-out prompts as `qd-quick2-eval-rows.v1` (`{i, slot, ids, k, letters}`, no
+//!   label), through `zero_shot::slot_prompts` with the empty target summary (the arm is registered
+//!   bare; `read_branch` is never called). They sit under `heldout/quick2/<set>/`, a path segment every
+//!   training producer refuses, with a Mac-only `index.jsonl` joining each ordinal to file, line and
+//!   slot. Labels are never written; selection re-derives val references from the pinned source.
+//! * [`select_epoch`] and [`freeze`]: per seed x epoch x slot val macro-F1, the epoch is the argmax of the
+//!   unweighted mean of the 12 seed x slot cells (ties to the earlier epoch), per-seed per-slot
+//!   temperatures by `run::calibrate` at that epoch, and the `job-model-lora-quick2-frozen` row, once.
+//!   Refused unless all nine adapters match their seeds' completed ledger rows and every letter logit
+//!   among a row's first K is finite.
+//! * [`supplement_row`] and [`heldout_pass`]: the held-out door, one invocation per test set, all or
+//!   nothing: it refuses without the J1 key, the J4 freeze manifest, the frozen row and a supplement
+//!   row naming the set, and refuses an existing output, a second read and a second death.
+//! * [`records_pass`] and [`report_row`]: the join with arm c's 2B records, and the comparison beside
+//!   arm d (`2b/d`) and arm c (`2b/c`) through `decisions::{load, Engine, compare}`, read one way only.
+//!
+//! Ledgers: the J4 and J2 ledgers are read, never written; every row this module writes goes to the
+//! quick2 ledger (`ledger/job-model-lora-quick2-2026-11-19.jsonl`).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use qd_prep::files;
+use qd_prep::sha256::sha256_hex;
+use qd_prep::synth_career::{self, Spec};
+use qd_span_extract::posting_features::{Split as FeatSplit, read_sources};
+use qd_train::posting_head::metrics::{argmax, macro_f1};
+use serde_json::{Value, json};
+
+use crate::arm_d::Snapshot;
+use crate::binn_heldout::{file_sha256, one_way};
+use crate::heldout::{LedgerLine, exactly_one, ledger_lines, manifest, set_name};
+use crate::run::{append_row, calibrate};
+use crate::score::{SCORES_KIND as ARM_C_SCORES_KIND, seed_entry};
+use crate::zero_shot::{EvalLine, added_ids, eval_lines, letter_ids, slot_prompts};
+
+pub const ARM: &str = "lora_quick2";
+/// The arm's label in the decisions' world, beside `2b/c` and `2b/d`.
+pub const ARM_LABEL: &str = "2b/lora_quick2";
+pub const REGISTRATION_REL: &str = "campaign/job-model-lora-quick2-preregistered.json";
+pub const REGISTRATION_NAME: &str = "job-model-lora-quick2-2026-11-19";
+pub const READINGS_AMENDMENT: &str =
+    "amendment_2026_11_19_exception_in_force_and_training_readings";
+/// The J1 key that admits this arm to one held-out read per test set.
+pub const J1_KEY: &str = "amendment_2026_11_19_lora_quick2_supplement";
+pub const ROWS_FORMAT: &str = "qd-quick2-eval-rows.v1";
+pub const LOGITS_FORMAT: &str = "qd-quick2-letter-logits.v1";
+pub const VAL_REPORT_FORMAT: &str = "qd-quick2-val-report.v1";
+pub const TRAIN_KIND: &str = "job-model-lora-quick2-train";
+pub const FROZEN_KIND: &str = "job-model-lora-quick2-frozen";
+pub const SUPPLEMENT_KIND: &str = "job-model-lora-quick2-supplement";
+pub const HELDOUT_KIND: &str = "job-model-lora-quick2-heldout-logits";
+pub const DEATH_KIND: &str = "job-model-lora-quick2-death";
+pub const SCORES_KIND: &str = "job-model-lora-quick2-heldout-scores";
+pub const REPORT_KIND: &str = "job-model-lora-quick2-report";
+pub const SEEDS: [u64; 3] = [0, 1, 2];
+pub const EPOCHS: [u64; 3] = [1, 2, 3];
+/// A held-out read whose forward died twice is not made a third time: the arm is val-only.
+pub const MAX_DEATHS: usize = 2;
+pub const TEST_SETS: [&str; 2] = ["test_time", "test_employer"];
+const MAX_RECORDS_BYTES: u64 = 1 << 30;
+const MAX_SMALL_BYTES: u64 = 64 << 20;
+const MAX_LEDGER_BYTES: u64 = 1 << 30;
+
+fn is_sha(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The registration file, held to the readings this arm scores under.
+pub struct Registration {
+    pub sha256: String,
+    pub label: String,
+    pub data: Value,
+}
+
+pub fn load_registration(path: &Path) -> Result<Registration, String> {
+    let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "the quick2 registration")?;
+    let data: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
+    if data["name"] != REGISTRATION_NAME {
+        return Err(format!("{} is not {REGISTRATION_NAME}", path.display()));
+    }
+    if !data[READINGS_AMENDMENT].is_object() {
+        return Err(format!(
+            "{READINGS_AMENDMENT} is not in the registration: its scoring readings are not in force"
+        ));
+    }
+    let label = data["label_on_every_row"]
+        .as_str()
+        .filter(|l| !l.trim().is_empty())
+        .ok_or("the registration has no label_on_every_row")?
+        .to_owned();
+    Ok(Registration {
+        sha256: sha256_hex(&bytes),
+        label,
+        data,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Paths.
+
+/// `<build>/heldout/quick2/<set>`: val too, so every training producer refuses it.
+pub fn set_dir(build_root: &Path, set: &str) -> PathBuf {
+    build_root.join("heldout").join("quick2").join(set)
+}
+
+pub fn val_logits_dir(build_root: &Path, seed: u64, epoch: u64) -> PathBuf {
+    set_dir(build_root, "val")
+        .join("logits")
+        .join(format!("seed{seed}-epoch{epoch}"))
+}
+
+fn sibling(dir: &Path, suffix: &str) -> PathBuf {
+    PathBuf::from(format!("{}{suffix}", dir.display()))
+}
+
+fn write_new(path: &Path, bytes: &[u8], mode: u32) -> Result<(), String> {
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    f.write_all(bytes)
+        .and_then(|()| f.sync_all())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Eval lines.
+
+/// Val's eval lines, as arm d's val run reads them: the j2 pairs row's pinned report and files.
+pub fn val_lines(
+    build_root: &Path,
+    j2_ledger: &Path,
+    specs: &[Spec],
+) -> Result<(Vec<EvalLine>, String), String> {
+    let rows = ledger_lines(j2_ledger)?;
+    let pairs = exactly_one(&rows, "job-model-j2-pairs")?;
+    let report = pairs.row["report_sha256"]
+        .as_str()
+        .ok_or("j2 pairs row: no report_sha256")?;
+    let (sources, _) = read_sources(FeatSplit::Val, &build_root.join("pairs"), report)?;
+    let mut lines = Vec::new();
+    let mut pins = String::new();
+    for s in &sources {
+        pins.push_str(&format!("{}:{}\n", s.rel, sha256_hex(&s.bytes)));
+        lines.extend(eval_lines(&s.rel, &s.bytes, specs)?);
+    }
+    Ok((lines, sha256_hex(pins.as_bytes())))
+}
+
+/// A test set's eval lines, from the j2 pairs row's pinned held-out file.
+pub fn test_lines(
+    build_root: &Path,
+    j2_ledger: &Path,
+    set: &str,
+    specs: &[Spec],
+) -> Result<(Vec<EvalLine>, String), String> {
+    let (file, bytes) = crate::heldout::heldout_file(build_root, j2_ledger, set)?;
+    Ok((eval_lines(&file, &bytes, specs)?, sha256_hex(&bytes)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Render.
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub i: usize,
+    pub source: String,
+    pub line: usize,
+    /// The fixture slot name (`role_fit`); the rows carry the family (`career.jd_role_fit`).
+    pub slot: String,
+}
+
+pub struct RenderInputs<'a> {
+    pub set: &'a str,
+    pub lines: &'a [EvalLine],
+    pub specs: &'a [Spec],
+    pub tok: &'a tokenizers::Tokenizer,
+    pub registration: &'a Registration,
+    pub base_safetensors_sha256: &'a str,
+    pub tokenizer_json_sha256: &'a str,
+    pub source_sha256: &'a str,
+}
+
+pub struct Rendered {
+    pub dir: PathBuf,
+    pub manifest_sha256: String,
+    pub rows: usize,
+    pub by_slot: BTreeMap<String, usize>,
+}
+
+/// Render `inp.lines` into `out` (a set directory under a held-out segment, which must not exist),
+/// through a sibling `.partial` renamed once. Every eval line with a reading for a slot gets that
+/// slot's bare prompt; a refused prompt refuses the render.
+pub fn render(inp: &RenderInputs<'_>, out: &Path) -> Result<Rendered, String> {
+    // The positive predicate: a marker segment and no '..' (refuse_training_input reads any error
+    // as held-out, and 'heldout/../plain' would pass it).
+    qd_prep::heldout::check_held_out_path(out).map_err(|e| format!("the rows directory: {e}"))?;
+    if out.exists() {
+        return Err(format!("{} exists: rendered once", out.display()));
+    }
+    let partial = sibling(out, ".partial");
+    if partial.exists() {
+        return Err(format!(
+            "{} exists from an interrupted render; look at it first",
+            partial.display()
+        ));
+    }
+    let rendered = render_into(inp, &partial);
+    match rendered {
+        Ok(mut r) => {
+            std::fs::rename(&partial, out).map_err(|e| format!("{}: {e}", out.display()))?;
+            r.dir = out.to_path_buf();
+            Ok(r)
+        }
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&partial);
+            Err(e)
+        }
+    }
+}
+
+fn render_into(inp: &RenderInputs<'_>, dir: &Path) -> Result<Rendered, String> {
+    let letters = letter_ids(inp.tok)?;
+    let added = added_ids(inp.tok);
+    let mut rows = String::new();
+    let mut index = String::new();
+    let mut by_slot = BTreeMap::new();
+    let mut max_len = 0usize;
+    let mut n = 0usize;
+    for spec in inp.specs {
+        let k = spec.options.len();
+        // The bare prompt: summary "" (the registered render; arm d's rows were summary-verified).
+        let (prompts, counts) = slot_prompts(inp.tok, &added, spec, inp.lines, "")?;
+        for (li, p) in prompts {
+            max_len = max_len.max(p.ids.len());
+            rows.push_str(
+                &json!({"i": n, "slot": spec.task, "ids": p.ids, "k": k, "letters": &letters[..k]})
+                    .to_string(),
+            );
+            rows.push('\n');
+            index.push_str(
+                &json!({"i": n, "source": inp.lines[li].source, "line": inp.lines[li].line,
+                        "slot": spec.slot})
+                .to_string(),
+            );
+            index.push('\n');
+            n += 1;
+        }
+        by_slot.insert(spec.slot.clone(), counts.rows);
+    }
+    if n == 0 {
+        return Err("no eval prompt".into());
+    }
+    let manifest = format!(
+        "{}\n",
+        json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
+            "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+            "prompt": "bare: empty target summary, as registered",
+            "text": "raw eval descriptions (train rows were redacted)",
+            "pins": {"base_safetensors_sha256": inp.base_safetensors_sha256,
+                     "tokenizer_json_sha256": inp.tokenizer_json_sha256},
+            "source_sha256": inp.source_sha256,
+            "counts": {"rows": n, "by_slot": by_slot, "max_len": max_len},
+            "files": [{"name": "rows.jsonl", "sha256": sha256_hex(rows.as_bytes()),
+                       "bytes": rows.len()}]})
+    );
+    let rows_dir = dir.join("rows");
+    std::fs::create_dir_all(&rows_dir).map_err(|e| format!("{}: {e}", rows_dir.display()))?;
+    write_new(&rows_dir.join("rows.jsonl"), rows.as_bytes(), 0o444)?;
+    write_new(&rows_dir.join("manifest.json"), manifest.as_bytes(), 0o444)?;
+    // Mac-only: the join key from ordinals to places. It carries no label.
+    write_new(&dir.join("index.jsonl"), index.as_bytes(), 0o400)?;
+    Ok(Rendered {
+        dir: dir.to_path_buf(),
+        manifest_sha256: sha256_hex(manifest.as_bytes()),
+        rows: n,
+        by_slot,
+    })
+}
+
+pub fn read_index(dir: &Path) -> Result<Vec<IndexEntry>, String> {
+    let body = files::read_bounded(&dir.join("index.jsonl"), MAX_RECORDS_BYTES, "quick2 index")?;
+    let text = std::str::from_utf8(&body).map_err(|_| "quick2 index: not UTF-8".to_owned())?;
+    text.lines()
+        .enumerate()
+        .map(|(n, l)| {
+            let v: Value =
+                serde_json::from_str(l).map_err(|_| format!("index line {}: not JSON", n + 1))?;
+            let bad = || format!("index line {}: a field is missing", n + 1);
+            let e = IndexEntry {
+                i: v["i"].as_u64().ok_or_else(bad)? as usize,
+                source: v["source"].as_str().ok_or_else(bad)?.to_owned(),
+                line: v["line"].as_u64().ok_or_else(bad)? as usize,
+                slot: v["slot"].as_str().ok_or_else(bad)?.to_owned(),
+            };
+            if e.i != n {
+                return Err(format!(
+                    "index line {}: ordinal {} out of order",
+                    n + 1,
+                    e.i
+                ));
+            }
+            Ok(e)
+        })
+        .collect()
+}
+
+fn slot_of<'a>(specs: &'a [Spec], slot: &str) -> Result<&'a Spec, String> {
+    specs
+        .iter()
+        .find(|s| s.slot == slot)
+        .ok_or_else(|| format!("an index slot {slot:?} outside the fixture"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Logits.
+
+/// One forward's letter logits (first K per row, all finite) and the files' hashes.
+pub struct Logits {
+    pub rows: Vec<Vec<f64>>,
+    pub logits_sha256: String,
+    pub env_sha256: String,
+    pub env: Value,
+}
+
+/// Read one scorer output directory, held to the rows it scored (`rows_manifest_sha256`, the order
+/// of `index`) and the adapter it loaded. A non-finite value among a row's first K refuses.
+pub fn read_logits(
+    dir: &Path,
+    rows_manifest_sha256: &str,
+    adapter_sha256: &str,
+    seed: u64,
+    index: &[IndexEntry],
+    specs: &[Spec],
+) -> Result<Logits, String> {
+    let meta: Value = serde_json::from_slice(&files::read_bounded(
+        &dir.join("index.json"),
+        MAX_SMALL_BYTES,
+        "logits index",
+    )?)
+    .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let ks: Vec<usize> = index
+        .iter()
+        .map(|e| slot_of(specs, &e.slot).map(|s| s.options.len()))
+        .collect::<Result<_, _>>()?;
+    let n = index.len();
+    let kmax = ks.iter().copied().max().unwrap_or(0);
+    let want = |what: &str, ok: bool| -> Result<(), String> {
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("{}: {what}", dir.display()))
+        }
+    };
+    want("format", meta["format"] == LOGITS_FORMAT)?;
+    want("n is not the rendered rows", meta["n"] == n)?;
+    want("kmax", meta["kmax"] == kmax)?;
+    want("k per row", meta["k"] == json!(ks))?;
+    want(
+        "slots per row",
+        meta["slots"]
+            == json!(
+                index
+                    .iter()
+                    .map(|e| slot_of(specs, &e.slot).map(|s| s.task.clone()))
+                    .collect::<Result<Vec<_>, _>>()?
+            ),
+    )?;
+    want(
+        "ordinals",
+        meta["ordinals"] == json!((0..n).collect::<Vec<_>>()),
+    )?;
+    want(
+        "rows_manifest_sha256 is not the rendered rows'",
+        meta["rows_manifest_sha256"] == rows_manifest_sha256,
+    )?;
+    want(
+        "adapter_sha256 is not the pinned adapter's",
+        meta["adapter_sha256"] == adapter_sha256,
+    )?;
+    want("seed", meta["seed"] == seed)?;
+    want("dtype is not bf16", meta["dtype"] == "bf16")?;
+    want("device is not mps", meta["device"] == "mps")?;
+    let path = dir.join("logits.f32");
+    let body = files::read_bounded(&path, MAX_RECORDS_BYTES, "letter logits")?;
+    if body.len() != n * kmax * 4 {
+        return Err(format!(
+            "{}: {} bytes, not rows x kmax x 4 = {}",
+            path.display(),
+            body.len(),
+            n * kmax * 4
+        ));
+    }
+    let mut rows = Vec::with_capacity(n);
+    for (i, &k) in ks.iter().enumerate() {
+        let mut z = Vec::with_capacity(k);
+        for j in 0..k {
+            let at = (i * kmax + j) * 4;
+            let v = f32::from_le_bytes([body[at], body[at + 1], body[at + 2], body[at + 3]]);
+            if !v.is_finite() {
+                return Err(format!(
+                    "{}: row {i}: a non-finite letter logit among the first {k}",
+                    path.display()
+                ));
+            }
+            z.push(f64::from(v));
+        }
+        rows.push(z);
+    }
+    let env_body = files::read_bounded(&dir.join("env.json"), MAX_SMALL_BYTES, "scorer env")?;
+    let env: Value = serde_json::from_slice(&env_body)
+        .map_err(|e| format!("{}/env.json: {e}", dir.display()))?;
+    Ok(Logits {
+        rows,
+        logits_sha256: sha256_hex(&body),
+        env_sha256: sha256_hex(&env_body),
+        env,
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Adapters.
+
+/// The adapters by (seed, epoch).
+pub type PinMap = BTreeMap<(u64, u64), AdapterPin>;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdapterPin {
+    pub seed: u64,
+    pub epoch: u64,
+    pub file: String,
+    pub sha256: String,
+    pub path: PathBuf,
+}
+
+/// The nine adapters, held to the quick2 ledger: exactly one completed train row per seed on this
+/// registration, all on one rows manifest, each listing epochs 1, 2 and 3 with a sha256, and the
+/// files under `adapters_dir/seed<S>/` hashing to those. Returns the pins and the shared train rows
+/// manifest sha256.
+pub fn adapter_pins(
+    q2: &[LedgerLine],
+    reg: &Registration,
+    adapters_dir: &Path,
+) -> Result<(PinMap, String), String> {
+    let mut pins = BTreeMap::new();
+    let mut manifest_sha: Option<String> = None;
+    for seed in SEEDS {
+        let done: Vec<&LedgerLine> = q2
+            .iter()
+            .filter(|l| {
+                l.row["kind"] == TRAIN_KIND
+                    && l.row["status"] == "completed"
+                    && l.row["rows_scope"] == "train"
+                    && l.row["seed"] == seed
+                    && l.row["registration"]["sha256"] == reg.sha256.as_str()
+            })
+            .collect();
+        let [row] = done.as_slice() else {
+            return Err(format!(
+                "{} completed {TRAIN_KIND} rows for seed {seed} on this registration; exactly one \
+                 is required",
+                done.len()
+            ));
+        };
+        let row = &row.row;
+        if row["termination"] != "steps_exhausted" {
+            return Err(format!(
+                "seed {seed}: the completed row did not exhaust its steps"
+            ));
+        }
+        let m = row["rows_manifest_sha256"]
+            .as_str()
+            .filter(|m| is_sha(m))
+            .ok_or_else(|| format!("seed {seed}: no rows_manifest_sha256"))?;
+        match &manifest_sha {
+            None => manifest_sha = Some(m.to_owned()),
+            Some(prev) if prev == m => {}
+            Some(_) => return Err("the seeds trained on different rows manifests".into()),
+        }
+        let listed = row["adapters"]
+            .as_array()
+            .ok_or("a completed row lists no adapters")?;
+        let epochs: Vec<Option<u64>> = listed.iter().map(|a| a["epoch"].as_u64()).collect();
+        if epochs != EPOCHS.iter().map(|&e| Some(e)).collect::<Vec<_>>() {
+            return Err(format!(
+                "seed {seed}: the adapters are not epochs 1, 2 and 3"
+            ));
+        }
+        for a in listed {
+            let epoch = a["epoch"].as_u64().unwrap_or(0);
+            let file = a["file"]
+                .as_str()
+                .ok_or_else(|| format!("seed {seed} epoch {epoch}: no file"))?
+                .to_owned();
+            if file != format!("adapter-epoch{epoch}.safetensors") {
+                return Err(format!(
+                    "seed {seed} epoch {epoch}: unexpected file name {file:?}"
+                ));
+            }
+            let sha = a["sha256"]
+                .as_str()
+                .filter(|s| is_sha(s))
+                .ok_or_else(|| format!("seed {seed} epoch {epoch}: no sha256"))?
+                .to_owned();
+            let path = adapters_dir.join(format!("seed{seed}")).join(&file);
+            let got = file_sha256(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            if got != sha {
+                return Err(format!(
+                    "{} hashes to {got}, not its completed row's {sha}",
+                    path.display()
+                ));
+            }
+            pins.insert(
+                (seed, epoch),
+                AdapterPin {
+                    seed,
+                    epoch,
+                    file,
+                    sha256: sha,
+                    path,
+                },
+            );
+        }
+    }
+    Ok((pins, manifest_sha.unwrap_or_default()))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Selection.
+
+/// The epoch by the unweighted mean of the seed x slot cells (`SEEDS` then `slots` order, so the
+/// sums are fixed), ties to the earlier epoch (a later epoch must be strictly greater). Every cell
+/// must be present and finite. Returns the epoch and every epoch's mean.
+pub fn select_epoch(
+    cells: &BTreeMap<(u64, u64, String), f64>,
+    slots: &[String],
+) -> Result<(u64, BTreeMap<u64, f64>), String> {
+    let mut means = BTreeMap::new();
+    let mut best: Option<(u64, f64)> = None;
+    for epoch in EPOCHS {
+        let mut sum = 0.0;
+        let mut n = 0usize;
+        for seed in SEEDS {
+            for slot in slots {
+                let v = cells
+                    .get(&(seed, epoch, slot.clone()))
+                    .copied()
+                    .ok_or_else(|| {
+                        format!("no val macro-F1 cell for seed {seed} epoch {epoch} {slot}")
+                    })?;
+                if !v.is_finite() {
+                    return Err(format!(
+                        "the val macro-F1 of seed {seed} epoch {epoch} {slot} is not defined"
+                    ));
+                }
+                sum += v;
+                n += 1;
+            }
+        }
+        let mean = sum / n as f64;
+        means.insert(epoch, mean);
+        if best.is_none_or(|(_, b)| mean > b) {
+            best = Some((epoch, mean));
+        }
+    }
+    let (epoch, _) = best.ok_or("no epoch")?;
+    Ok((epoch, means))
+}
+
+/// What selection read: the val rows' manifest, every forward's logits and the val references.
+pub struct ValRead {
+    pub rows_manifest_sha256: String,
+    pub index: Vec<IndexEntry>,
+    pub refs: Vec<usize>,
+    pub logits: BTreeMap<(u64, u64), Logits>,
+}
+
+/// Read val: the rendered rows' manifest, the index, the references re-derived from the pinned
+/// source (the index carries none) and the nine forwards, each held to its adapter.
+pub fn read_val(
+    build_root: &Path,
+    lines: &[EvalLine],
+    specs: &[Spec],
+    pins: &PinMap,
+) -> Result<ValRead, String> {
+    let dir = set_dir(build_root, "val");
+    let manifest = files::read_bounded(
+        &dir.join("rows").join("manifest.json"),
+        MAX_SMALL_BYTES,
+        "val rows manifest",
+    )?;
+    let rows_manifest_sha256 = sha256_hex(&manifest);
+    let index = read_index(&dir)?;
+    let at: HashMap<(&str, usize), &EvalLine> = lines
+        .iter()
+        .map(|l| ((l.source.as_str(), l.line), l))
+        .collect();
+    let refs = index
+        .iter()
+        .map(|e| {
+            at.get(&(e.source.as_str(), e.line))
+                .and_then(|l| l.refs.get(&e.slot))
+                .copied()
+                .ok_or_else(|| format!("index ordinal {}: no reference in the pinned source", e.i))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut logits = BTreeMap::new();
+    for ((seed, epoch), pin) in pins {
+        let l = read_logits(
+            &val_logits_dir(build_root, *seed, *epoch),
+            &rows_manifest_sha256,
+            &pin.sha256,
+            *seed,
+            &index,
+            specs,
+        )?;
+        logits.insert((*seed, *epoch), l);
+    }
+    Ok(ValRead {
+        rows_manifest_sha256,
+        index,
+        refs,
+        logits,
+    })
+}
+
+/// The 36 seed x epoch x slot val macro-F1 cells (argmax over the slot's K logits).
+pub fn val_cells(
+    val: &ValRead,
+    specs: &[Spec],
+) -> Result<BTreeMap<(u64, u64, String), f64>, String> {
+    let mut cells = BTreeMap::new();
+    for ((seed, epoch), l) in &val.logits {
+        for spec in specs {
+            let k = spec.options.len();
+            let (mut preds, mut refs) = (Vec::new(), Vec::new());
+            for (e, (z, &r)) in val.index.iter().zip(l.rows.iter().zip(&val.refs)) {
+                if e.slot == spec.slot {
+                    preds.push(argmax(z));
+                    refs.push(r);
+                }
+            }
+            if preds.is_empty() {
+                return Err(format!("no val row for {}", spec.slot));
+            }
+            cells.insert(
+                (*seed, *epoch, spec.slot.clone()),
+                macro_f1(&preds, &refs, k).value,
+            );
+        }
+    }
+    Ok(cells)
+}
+
+pub struct Selection {
+    pub epoch: u64,
+    pub means: BTreeMap<u64, f64>,
+    pub cells: BTreeMap<(u64, u64, String), f64>,
+}
+
+pub struct SelectInputs<'a> {
+    pub build_root: &'a Path,
+    pub j2_ledger: &'a Path,
+    pub q2_ledger: &'a Path,
+    pub registration: &'a Path,
+    pub adapters_dir: &'a Path,
+}
+
+fn q2_lines(path: &Path) -> Result<Vec<LedgerLine>, String> {
+    let bytes = files::read_bounded(path, MAX_LEDGER_BYTES, "the quick2 ledger")?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{}: not UTF-8", path.display()))?;
+    text.split('\n')
+        .enumerate()
+        .filter(|(_, l)| !l.trim().is_empty())
+        .map(|(i, l)| {
+            Ok(LedgerLine {
+                sha256: sha256_hex(l.as_bytes()),
+                row: serde_json::from_str(l)
+                    .map_err(|e| format!("{} line {}: {e}", path.display(), i + 1))?,
+            })
+        })
+        .collect()
+}
+
+/// Select from the nine val forwards (read-only): pins, val read, cells, epoch.
+pub fn select(inp: &SelectInputs<'_>) -> Result<(Selection, ValRead, PinMap), String> {
+    let reg = load_registration(inp.registration)?;
+    let lines = q2_lines(inp.q2_ledger)?;
+    let (pins, _) = adapter_pins(&lines, &reg, inp.adapters_dir)?;
+    let specs = synth_career::fixture()?;
+    let (eval, _) = val_lines(inp.build_root, inp.j2_ledger, &specs)?;
+    let val = read_val(inp.build_root, &eval, &specs, &pins)?;
+    let cells = val_cells(&val, &specs)?;
+    let slots: Vec<String> = specs.iter().map(|s| s.slot.clone()).collect();
+    let (epoch, means) = select_epoch(&cells, &slots)?;
+    Ok((
+        Selection {
+            epoch,
+            means,
+            cells,
+        },
+        val,
+        pins,
+    ))
+}
+
+/// Everything `freeze` writes beyond the selection.
+pub struct FreezeInputs<'a> {
+    pub select: &'a SelectInputs<'a>,
+    pub scorer_sha256: &'a str,
+    pub exe_sha256: &'a str,
+    pub code_commit: &'a str,
+}
+
+/// `job-model-lora-quick2-frozen`, once: select, calibrate the selected epoch per seed and slot,
+/// write the val report (aggregates only), and return the row (appended). The nine forwards must
+/// share one scorer environment (`env.json`), which the row carries and the held-out door holds
+/// every read to.
+pub fn freeze(inp: &FreezeInputs<'_>) -> Result<Value, String> {
+    let q2 = inp.select.q2_ledger;
+    if q2_lines(q2)?.iter().any(|l| l.row["kind"] == FROZEN_KIND) {
+        return Err(format!("a {FROZEN_KIND} row exists: it is written once"));
+    }
+    let reg = load_registration(inp.select.registration)?;
+    let (sel, val, pins) = select(inp.select)?;
+    let specs = synth_career::fixture()?;
+    let mut envs = val.logits.values().map(|l| (&l.env_sha256, &l.env));
+    let (env_sha256, env) = envs.next().ok_or("no val forward")?;
+    if envs.any(|(s, _)| s != env_sha256) {
+        return Err("the nine val forwards ran in different scorer environments".into());
+    }
+    if env["scorer_sha256"] != inp.scorer_sha256 {
+        return Err("the val forwards were not run by this scorer file".into());
+    }
+    let mut temperatures = serde_json::Map::new();
+    let mut report_slots = serde_json::Map::new();
+    let mut unattainable = 0usize;
+    for spec in &specs {
+        let k = spec.options.len();
+        let options: Vec<usize> = (0..k).collect();
+        let mut per_seed = Vec::new();
+        for seed in SEEDS {
+            let l = val
+                .logits
+                .get(&(seed, sel.epoch))
+                .ok_or("a selected forward is missing")?;
+            let (mut zs, mut refs) = (Vec::new(), Vec::new());
+            for (e, (z, &r)) in val.index.iter().zip(l.rows.iter().zip(&val.refs)) {
+                if e.slot == spec.slot {
+                    zs.push(z.clone());
+                    refs.push(r);
+                }
+            }
+            let c = calibrate(&zs, &options, &refs, k)?;
+            unattainable += c
+                .classes
+                .iter()
+                .filter(|x| x["precision_unattainable_on_val"] == true)
+                .count();
+            let t = json!({"t": c.temperature.t, "beta": c.temperature.beta,
+                "at_bound": c.temperature.at_bound, "rows": c.temperature.rows,
+                "excluded": c.temperature.excluded});
+            temperatures
+                .entry(seed.to_string())
+                .or_insert_with(|| json!({}))[&spec.slot] = t.clone();
+            per_seed.push(
+                json!({"seed": seed, "temperature": t, "val_macro_f1": c.macro_f1,
+                "per_option_f1": c.per_option_f1, "thresholds": c.classes}),
+            );
+        }
+        report_slots.insert(spec.slot.clone(), json!({"per_seed": per_seed}));
+    }
+    let report = format!(
+        "{}\n",
+        json!({"format": VAL_REPORT_FORMAT, "epoch": sel.epoch, "slots": report_slots,
+            "note": "aggregates only: no per-row prediction, label or row id; classes by option index in fixture order; val is at most 91 labelled lines per slot, so every recall@0.90 may carry precision_unattainable_on_val"})
+    );
+    let dir = set_dir(inp.select.build_root, "val");
+    let report_path = dir.join("report.json");
+    write_new(&report_path, report.as_bytes(), 0o444)?;
+    let chosen: Vec<Value> = SEEDS
+        .iter()
+        .map(|&s| {
+            let p = &pins[&(s, sel.epoch)];
+            json!({"seed": s, "epoch": sel.epoch, "file": p.file, "sha256": p.sha256})
+        })
+        .collect();
+    let all: Vec<Value> = pins
+        .values()
+        .map(|p| json!({"seed": p.seed, "epoch": p.epoch, "sha256": p.sha256}))
+        .collect();
+    let forwards: Vec<Value> = val
+        .logits
+        .iter()
+        .map(|((s, e), l)| json!({"seed": s, "epoch": e, "logits_sha256": l.logits_sha256}))
+        .collect();
+    let cells: Vec<Value> = sel
+        .cells
+        .iter()
+        .map(|((s, e, slot), v)| json!({"seed": s, "epoch": e, "slot": slot, "val_macro_f1": v}))
+        .collect();
+    let row = json!({"kind": FROZEN_KIND, "family": "job-model-lora-quick2", "quick": true,
+        "label": reg.label, "arm": ARM,
+        "registration": {"path": REGISTRATION_REL, "sha256": reg.sha256},
+        "epoch": sel.epoch, "epoch_means": sel.means.iter().map(|(e, m)| (e.to_string(), *m)).collect::<BTreeMap<_, _>>(),
+        "selection_rule": "unweighted mean of val macro-F1 over 3 seeds x 4 slots; ties to the earlier epoch",
+        "cells": cells, "adapters": chosen, "all_adapters": all,
+        "val_forwards": forwards, "val_rows_manifest_sha256": val.rows_manifest_sha256,
+        "temperatures": temperatures, "report_path": report_path, "report_sha256": sha256_hex(report.as_bytes()),
+        "precision_unattainable_on_val": unattainable,
+        "scorer_sha256": inp.scorer_sha256, "env": env, "env_sha256": env_sha256,
+        "prompt": "bare (empty target summary), as registered",
+        "binary_sha256": inp.exe_sha256, "code_commit": inp.code_commit,
+        "note": "frozen before any held-out read; val only"});
+    append_row(q2, &row)?;
+    Ok(row)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The supplement row.
+
+fn j1_key_present(j1: &Path) -> Result<(), String> {
+    let pre: Value = serde_json::from_slice(&files::read_bounded(
+        j1,
+        MAX_SMALL_BYTES,
+        "the J1 pre-registration",
+    )?)
+    .map_err(|e| format!("{}: not JSON: {e}", j1.display()))?;
+    if pre[J1_KEY].is_object() {
+        Ok(())
+    } else {
+        Err(format!(
+            "refused: {J1_KEY} is not in {}: without it the arm is val-only",
+            j1.display()
+        ))
+    }
+}
+
+/// `job-model-lora-quick2-supplement`, once, after the frozen row and with the J1 key: it names the
+/// frozen row, the J4 manifest row and the two test sets, and admits this arm and nothing else.
+pub fn supplement_row(q2: &[LedgerLine], j4: &[LedgerLine], j1: &Path) -> Result<Value, String> {
+    j1_key_present(j1)?;
+    if q2.iter().any(|l| l.row["kind"] == SUPPLEMENT_KIND) {
+        return Err(format!(
+            "a {SUPPLEMENT_KIND} row exists: it is written once"
+        ));
+    }
+    let man = manifest(j4)?;
+    let frozen = exactly_one(q2, FROZEN_KIND)
+        .map_err(|e| format!("the supplement follows the frozen row: {e}"))?;
+    Ok(
+        json!({"kind": SUPPLEMENT_KIND, "arm": ARM, "label": frozen.row["label"],
+        "frozen_line_sha256": frozen.sha256, "manifest_line_sha256": man.sha256,
+        "sets": TEST_SETS, "admits": [ARM], "j1_key": J1_KEY,
+        "note": "extends amendment_2026_11_15_j4_step_11.freeze.manifest for lora_quick2 only; one read per test set; read by no J4 decision"}),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// The scorer: one adapter over one rows directory.
+
+pub struct ScoreRequest<'a> {
+    pub rows_dir: &'a Path,
+    pub adapter: &'a Path,
+    pub adapter_sha256: &'a str,
+    pub seed: u64,
+    pub out: &'a Path,
+}
+
+/// The forward, behind a trait so every refusal and the all-or-nothing rule run without a model.
+pub trait Scorer {
+    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String>;
+}
+
+/// `tools/job_lora_score.py` run as a child process (the Mac lock is held by the caller).
+pub struct ProcessScorer {
+    pub python: PathBuf,
+    pub script: PathBuf,
+    pub registration: PathBuf,
+    pub base: PathBuf,
+}
+
+impl Scorer for ProcessScorer {
+    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+        let out = Command::new(&self.python)
+            .arg(&self.script)
+            .arg("--registration")
+            .arg(&self.registration)
+            .arg("--rows-dir")
+            .arg(req.rows_dir)
+            .arg("--base")
+            .arg(&self.base)
+            .arg("--adapter")
+            .arg(req.adapter)
+            .arg("--adapter-sha256")
+            .arg(req.adapter_sha256)
+            .arg("--seed")
+            .arg(req.seed.to_string())
+            .arg("--out")
+            .arg(req.out)
+            .output()
+            .map_err(|e| format!("{}: {e}", self.python.display()))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "the scorer failed for seed {}: {}",
+                req.seed,
+                String::from_utf8_lossy(&out.stderr).trim()
+            ))
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The held-out door.
+
+pub struct HeldoutInputs<'a> {
+    pub build_root: &'a Path,
+    pub j4_ledger: &'a Path,
+    pub j2_ledger: &'a Path,
+    pub q2_ledger: &'a Path,
+    pub registration: &'a Path,
+    pub j1: &'a Path,
+    pub adapters_dir: &'a Path,
+    pub snapshot: &'a Snapshot,
+    pub set: &'a str,
+    pub scorer_sha256: &'a str,
+    pub exe_sha256: &'a str,
+    pub code_commit: &'a str,
+}
+
+fn deaths(q2: &[LedgerLine], set: &str) -> usize {
+    q2.iter()
+        .filter(|l| l.row["kind"] == DEATH_KIND && l.row["set"] == set)
+        .count()
+}
+
+/// One held-out read of one test set: every selected adapter's forward, or nothing. Returns the
+/// `job-model-lora-quick2-heldout-logits` row (appended). A forward that dies moves the whole set
+/// directory aside, writes a death row and refuses; one identical retry is allowed, and a second
+/// death makes the arm val-only for this set.
+pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Value, String> {
+    let set = set_name(inp.set)?;
+    j1_key_present(inp.j1)?;
+    let reg = load_registration(inp.registration)?;
+    let j4 = ledger_lines(inp.j4_ledger)?;
+    let man = manifest(&j4)?;
+    let q2 = q2_lines(inp.q2_ledger)?;
+    let frozen = exactly_one(&q2, FROZEN_KIND)
+        .map_err(|e| format!("a held-out read needs the frozen row: {e}"))?;
+    let supplement = exactly_one(&q2, SUPPLEMENT_KIND)
+        .map_err(|e| format!("a held-out read needs the supplement row: {e}"))?;
+    if supplement.row["frozen_line_sha256"] != frozen.sha256.as_str()
+        || supplement.row["manifest_line_sha256"] != man.sha256.as_str()
+        || !supplement.row["sets"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|x| x == set))
+    {
+        return Err(format!(
+            "the supplement row does not name this frozen row, the J4 manifest and {set}"
+        ));
+    }
+    if frozen.row["registration"]["sha256"] != reg.sha256.as_str() {
+        return Err("the frozen row names another registration file".into());
+    }
+    if frozen.row["scorer_sha256"] != inp.scorer_sha256 {
+        return Err("the frozen row names another scorer file".into());
+    }
+    let died = deaths(&q2, set);
+    if died >= MAX_DEATHS {
+        return Err(format!(
+            "{died} {DEATH_KIND} rows for {set}: the arm is val-only for this set"
+        ));
+    }
+    if q2
+        .iter()
+        .any(|l| l.row["kind"] == HELDOUT_KIND && l.row["set"] == set)
+    {
+        return Err(format!("a {HELDOUT_KIND} row for {set} exists: read once"));
+    }
+    let out = set_dir(inp.build_root, set);
+    let partial = sibling(&out, ".partial");
+    if out.exists() {
+        return Err(format!("{} exists: one read per test set", out.display()));
+    }
+    if partial.exists() {
+        return Err(format!(
+            "{} exists from an interrupted read; inspect and move it aside by hand",
+            partial.display()
+        ));
+    }
+    let (pins, _) = adapter_pins(&q2, &reg, inp.adapters_dir)?;
+    let epoch = frozen.row["epoch"]
+        .as_u64()
+        .ok_or("the frozen row has no epoch")?;
+    let chosen = frozen.row["adapters"]
+        .as_array()
+        .ok_or("the frozen row lists no adapters")?;
+    let mut selected = Vec::new();
+    for seed in SEEDS {
+        let want = chosen
+            .iter()
+            .find(|a| a["seed"] == seed && a["epoch"] == epoch)
+            .and_then(|a| a["sha256"].as_str())
+            .ok_or_else(|| format!("the frozen row names no seed {seed} adapter"))?;
+        let pin = pins
+            .get(&(seed, epoch))
+            .ok_or_else(|| format!("no seed {seed} epoch {epoch} adapter pin"))?;
+        if pin.sha256 != want {
+            return Err(format!(
+                "seed {seed}: the completed row's epoch {epoch} adapter is not the frozen row's"
+            ));
+        }
+        selected.push(pin.clone());
+    }
+    let specs = synth_career::fixture()?;
+    let (weights, tok_sha) = base_pins(&j4, &reg, inp.snapshot)?;
+    let tok = tokenizers::Tokenizer::from_file(&inp.snapshot.tokenizer)
+        .map_err(|_| "the tokenizer does not load".to_owned())?;
+    let (lines, source_sha256) = test_lines(inp.build_root, inp.j2_ledger, set, &specs)?;
+    let rendered = render(
+        &RenderInputs {
+            set,
+            lines: &lines,
+            specs: &specs,
+            tok: &tok,
+            registration: &reg,
+            base_safetensors_sha256: &weights,
+            tokenizer_json_sha256: &tok_sha,
+            source_sha256: &source_sha256,
+        },
+        &partial,
+    )
+    .map_err(|e| format!("render: {e}"))?;
+    let forwards = (|| -> Result<Vec<Value>, String> {
+        let index = read_index(&partial)?;
+        let mut done = Vec::new();
+        for pin in &selected {
+            let dir = partial.join("logits").join(format!("seed{}", pin.seed));
+            scorer.score(&ScoreRequest {
+                rows_dir: &partial.join("rows"),
+                adapter: &pin.path,
+                adapter_sha256: &pin.sha256,
+                seed: pin.seed,
+                out: &dir,
+            })?;
+            let l = read_logits(
+                &dir,
+                &rendered.manifest_sha256,
+                &pin.sha256,
+                pin.seed,
+                &index,
+                &specs,
+            )?;
+            if l.env_sha256 != frozen.row["env_sha256"].as_str().unwrap_or("") {
+                return Err(format!(
+                    "seed {}: the forward's environment is not the frozen row's",
+                    pin.seed
+                ));
+            }
+            done.push(
+                json!({"seed": pin.seed, "epoch": pin.epoch, "adapter_sha256": pin.sha256,
+                "logits_sha256": l.logits_sha256, "env_sha256": l.env_sha256}),
+            );
+        }
+        Ok(done)
+    })();
+    let forwards = match forwards {
+        Ok(f) => f,
+        Err(e) => {
+            let aside = sibling(&out, &format!(".dead-{}", died + 1));
+            std::fs::rename(&partial, &aside)
+                .map_err(|re| format!("{e}; and moving the partial aside failed: {re}"))?;
+            append_row(
+                inp.q2_ledger,
+                &json!({"kind": DEATH_KIND, "arm": ARM, "set": set, "death": died + 1,
+                    "of": MAX_DEATHS, "error": e, "moved_to": aside,
+                    "frozen_line_sha256": frozen.sha256, "scorer_sha256": inp.scorer_sha256,
+                    "label": frozen.row["label"],
+                    "note": "a death is not a read; one identical retry, then val-only"}),
+            )?;
+            return Err(format!(
+                "forward died ({} of {MAX_DEATHS}); the partial is at {}: {e}",
+                died + 1,
+                aside.display()
+            ));
+        }
+    };
+    let index_sha256 = file_sha256(&partial.join("index.jsonl"))?;
+    std::fs::rename(&partial, &out).map_err(|e| format!("{}: {e}", out.display()))?;
+    let row = json!({"kind": HELDOUT_KIND, "arm": ARM, "quick": true, "set": set, "format": LOGITS_FORMAT,
+        "dir": out, "rows": rendered.rows, "by_slot": rendered.by_slot,
+        "rows_manifest_sha256": rendered.manifest_sha256, "index_sha256": index_sha256,
+        "forwards": forwards, "epoch": epoch, "frozen_line_sha256": frozen.sha256,
+        "supplement_line_sha256": supplement.sha256, "manifest_line_sha256": man.sha256,
+        "scorer_sha256": inp.scorer_sha256, "binary_sha256": inp.exe_sha256,
+        "code_commit": inp.code_commit, "label": frozen.row["label"],
+        "note": "counts and sha256 only; logits mode as written under heldout/quick2/, never committed, printed or copied off the Mac"});
+    append_row(inp.q2_ledger, &row)?;
+    Ok(row)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The join.
+
+pub fn records_dir(build_root: &Path, set: &str) -> PathBuf {
+    build_root
+        .join("heldout")
+        .join("scores")
+        .join(format!("2b-{ARM}"))
+        .join(set)
+}
+
+fn index_sha(records: &[Value]) -> Result<String, String> {
+    let mut s = String::new();
+    for r in records {
+        let row = r["row"].as_u64().ok_or("a record has no row")?;
+        let slot = r["slot"].as_str().ok_or("a record has no slot")?;
+        s.push_str(&format!("{row}\t{slot}\n"));
+    }
+    Ok(sha256_hex(s.as_bytes()))
+}
+
+pub struct RecordsInputs<'a> {
+    pub build_root: &'a Path,
+    pub j4_ledger: &'a Path,
+    pub q2_ledger: &'a Path,
+    pub set: &'a str,
+    pub exe_sha256: &'a str,
+    pub code_commit: &'a str,
+}
+
+/// `qd-heads quick2-records`: the join, once per test set. Row identity, cluster and reference come
+/// from arm c's 2B records; the index must map exactly their (line, slot) set.
+pub fn records_pass(inp: &RecordsInputs<'_>) -> Result<Value, String> {
+    let set = set_name(inp.set)?;
+    let q2 = q2_lines(inp.q2_ledger)?;
+    if q2
+        .iter()
+        .any(|l| l.row["kind"] == SCORES_KIND && l.row["set"] == set)
+    {
+        return Err(format!("a {SCORES_KIND} row for {set} exists: joined once"));
+    }
+    let frozen = exactly_one(&q2, FROZEN_KIND)?;
+    let lg: Vec<&LedgerLine> = q2
+        .iter()
+        .filter(|l| l.row["kind"] == HELDOUT_KIND && l.row["set"] == set)
+        .collect();
+    let [lg] = lg.as_slice() else {
+        return Err(format!(
+            "{} {HELDOUT_KIND} rows for {set}; exactly one is required",
+            lg.len()
+        ));
+    };
+    if lg.row["frozen_line_sha256"] != frozen.sha256.as_str() {
+        return Err("the logits row names another frozen row".into());
+    }
+    let specs = synth_career::fixture()?;
+    let dir = set_dir(inp.build_root, set);
+    if file_sha256(&dir.join("index.jsonl"))? != lg.row["index_sha256"].as_str().unwrap_or("") {
+        return Err("the index differs from its logits row".into());
+    }
+    let index = read_index(&dir)?;
+    let rows_sha = lg.row["rows_manifest_sha256"].as_str().unwrap_or("");
+    let mut by_seed: BTreeMap<u64, Logits> = BTreeMap::new();
+    for f in lg.row["forwards"]
+        .as_array()
+        .ok_or("the logits row has no forwards")?
+    {
+        let seed = f["seed"].as_u64().ok_or("a forward has no seed")?;
+        let l = read_logits(
+            &dir.join("logits").join(format!("seed{seed}")),
+            rows_sha,
+            f["adapter_sha256"].as_str().unwrap_or(""),
+            seed,
+            &index,
+            &specs,
+        )?;
+        if f["logits_sha256"] != l.logits_sha256.as_str() {
+            return Err(format!("seed {seed}: the logits differ from their row"));
+        }
+        by_seed.insert(seed, l);
+    }
+    if by_seed.keys().copied().collect::<Vec<_>>() != SEEDS {
+        return Err("the logits row does not hold seeds 0, 1 and 2".into());
+    }
+    // Arm c's 2B records at this set: row identity, cluster and reference.
+    let j4 = ledger_lines(inp.j4_ledger)?;
+    let c: Vec<&LedgerLine> = j4
+        .iter()
+        .filter(|l| {
+            l.row["kind"] == ARM_C_SCORES_KIND
+                && l.row["arm"] == "c"
+                && l.row["base"] == "2b"
+                && l.row["set"] == set
+        })
+        .collect();
+    let [c] = c.as_slice() else {
+        return Err(format!(
+            "{} arm c {ARM_C_SCORES_KIND} rows for 2b {set}; exactly one is required",
+            c.len()
+        ));
+    };
+    let c_path = PathBuf::from(
+        c.row["records_path"]
+            .as_str()
+            .ok_or("arm c's row has no records_path")?,
+    );
+    let c_body = files::read_bounded(&c_path, MAX_RECORDS_BYTES, "arm c records")?;
+    if c.row["records_sha256"] != sha256_hex(&c_body).as_str() {
+        return Err("arm c's records differ from their scores row".into());
+    }
+    let c_text = String::from_utf8(c_body).map_err(|_| "arm c records: not UTF-8".to_owned())?;
+    let c_records: Vec<Value> = c_text
+        .lines()
+        .enumerate()
+        .map(|(i, l)| {
+            serde_json::from_str(l).map_err(|_| format!("arm c record {}: not JSON", i + 1))
+        })
+        .collect::<Result<_, _>>()?;
+    let row_index_sha256 = index_sha(&c_records)?;
+    if c.row["row_index_sha256"] != row_index_sha256.as_str() {
+        return Err("arm c's record rows differ from its row_index_sha256".into());
+    }
+    let file = format!("{set}.jsonl");
+    let mut ordinal_of: HashMap<(usize, String), usize> = HashMap::new();
+    for e in &index {
+        if e.source != file {
+            return Err(format!(
+                "index ordinal {}: source {:?} is not {file}",
+                e.i, e.source
+            ));
+        }
+        if ordinal_of.insert((e.line, e.slot.clone()), e.i).is_some() {
+            return Err(format!("index ordinal {}: (line, slot) repeats", e.i));
+        }
+    }
+    let record_keys: BTreeSet<(usize, String)> = c_records
+        .iter()
+        .map(|r| {
+            Ok((
+                r["line"].as_u64().ok_or("a record has no line")? as usize,
+                r["slot"].as_str().ok_or("a record has no slot")?.to_owned(),
+            ))
+        })
+        .collect::<Result<_, String>>()?;
+    if record_keys != ordinal_of.keys().cloned().collect::<BTreeSet<_>>() {
+        return Err(
+            "the index does not map exactly the (line, slot) set of arm c's records".into(),
+        );
+    }
+    let mut body = String::new();
+    let mut ties = 0usize;
+    let mut per_slot: BTreeMap<String, usize> = BTreeMap::new();
+    let mut clusters: BTreeSet<String> = BTreeSet::new();
+    for r in &c_records {
+        let slot = r["slot"].as_str().ok_or("a record has no slot")?;
+        let line = r["line"].as_u64().ok_or("a record has no line")? as usize;
+        let spec = slot_of(&specs, slot)?;
+        let k = spec.options.len();
+        let options: Vec<usize> = (0..k).collect();
+        let i = ordinal_of[&(line, slot.to_owned())];
+        let mut seeds = Vec::new();
+        for (seed, l) in &by_seed {
+            let beta = frozen.row["temperatures"][seed.to_string()][slot]["beta"]
+                .as_f64()
+                .filter(|b| b.is_finite() && *b > 0.0)
+                .ok_or_else(|| format!("seed {seed} {slot}: no positive beta in the frozen row"))?;
+            let e = seed_entry(*seed, &l.rows[i], &options, k, beta);
+            if e["tie"] == true {
+                ties += 1;
+            }
+            seeds.push(e);
+        }
+        let mut m = r
+            .as_object()
+            .ok_or("a record that is not an object")?
+            .clone();
+        m.insert("seeds".into(), json!(seeds));
+        body.push_str(&Value::Object(m).to_string());
+        body.push('\n');
+        *per_slot.entry(slot.to_owned()).or_default() += 1;
+        if let Some(cl) = r["cluster_id"].as_str() {
+            clusters.insert(cl.to_owned());
+        }
+    }
+    let out_dir = records_dir(inp.build_root, set);
+    let final_path = out_dir.join("records.jsonl");
+    let partial = out_dir.join("records.jsonl.partial");
+    if final_path.exists() {
+        return Err(format!("{} exists: joined once", final_path.display()));
+    }
+    if partial.exists() {
+        std::fs::remove_file(&partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    }
+    std::fs::create_dir_all(&out_dir).map_err(|e| format!("{}: {e}", out_dir.display()))?;
+    write_new(&partial, body.as_bytes(), 0o400)?;
+    std::fs::rename(&partial, &final_path).map_err(|e| format!("{}: {e}", final_path.display()))?;
+    let row = json!({"kind": SCORES_KIND, "arm": ARM, "quick": true, "base": "2b", "set": set,
+        "records_path": final_path, "records_sha256": sha256_hex(body.as_bytes()),
+        "row_index_sha256": row_index_sha256, "eval_lines": c.row["eval_lines"],
+        "records": c_records.len(), "records_by_slot": per_slot, "clusters": clusters.len(),
+        "top1_ties": ties, "label": frozen.row["label"],
+        "meta": {"arm_c_scores_line_sha256": c.sha256, "logits_line_sha256": lg.sha256,
+                 "frozen_line_sha256": frozen.sha256},
+        "binary_sha256": inp.exe_sha256, "code_commit": inp.code_commit,
+        "note": "counts only; records mode 0400 under heldout/scores/, never committed, printed or copied off the Mac"});
+    append_row(inp.q2_ledger, &row)?;
+    Ok(row)
+}
+
+// ---------------------------------------------------------------------------------------------
+// The report.
+
+/// `qd-heads quick2-report`: the registered comparisons on both test cells beside arm d (`2b/d`) and
+/// arm c (`2b/c`), from the J4 world and this arm's records, read one way only. Once.
+pub fn report_row(
+    j4_ledger: &Path,
+    q2_ledger: &Path,
+    build_root: &Path,
+    exe_sha256: &str,
+    code_commit: &str,
+) -> Result<Value, String> {
+    use crate::decisions::{
+        Engine, Metric, Restrict, SETS, Side, compare, load, report_json, slot_thresholds,
+        test_cells,
+    };
+    let q2 = q2_lines(q2_ledger)?;
+    if q2.iter().any(|l| l.row["kind"] == REPORT_KIND) {
+        return Err(format!("a {REPORT_KIND} row exists: it is written once"));
+    }
+    let frozen = exactly_one(&q2, FROZEN_KIND)?;
+    let mut score_rows: Vec<(&str, &LedgerLine)> = Vec::new();
+    for set in SETS {
+        let m: Vec<&LedgerLine> = q2
+            .iter()
+            .filter(|l| l.row["kind"] == SCORES_KIND && l.row["set"] == set)
+            .collect();
+        let [l] = m.as_slice() else {
+            return Err(format!(
+                "{} {SCORES_KIND} rows for {set}; exactly one is required",
+                m.len()
+            ));
+        };
+        score_rows.push((set, l));
+    }
+    let mut w = load(j4_ledger, build_root)?;
+    let rep = report_json(
+        Path::new(frozen.row["report_path"].as_str().ok_or("no report_path")?),
+        &frozen.row["report_sha256"],
+    )?;
+    let mut per = BTreeMap::new();
+    for spec in &w.specs {
+        let seeds: Vec<&Value> = SEEDS
+            .iter()
+            .map(|s| {
+                rep["slots"][&spec.slot]["per_seed"]
+                    .as_array()
+                    .and_then(|p| p.iter().find(|p| p["seed"] == *s))
+                    .map(|p| &p["thresholds"])
+                    .ok_or_else(|| format!("{} seed {s}: no thresholds", spec.slot))
+            })
+            .collect::<Result<_, _>>()?;
+        per.insert(spec.slot.clone(), slot_thresholds(&seeds, spec)?);
+    }
+    w.thresholds.insert(ARM_LABEL.to_owned(), per);
+    let mut prov = serde_json::Map::new();
+    for (set, l) in score_rows {
+        if l.row["meta"]["frozen_line_sha256"] != frozen.sha256.as_str() {
+            return Err(format!("the {set} records name another frozen row"));
+        }
+        let path = PathBuf::from(l.row["records_path"].as_str().ok_or("no records_path")?);
+        let body = files::read_bounded(&path, MAX_RECORDS_BYTES, "quick2 records")?;
+        if l.row["records_sha256"] != sha256_hex(&body).as_str() {
+            return Err(format!("{} differs from its row", path.display()));
+        }
+        let text = String::from_utf8(body).map_err(|_| "quick2 records: not UTF-8".to_owned())?;
+        let (rows, seeds) = crate::metrics::parse_arm(&text, ARM_LABEL)?;
+        let sd = w
+            .sets
+            .get_mut(set)
+            .ok_or_else(|| format!("no J4 records for {set}"))?;
+        if rows != sd.rows {
+            return Err(format!(
+                "{ARM_LABEL} {set}: its record rows differ from the comparators'"
+            ));
+        }
+        sd.arms.insert(ARM_LABEL.to_owned(), seeds);
+        prov.insert(format!("{ARM_LABEL}/{set}"), json!(l.sha256));
+    }
+    let specs = w.specs.clone();
+    let mut e = Engine::new(&w)?;
+    let me = Side::Arm(ARM_LABEL.to_owned());
+    let mut primary = Vec::new();
+    for spec in &specs {
+        for (cell, set) in test_cells() {
+            for metric in [Metric::MacroF1, Metric::EceCal] {
+                for against in ["2b/c", "2b/d"] {
+                    let c = compare(
+                        &mut e,
+                        &me,
+                        &Side::Arm(against.to_owned()),
+                        spec,
+                        cell,
+                        Restrict::All,
+                        false,
+                        metric,
+                    )?;
+                    primary.push(json!({"slot": spec.slot, "set": set, "against": against,
+                        "reading": one_way(&c), "comparison": c}));
+                }
+            }
+        }
+    }
+    let labels = json!({
+        "quick": frozen.row["label"],
+        "prompt": format!("bare prompt (empty target summary) versus arm d's {} prompt: every comparison with arm d is bare vs arm d's summary prompt", w.arm_d_branch),
+        "role_fit_labels": "role_fit labels were read under the summary; this arm scored the bare prompt",
+        "arm_d_position_bias": "arm d's first-letter position bias makes 'above arm d' a weak bar",
+        "text": "eval descriptions are raw; the train descriptions were redacted",
+        "gate": "the synthetic gate does not bound real postings",
+        "reading": "above beyond the registered floor stands; within or below reads 'not shown', never worse",
+    });
+    let row = json!({"kind": REPORT_KIND, "arm": ARM, "quick": true, "label": frozen.row["label"],
+        "labels": labels, "epoch": frozen.row["epoch"], "primary": primary,
+        "against": ["2b/c", "2b/d"], "provenance": prov, "frozen_line_sha256": frozen.sha256,
+        "j4_provenance": w.provenance, "binary_sha256": exe_sha256, "code_commit": code_commit,
+        "secondary": "report-only; read by no J4 decision",
+        "note": "seed-mean macro-F1 and ECE per slot and cell with intervals; no per-class number"});
+    append_row(q2_ledger, &row)?;
+    Ok(row)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Command line (`qd-heads quick2 <command>`).
+
+#[derive(clap::Args, Clone)]
+pub struct Common {
+    #[arg(long)]
+    pub build_root: PathBuf,
+    /// The J4 ledger: read, never written (manifest, features identity, arm c and arm d records).
+    #[arg(long)]
+    pub j4_ledger: PathBuf,
+    #[arg(long)]
+    pub j2_ledger: PathBuf,
+    /// The quick2 ledger: the only file this arm's commands write to.
+    #[arg(long)]
+    pub ledger: PathBuf,
+    #[arg(long)]
+    pub registration: PathBuf,
+}
+
+#[derive(clap::Subcommand)]
+pub enum Cmd {
+    /// Render val into label-free rows under heldout/quick2/val/ (held-out sets render only
+    /// inside `heldout`, after the door). Prints counts only.
+    Render {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long)]
+        snapshot: PathBuf,
+    },
+    /// Read the nine val forwards and print the selected epoch and each epoch's mean (val only).
+    Select {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long)]
+        adapters_dir: PathBuf,
+    },
+    /// The frozen row, once: selection, per-seed per-slot temperatures, the val report.
+    Freeze {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long)]
+        adapters_dir: PathBuf,
+        /// tools/job_lora_score.py, hashed into the row.
+        #[arg(long)]
+        scorer: PathBuf,
+    },
+    /// The supplement row, once, after the frozen row and the J1 key.
+    Supplement {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long)]
+        j1: PathBuf,
+    },
+    /// One held-out read of one test set: the only entry to a lora_quick2 held-out read.
+    Heldout {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long)]
+        set: String,
+        #[arg(long)]
+        j1: PathBuf,
+        #[arg(long)]
+        adapters_dir: PathBuf,
+        #[arg(long)]
+        snapshot: PathBuf,
+        #[arg(long)]
+        scorer: PathBuf,
+        #[arg(long)]
+        python: PathBuf,
+    },
+    /// Join one test set's logits to arm c's records, once.
+    Records {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long)]
+        set: String,
+    },
+    /// The report row, once: each primary comparison's reading (above or not shown).
+    Report {
+        #[command(flatten)]
+        c: Common,
+    },
+}
+
+fn repo_of(ledger: &Path) -> Result<PathBuf, String> {
+    ledger
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| format!("{}: not under <repo>/ledger", ledger.display()))
+}
+
+/// The snapshot's identity held to the J4 features row, and the registration's base: the pins every
+/// rows manifest carries.
+fn base_pins(
+    j4: &[LedgerLine],
+    reg: &Registration,
+    snapshot: &Snapshot,
+) -> Result<(String, String), String> {
+    let features = crate::heldout::val_features_row(j4, "2b")?;
+    crate::heldout::check_snapshot(&features["identity"], snapshot)?;
+    let weights = features["identity"]["weights_sha256"]
+        .as_str()
+        .unwrap_or("");
+    if reg.data["base"]["safetensors_sha256"] != weights {
+        return Err("the snapshot is not the registration's base".into());
+    }
+    let tok = features["identity"]["tokenizer_sha256"]
+        .as_str()
+        .unwrap_or("");
+    Ok((weights.to_owned(), tok.to_owned()))
+}
+
+/// `render` for val only: the label-free rows and the Mac-only index.
+pub fn render_val(c: &Common, snapshot: &Snapshot) -> Result<Rendered, String> {
+    let reg = load_registration(&c.registration)?;
+    let j4 = ledger_lines(&c.j4_ledger)?;
+    let (weights, tok_sha) = base_pins(&j4, &reg, snapshot)?;
+    let specs = synth_career::fixture()?;
+    let tok = tokenizers::Tokenizer::from_file(&snapshot.tokenizer)
+        .map_err(|_| "the tokenizer does not load".to_owned())?;
+    let (lines, source_sha256) = val_lines(&c.build_root, &c.j2_ledger, &specs)?;
+    render(
+        &RenderInputs {
+            set: "val",
+            lines: &lines,
+            specs: &specs,
+            tok: &tok,
+            registration: &reg,
+            base_safetensors_sha256: &weights,
+            tokenizer_json_sha256: &tok_sha,
+            source_sha256: &source_sha256,
+        },
+        &set_dir(&c.build_root, "val"),
+    )
+}
+
+pub fn run(cmd: Cmd) -> Result<(), String> {
+    let exe = crate::run::current_exe_sha256();
+    match cmd {
+        Cmd::Render { c, snapshot } => {
+            let r = render_val(&c, &Snapshot::in_dir(&snapshot))?;
+            println!(
+                "rendered val: {} rows {:?} at {}",
+                r.rows,
+                r.by_slot,
+                r.dir.display()
+            );
+            Ok(())
+        }
+        Cmd::Select { c, adapters_dir } => {
+            let (sel, _, _) = select(&SelectInputs {
+                build_root: &c.build_root,
+                j2_ledger: &c.j2_ledger,
+                q2_ledger: &c.ledger,
+                registration: &c.registration,
+                adapters_dir: &adapters_dir,
+            })?;
+            println!("selected epoch {} of {:?}", sel.epoch, sel.means);
+            Ok(())
+        }
+        Cmd::Freeze {
+            c,
+            adapters_dir,
+            scorer,
+        } => {
+            let sel = SelectInputs {
+                build_root: &c.build_root,
+                j2_ledger: &c.j2_ledger,
+                q2_ledger: &c.ledger,
+                registration: &c.registration,
+                adapters_dir: &adapters_dir,
+            };
+            let row = freeze(&FreezeInputs {
+                select: &sel,
+                scorer_sha256: &file_sha256(&scorer)?,
+                exe_sha256: &exe?,
+                code_commit: &crate::clean_head(&repo_of(&c.ledger)?)?,
+            })?;
+            println!("wrote {} at epoch {}", FROZEN_KIND, row["epoch"]);
+            Ok(())
+        }
+        Cmd::Supplement { c, j1 } => {
+            let mut row = supplement_row(&q2_lines(&c.ledger)?, &ledger_lines(&c.j4_ledger)?, &j1)?;
+            row["code_commit"] = json!(crate::clean_head(&repo_of(&c.ledger)?)?);
+            row["binary_sha256"] = json!(exe?);
+            append_row(&c.ledger, &row)?;
+            println!("wrote {SUPPLEMENT_KIND}");
+            Ok(())
+        }
+        Cmd::Heldout {
+            c,
+            set,
+            j1,
+            adapters_dir,
+            snapshot,
+            scorer,
+            python,
+        } => {
+            let snap = Snapshot::in_dir(&snapshot);
+            let scorer_sha256 = file_sha256(&scorer)?;
+            let row = heldout_pass(
+                &HeldoutInputs {
+                    build_root: &c.build_root,
+                    j4_ledger: &c.j4_ledger,
+                    j2_ledger: &c.j2_ledger,
+                    q2_ledger: &c.ledger,
+                    registration: &c.registration,
+                    j1: &j1,
+                    adapters_dir: &adapters_dir,
+                    snapshot: &snap,
+                    set: &set,
+                    scorer_sha256: &scorer_sha256,
+                    exe_sha256: &exe?,
+                    code_commit: &crate::clean_head(&repo_of(&c.ledger)?)?,
+                },
+                &ProcessScorer {
+                    python,
+                    script: scorer,
+                    registration: c.registration.clone(),
+                    base: snapshot,
+                },
+            )?;
+            println!("read {}: {} rows, {} forwards", row["set"], row["rows"], 3);
+            Ok(())
+        }
+        Cmd::Records { c, set } => {
+            let row = records_pass(&RecordsInputs {
+                build_root: &c.build_root,
+                j4_ledger: &c.j4_ledger,
+                q2_ledger: &c.ledger,
+                set: &set,
+                exe_sha256: &exe?,
+                code_commit: &crate::clean_head(&repo_of(&c.ledger)?)?,
+            })?;
+            println!(
+                "joined {}: {} records over {} clusters",
+                row["set"], row["records"], row["clusters"]
+            );
+            Ok(())
+        }
+        Cmd::Report { c } => {
+            let row = report_row(
+                &c.j4_ledger,
+                &c.ledger,
+                &c.build_root,
+                &exe?,
+                &crate::clean_head(&repo_of(&c.ledger)?)?,
+            )?;
+            for p in row["primary"].as_array().into_iter().flatten() {
+                println!(
+                    "{} {} {} vs {}: {}",
+                    p["slot"].as_str().unwrap_or(""),
+                    p["set"].as_str().unwrap_or(""),
+                    p["comparison"]["metric"].as_str().unwrap_or(""),
+                    p["against"].as_str().unwrap_or(""),
+                    p["reading"].as_str().unwrap_or("")
+                );
+            }
+            Ok(())
+        }
+    }
+}

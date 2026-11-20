@@ -175,6 +175,14 @@ enum Cmd {
         #[arg(long)]
         export_root: PathBuf,
     },
+    /// The job-model-lora-quick2 arm's Mac-side scorer wrapper: val rows, selection and freeze,
+    /// the supplement row, the held-out door, the join and the report (the forward is
+    /// tools/job_lora_score.py).
+    #[cfg(target_os = "macos")]
+    Quick2 {
+        #[command(subcommand)]
+        cmd: qd_heads::quick2_score::Cmd,
+    },
     /// Run the gate only (layouts, reports, ledgers, pre-registration): no vector, row or label
     /// is read and no number is printed. Prints the admitted roles and binaries, or the refusal.
     Check {
@@ -1354,6 +1362,8 @@ fn main() -> ExitCode {
             }
             Ok(())
         })(),
+        #[cfg(target_os = "macos")]
+        Cmd::Quick2 { cmd } => qd_heads::quick2_score::run(cmd),
         #[cfg(not(target_os = "macos"))]
         Cmd::BinnFit { .. }
         | Cmd::BinnRepro { .. }
