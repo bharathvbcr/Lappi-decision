@@ -97,20 +97,36 @@ class ScoreConfig:
 
 
 def require_held_out_path(*paths: Path) -> None:
-    """The canonical held-out predicate, inverted: a path that qd_train.data_access would not
-    refuse is not a place this scorer reads or writes."""
+    """A path under a held-out segment, by a positive test, and one the canonical check
+    (qd_train.data_access.assert_path_not_held_out) refuses. The canonical check raises when its
+    own configuration is empty (it is then disabled, not passing), so a raise alone is not
+    evidence: the marker segment is tested directly, a '..' (which can move the files out from
+    under the marker) is refused, and an empty root list is refused."""
     from qd_data.config import DataConfig
     from qd_data.errors import HeldOutViolation
     from qd_train.data_access import assert_path_not_held_out
 
-    for p in paths:
+    config = DataConfig()
+    if not config.held_out_roots:
+        raise ScoreRefusal("held_out_roots is empty: the held-out path check is disabled")
+    markers = {m.casefold() for m in config.held_out_path_markers}
+    for p in map(Path, paths):
+        if ".." in p.parts:
+            raise ScoreRefusal(
+                f"{p}: a '..' segment; a held-out marker before it would not mark where the "
+                "files land"
+            )
+        if not any(seg.casefold() in markers for seg in p.parts):
+            raise ScoreRefusal(
+                f"{p}: not under a held-out path segment; val and held-out rows and logits live "
+                "under one so that every training producer refuses them"
+            )
         try:
-            assert_path_not_held_out(Path(p), config=DataConfig(), repo_root=REPO)
+            assert_path_not_held_out(p, config=config, repo_root=REPO)
         except HeldOutViolation:
             continue
         raise ScoreRefusal(
-            f"{p}: not under a held-out path segment; val and held-out rows and logits live under "
-            "one so that every training producer refuses them"
+            f"{p}: the canonical held-out check would let a training process open it"
         )
 
 

@@ -31,7 +31,6 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use qd_prep::files;
-use qd_prep::heldout::refuse_training_input;
 use qd_prep::sha256::sha256_hex;
 use qd_prep::synth_career::{self, Spec};
 use qd_span_extract::posting_features::{Split as FeatSplit, read_sources};
@@ -208,13 +207,9 @@ pub struct Rendered {
 /// through a sibling `.partial` renamed once. Every eval line with a reading for a slot gets that
 /// slot's bare prompt; a refused prompt refuses the render.
 pub fn render(inp: &RenderInputs<'_>, out: &Path) -> Result<Rendered, String> {
-    if refuse_training_input(out, "the rows directory").is_ok() {
-        return Err(format!(
-            "{} is not under a held-out path segment: val and held-out rows live under one so that \
-             every training producer refuses them",
-            out.display()
-        ));
-    }
+    // The positive predicate: a marker segment and no '..' (refuse_training_input reads any error
+    // as held-out, and 'heldout/../plain' would pass it).
+    qd_prep::heldout::check_held_out_path(out).map_err(|e| format!("the rows directory: {e}"))?;
     if out.exists() {
         return Err(format!("{} exists: rendered once", out.display()));
     }

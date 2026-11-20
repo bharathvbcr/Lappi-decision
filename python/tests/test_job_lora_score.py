@@ -265,3 +265,35 @@ def test_a_labelled_row_an_extra_file_or_a_changed_manifest_is_refused(world, tm
         admit("fmt", rows, edit=lambda m: m.update(format=drv.ROWS_FORMAT))
     with pytest.raises(sc.ScoreRefusal, match="ordinal"):
         admit("ord", [{**rows[0], "i": 5}, *rows[1:]])
+
+
+def test_a_dotdot_segment_or_a_disabled_check_does_not_pass_as_held_out(
+    world, snapshot, monkeypatch, tmp_path
+):
+    # A marker before a '..' lands the files outside it; the canonical check still raises for the
+    # spelled path, so a bare "it raised" reading would accept this.
+    tmp = world[0]
+    sneaky = tmp / "heldout" / ".." / "plain" / "out"
+    with pytest.raises(sc.ScoreRefusal, match=r"'\.\.' segment"):
+        sc.run_score(cfg_for(world, snapshot, out=sneaky), device=DEVICE, dtype=DTYPE)
+    # An empty held-out root list makes the canonical check raise for every path: disabled, not
+    # passing. The scorer refuses rather than reading that raise as "held out".
+    import types
+
+    import qd_data.config as qd_config
+
+    monkeypatch.setattr(
+        qd_config,
+        "DataConfig",
+        lambda: types.SimpleNamespace(held_out_roots=(), held_out_path_markers=("heldout",)),
+    )
+    with pytest.raises(sc.ScoreRefusal, match="held_out_roots is empty"):
+        sc.require_held_out_path(tmp / "heldout" / "x")
+
+
+def test_a_clean_path_is_refused_and_a_marked_one_passes():
+    sc.require_held_out_path(Path("/tmp/x/heldout/quick2/val/rows"))
+    sc.require_held_out_path(Path("/tmp/x/Held_Out/q"))
+    for clean in ("/tmp/x/quick2/val/rows", "/tmp/x/data/val"):
+        with pytest.raises(sc.ScoreRefusal, match="not under a held-out path segment"):
+            sc.require_held_out_path(Path(clean))

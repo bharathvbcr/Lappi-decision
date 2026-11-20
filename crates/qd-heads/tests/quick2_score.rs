@@ -599,8 +599,13 @@ fn render_refuses_a_path_without_a_held_out_segment_and_an_existing_output() {
     let e = q2::render(&inp, &w.root.join("plain").join("val"))
         .err()
         .unwrap();
-    assert!(e.contains("not under a held-out path segment"), "{e}");
+    assert!(e.contains("no path segment"), "{e}");
     assert!(!w.root.join("plain").exists());
+    // A marker before a '..' lands the files outside it.
+    let sneaky = w.build.join("heldout").join("..").join("plain").join("val");
+    let e = q2::render(&inp, &sneaky).err().unwrap();
+    assert!(e.contains("'..' segment"), "{e}");
+    assert!(!w.build.join("plain").exists());
     q2::render(&inp, &q2::set_dir(&w.build, "val")).unwrap();
     let e = q2::render(&inp, &q2::set_dir(&w.build, "val"))
         .err()
