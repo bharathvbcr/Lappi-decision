@@ -1,0 +1,41 @@
+    Checking qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-scorer-gate/crates/qd-heads)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.40s
+RC=0
+   Compiling qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-scorer-gate/crates/qd-heads)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.52s
+     Running tests/j5_export.rs (.gitpulse/scratch/target-j5/debug/build/qd-heads/f635c0590f892294/out/j5_export-f635c0590f892294)
+
+running 29 tests
+test a_quick2_train_export_is_refused_until_its_exception_is_in_force ... ok
+test quick2_admits_no_parity_scope_nor_train_before_in_force_and_j5_admits_no_gate_rows ... ok
+test a_path_named_summary_txt_is_never_read ... ok
+test a_held_out_path_segment_refuses_inputs_and_output ... ok
+test a_secret_in_a_floor_context_refuses_too ... ok
+test the_compiled_pool_pin_and_exception_are_the_registrations ... ok
+test a_label_outside_the_options_or_a_floor_class_mismatch_refuses ... ok
+test a_pin_that_does_not_match_its_bytes_refuses ... ok
+test synthetic_only_writes_floor_rows_and_opens_no_pool_file ... ok
+test quick2_synthetic_only_needs_no_door_and_states_no_exception ... ok
+test parity_floor_rows_are_the_bare_contexts_cut_as_the_floor_features_were ... ok
+test an_existing_output_or_index_is_not_overwritten ... ok
+test a_real_rows_ids_are_arm_ds_bare_render ... ok
+test quick2_gate_rows_drop_every_j4_floor_context_and_state_no_exception ... ok
+test a_quick2_train_export_goes_through_the_door_under_its_own_exception_and_counts_tokens ... ok
+test a_row_whose_split_is_not_train_refuses ... ok
+test a_floor_row_is_framed_like_a_real_one_around_its_verbatim_context ... ok
+test a_source_that_is_not_exactly_vani_agreed_refuses ... ok
+test a_gate_export_refuses_any_pin_or_count_it_does_not_hold ... ok
+test a_family_outside_the_four_slots_refuses ... ok
+test a_secret_like_string_or_residual_pii_in_a_title_or_location_refuses ... ok
+test the_door_is_called_before_anything_is_written ... ok
+test the_compiled_stopped_list_refuses_every_j5_export_and_leaves_nothing_behind ... ok
+test the_mac_index_sits_outside_the_export_and_maps_ordinals_to_rows ... ok
+test the_projection_has_exactly_the_registered_keys_and_no_identity ... ok
+test the_manifest_states_the_registered_facts_and_hashes_its_rows_file ... ok
+test two_runs_are_byte_equal ... ok
+test the_cli_refuses_parity_floor_with_pool_files_or_with_synthetic_only ... ok
+test the_cli_refuses_synthetic_only_with_pool_files_and_a_full_export_without_them ... ok
+
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.50s
+
+TEST_RC=0
