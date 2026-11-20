@@ -896,7 +896,7 @@ def test_quick2_admits_its_gate_rows_and_refuses_what_it_does_not_hold(q2world):
     assert adm.scope == "gate-rows" and len(adm.rows) == 12
     cases = [
         ("j5-exc", lambda m: m.update(exception=drv.EXCEPTION_ID), None, "exception"),
-        ("train", lambda m: m.update(rows_scope="train"), None, "rows_scope"),
+        ("train", lambda m: m.update(rows_scope="train"), None, "exception"),
         ("parity", lambda m: m.update(rows_scope="parity-floor"), None, "rows_scope"),
         ("pool-pin", lambda m: m["pins"].update(agreed_rows_sha256=HEX), None, "pool file"),
         ("gate-pin", lambda m: m["pins"].update(gate_rows_sha256="cd" * 32), None, "gate_rows"),
@@ -1180,7 +1180,7 @@ def test_a_quick2_seed_is_the_registered_shape(q2train, snapshot):
     reg = drv.load_registration(reg_path)
     adm = drv.admit_rows(d, reg)
     for over, why in (
-        ({"max_steps": 50}, "full schedule"),
+        ({"max_steps": 50}, "max-steps"),
         ({"epochs": 1}, "registered epochs"),
         ({"max_batch_tokens": 64}, "budget"),
         ({"device": "cpu"}, "CUDA"),

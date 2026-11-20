@@ -440,8 +440,14 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
     if manifest.get("format") != ROWS_FORMAT:
         raise JobLoraRefusal(f"manifest format is {manifest.get('format')!r}, not {ROWS_FORMAT!r}")
     binding = reg.binding
-    # The successor states no exception: it holds none in force and exports synthetic rows only.
-    in_force = manifest.get("rows_scope") in binding.in_force_scopes
+    scope = manifest.get("rows_scope")
+    if scope not in binding.scopes:
+        raise JobLoraRefusal(
+            f"manifest rows_scope {scope!r} is not one of {list(binding.scopes)} "
+            f"({binding.name})"
+        )
+    # A scope outside in_force_scopes states no exception: its rows are synthetic only.
+    in_force = scope in binding.in_force_scopes
     want_exception = binding.exception if in_force else None
     if manifest.get("exception") != want_exception:
         raise JobLoraRefusal(
@@ -462,12 +468,6 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
     if manifest.get("run_target") != want_target:
         raise JobLoraRefusal(
             f"manifest run_target is {manifest.get('run_target')!r}, not {want_target!r}"
-        )
-    scope = manifest.get("rows_scope")
-    if scope not in binding.scopes:
-        raise JobLoraRefusal(
-            f"manifest rows_scope {scope!r} is not one of {list(binding.scopes)} "
-            f"({binding.name})"
         )
     pins = manifest.get("pins")
     if not isinstance(pins, dict):

@@ -622,13 +622,14 @@ fn quick2_gate_rows_drop_every_j4_floor_context_and_state_no_exception() {
 }
 
 #[test]
-fn quick2_admits_no_train_or_parity_scope_and_j5_admits_no_gate_rows() {
+fn quick2_admits_no_parity_scope_nor_train_before_in_force_and_j5_admits_no_gate_rows() {
     let (w, _gate) = quick2_world("quick2-scopes", |_| {});
     let train = Rows::Train(PoolPaths {
         report: &w.report,
         agreed_rows: &w.agreed,
     });
-    refused_and_clean(&w, run_with(&w, train, &[]), "admits no train");
+    // A train scope is the successor's, but only once its exception is in force.
+    refused_and_clean(&w, run_with(&w, train, &[]), "not in force");
     refused_and_clean(
         &w,
         run_with(&w, Rows::ParityFloor, &[]),
