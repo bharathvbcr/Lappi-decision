@@ -659,7 +659,8 @@ fn quick2_synthetic_only_needs_no_door_and_states_no_exception() {
 #[test]
 fn a_gate_export_refuses_any_pin_or_count_it_does_not_hold() {
     let key = "/amendment_2026_11_19_gate_readings_and_row_pins/gate_rows_pins";
-    let cases: [(&str, Box<dyn FnOnce(&mut Value)>, &str); 4] = [
+    type Case = (&'static str, Box<dyn FnOnce(&mut Value)>, &'static str);
+    let cases: [Case; 4] = [
         (
             "gate-pin",
             Box::new(move |r: &mut Value| {
