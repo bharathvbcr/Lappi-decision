@@ -45,3 +45,37 @@
 jq -c 'select(.kind=="job-model-lora-quick2-gate-verdict") | {gate, per_slot}' ledger/job-model-lora-quick2-2026-11-19.jsonl
 ```
 (on branch wave3/quick2-gate, worktree build/wt-j5)
+
+---
+
+# Update 2026-11-21: training phase done; held-out reads wait on an owner answer
+
+## Measured (ledger/job-model-lora-quick2-2026-11-19.jsonl, 1-based line numbers)
+- Line 11: train export, 12,077 rows, 8,540,531 tokens per epoch.
+- Lines 12-13, 15-18: seeds 0, 1, 2 trained on a Colab A100 (train_wall_s 3,744 / 3,753 / 3,738, TF32 off read back); every adapter hash-verified on the Mac.
+- Line 14: projection after seed 0, "continue" (P = 11,231 s against 97,200 s).
+- Line 19: frozen row, epoch 3 selected by mean val macro-F1 over 3 seeds x 4 slots (0.671 / 0.743 / 0.780); nine val forwards pinned.
+- Line 20: supplement row, before any held-out read.
+- Line 21: death 1 of 2 for test_time. Seed 0 hit the scorer's default 2 h wall-clock cap (tools/job_lora_score.py DEFAULT_CAP_S, never registered). No logit was read; the partial is at build/job-model-2026-11-09/heldout/quick2/test_time.dead-1 (rendered rows only).
+- test_employer was refused before reading anything, because the uncommitted death row had left the worktree dirty. It has no death.
+
+## Changed (branch wave3/quick2-gate, worktree build/wt-j5; not merged, not pushed)
+- Door, exporter train scope, driver train mode, projection and held-out path refusal: 286b6366, b2d34065. Scorer merged from wave4/quick2-scorer: 0bbcc924, ba314eb8.
+- Ledger commits through ebcad9cc (the death row).
+- Fable's held-out cap ruling, verbatim: AUDIT/job-model-2026-11-09/fable-ruling-2026-11-21-quick2-heldout-cap.md (4cb60b04). It says no identical retry, because it would die again at 2 h against at least 13 h per adapter. A cap or sharding change is an owner-ruled departure, not an amendment.
+
+## Open
+- **The owner has not answered the held-out question.** It was asked 2026-11-21 and the prompt closed unanswered after 2 h. No answer means no ruling, so nothing runs. The options are:
+  - **A. Neither (val-only).** Both sets are reported "not run".
+  - **B. test_employer only** (Fable's lean). The door passes `--wall-clock-cap-s 14400`, about 7 h; test_time is "not run: death 1 of 2 (row committed in ebcad9cc), retry not taken".
+  - **C. Both, sharded.** Bounds of 72 h and 10 h, a projection stop, and a val parity check first; about two days of the Mac lock.
+- Until the owner answers, do not run the identical test_time retry (it would close option C) and do not launch test_employer at the default cap.
+- Once answered: record the answer verbatim as AUDIT/job-model-2026-11-09/owner-ruling-2026-11-21-quick2-heldout.md and commit it alone. For B or C, write failing tests and then the Rust-only door change; `git diff` must show tools/job_lora_score.py and tools/job_lora_run.py untouched. Then run the gates under mac_heavy, commit, and run the read on a clean worktree. Then run `qd-heads quick2 records` and `report` beside arm c and arm d.
+- GAP-QUICK2-HELDOUT-CAP-RULING-NAV-NO-WT-STORE-GITPULSE-TIMEOUT-2026-11-21 (open).
+- Merging wave3/quick2-gate to main, and pushing main, are the owner's calls. qd-campaign-archive-2026 is uninspected.
+
+## First command for the next lane
+```
+jq -c 'select(.kind=="job-model-lora-quick2-death" or .kind=="job-model-lora-quick2-frozen") | {kind, set}' ledger/job-model-lora-quick2-2026-11-19.jsonl
+```
+(on branch wave3/quick2-gate, worktree build/wt-j5; then read the Fable ruling above and get the owner's answer)
