@@ -1702,3 +1702,202 @@ fn the_report_compares_beside_arm_c_and_arm_d_one_way_with_the_prompt_mismatch_l
     let e = q2::report_row(&w.j4, &w.q2, &w.build, EXE, COMMIT).unwrap_err();
     assert!(e.contains("written once"), "{e}");
 }
+
+// --- the 2026-11-22 departure: test_employer capped, test_time declared not run ------------------
+// AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md (Fable under the owner's
+// "Ask fable"): the door passes --wall-clock-cap-s 14400 for test_employer only, rows record the
+// cap, a set with a death can be declared not run, the door refuses a declared set and the report
+// reads the sets that were read.
+
+const NOT_RUN: &str = "job-model-lora-quick2-heldout-not-run";
+const RULING: &str = "owner-ruling-2026-11-22-quick2-heldout.md";
+
+/// A not-run row as the not-run command writes it (literal, so this file compiles without it).
+fn declare_not_run(w: &World, set: &str) {
+    let frozen = q2_lines(w)
+        .into_iter()
+        .find(|l| l.row["kind"] == FROZEN_KIND)
+        .unwrap();
+    let deaths = kinds_in_set(w, DEATH_KIND, set);
+    append_row(
+        &w.q2,
+        &json!({"kind": NOT_RUN, "arm": ARM, "set": set, "deaths": deaths, "of": 2,
+            "frozen_line_sha256": frozen.sha256, "reason": "retry not taken",
+            "ruling": {"path": RULING, "sha256": "77".repeat(32)}}),
+    )
+    .unwrap();
+}
+
+fn kinds_in_set(w: &World, kind: &str, set: &str) -> usize {
+    q2_lines(w)
+        .iter()
+        .filter(|l| l.row["kind"] == kind && l.row["set"] == set)
+        .count()
+}
+
+fn die_once(w: &World, set: &str) {
+    let s = steady();
+    *s.fail_seed.borrow_mut() = Some(0);
+    door(w, set, &s).unwrap_err();
+}
+
+#[test]
+fn the_process_scorer_passes_the_four_hour_cap_for_test_employer_only() {
+    for set in ["test_employer", "test_time"] {
+        let w = ready(&format!("cap-argv-{set}"));
+        let argv = w.root.join("argv.txt");
+        let stub = w.root.join("python-stub.sh");
+        write(
+            &stub,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexit 1\n",
+                argv.display()
+            )
+            .as_bytes(),
+        );
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ps = q2::ProcessScorer {
+            python: stub,
+            script: w.root.join("job_lora_score.py"),
+            registration: w.reg.clone(),
+            base: w.root.join("base"),
+        };
+        let e = q2::heldout_pass(
+            &HeldoutInputs {
+                build_root: &w.build,
+                j4_ledger: &w.j4,
+                j2_ledger: &w.j2,
+                q2_ledger: &w.q2,
+                registration: &w.reg,
+                j1: &w.j1,
+                adapters_dir: &w.adapters,
+                snapshot: &w.snap,
+                set,
+                scorer_sha256: SCORER_SHA,
+                exe_sha256: EXE,
+                code_commit: COMMIT,
+            },
+            &ps,
+        )
+        .unwrap_err();
+        assert!(e.contains("forward died (1 of 2)"), "{e}");
+        let args: Vec<String> = std::fs::read_to_string(&argv)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let at = args.iter().position(|a| a == "--wall-clock-cap-s");
+        if set == "test_employer" {
+            let at = at.unwrap_or_else(|| panic!("no cap flag for test_employer: {args:?}"));
+            assert_eq!(args[at + 1], "14400", "{args:?}");
+        } else {
+            assert!(at.is_none(), "test_time's argv is unchanged: {args:?}");
+        }
+    }
+}
+
+#[test]
+fn held_out_and_death_rows_record_the_cap_and_the_departure() {
+    let w = ready("cap-rows");
+    let emp = door(&w, "test_employer", &steady()).unwrap();
+    assert_eq!(emp["wall_clock_cap_s"], 14400, "{emp}");
+    assert!(
+        emp["departure"]
+            .as_str()
+            .is_some_and(|d| d.contains(RULING)),
+        "{emp}"
+    );
+    let time = door(&w, "test_time", &steady()).unwrap();
+    assert!(time["wall_clock_cap_s"].is_null(), "{time}");
+    assert!(time.get("departure").is_none(), "{time}");
+
+    let w = ready("cap-death");
+    die_once(&w, "test_employer");
+    let death = q2_lines(&w)
+        .into_iter()
+        .find(|l| l.row["kind"] == DEATH_KIND)
+        .unwrap()
+        .row;
+    assert_eq!(death["wall_clock_cap_s"], 14400, "{death}");
+    assert!(
+        death["departure"]
+            .as_str()
+            .is_some_and(|d| d.contains(RULING)),
+        "{death}"
+    );
+}
+
+#[test]
+fn the_door_refuses_a_set_declared_not_run_before_any_forward() {
+    let w = ready("declared");
+    die_once(&w, "test_time");
+    declare_not_run(&w, "test_time");
+    let s = steady();
+    let e = door(&w, "test_time", &s).unwrap_err();
+    assert!(e.contains("declared not run"), "{e}");
+    assert!(s.calls.borrow().is_empty(), "no forward ran");
+    assert_eq!(
+        (kinds(&w, DEATH_KIND), kinds(&w, HELDOUT_KIND)),
+        (1, 0),
+        "a refusal writes no row"
+    );
+    door(&w, "test_employer", &steady()).unwrap();
+}
+
+#[test]
+fn the_report_reads_the_sets_that_were_read_and_lists_a_declared_set_as_not_run() {
+    let plan = all_slots_plan(&[(3, &["role_fit", "sponsorship", "work_mode", "seniority"])]);
+    let w = ready_n("report-one-set", &|_, _| true, &plan, J4_LINES, &|w| {
+        install_j4_world(w, &|label| if label == "2b/c" { 3 } else { 5 })
+    });
+    die_once(&w, "test_time");
+    declare_not_run(&w, "test_time");
+    door(&w, "test_employer", &steady()).unwrap();
+    records(&w, "test_employer").unwrap();
+    let row = q2::report_row(&w.j4, &w.q2, &w.build, EXE, COMMIT).unwrap();
+    let primary = row["primary"].as_array().unwrap();
+    // 4 slots x 1 read cell x 2 metrics x 2 comparators.
+    assert_eq!(primary.len(), 4 * 2 * 2, "{row}");
+    assert!(primary.iter().all(|p| p["set"] == "test_employer"));
+    let not_run = row["not_run"].as_array().unwrap();
+    assert_eq!(not_run.len(), 1, "{row}");
+    assert_eq!(not_run[0]["set"], "test_time");
+    assert_eq!(
+        (not_run[0]["deaths"].clone(), not_run[0]["of"].clone()),
+        (json!(1), json!(2))
+    );
+    assert!(
+        row["labels"]["departure"]
+            .as_str()
+            .is_some_and(|d| d.contains(RULING)),
+        "{row}"
+    );
+    assert!(row["provenance"].get("2b/lora_quick2/test_time").is_none());
+}
+
+#[test]
+fn the_report_refuses_no_read_set_a_set_both_read_and_declared_and_a_declaration_without_a_death() {
+    let report = |w: &World| q2::report_row(&w.j4, &w.q2, &w.build, EXE, COMMIT);
+    let w = ready("report-none-read");
+    for set in ["test_time", "test_employer"] {
+        die_once(&w, set);
+        declare_not_run(&w, set);
+    }
+    let e = report(&w).unwrap_err();
+    assert!(e.contains("no set was read"), "{e}");
+
+    let w = ready("report-both");
+    for set in ["test_time", "test_employer"] {
+        die_once(&w, set);
+        declare_not_run(&w, set);
+    }
+    append_row(&w.q2, &json!({"kind": SCORES_KIND, "set": "test_employer"})).unwrap();
+    let e = report(&w).unwrap_err();
+    assert!(e.contains("both"), "{e}");
+
+    let w = ready("report-no-death");
+    declare_not_run(&w, "test_time");
+    append_row(&w.q2, &json!({"kind": SCORES_KIND, "set": "test_employer"})).unwrap();
+    let e = report(&w).unwrap_err();
+    assert!(e.contains("no death"), "{e}");
+}
