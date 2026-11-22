@@ -63,6 +63,14 @@ pub const HELDOUT_KIND: &str = "job-model-lora-quick2-heldout-logits";
 pub const DEATH_KIND: &str = "job-model-lora-quick2-death";
 pub const SCORES_KIND: &str = "job-model-lora-quick2-heldout-scores";
 pub const REPORT_KIND: &str = "job-model-lora-quick2-report";
+/// A held-out set declared not run after a death (the 2026-11-22 ruling); the door then refuses it.
+pub const NOT_RUN_KIND: &str = "job-model-lora-quick2-heldout-not-run";
+/// The ruling behind the held-out departure: Fable's choice B under the owner's "Ask fable".
+pub const HELDOUT_RULING: &str =
+    "AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md";
+/// The wall-clock cap the door passes for test_employer only: the pinned scorer's own maximum
+/// (`tools/job_lora_score.py` MAX_CAP_S). test_time's argv is unchanged.
+pub const TEST_EMPLOYER_CAP_S: u64 = 14_400;
 pub const SEEDS: [u64; 3] = [0, 1, 2];
 pub const EPOCHS: [u64; 3] = [1, 2, 3];
 /// A held-out read whose forward died twice is not made a third time: the arm is val-only.
@@ -880,6 +888,30 @@ pub struct ScoreRequest<'a> {
     pub adapter_sha256: &'a str,
     pub seed: u64,
     pub out: &'a Path,
+    /// `--wall-clock-cap-s` for the scorer; `None` leaves the scorer's own default.
+    pub wall_clock_cap_s: Option<u64>,
+}
+
+/// The cap the door passes per held-out set (the 2026-11-22 ruling): test_employer only.
+fn heldout_cap(set: &str) -> Option<u64> {
+    (set == "test_employer").then_some(TEST_EMPLOYER_CAP_S)
+}
+
+/// The departure text on a row forwarded under a cap the registration did not name.
+fn departure(cap: Option<u64>) -> Option<String> {
+    cap.map(|c| {
+        format!(
+            "departure: {HELDOUT_RULING} (Fable under the owner's 'Ask fable'): the door passed --wall-clock-cap-s {c}; scorer and driver byte-identical to the frozen pins; not the registered identical retry"
+        )
+    })
+}
+
+/// Adds the cap (null when uncapped) and, when capped, the departure to a row.
+fn disclose_cap(row: &mut Value, cap: Option<u64>) {
+    row["wall_clock_cap_s"] = json!(cap);
+    if let Some(d) = departure(cap) {
+        row["departure"] = json!(d);
+    }
 }
 
 /// The forward, behind a trait so every refusal and the all-or-nothing rule run without a model.
@@ -897,8 +929,8 @@ pub struct ProcessScorer {
 
 impl Scorer for ProcessScorer {
     fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
-        let out = Command::new(&self.python)
-            .arg(&self.script)
+        let mut cmd = Command::new(&self.python);
+        cmd.arg(&self.script)
             .arg("--registration")
             .arg(&self.registration)
             .arg("--rows-dir")
@@ -912,7 +944,11 @@ impl Scorer for ProcessScorer {
             .arg("--seed")
             .arg(req.seed.to_string())
             .arg("--out")
-            .arg(req.out)
+            .arg(req.out);
+        if let Some(cap) = req.wall_clock_cap_s {
+            cmd.arg("--wall-clock-cap-s").arg(cap.to_string());
+        }
+        let out = cmd
             .output()
             .map_err(|e| format!("{}: {e}", self.python.display()))?;
         if out.status.success() {
@@ -994,6 +1030,15 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
     {
         return Err(format!("a {HELDOUT_KIND} row for {set} exists: read once"));
     }
+    if q2
+        .iter()
+        .any(|l| l.row["kind"] == NOT_RUN_KIND && l.row["set"] == set)
+    {
+        return Err(format!(
+            "{set} is declared not run (a {NOT_RUN_KIND} row exists): it is not read"
+        ));
+    }
+    let cap = heldout_cap(set);
     let out = set_dir(inp.build_root, set);
     let partial = sibling(&out, ".partial");
     if out.exists() {
@@ -1059,6 +1104,7 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
                 adapter_sha256: &pin.sha256,
                 seed: pin.seed,
                 out: &dir,
+                wall_clock_cap_s: cap,
             })?;
             let l = read_logits(
                 &dir,
@@ -1087,14 +1133,13 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
             let aside = sibling(&out, &format!(".dead-{}", died + 1));
             std::fs::rename(&partial, &aside)
                 .map_err(|re| format!("{e}; and moving the partial aside failed: {re}"))?;
-            append_row(
-                inp.q2_ledger,
-                &json!({"kind": DEATH_KIND, "arm": ARM, "set": set, "death": died + 1,
-                    "of": MAX_DEATHS, "error": e, "moved_to": aside,
-                    "frozen_line_sha256": frozen.sha256, "scorer_sha256": inp.scorer_sha256,
-                    "label": frozen.row["label"],
-                    "note": "a death is not a read; one identical retry, then val-only"}),
-            )?;
+            let mut row = json!({"kind": DEATH_KIND, "arm": ARM, "set": set, "death": died + 1,
+                "of": MAX_DEATHS, "error": e, "moved_to": aside,
+                "frozen_line_sha256": frozen.sha256, "scorer_sha256": inp.scorer_sha256,
+                "label": frozen.row["label"],
+                "note": "a death is not a read; one identical retry, then val-only"});
+            disclose_cap(&mut row, cap);
+            append_row(inp.q2_ledger, &row)?;
             return Err(format!(
                 "forward died ({} of {MAX_DEATHS}); the partial is at {}: {e}",
                 died + 1,
@@ -1104,7 +1149,7 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
     };
     let index_sha256 = file_sha256(&partial.join("index.jsonl"))?;
     std::fs::rename(&partial, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let row = json!({"kind": HELDOUT_KIND, "arm": ARM, "quick": true, "set": set, "format": LOGITS_FORMAT,
+    let mut row = json!({"kind": HELDOUT_KIND, "arm": ARM, "quick": true, "set": set, "format": LOGITS_FORMAT,
         "dir": out, "rows": rendered.rows, "by_slot": rendered.by_slot,
         "rows_manifest_sha256": rendered.manifest_sha256, "index_sha256": index_sha256,
         "forwards": forwards, "epoch": epoch, "frozen_line_sha256": frozen.sha256,
@@ -1112,8 +1157,46 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
         "scorer_sha256": inp.scorer_sha256, "binary_sha256": inp.exe_sha256,
         "code_commit": inp.code_commit, "label": frozen.row["label"],
         "note": "counts and sha256 only; logits mode as written under heldout/quick2/, never committed, printed or copied off the Mac"});
+    disclose_cap(&mut row, cap);
     append_row(inp.q2_ledger, &row)?;
     Ok(row)
+}
+
+/// `qd-heads quick2 not-run`: declares a held-out set not run (the 2026-11-22 ruling), once per
+/// set, only for a set with at least one death row and no read. The door then refuses the set and
+/// the report lists it under `not_run`. Returns the row; the caller adds the commit and binary.
+pub fn not_run_row(q2: &[LedgerLine], set: &str, ruling: &Path) -> Result<Value, String> {
+    let set = set_name(set)?;
+    let frozen = exactly_one(q2, FROZEN_KIND)
+        .map_err(|e| format!("a not-run declaration follows the frozen row: {e}"))?;
+    let of_set = |kind: &str| {
+        q2.iter()
+            .filter(|l| l.row["kind"] == kind && l.row["set"] == set)
+            .count()
+    };
+    if of_set(NOT_RUN_KIND) > 0 {
+        return Err(format!(
+            "a {NOT_RUN_KIND} row for {set} exists: it is written once"
+        ));
+    }
+    if of_set(HELDOUT_KIND) > 0 || of_set(SCORES_KIND) > 0 {
+        return Err(format!(
+            "{set} was read: a read set is never declared not run"
+        ));
+    }
+    let died = deaths(q2, set);
+    if died == 0 {
+        return Err(format!(
+            "{set} has no death row: only a set whose forward died is declared not run"
+        ));
+    }
+    let body = files::read_bounded(ruling, MAX_SMALL_BYTES, "the ruling")?;
+    Ok(
+        json!({"kind": NOT_RUN_KIND, "arm": ARM, "quick": true, "set": set, "deaths": died,
+        "of": MAX_DEATHS, "frozen_line_sha256": frozen.sha256, "label": frozen.row["label"],
+        "reason": format!("not run: death {died} of {MAX_DEATHS}, retry not taken by the ruling; no {set} logit of this arm exists"),
+        "ruling": {"path": ruling.display().to_string(), "sha256": sha256_hex(&body)}}),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1347,19 +1430,47 @@ pub fn report_row(
     }
     let frozen = exactly_one(&q2, FROZEN_KIND)?;
     let mut score_rows: Vec<(&str, &LedgerLine)> = Vec::new();
+    let mut not_run = Vec::new();
     for set in SETS {
-        let m: Vec<&LedgerLine> = q2
-            .iter()
-            .filter(|l| l.row["kind"] == SCORES_KIND && l.row["set"] == set)
-            .collect();
-        let [l] = m.as_slice() else {
-            return Err(format!(
-                "{} {SCORES_KIND} rows for {set}; exactly one is required",
-                m.len()
-            ));
+        let of_set = |kind: &str| -> Vec<&LedgerLine> {
+            q2.iter()
+                .filter(|l| l.row["kind"] == kind && l.row["set"] == set)
+                .collect()
         };
-        score_rows.push((set, l));
+        match (
+            of_set(SCORES_KIND).as_slice(),
+            of_set(NOT_RUN_KIND).as_slice(),
+        ) {
+            ([l], []) => score_rows.push((set, l)),
+            ([], [d]) => {
+                if d.row["frozen_line_sha256"] != frozen.sha256.as_str() {
+                    return Err(format!("the {set} not-run row names another frozen row"));
+                }
+                let died = deaths(&q2, set);
+                if died == 0 {
+                    return Err(format!("{set} is declared not run but has no death row"));
+                }
+                not_run.push(json!({"set": set, "deaths": died, "of": MAX_DEATHS,
+                    "reason": d.row["reason"], "ruling": d.row["ruling"],
+                    "not_run_line_sha256": d.sha256}));
+            }
+            ([_, ..], [_, ..]) => {
+                return Err(format!(
+                    "{set} has both a {SCORES_KIND} row and a {NOT_RUN_KIND} row"
+                ));
+            }
+            (m, _) => {
+                return Err(format!(
+                    "{} {SCORES_KIND} rows for {set}; exactly one is required",
+                    m.len()
+                ));
+            }
+        }
     }
+    if score_rows.is_empty() {
+        return Err("no set was read: the arm is val-only and has no report row".into());
+    }
+    let read: Vec<&str> = score_rows.iter().map(|(s, _)| *s).collect();
     let mut w = load(j4_ledger, build_root)?;
     let rep = report_json(
         Path::new(frozen.row["report_path"].as_str().ok_or("no report_path")?),
@@ -1409,7 +1520,7 @@ pub fn report_row(
     let me = Side::Arm(ARM_LABEL.to_owned());
     let mut primary = Vec::new();
     for spec in &specs {
-        for (cell, set) in test_cells() {
+        for (cell, set) in test_cells().into_iter().filter(|(_, s)| read.contains(s)) {
             for metric in [Metric::MacroF1, Metric::EceCal] {
                 for against in ["2b/c", "2b/d"] {
                     let c = compare(
@@ -1428,7 +1539,7 @@ pub fn report_row(
             }
         }
     }
-    let labels = json!({
+    let mut labels = json!({
         "quick": frozen.row["label"],
         "prompt": format!("bare prompt (empty target summary) versus arm d's {} prompt: every comparison with arm d is bare vs arm d's summary prompt", w.arm_d_branch),
         "role_fit_labels": "role_fit labels were read under the summary; this arm scored the bare prompt",
@@ -1437,8 +1548,17 @@ pub fn report_row(
         "gate": "the synthetic gate does not bound real postings",
         "reading": "above beyond the registered floor stands; within or below reads 'not shown', never worse",
     });
+    let departed = !not_run.is_empty()
+        || q2
+            .iter()
+            .any(|l| l.row["kind"] == HELDOUT_KIND && l.row.get("departure").is_some());
+    if departed {
+        labels["departure"] = json!(format!(
+            "departure: {HELDOUT_RULING} (Fable under the owner's 'Ask fable'): test_employer forwarded under --wall-clock-cap-s {TEST_EMPLOYER_CAP_S}; a set with a death may be declared not run; scorer and driver byte-identical to the frozen pins; the held-out rows' binary and commit differ from the frozen row's"
+        ));
+    }
     let row = json!({"kind": REPORT_KIND, "arm": ARM, "quick": true, "label": frozen.row["label"],
-        "labels": labels, "epoch": frozen.row["epoch"], "primary": primary,
+        "labels": labels, "epoch": frozen.row["epoch"], "primary": primary, "not_run": not_run,
         "against": ["2b/c", "2b/d"], "provenance": prov, "frozen_line_sha256": frozen.sha256,
         "j4_provenance": w.provenance, "binary_sha256": exe_sha256, "code_commit": code_commit,
         "secondary": "report-only; read by no J4 decision",
@@ -1523,6 +1643,17 @@ pub enum Cmd {
         c: Common,
         #[arg(long)]
         set: String,
+    },
+    /// Declare a held-out set not run after a death, once (the 2026-11-22 ruling); the door then
+    /// refuses it and the report lists it under not_run.
+    NotRun {
+        #[command(flatten)]
+        c: Common,
+        #[arg(long)]
+        set: String,
+        /// The AUDIT ruling file, hashed into the row.
+        #[arg(long)]
+        ruling: PathBuf,
     },
     /// The report row, once: each primary comparison's reading (above or not shown).
     Report {
@@ -1688,6 +1819,14 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             );
             Ok(())
         }
+        Cmd::NotRun { c, set, ruling } => {
+            let mut row = not_run_row(&q2_lines(&c.ledger)?, &set, &ruling)?;
+            row["code_commit"] = json!(crate::clean_head(&repo_of(&c.ledger)?)?);
+            row["binary_sha256"] = json!(exe?);
+            append_row(&c.ledger, &row)?;
+            println!("wrote {NOT_RUN_KIND} for {}", row["set"]);
+            Ok(())
+        }
         Cmd::Report { c } => {
             let row = report_row(
                 &c.j4_ledger,
@@ -1698,12 +1837,21 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             )?;
             for p in row["primary"].as_array().into_iter().flatten() {
                 println!(
-                    "{} {} {} vs {}: {}",
+                    "{} {} {} vs {}: {} (underpowered {}, floor {})",
                     p["slot"].as_str().unwrap_or(""),
                     p["set"].as_str().unwrap_or(""),
                     p["comparison"]["metric"].as_str().unwrap_or(""),
                     p["against"].as_str().unwrap_or(""),
-                    p["reading"].as_str().unwrap_or("")
+                    p["reading"].as_str().unwrap_or(""),
+                    p["comparison"]["underpowered"],
+                    p["comparison"]["floor"]
+                );
+            }
+            for n in row["not_run"].as_array().into_iter().flatten() {
+                println!(
+                    "{}: {}",
+                    n["set"].as_str().unwrap_or(""),
+                    n["reason"].as_str().unwrap_or("")
                 );
             }
             Ok(())
