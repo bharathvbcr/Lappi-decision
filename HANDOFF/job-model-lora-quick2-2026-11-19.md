@@ -171,3 +171,15 @@ jq -c 'select(.kind=="job-model-lora-quick2-report") | {not_run, primary: [.prim
 - **The frozen selection reproduces with the fresh binary.** `qd-heads quick2 select` (74935310…, read-only) gives epoch 3 with means 0.6709 / 0.7431 / 0.7801, matching line 19. That closes the stale-build question for the selection this report depends on. Other earlier target-j5 builds remain unaudited.
 - **This HANDOFF section is the phase report.** No separate RESULT.md is written; the evidence is the two committed logs in AUDIT/job-model-2026-11-09/lora-quick2-heldout-2026-11-22/.
 - **Scratch worktrees:** wt-q2-failfirst is clean at 18cd2946 (detached), and wt-q2-capfix is clean at a9198a53 (q2-capfix2). target-q2fx-1124d holds the pinned binary; the stale target-q2fx-1124 was removed.
+
+## Correction (2026-11-24, 18:4xZ)
+- **The pinned binary is gone.** .gitpulse/scratch was emptied at 11:45:52Z, after the addendum above. target-q2fx-1124d and binary 74935310… no longer exist; the hash survives only in the ledger rows and the committed logs.
+- **The re-run select has no committed log.** The addendum's "select reproduces with the fresh binary" was seen in this session's output (epoch 3, means 0.6709 / 0.7431 / 0.7801), but it was never logged to a file. Treat it as **unlogged**, not as committed evidence.
+- **Stale-build exposure of earlier target-j5 builds** (from the other session's read-only review; see the gaps line):
+  - The frozen and supplement binary b269699e is covered by two full workspace recompiles from wt-scorer-gate (scorer-gates-0bbcc924.txt:616-625, and scratch-logs/rebuild.log, which is tied to target-j5 by timing only).
+  - merge-gates-487aaff5 and scorer-gates-0bbcc924 were full recompiles.
+  - gates-b2d34065 shows the run-2 signature (heads 1.95 s, release 1.18 s with no compile). It is benign only if nothing else built into target-j5 between 08:07:38Z and 08:18:18Z on 2026-11-20.
+  - The export rows at lines 1-2 (cc919292…) were not audited.
+- **Logs moved out of the scratchpad:** they are now committed under AUDIT/job-model-2026-11-09/lora-quick2-heldout-2026-11-22/scratch-logs/ (5195adfa).
+- **Removed worktrees:** wt-q2-failfirst, wt-q2-capfix, wt-quick2-scorer, wt-scorer-gate, wt-train-gate and wt-train-before were removed on 2026-11-24, along with branches q2-capfix2 and wave4/quick2-scorer, which were merged into wave3. q2-capfix is kept because it holds 62b0bd50 and cdfc106d, which are cited above.
+- **Still owed to the owner:** an explicit yes or veto on three items: Fable's report widening, the lead's clippy --no-deps, and the ledger-chain deselect with its baseline substitute. The read was taken before the owner saw them, and a veto cannot un-read it.
