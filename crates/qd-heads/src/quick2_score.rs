@@ -1024,6 +1024,18 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
             "{died} {DEATH_KIND} rows for {set}: the arm is val-only for this set"
         ));
     }
+    if q2.iter().any(|l| {
+        l.row["kind"] == DEATH_KIND
+            && l.row["set"] == set
+            && !l.row["wall_clock_cap_s"].is_null()
+            && l.row["error"]
+                .as_str()
+                .is_some_and(|e| e.contains("wall-clock cap"))
+    }) {
+        return Err(format!(
+            "{set} died at the departure's wall-clock cap: no retry and no further raise ({HELDOUT_RULING}); declare it not run"
+        ));
+    }
     if q2
         .iter()
         .any(|l| l.row["kind"] == HELDOUT_KIND && l.row["set"] == set)
@@ -1134,10 +1146,14 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
             std::fs::rename(&partial, &aside)
                 .map_err(|re| format!("{e}; and moving the partial aside failed: {re}"))?;
             let mut row = json!({"kind": DEATH_KIND, "arm": ARM, "set": set, "death": died + 1,
-                "of": MAX_DEATHS, "error": e, "moved_to": aside,
-                "frozen_line_sha256": frozen.sha256, "scorer_sha256": inp.scorer_sha256,
-                "label": frozen.row["label"],
-                "note": "a death is not a read; one identical retry, then val-only"});
+            "of": MAX_DEATHS, "error": e, "moved_to": aside,
+            "frozen_line_sha256": frozen.sha256, "scorer_sha256": inp.scorer_sha256,
+            "label": frozen.row["label"],
+            "note": if cap.is_some() {
+                "a death is not a read; at the departure's cap there is no retry (declare the set not run); from any other cause one identical retry, then val-only"
+            } else {
+                "a death is not a read; one identical retry, then val-only"
+            }});
             disclose_cap(&mut row, cap);
             append_row(inp.q2_ledger, &row)?;
             return Err(format!(
@@ -1190,12 +1206,19 @@ pub fn not_run_row(q2: &[LedgerLine], set: &str, ruling: &Path) -> Result<Value,
             "{set} has no death row: only a set whose forward died is declared not run"
         ));
     }
+    let name = Path::new(HELDOUT_RULING).file_name();
+    if ruling.file_name() != name {
+        return Err(format!(
+            "{} is not the ruling ({HELDOUT_RULING})",
+            ruling.display()
+        ));
+    }
     let body = files::read_bounded(ruling, MAX_SMALL_BYTES, "the ruling")?;
     Ok(
         json!({"kind": NOT_RUN_KIND, "arm": ARM, "quick": true, "set": set, "deaths": died,
         "of": MAX_DEATHS, "frozen_line_sha256": frozen.sha256, "label": frozen.row["label"],
         "reason": format!("not run: death {died} of {MAX_DEATHS}, retry not taken by the ruling; no {set} logit of this arm exists"),
-        "ruling": {"path": ruling.display().to_string(), "sha256": sha256_hex(&body)}}),
+        "ruling": {"path": HELDOUT_RULING, "sha256": sha256_hex(&body)}}),
     )
 }
 
@@ -1453,6 +1476,12 @@ pub fn report_row(
                 not_run.push(json!({"set": set, "deaths": died, "of": MAX_DEATHS,
                     "reason": d.row["reason"], "ruling": d.row["ruling"],
                     "not_run_line_sha256": d.sha256}));
+            }
+            ([], ds @ [_, _, ..]) => {
+                return Err(format!(
+                    "{} {NOT_RUN_KIND} rows for {set}; at most one is allowed",
+                    ds.len()
+                ));
             }
             ([_, ..], [_, ..]) => {
                 return Err(format!(
