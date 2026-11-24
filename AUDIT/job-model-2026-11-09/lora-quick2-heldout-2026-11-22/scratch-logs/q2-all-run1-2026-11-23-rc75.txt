@@ -1,0 +1,219 @@
+=== started 2026-11-23T10:55:10Z
+### A. fail-first for ba02e8de's tests against pre-fix src (checkout /Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst at ba02e8dec95491cc738a6a2533fa8ff19aeabf5b)
+=== A-quick2_score: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/Cargo.toml -p qd-heads --test quick2_score
+cargo-slot-gate: waiting for a build slot (1 running, 1 allowed, host pressed: free disk 23 GiB is under 40 GiB; holders: /Users/bharath/.cache/cargo-slots)
+cargo-slot-gate: waited 1800s; not starting ungated (free disk 22 GiB is under 40 GiB)
+cargo-slot-gate: waited 2400s; not starting ungated (free disk 22 GiB is under 40 GiB)
+cargo-slot-gate: waited 3001s; not starting ungated (free disk 22 GiB is under 40 GiB)
+cargo-slot-gate: waited 3602s; not starting ungated (free disk 21 GiB is under 40 GiB)
+cargo-slot-gate: waited 4203s; not starting ungated (free disk 21 GiB is under 40 GiB)
+cargo-slot-gate: waited 4804s; not starting ungated (free disk 21 GiB is under 40 GiB)
+cargo-slot-gate: waited 5405s; not starting ungated (free disk 21 GiB is under 40 GiB)
+cargo-slot-gate: waited 6006s; not starting ungated (free disk 21 GiB is under 40 GiB)
+cargo-slot-gate: waited 6607s; not starting ungated (free disk 21 GiB is under 40 GiB)
+cargo-slot-gate: waited 7209s; not starting ungated (free disk 20 GiB is under 40 GiB)
+cargo-slot-gate: waited 7810s; not starting ungated (free disk 20 GiB is under 40 GiB)
+cargo-slot-gate: waited 8410s; not starting ungated (free disk 20 GiB is under 40 GiB)
+cargo-slot-gate: waited 9011s; not starting ungated (free disk 20 GiB is under 40 GiB)
+cargo-slot-gate: waited 9612s; not starting ungated (free disk 20 GiB is under 40 GiB)
+cargo-slot-gate: waited 10213s; not starting ungated (free disk 20 GiB is under 40 GiB)
+cargo-slot-gate: waited 10814s; not starting ungated (free disk 19 GiB is under 40 GiB)
+cargo-slot-gate: waited 11415s; not starting ungated (free disk 19 GiB is under 40 GiB)
+cargo-slot-gate: waited 12016s; not starting ungated (free disk 19 GiB is under 40 GiB)
+cargo-slot-gate: waited 12617s; not starting ungated (free disk 19 GiB is under 40 GiB)
+cargo-slot-gate: waited 13218s; not starting ungated (free disk 19 GiB is under 40 GiB)
+cargo-slot-gate: waited 13818s; not starting ungated (free disk 18 GiB is under 40 GiB)
+cargo-slot-gate: waited 14403s and it still cannot start (free disk 18 GiB is under 40 GiB); not starting this build
+=== A-quick2_score RC=75
+=== A-quick2_not_run: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/Cargo.toml -p qd-heads --test quick2_not_run
+cargo-slot-gate: waiting for a build slot (1 running, 1 allowed, host pressed: free disk 18 GiB is under 40 GiB; holders: /Users/bharath/.cache/cargo-slots)
+cargo-slot-gate: got build slot 2 (2 of 2 running, host busy) after 759s
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.189
+   Compiling syn v3.0.5
+   Compiling serde_core v1.0.229
+   Compiling cfg-if v1.0.4
+   Compiling strsim v0.11.1
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling ojas-core v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-core)
+   Compiling memchr v2.8.3
+   Compiling typenum v1.20.1
+   Compiling objc2 v0.6.4
+   Compiling syn v2.0.119
+   Compiling hybrid-array v0.4.15
+   Compiling bitflags v2.13.2
+   Compiling utf8parse v0.2.2
+   Compiling zmij v1.0.23
+   Compiling objc2-encode v4.1.0
+   Compiling anstyle-parse v1.0.0
+   Compiling anstyle v1.0.14
+   Compiling itoa v1.0.18
+   Compiling thiserror v2.0.20
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling serde_json v1.0.151
+   Compiling crossbeam-utils v0.8.23
+   Compiling colorchoice v1.0.5
+   Compiling anstream v1.0.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling ojas-io v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-io)
+   Compiling thiserror-impl v2.0.20
+   Compiling getrandom v0.3.4
+   Compiling ident_case v1.0.1
+   Compiling heck v0.5.0
+   Compiling fnv v1.0.7
+   Compiling crossbeam-epoch v0.9.21
+   Compiling clap_lex v1.1.0
+   Compiling zerocopy v0.8.57
+   Compiling const-oid v0.10.2
+   Compiling digest v0.11.3
+   Compiling clap_builder v4.6.6
+   Compiling darling_core v0.20.11
+   Compiling clap_derive v4.6.4
+   Compiling block2 v0.6.2
+   Compiling cpufeatures v0.3.1
+   Compiling find-msvc-tools v0.1.12
+   Compiling shlex v2.0.1
+   Compiling crossbeam-deque v0.8.8
+   Compiling cc v1.4.5
+   Compiling sha2 v0.11.0
+   Compiling clap v4.6.6
+   Compiling darling_macro v0.20.11
+   Compiling objc2-core-foundation v0.3.2
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-lang)
+   Compiling base64 v0.23.1
+   Compiling tessl v0.2.0 (/Users/bharath/Code/research/Lappi-decision/build/tessl)
+   Compiling rustversion v1.0.23
+   Compiling pkg-config v0.3.34
+   Compiling rayon-core v1.13.0
+   Compiling onig_sys v69.9.3
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-runtime)
+   Compiling objc2-foundation v0.3.2
+   Compiling darling v0.20.11
+   Compiling dispatch2 v0.3.1
+   Compiling ojas-kernels v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-kernels)
+   Compiling either v1.18.0
+   Compiling version_check v0.9.5
+   Compiling ojas-simd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-simd)
+   Compiling ojas-cpu v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-cpu)
+   Compiling objc2-metal v0.3.2
+   Compiling ahash v0.8.12
+   Compiling derive_builder_core v0.20.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_core v0.9.5
+   Compiling ojas-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-train)
+   Compiling aho-corasick v1.1.5
+   Compiling ojas-device v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-device)
+   Compiling paste v1.0.15
+   Compiling regex-syntax v0.8.11
+   Compiling once_cell v1.21.4
+   Compiling esaxx-rs v0.1.10
+   Compiling minimal-lexical v0.2.1
+   Compiling nom v7.1.3
+   Compiling regex-automata v0.4.18
+   Compiling rand_chacha v0.9.0
+   Compiling castaway v0.2.4
+   Compiling derive_builder_macro v0.20.2
+   Compiling rayon v1.12.0
+   Compiling ojas-autograd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-autograd)
+   Compiling itertools v0.14.0
+   Compiling ojas-data v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-data)
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-export)
+   Compiling monostate-impl v0.1.18
+   Compiling pastey v0.2.3
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling ojas-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-metal)
+   Compiling anyhow v1.0.104
+   Compiling base64 v0.13.1
+   Compiling static_assertions v1.1.0
+   Compiling smallvec v1.16.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling ryu v1.0.23
+   Compiling compact_str v0.9.1
+   Compiling spm_precompiled v0.1.4
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling macro_rules_attribute v0.2.3
+   Compiling monostate v0.1.18
+   Compiling ojas-model v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-model)
+   Compiling rayon-cond v0.4.0
+   Compiling derive_builder v0.20.2
+   Compiling regex v1.13.1
+   Compiling rand v0.9.5
+   Compiling onig v6.5.3
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-prep)
+   Compiling dary_heap v0.3.9
+   Compiling log v0.4.34
+   Compiling unicode_categories v0.1.1
+   Compiling tokenizers v0.22.2
+   Compiling ojas-qwen35 v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-qwen35)
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-train)
+   Compiling libloading v0.8.9
+   Compiling qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-preflight)
+   Compiling qd-span-extract v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-span-extract)
+   Compiling qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/crates/qd-heads)
+error[E0432]: unresolved import `qd_heads::quick2_score::NOT_RUN_KIND`
+ --> crates/qd-heads/tests/quick2_not_run.rs:9:73
+  |
+9 |     self as q2, ARM, DEATH_KIND, FROZEN_KIND, HELDOUT_KIND, MAX_DEATHS, NOT_RUN_KIND,
+  |                                                                         ^^^^^^^^^^^^ no `NOT_RUN_KIND` in `quick2_score`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+  --> crates/qd-heads/tests/quick2_not_run.rs:50:19
+   |
+50 |     let row = q2::not_run_row(&q2, "test_time", &r).unwrap();
+   |                   ^^^^^^^^^^^ not found in `q2`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+  --> crates/qd-heads/tests/quick2_not_run.rs:73:17
+   |
+73 |     let e = q2::not_run_row(&q2, "test_time", &r).unwrap_err();
+   |                 ^^^^^^^^^^^ not found in `q2`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+  --> crates/qd-heads/tests/quick2_not_run.rs:82:17
+   |
+82 |     let e = q2::not_run_row(&lines(&d, &[frozen()]), "test_time", &r).unwrap_err();
+   |                 ^^^^^^^^^^^ not found in `q2`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+  --> crates/qd-heads/tests/quick2_not_run.rs:85:17
+   |
+85 |     let e = q2::not_run_row(
+   |                 ^^^^^^^^^^^ not found in `q2`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+  --> crates/qd-heads/tests/quick2_not_run.rs:92:17
+   |
+92 |     let e = q2::not_run_row(&lines(&d, &[death("test_time", 1)]), "test_time", &r).unwrap_err();
+   |                 ^^^^^^^^^^^ not found in `q2`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+  --> crates/qd-heads/tests/quick2_not_run.rs:94:17
+   |
+94 |     let e = q2::not_run_row(&lines(&d, &[frozen(), death("val", 1)]), "val", &r).unwrap_err();
+   |                 ^^^^^^^^^^^ not found in `q2`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+  --> crates/qd-heads/tests/quick2_not_run.rs:96:17
+   |
+96 |     let e = q2::not_run_row(
+   |                 ^^^^^^^^^^^ not found in `q2`
+
+error[E0425]: cannot find function `not_run_row` in module `q2`
+   --> crates/qd-heads/tests/quick2_not_run.rs:109:17
+    |
+109 |     let e = q2::not_run_row(
+    |                 ^^^^^^^^^^^ not found in `q2`
+
+Some errors have detailed explanations: E0425, E0432.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `qd-heads` (test "quick2_not_run") due to 9 previous errors
+warning: build failed, waiting for other jobs to finish...
+=== A-quick2_not_run RC=101
+### B. fail-first for 62b0bd50's tests against 0cc734cc's src (checkout /Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst at 62b0bd50099af52a64e9176e8352362453226c07, status=[])
+=== B-quick2_score: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-q2-failfirst/Cargo.toml -p qd-heads --test quick2_score
+cargo-slot-gate: waiting for a build slot (1 running, 1 allowed, host pressed: memory pressure level 2; holders: /Users/bharath/.cache/cargo-slots)
