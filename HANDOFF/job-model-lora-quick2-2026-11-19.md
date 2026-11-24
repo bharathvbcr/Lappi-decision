@@ -79,3 +79,80 @@ jq -c 'select(.kind=="job-model-lora-quick2-gate-verdict") | {gate, per_slot}' l
 jq -c 'select(.kind=="job-model-lora-quick2-death" or .kind=="job-model-lora-quick2-frozen") | {kind, set}' ledger/job-model-lora-quick2-2026-11-19.jsonl
 ```
 (on branch wave3/quick2-gate, worktree build/wt-j5; then read the Fable ruling above and get the owner's answer)
+
+---
+
+# Update 2026-11-24: test_employer read under ruling B; report row written; test_time not run
+
+## Rulings
+- The owner replied "Ask fable" (AUDIT/job-model-2026-11-09/owner-reply-2026-11-22-quick2-heldout.md, e1571b9f). Fable ruled B verbatim (owner-ruling-2026-11-22-quick2-heldout.md, e0ae12c4):
+  - test_employer only, with the door passing `--wall-clock-cap-s 14400`;
+  - test_time declared not run;
+  - the report reads only the read set.
+  The owner may veto any item, including the report widening.
+
+## Changed (branch wave3/quick2-gate, not merged to main, not pushed)
+- Tests first in ba02e8de, then the departure in 0cc734cc:
+  - the door caps test_employer only, and its rows disclose the cap;
+  - `quick2 not-run`, after which the door refuses that set;
+  - the report reads the sets that were read, lists `not_run` and prints underpowered and floor.
+- Tests first in 18cd2946, then a9198a53, after Fable's review of 0cc734cc:
+  - no retry after a death at the departure's cap;
+  - the report names a set with two not-run rows;
+  - `--ruling` is pinned to the ruling file.
+  This replaces the q2-capfix pair 62b0bd50/cdfc106d, whose note assertion forbade the retry the ruling keeps for other causes.
+- Scorer and driver are byte-identical to the frozen pins (1d2a825a, c1552242).
+
+## Measured (ledger/job-model-lora-quick2-2026-11-19.jsonl, 1-based lines)
+- Gates, from AUDIT/.../lora-quick2-heldout-2026-11-22/failfirst-and-gates-a9198a53.txt (9df62b26), run under mac_heavy in one lock:
+  - **Fail-first:** exact expected failures. ba02e8de: 5 tests plus the not_run_row compile errors. 18cd2946: 2 + 2.
+  - **qd-heads:** every test, clippy and the release build pass (binary 74935310…).
+  - **pytest:** the score and driver suites pass.
+  - **Env pre-check:** 349795bb, which equals the frozen row and the pin.
+  - **Not passed (pre-existing on main dc4d7781):** clippy runs on qd-heads with --no-deps, because qd-prep's needless_range_loop (job_dedupe_audit.rs:376) is pre-existing (scorer-gates-0bbcc924.txt:604). test_ledger_row_schema::test_every_committed_ledger_parses_unchanged_and_its_chain_verifies **fails** for six J-track ledgers (KeyError 'protocol'). It was deselected and replaced by ledger_baseline.py (e24658fc, sha256 466c76ce…), and it never passed.
+- Line 22 (c7b4e21a): test_time is **not run**. Death 1 of 2 came at the scorer's unregistered 7,200 s default (ebcad9cc). The retry was not taken by the ruling. No test_time logit of this arm exists.
+- Line 23 (c992658d): the test_employer held-out logits:
+  - 6,813 rows, three frozen epoch-3 adapters, MPS bf16;
+  - the door cap was 14,400 s per adapter, a departure;
+  - wall time was 04:04:20Z to 11:31:41Z (7 h 27 min).
+- Line 24 (466a596e): the records, 6,813 records over 263 clusters.
+- Line 25 (766ef651): the report row. One cell (test_employer), read one way:
+
+| slot | metric | against | reading | difference | floor | cap | underpowered |
+|---|---|---|---|---|---|---|---|
+| role_fit | macro_f1 | 2b/c | above | 38.6 | 8.4 | 3 | true |
+| role_fit | macro_f1 | 2b/d | above | 68.7 | 7.7 | 3 | true |
+| role_fit | ece_after_temperature | 2b/c | not shown | -0.092 | 0.093 | 0.02 | true |
+| role_fit | ece_after_temperature | 2b/d | above | -0.173 | 0.015 | 0.02 | false |
+| sponsorship | macro_f1 | 2b/c | above | 35.5 | 23.0 | 3 | true |
+| sponsorship | macro_f1 | 2b/d | above | 62.8 | 21.2 | 3 | true |
+| sponsorship | ece_after_temperature | 2b/c | not shown | -0.057 | 0.111 | 0.02 | true |
+| sponsorship | ece_after_temperature | 2b/d | above | -0.119 | 0.088 | 0.02 | true |
+| work_mode | macro_f1 | 2b/c | above | 49.3 | 12.3 | 3 | true |
+| work_mode | macro_f1 | 2b/d | above | 39.4 | 9.3 | 3 | true |
+| work_mode | ece_after_temperature | 2b/c | above | -0.065 | 0.064 | 0.02 | true |
+| work_mode | ece_after_temperature | 2b/d | above | -0.223 | 0.124 | 0.02 | true |
+| seniority | macro_f1 | 2b/c | above | 45.7 | 5.7 | 3 | true |
+| seniority | macro_f1 | 2b/d | above | 57.0 | 5.5 | 3 | true |
+| seniority | ece_after_temperature | 2b/c | above | -0.053 | 0.048 | 0.02 | true |
+| seniority | ece_after_temperature | 2b/d | above | -0.127 | 0.043 | 0.02 | true |
+
+## What the report does not show
+- **Underpowered comparisons:** 15 of 16 have a floor above the registered cap. Every "above" except role_fit ECE vs arm d stands under an exceeded cap. Read them as large gaps on one underpowered cell, not as decisions.
+- **Seed spread:** sponsorship macro-F1 varies by 21.2 points across the three seeds, though its sign is consistent (+++).
+- **Arm d as a bar:** arm d has a first-letter position bias (role_fit macro-F1 0.14), so "above arm d" is a weak bar. Arm d also ran under the summary prompt, while this arm used the bare prompt.
+- **Text mismatch:** eval descriptions are raw, while train descriptions were redacted.
+- **Rule 8:** the arm is quick and cannot promote. No J4 decision reads this.
+- **test_time:** no reading exists.
+
+## Open
+- GAP-CARGO-SHARED-TARGET-DIR-ACROSS-WORKTREES-REUSES-STALE-BUILDS-2026-11-24 (63b2db14). Earlier lane builds that shared target-j5 were not audited.
+- GAP-J-TRACK-LEDGERS-FAIL-QD-TRAIN-VERIFY-CHAIN-ON-MAIN-2026-11-24 (850a590c).
+- Merging wave3/quick2-gate to main and pushing are owner calls.
+- Worktrees build/wt-q2-failfirst and build/wt-q2-capfix (branches q2-capfix and q2-capfix2) are mine and clean, and can be removed.
+
+## First command for the next lane
+```
+jq -c 'select(.kind=="job-model-lora-quick2-report") | {not_run, primary: [.primary[] | {slot, against, m: .comparison.metric, reading, underpowered: .comparison.underpowered}]}' ledger/job-model-lora-quick2-2026-11-19.jsonl
+```
+(on branch wave3/quick2-gate, worktree build/wt-j5)
