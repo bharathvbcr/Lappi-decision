@@ -1901,3 +1901,89 @@ fn the_report_refuses_no_read_set_a_set_both_read_and_declared_and_a_declaration
     let e = report(&w).unwrap_err();
     assert!(e.contains("no death"), "{e}");
 }
+
+// --- a death at the departure's cap is not retried (the ruling, test_employer bound) ----------------
+
+/// A scorer that dies the way the pinned scorer does at its wall-clock cap.
+struct CapDeath(RefCell<Vec<u64>>);
+
+impl Scorer for CapDeath {
+    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+        self.0.borrow_mut().push(req.seed);
+        Err(format!(
+            "the scorer failed for seed {}: refused: wall-clock cap {}.0s reached before every row was forwarded",
+            req.seed,
+            req.wall_clock_cap_s.unwrap_or(7200)
+        ))
+    }
+}
+
+#[test]
+fn a_test_employer_death_at_the_departures_cap_is_not_retried_and_says_so() {
+    let w = ready("cap-no-retry");
+    let e = door_dyn(&w, "test_employer", &CapDeath(RefCell::new(Vec::new()))).unwrap_err();
+    assert!(e.contains("forward died (1 of 2)"), "{e}");
+    let death = q2_lines(&w)
+        .into_iter()
+        .find(|l| l.row["kind"] == DEATH_KIND)
+        .unwrap()
+        .row;
+    assert!(
+        death["note"]
+            .as_str()
+            .unwrap()
+            .contains("at the departure's cap there is no retry"),
+        "a capped death's note does not promise a retry: {death}"
+    );
+    let s = steady();
+    let e = door(&w, "test_employer", &s).unwrap_err();
+    assert!(e.contains("no retry"), "{e}");
+    assert!(s.calls.borrow().is_empty(), "no forward ran");
+    assert_eq!(kinds(&w, DEATH_KIND), 1, "a refusal writes no row");
+}
+
+#[test]
+fn a_death_from_another_cause_or_at_the_unregistered_default_keeps_the_registered_retry() {
+    // test_employer, capped, dying for another reason: the one identical retry stands.
+    let w = ready("cap-other-cause");
+    die_once(&w, "test_employer");
+    door(&w, "test_employer", &steady()).unwrap();
+    // test_time, uncapped, dying at the scorer's own default: the registered rule is untouched.
+    let w = ready("default-cap");
+    door_dyn(&w, "test_time", &CapDeath(RefCell::new(Vec::new()))).unwrap_err();
+    door(&w, "test_time", &steady()).unwrap();
+}
+
+/// The door with any scorer (the helper above takes the fake).
+fn door_dyn(w: &World, set: &str, s: &dyn Scorer) -> Result<Value, String> {
+    q2::heldout_pass(
+        &HeldoutInputs {
+            build_root: &w.build,
+            j4_ledger: &w.j4,
+            j2_ledger: &w.j2,
+            q2_ledger: &w.q2,
+            registration: &w.reg,
+            j1: &w.j1,
+            adapters_dir: &w.adapters,
+            snapshot: &w.snap,
+            set,
+            scorer_sha256: SCORER_SHA,
+            exe_sha256: EXE,
+            code_commit: COMMIT,
+        },
+        s,
+    )
+}
+
+#[test]
+fn the_report_names_a_set_with_two_not_run_rows() {
+    let w = ready("report-two-not-run");
+    die_once(&w, "test_time");
+    declare_not_run(&w, "test_time");
+    declare_not_run(&w, "test_time");
+    let e = q2::report_row(&w.j4, &w.q2, &w.build, EXE, COMMIT).unwrap_err();
+    assert!(
+        e.contains("2 job-model-lora-quick2-heldout-not-run rows for test_time"),
+        "{e}"
+    );
+}

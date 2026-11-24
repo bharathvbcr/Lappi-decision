@@ -56,7 +56,11 @@ fn a_set_with_a_death_and_no_read_is_declared_once_with_the_ruling_pinned() {
         (json!(1), json!(MAX_DEATHS))
     );
     assert_eq!(row["frozen_line_sha256"], q2[0].sha256.as_str());
-    assert_eq!(row["ruling"]["path"], r.display().to_string());
+    assert_eq!(
+        row["ruling"]["path"],
+        q2::HELDOUT_RULING,
+        "stored as the repo path"
+    );
     assert_eq!(
         row["ruling"]["sha256"],
         sha256_hex(&std::fs::read(&r).unwrap()).as_str()
@@ -100,6 +104,15 @@ fn a_declaration_is_refused_without_a_death_after_a_read_without_the_frozen_row_
     )
     .unwrap_err();
     assert!(e.contains("missing.md"), "{e}");
+    let other = d.join("some-other-ruling.md");
+    std::fs::write(&other, b"x\n").unwrap();
+    let e = q2::not_run_row(
+        &lines(&d, &[frozen(), death("test_time", 1)]),
+        "test_time",
+        &other,
+    )
+    .unwrap_err();
+    assert!(e.contains("is not the ruling"), "{e}");
 }
 
 #[test]
