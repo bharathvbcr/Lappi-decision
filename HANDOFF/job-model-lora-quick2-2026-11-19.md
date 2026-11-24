@@ -156,3 +156,18 @@ jq -c 'select(.kind=="job-model-lora-quick2-death" or .kind=="job-model-lora-qui
 jq -c 'select(.kind=="job-model-lora-quick2-report") | {not_run, primary: [.primary[] | {slot, against, m: .comparison.metric, reading, underpowered: .comparison.underpowered}]}' ledger/job-model-lora-quick2-2026-11-19.jsonl
 ```
 (on branch wave3/quick2-gate, worktree build/wt-j5)
+
+## Addendum (2026-11-24, after review)
+- **Gate substitutions were the lead's calls, not Fable's, and the owner can veto them** alongside the report widening. Fable's ruling (step 3) prescribed `cargo clippy -p qd-heads --all-targets -- -D warnings` and the full `test_ledger_row_schema.py`. The run used clippy with `--no-deps` and deselected the committed-ledger chain test (a pre-existing FAIL on main dc4d7781), then made the one-shot read.
+- **The commit message of 9df62b26 is incomplete.** It says "three pytest files" and "clippy" with no caveat. In fact the ledger-chain test was deselected (FAIL on main, never passed) and clippy was scoped to qd-heads with --no-deps. The committed gate log records both. The commit is not amended, because later ledger rows follow it.
+- **The held-out rows differ from the frozen row by design (the departure):**
+  - binary_sha256 is 74935310… against the frozen b269699e…;
+  - code_commit is c7b4e21a against the frozen a3cb142e;
+  - scorer, driver and env pins are equal.
+- **How to read the table:**
+  - For ECE, "above" means lower ECE than the comparator, so the differences are negative.
+  - Macro-F1 differences and floors are in points on a 0–100 scale. Arm d's role_fit macro-F1 is 0.14 points; the val means further up (0.671 / 0.743 / 0.780) are fractions.
+  - Only **one** of the 16 comparisons is both "above" and not underpowered: role_fit ECE vs arm d. The other 13 "above" readings stand under an exceeded cap.
+- **The frozen selection reproduces with the fresh binary.** `qd-heads quick2 select` (74935310…, read-only) gives epoch 3 with means 0.6709 / 0.7431 / 0.7801, matching line 19. That closes the stale-build question for the selection this report depends on. Other earlier target-j5 builds remain unaudited.
+- **This HANDOFF section is the phase report.** No separate RESULT.md is written; the evidence is the two committed logs in AUDIT/job-model-2026-11-09/lora-quick2-heldout-2026-11-22/.
+- **Scratch worktrees:** wt-q2-failfirst is clean at 18cd2946 (detached), and wt-q2-capfix is clean at a9198a53 (q2-capfix2). target-q2fx-1124d holds the pinned binary; the stale target-q2fx-1124 was removed.
