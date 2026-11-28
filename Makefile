@@ -152,6 +152,11 @@ PIN_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: pin - car
 CARGO_TEST_RUN = cargo test --manifest-path $(REPO)/Cargo.toml --workspace
 CARGO_TEST_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: cargo-test - cargo is not on PATH, so no Rust test was executed.\n'; exit $(NOT_RUN); fi; $(CARGO_TEST_RUN)
 
+# The spec gate: every specs/NNN-* directory must pass DevCouncil's strict validator. It runs
+# from the repo root because `devcouncil spec validate --all` reads specs/ relative to the cwd.
+# Without the devcouncil binary it is NotRun, never PASS: no spec was examined.
+SPECS_CMD = if ! command -v devcouncil > /dev/null 2>&1; then printf 'NotRun: check-specs - devcouncil is not on PATH, so no spec was validated.\n'; exit $(NOT_RUN); fi; cd "$(REPO)" && devcouncil spec validate --all --strict
+
 # `-o addopts=` clears the `-q --strict-markers --strict-config` in pyproject. Passing
 # another -q would make it -qq, which prints NO summary line -- and a green run with no
 # counts is recorded by the ledger as NotRun, correctly, because a pass with no counts
@@ -333,7 +338,7 @@ preflight-release:
 	done; \
 	$(call preflight_summary,preflight-release)
 
-.PHONY: all gates help lint clippy fmt pin cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-train preflight-release release-replay
+.PHONY: all gates help lint clippy fmt pin check-specs cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-train preflight-release release-replay
 
 all: gates
 
@@ -347,6 +352,7 @@ help:
 	@echo '  clippy         cargo clippy --all-targets, warnings denied'
 	@echo '  fmt            cargo fmt --check, each workspace member (never --all)'
 	@echo '  pin            ojas checkout is at the commit upstream.lock.json pins (exit 0/1/3)'
+	@echo '  check-specs    devcouncil spec validate --all --strict over specs/NNN-*'
 	@echo '  cargo-test     cargo test --workspace'
 	@echo '  pytest         pytest with counts (torch-free venv)'
 	@echo '  torch-pytest   the same suite where torch exists; +89 model-path tests'
@@ -369,6 +375,9 @@ clippy:
 
 pin:
 	@$(PIN_CMD)
+
+check-specs:
+	@$(SPECS_CMD)
 
 fmt:
 	@$(FMT_CMD)
@@ -397,13 +406,14 @@ ledger-verify:
 # --------------------------------------------------------------------------------
 gates:
 	@tally=`mktemp`; fail=0; notrun=0; \
-	for t in lint clippy fmt pin ledger-record ledger-verify; do \
+	for t in lint clippy fmt pin check-specs ledger-record ledger-verify; do \
 	  printf '\n======== %s ========\n' "$$t"; \
 	  case "$$t" in \
 	    lint)          ( $(LINT_CMD) );          rc=$$? ;; \
 	    clippy)        ( $(CLIPPY_CMD) );        rc=$$? ;; \
 	    fmt)           ( $(FMT_CMD) );           rc=$$? ;; \
 	    pin)           ( $(PIN_CMD) );           rc=$$? ;; \
+	    check-specs)   ( $(SPECS_CMD) );         rc=$$? ;; \
 	    ledger-record) ( $(LEDGER_RECORD_CMD) ); rc=$$? ;; \
 	    ledger-verify) ( $(LEDGER_VERIFY_CMD) ); rc=$$? ;; \
 	  esac; \

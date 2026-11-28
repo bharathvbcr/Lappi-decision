@@ -1,0 +1,42 @@
+# Contract: the gate entry point and the evidence records
+# Source of truth: Makefile (header and "Gate commands"), docs/ledger-schema.md,
+# crates/qd-train/src/held_out.rs, crates/qd-preflight/src/cite.rs.
+gate_outcomes:
+  PASS: {exit: 0, meaning: "the gate ran and passed"}
+  FAILED: {exit: 1, meaning: "the gate ran and failed"}
+  NotRun: {exit: 3, meaning: "the gate could not run; the reason is printed"}
+  via_make: "GNU make collapses any failure to 2; read the NotRun:/FAILED line or the RESULT: line"
+aggregate:
+  target: gates
+  members: [lint, clippy, fmt, pin, check-specs, ledger-record, ledger-verify]
+  rule: "FAILED outranks NotRun; NotRun outranks PASS; exit 0 only on PASS"
+  last_line: "RESULT: PASS | RESULT: FAILED | RESULT: NotRun"
+  side_effect: "ledger-record appends one build row to ledger/runs.jsonl"
+check_specs:
+  command: "devcouncil spec validate --all --strict"
+  cwd: "the repository root"
+  binary_missing: "NotRun: check-specs, exit 3"
+  github_actions: "not wired; the repository has no CI"
+preflight:
+  preflight-train: [gates, qd-base-fresh, qd-train-data, qd-prereg-bind]
+  preflight-release: [gates, qd-base-fresh, qd-release-check, qd-cite, gpu-pins]
+  missing_argument: "NotRun, never PASS"
+tri_state:
+  ran: {requires: [passed], optional: [value, n]}
+  not_run: {requires: [reason]}
+  default: "none; a row without a valid state is refused"
+ledger:
+  storage: "ledger/*.jsonl, one JSON object per line, append-only, hash-chained"
+  quick: "true for fewer than 3 seeds, a truncated schedule or a subsample; cannot promote"
+held_out_door:
+  layers:
+    - "configured held-out roots, on resolved absolute paths"
+    - "path segments heldout / held_out / held-out"
+    - "the manifest's declared split"
+    - "the family holdout"
+    - "caller-record content guard"
+  on_match: refuse
+  weakening: "a refused change (CLAUDE.md rule 3)"
+citation:
+  scope: ["HANDOFF/*.md", "AUDIT/**/*.md", "dated on or after 2026-10-18"]
+  accepted: ["ledger row id prefix", "GAP- id present in gaps.jsonl", "[V: path] naming an existing path"]

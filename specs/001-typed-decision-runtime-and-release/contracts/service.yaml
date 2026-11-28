@@ -1,0 +1,46 @@
+# Contract: the Lappi typed request and answer
+# Source of truth: docs/schema-api.md; code authority crates/qd-runtime/src/{schema,answer,refusal}.rs;
+# golden instances fixtures/wire (index: fixtures/wire/index.json).
+# This file is a summary. Where it and docs/schema-api.md differ, docs/schema-api.md wins.
+request:
+  schema_version: "known version only; unknown is refused"
+  task: "a trained family id from the release manifest's trained_families"
+  context_b64: "the context as bytes, base64, exactly one encoding form"
+  context_len: "byte length; must agree with context_b64"
+  question: "the family's trained question, verbatim"
+  slots:
+    - name: "unique within the request"
+      type: {enum: [choice, score, span]}
+      options: "choice: 2 to 16 named options"
+  route: "generic or registered"
+answer:
+  per_slot:
+    value: "absent if and only if noul"
+    conformal_set: "calibrated set"
+    score: "calibrated score"
+    noul: "true when the model abstained"
+    degraded: "flag defined in docs/schema-api.md"
+  unknown_fields: refused
+decode:
+  rows: 17
+  option_rows_max: 16
+  abstain_row: "reserved, always last, never an option"
+  choice_passes: "two; the second with options permuted; disagreement gives noul"
+calibration:
+  per: "slot width"
+  fields: [temperature, conformal_quantile, abstention_margin]
+  missing_table: "that width is not served"
+refusals:
+  meaning: "the request was not answerable as posed; never noul, never an empty answer"
+  carries: "which check failed and both compared values"
+  examples: [task_not_trained, slot_shape_not_trained, context_not_unified_diff]
+  authority: "Refusal::kind() and BackendError::kind() in crates/qd-runtime/src/refusal.rs"
+release_directory:
+  files: [model.safetensors, calibration.json, release_manifest.json, "base model config and tokenizer files"]
+  checked_at_bind: [weights_hash, tokenizer_hash, calibration_hash]
+entry_points:
+  serve: "qd-metal-serve --release <release-dir> --socket <path>"
+  oneshot: "qd oneshot --socket <path> < request.json"
+preview_scope:
+  served: "choice slots in the trained families the model card lists"
+  not_served: ["code.defect_class", "span slots", "score slots"]
