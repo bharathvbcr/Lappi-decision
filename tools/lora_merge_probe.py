@@ -218,6 +218,65 @@ def write_logits(out: Path, name: str, logits: Any, index: Mapping[str, Any]) ->
     return sha256_file(path)
 
 
+def logits_index(probe: str, name: str, rows: Sequence[Any], arm: str, kmax: int) -> dict[str, Any]:
+    """The index written beside an arm's logits: which rows, in which order, with which k."""
+    return {
+        "format": "qd-lora-merge-probe-logits.v1",
+        "probe": probe,
+        "set": name,
+        "arm": arm,
+        "n": len(rows),
+        "kmax": kmax,
+        "k": [r.k for r in rows],
+        "slots": [r.slot for r in rows],
+        "ordinals": [r.i for r in rows],
+        "device": DEVICE,
+        "dtype": DTYPE,
+    }
+
+
+def torch_logits(
+    snapshot: Path,
+    sets: Mapping[str, Sequence[Any]],
+    *,
+    adapter: tuple[Path, str, int] | None,
+    budget: int,
+    widest: int,
+    cap: float,
+    t_start: float,
+    clock: Any = time.monotonic,
+) -> dict[str, tuple[Any, float]]:
+    """One model on MPS bf16 through the scorer's own load and score_rows: the base with the
+    adapter attached (adapter = (file, sha256, seed), the scorer's attach_lora seed) or a snapshot
+    alone. Returns per set (logits, wall seconds); frees the model before returning."""
+    import job_lora_run as drv
+    import job_lora_score as js
+    import torch
+
+    from qd_train import lora
+
+    loaded = drv.load_base(snapshot, device=DEVICE, dtype=DTYPE, width=widest)
+    model = loaded.tower.model
+    for rows in sets.values():
+        drv.check_rows_fit_vocab(rows, loaded.tower.vocab_size)
+    if adapter is not None:
+        path, sha, seed = adapter
+        torch.manual_seed(seed)
+        lora.attach_lora(model, seed=seed)
+        drv.load_adapter(model, path, sha)
+    out = {}
+    for name, rows in sets.items():
+        left = cap - (clock() - t_start)
+        if left <= 0:
+            raise ProbeRefusal("the registered wall-clock cap was reached")
+        t0 = clock()
+        logits = js.score_rows(model, rows, device=DEVICE, max_batch_tokens=budget, cap_s=left)
+        out[name] = (logits, clock() - t0)
+    del model, loaded
+    torch.mps.empty_cache()
+    return out
+
+
 # --- the run -----------------------------------------------------------------------------------
 
 
@@ -228,7 +287,6 @@ def run(
     registrations, the ledger and the code are this checkout's."""
     import job_lora_run as drv
     import job_lora_score as js
-    import torch
 
     from qd_train import lora
 
@@ -273,41 +331,22 @@ def run(
     if widest > budget:
         raise ProbeRefusal(f"a {widest}-token row exceeds the {budget}-token batch")
 
+    adapter_pin = (adapter, reg["adapter"]["sha256"], SEED)
+
     def forward(snapshot: Path, attach: bool) -> dict[str, tuple[Any, float]]:
-        loaded = drv.load_base(snapshot, device=DEVICE, dtype=DTYPE, width=widest)
-        model = loaded.tower.model
-        for rows in sets.values():
-            drv.check_rows_fit_vocab(rows, loaded.tower.vocab_size)
-        if attach:
-            torch.manual_seed(SEED)
-            lora.attach_lora(model, seed=SEED)
-            drv.load_adapter(model, adapter, reg["adapter"]["sha256"])
-        out = {}
-        for name, rows in sets.items():
-            left = cap - (clock() - t_start)
-            if left <= 0:
-                raise ProbeRefusal("the registered wall-clock cap was reached")
-            t0 = clock()
-            logits = js.score_rows(model, rows, device=DEVICE, max_batch_tokens=budget, cap_s=left)
-            out[name] = (logits, clock() - t0)
-        del model, loaded
-        torch.mps.empty_cache()
-        return out
+        return torch_logits(
+            snapshot,
+            sets,
+            adapter=adapter_pin if attach else None,
+            budget=budget,
+            widest=widest,
+            cap=cap,
+            t_start=t_start,
+            clock=clock,
+        )
 
     def index(name: str, rows: Sequence[Any], arm: str, kmax: int) -> dict[str, Any]:
-        return {
-            "format": "qd-lora-merge-probe-logits.v1",
-            "probe": PROBE_NAME,
-            "set": name,
-            "arm": arm,
-            "n": len(rows),
-            "kmax": kmax,
-            "k": [r.k for r in rows],
-            "slots": [r.slot for r in rows],
-            "ordinals": [r.i for r in rows],
-            "device": DEVICE,
-            "dtype": DTYPE,
-        }
+        return logits_index(PROBE_NAME, name, rows, arm, kmax)
 
     outs = {"val": data_root / VAL_OUT, "gate": data_root / GATE_OUT}
     u = forward(base, attach=True)
