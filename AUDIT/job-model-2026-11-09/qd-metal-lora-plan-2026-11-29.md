@@ -55,3 +55,10 @@ no LoRA path can pass (b). So (a) runs first, and it needs only pieces 5 and 6a,
 ## Not in this plan
 - The J-track release step (qd-export needs a span head and v1 ft rows the J-track lacks).
 - Per-request adapter switching (one adapter at load first).
+
+## Amendment, 2026-11-29 (Fable's ruling on the kernel-parity bounds)
+Recorded in AUDIT/job-model-2026-11-09/qd-metal-letter-logits-2026-11-29/fable-ruling-2026-11-29-parity-bounds.md.
+- Step 6b takes the kernel-parity probe's bound, not the merge probe's: gate per slot flips <= floor(0.005 n), val reported and unbounded. Otherwise a "go" from 6a would send runtime LoRA into a gate with val 0.
+- Step 6a is replaced: qd-metal on the merged snapshot against the torch arm-M logits already on disk (same weights, other kernels), not qd-metal base against a new torch base run. It needs pieces 5 and 6 only.
+- Pieces 1-4 proceed only on the outcome "gap_below" (C1 within the bound and the gate's pooled mean abs dlogp of Q vs T under 0.020462, the merge's own). "gap_at_or_above" puts the serve requirement to the owner; "c1_fail" stops the qd-metal serve path for these rows.
+- The "LoRA compose code" Fable cited in weights.rs on 2026-11-28 is D17 (qd_train.lora.AnswerRowDelta), a readout delta, not a linear-layer LoRA.
