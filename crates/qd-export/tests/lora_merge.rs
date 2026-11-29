@@ -1,0 +1,571 @@
+//! qd-merge-lora: a base snapshot plus one LoRA adapter -> a snapshot whose target linears hold
+//! `W + (alpha / r) * B @ A`. Tiny synthetic snapshots; the oracle is computed here, independently
+//! of the module (f64 sum, rounded to f32, then bf16 round to nearest, ties to even).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use qd_export::RefusalKind;
+use qd_export::bf16::{bf16_bits_to_f32, f32_to_bf16_rne};
+use qd_export::lora_merge::{
+    LORA_TARGET_SUFFIXES, MANIFEST_FILE, MODEL_FILE, MergeRequest, merge_lora,
+};
+use qd_export::safetensors::{Dtype, PlannedTensor, SafeTensorsFile, Writer, sha256_file};
+use serde_json::{Value, json};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDir(PathBuf);
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let p =
+            std::env::temp_dir().join(format!("qd-merge-lora-{tag}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&p).unwrap();
+        Self(p)
+    }
+}
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        // A leftover temp dir only costs disk; the test already has its answer.
+        let _ignored = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const SHARD: &str = "model.safetensors-00001-of-00001.safetensors";
+const GATE: &str = "model.language_model.layers.0.mlp.gate_proj.weight";
+const Q: &str = "model.language_model.layers.0.self_attn.q_proj.weight";
+const EMBED: &str = "model.language_model.embed_tokens.weight";
+const NORM: &str = "model.language_model.norm.weight";
+const VIS: &str = "model.visual.blocks.0.attn.qkv.weight";
+const UNADAPTED: &str = "model.language_model.layers.0.linear_attn.in_proj_a.weight";
+
+struct T {
+    name: String,
+    dtype: Dtype,
+    shape: Vec<usize>,
+    bytes: Vec<u8>,
+}
+
+fn t(name: &str, dtype: Dtype, shape: &[usize], bytes: Vec<u8>) -> T {
+    T {
+        name: name.into(),
+        dtype,
+        shape: shape.to_vec(),
+        bytes,
+    }
+}
+
+fn bf16_bytes(vals: &[f32]) -> Vec<u8> {
+    vals.iter()
+        .flat_map(|v| f32_to_bf16_rne(*v).unwrap().to_le_bytes())
+        .collect()
+}
+
+fn f32_bytes(vals: &[f32]) -> Vec<u8> {
+    vals.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+fn write_st(path: &Path, tensors: &[T]) {
+    let plan = tensors
+        .iter()
+        .map(|x| PlannedTensor {
+            name: x.name.clone(),
+            dtype: x.dtype,
+            shape: x.shape.clone(),
+        })
+        .collect();
+    let mut w = Writer::create(path, plan).unwrap();
+    let by: BTreeMap<&str, &T> = tensors.iter().map(|x| (x.name.as_str(), x)).collect();
+    for p in w.order() {
+        w.begin(&p.name).unwrap();
+        w.write(&by[p.name.as_str()].bytes).unwrap();
+        w.end().unwrap();
+    }
+    w.finish().unwrap();
+}
+
+fn ramp(n: usize, scale: f32, offset: f32) -> Vec<f32> {
+    (0..n)
+        .map(|i| ((i as f32) * 0.37 + offset).sin() * scale)
+        .collect()
+}
+
+/// Base: gate_proj [8, 4] and q_proj [6, 4] (the targets), embed, norm (bf16), a visual F32
+/// tensor and an unadapted GDN linear that is never merged.
+fn base_tensors() -> Vec<T> {
+    vec![
+        t(GATE, Dtype::Bf16, &[8, 4], bf16_bytes(&ramp(32, 0.05, 0.1))),
+        t(Q, Dtype::Bf16, &[6, 4], bf16_bytes(&ramp(24, 0.04, 0.7))),
+        t(
+            EMBED,
+            Dtype::Bf16,
+            &[10, 4],
+            bf16_bytes(&ramp(40, 0.02, 0.3)),
+        ),
+        t(NORM, Dtype::Bf16, &[4], bf16_bytes(&[1.0, 0.5, 0.25, 2.0])),
+        t(VIS, Dtype::F32, &[3], f32_bytes(&[0.1, 0.2, 0.3])),
+        t(
+            UNADAPTED,
+            Dtype::Bf16,
+            &[2, 4],
+            bf16_bytes(&ramp(8, 0.03, 0.9)),
+        ),
+    ]
+}
+
+fn write_base(dir: &Path, tensors: &[T]) {
+    write_st(&dir.join(SHARD), tensors);
+    let map: serde_json::Map<String, Value> = tensors
+        .iter()
+        .map(|x| (x.name.clone(), json!(SHARD)))
+        .collect();
+    std::fs::write(
+        dir.join("model.safetensors.index.json"),
+        serde_json::to_vec(&json!({"metadata": {}, "weight_map": map})).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join("config.json"), br#"{"model_type":"qwen3_5"}"#).unwrap();
+    std::fs::write(dir.join("tokenizer.json"), br#"{"version":"1.0"}"#).unwrap();
+    std::fs::write(dir.join(".gitattributes"), b"*.safetensors filter=lfs\n").unwrap();
+}
+
+const R: usize = 2;
+
+/// A pair for a module: A [R, in], B [out, R], F32.
+fn pair(module: &str, out: usize, inp: usize, seed: f32) -> Vec<T> {
+    vec![
+        t(
+            &format!("{module}.lora_A.weight"),
+            Dtype::F32,
+            &[R, inp],
+            f32_bytes(&ramp(R * inp, 0.5, seed)),
+        ),
+        t(
+            &format!("{module}.lora_B.weight"),
+            Dtype::F32,
+            &[out, R],
+            f32_bytes(&ramp(out * R, 0.02, seed + 1.3)),
+        ),
+    ]
+}
+
+fn adapter_tensors() -> Vec<T> {
+    let mut v = pair("layers.0.mlp.gate_proj", 8, 4, 0.2);
+    v.extend(pair("layers.0.self_attn.q_proj", 6, 4, 0.9));
+    v
+}
+
+struct Case {
+    _root: TempDir,
+    base: PathBuf,
+    adapter: PathBuf,
+    out: PathBuf,
+}
+
+fn case(tag: &str, base: Vec<T>, adapter: Vec<T>) -> Case {
+    let root = TempDir::new(tag);
+    let b = root.0.join("base");
+    std::fs::create_dir_all(&b).unwrap();
+    write_base(&b, &base);
+    let a = root.0.join("adapter-epoch3.safetensors");
+    write_st(&a, &adapter);
+    let out = root.0.join("merged");
+    Case {
+        base: b,
+        adapter: a,
+        out,
+        _root: root,
+    }
+}
+
+fn hex(b: [u8; 32]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn req(c: &Case, alpha: u32) -> MergeRequest {
+    MergeRequest {
+        base_snapshot: c.base.clone(),
+        adapter: c.adapter.clone(),
+        adapter_sha256: hex(sha256_file(&c.adapter).unwrap()),
+        alpha,
+        out: c.out.clone(),
+    }
+}
+
+fn read_all(f: &SafeTensorsFile, name: &str) -> Vec<u8> {
+    let info = &f.tensors()[name];
+    let mut buf = vec![0u8; usize::try_from(info.nbytes()).unwrap()];
+    f.read_tensor_range(info, 0, &mut buf).unwrap();
+    buf
+}
+
+fn as_f32(b: &[u8]) -> Vec<f32> {
+    b.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect()
+}
+
+fn bf16_to_f32s(b: &[u8]) -> Vec<f32> {
+    b.as_chunks::<2>()
+        .0
+        .iter()
+        .map(|c| bf16_bits_to_f32(u16::from_le_bytes(*c)))
+        .collect()
+}
+
+/// The oracle: bf16 bits of round_f32(W + s * sum_k B[o,k] A[k,i]) with the sum in f64.
+fn oracle(w: &[f32], a: &[f32], b: &[f32], out: usize, inp: usize, s: f64) -> Vec<u8> {
+    let mut v = Vec::with_capacity(out * inp * 2);
+    for o in 0..out {
+        for i in 0..inp {
+            let mut acc = 0f64;
+            for k in 0..R {
+                acc += f64::from(b[o * R + k]) * f64::from(a[k * inp + i]);
+            }
+            let x = (f64::from(w[o * inp + i]) + s * acc) as f32;
+            v.extend_from_slice(&f32_to_bf16_rne(x).unwrap().to_le_bytes());
+        }
+    }
+    v
+}
+
+fn check_merge(alpha: u32) {
+    let c = case(&format!("ok{alpha}"), base_tensors(), adapter_tensors());
+    let s = merge_lora(&req(&c, alpha)).expect("merge");
+    let scaling = f64::from(alpha) / R as f64;
+    assert_eq!(s.rank, R);
+    assert_eq!(s.alpha, alpha);
+    assert!((s.scaling - scaling).abs() < 1e-12);
+    assert_eq!(s.merged.len(), 2);
+    assert_eq!(s.copied, 4);
+
+    let base = SafeTensorsFile::open(&c.base.join(SHARD)).unwrap();
+    let ad = SafeTensorsFile::open(&c.adapter).unwrap();
+    let merged = SafeTensorsFile::open(&c.out.join(MODEL_FILE)).unwrap();
+    assert_eq!(
+        merged.tensors().keys().collect::<Vec<_>>(),
+        base.tensors().keys().collect::<Vec<_>>(),
+        "the merged file holds exactly the base's tensors"
+    );
+    for (name, module, out, inp) in [
+        (GATE, "layers.0.mlp.gate_proj", 8, 4),
+        (Q, "layers.0.self_attn.q_proj", 6, 4),
+    ] {
+        let w = bf16_to_f32s(&read_all(&base, name));
+        let a = as_f32(&read_all(&ad, &format!("{module}.lora_A.weight")));
+        let b = as_f32(&read_all(&ad, &format!("{module}.lora_B.weight")));
+        assert_eq!(merged.tensors()[name].dtype, Dtype::Bf16);
+        assert_eq!(
+            read_all(&merged, name),
+            oracle(&w, &a, &b, out, inp, scaling),
+            "{name}"
+        );
+        assert_ne!(
+            read_all(&merged, name),
+            read_all(&base, name),
+            "{name}: the delta moved bits"
+        );
+    }
+    for name in [EMBED, NORM, VIS, UNADAPTED] {
+        assert_eq!(
+            read_all(&merged, name),
+            read_all(&base, name),
+            "{name} is copied as is"
+        );
+        assert_eq!(merged.tensors()[name].dtype, base.tensors()[name].dtype);
+    }
+    for m in &s.merged {
+        assert!(m.delta_l2 > 0.0, "{}", m.name);
+        assert!(
+            (0.0..=1.0).contains(&m.delta_rel_l2_error),
+            "{}: {}",
+            m.name,
+            m.delta_rel_l2_error
+        );
+    }
+    // Side files are copied byte for byte; the shard index, the shard name and .gitattributes are not.
+    for f in ["config.json", "tokenizer.json"] {
+        assert_eq!(
+            std::fs::read(c.out.join(f)).unwrap(),
+            std::fs::read(c.base.join(f)).unwrap()
+        );
+    }
+    for f in ["model.safetensors.index.json", SHARD, ".gitattributes"] {
+        assert!(
+            !c.out.join(f).exists(),
+            "{f} must not be in the merged snapshot"
+        );
+    }
+    let m: Value =
+        serde_json::from_slice(&std::fs::read(c.out.join(MANIFEST_FILE)).unwrap()).unwrap();
+    assert_eq!(m["format"], "qd-lora-merge.v1");
+    assert_eq!(
+        m["adapter"]["sha256"],
+        hex(sha256_file(&c.adapter).unwrap())
+    );
+    assert_eq!(
+        m["base"]["safetensors_sha256"],
+        hex(sha256_file(&c.base.join(SHARD)).unwrap())
+    );
+    assert_eq!(
+        m["output"]["model_sha256"],
+        hex(sha256_file(&c.out.join(MODEL_FILE)).unwrap())
+    );
+    assert_eq!(m["rank"], R);
+    assert_eq!(m["alpha"], alpha);
+    assert_eq!(m["merged"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        s.model_sha256,
+        hex(sha256_file(&c.out.join(MODEL_FILE)).unwrap())
+    );
+}
+
+#[test]
+fn merged_targets_equal_the_oracle_and_everything_else_is_copied() {
+    check_merge(2);
+}
+
+#[test]
+fn the_scaling_is_alpha_over_rank() {
+    check_merge(4);
+}
+
+#[test]
+fn a_rerun_gives_the_same_bytes() {
+    let c = case("rerun", base_tensors(), adapter_tensors());
+    let a = merge_lora(&req(&c, 2)).unwrap();
+    let mut r = req(&c, 2);
+    r.out = c.out.with_file_name("merged-again");
+    let b = merge_lora(&r).unwrap();
+    assert_eq!(a.model_sha256, b.model_sha256);
+}
+
+fn refused(c: &Case, r: &MergeRequest, kind: RefusalKind, needle: &str) {
+    let e = merge_lora(r).expect_err("must refuse");
+    assert_eq!(e.kind, kind, "{e}");
+    assert!(
+        e.detail.contains(needle),
+        "detail {:?} lacks {needle:?}",
+        e.detail
+    );
+    assert!(!c.out.exists(), "a refusal leaves no output");
+    let leftovers: Vec<_> = std::fs::read_dir(c.out.parent().unwrap())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains("merged"))
+        .collect();
+    assert!(leftovers.is_empty(), "staging left behind: {leftovers:?}");
+}
+
+#[test]
+fn an_existing_output_is_refused() {
+    let c = case("exists", base_tensors(), adapter_tensors());
+    std::fs::create_dir_all(&c.out).unwrap();
+    let e = merge_lora(&req(&c, 2)).expect_err("must refuse");
+    assert_eq!(e.kind, RefusalKind::OutputExists, "{e}");
+}
+
+#[test]
+fn an_adapter_that_is_not_the_pinned_file_is_refused() {
+    let c = case("pin", base_tensors(), adapter_tensors());
+    let mut r = req(&c, 2);
+    r.adapter_sha256 = "0".repeat(64);
+    refused(&c, &r, RefusalKind::Adapter, "sha256");
+    let mut r = req(&c, 2);
+    r.adapter_sha256 = "not-hex".into();
+    refused(&c, &r, RefusalKind::Adapter, "64 hex");
+}
+
+#[test]
+fn alpha_zero_is_refused() {
+    let c = case("alpha0", base_tensors(), adapter_tensors());
+    refused(&c, &req(&c, 0), RefusalKind::Adapter, "alpha");
+}
+
+#[test]
+fn an_unpaired_factor_is_refused() {
+    let mut a = adapter_tensors();
+    a.retain(|x| x.name != "layers.0.self_attn.q_proj.lora_B.weight");
+    let c = case("orphan", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::Adapter, "lora_B");
+}
+
+#[test]
+fn a_key_that_is_not_a_lora_factor_is_refused() {
+    let mut a = adapter_tensors();
+    a.push(t(
+        "layers.0.mlp.gate_proj.magnitude",
+        Dtype::F32,
+        &[8],
+        f32_bytes(&[0.0; 8]),
+    ));
+    let c = case("stray", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::Adapter, "not a LoRA factor");
+}
+
+#[test]
+fn a_module_outside_the_target_table_is_refused() {
+    let mut a = adapter_tensors();
+    a.extend(pair("layers.0.linear_attn.in_proj_a", 2, 4, 0.4));
+    let c = case("untargeted", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::Adapter, "target table");
+}
+
+#[test]
+fn an_adapter_that_misses_a_base_target_is_refused() {
+    let mut a = adapter_tensors();
+    a.retain(|x| !x.name.starts_with("layers.0.self_attn.q_proj"));
+    let c = case("partial", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::Adapter, Q);
+}
+
+#[test]
+fn an_adapter_module_the_base_lacks_is_refused() {
+    let mut a = adapter_tensors();
+    a.extend(pair("layers.1.mlp.up_proj", 8, 4, 0.6));
+    let c = case("phantom", base_tensors(), a);
+    refused(
+        &c,
+        &req(&c, 2),
+        RefusalKind::Adapter,
+        "layers.1.mlp.up_proj",
+    );
+}
+
+#[test]
+fn a_factor_shape_that_does_not_fit_the_base_is_refused() {
+    let mut a = adapter_tensors();
+    a.retain(|x| !x.name.starts_with("layers.0.mlp.gate_proj"));
+    a.extend(pair("layers.0.mlp.gate_proj", 7, 4, 0.2));
+    let c = case("shape", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::ShapeMismatch, GATE);
+}
+
+#[test]
+fn ranks_that_disagree_are_refused() {
+    let mut a = adapter_tensors();
+    a.retain(|x| !x.name.starts_with("layers.0.mlp.gate_proj"));
+    a.push(t(
+        "layers.0.mlp.gate_proj.lora_A.weight",
+        Dtype::F32,
+        &[3, 4],
+        f32_bytes(&ramp(12, 0.5, 0.2)),
+    ));
+    a.push(t(
+        "layers.0.mlp.gate_proj.lora_B.weight",
+        Dtype::F32,
+        &[8, 3],
+        f32_bytes(&ramp(24, 0.02, 1.5)),
+    ));
+    let c = case("rank", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::Adapter, "rank");
+}
+
+#[test]
+fn a_factor_that_is_not_f32_is_refused() {
+    let mut a = adapter_tensors();
+    a.retain(|x| x.name != "layers.0.mlp.gate_proj.lora_A.weight");
+    a.push(t(
+        "layers.0.mlp.gate_proj.lora_A.weight",
+        Dtype::Bf16,
+        &[R, 4],
+        bf16_bytes(&ramp(8, 0.5, 0.2)),
+    ));
+    let c = case("dtype", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::Dtype, "lora_A");
+}
+
+#[test]
+fn a_non_finite_factor_is_refused() {
+    let mut a = adapter_tensors();
+    a.retain(|x| x.name != "layers.0.mlp.gate_proj.lora_A.weight");
+    let mut v = ramp(8, 0.5, 0.2);
+    v[3] = f32::NAN;
+    a.push(t(
+        "layers.0.mlp.gate_proj.lora_A.weight",
+        Dtype::F32,
+        &[R, 4],
+        f32_bytes(&v),
+    ));
+    let c = case("nan", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::NonFinite, "lora_A");
+}
+
+#[test]
+fn a_merge_that_overflows_bf16_is_refused() {
+    let mut a = adapter_tensors();
+    a.retain(|x| x.name != "layers.0.mlp.gate_proj.lora_B.weight");
+    a.push(t(
+        "layers.0.mlp.gate_proj.lora_B.weight",
+        Dtype::F32,
+        &[8, R],
+        f32_bytes(&[3.0e38; 16]),
+    ));
+    let c = case("overflow", base_tensors(), a);
+    // alpha 64 over rank 2 scales 3e38-sized products by 32, past f32 and bf16's ~3.4e38.
+    refused(&c, &req(&c, 64), RefusalKind::NonFinite, GATE);
+}
+
+#[test]
+fn a_base_split_over_two_shards_is_refused() {
+    let c = case("shards", base_tensors(), adapter_tensors());
+    let mut idx: Value = serde_json::from_slice(
+        &std::fs::read(c.base.join("model.safetensors.index.json")).unwrap(),
+    )
+    .unwrap();
+    idx["weight_map"][VIS] = json!("model.safetensors-00002-of-00002.safetensors");
+    std::fs::write(
+        c.base.join("model.safetensors.index.json"),
+        serde_json::to_vec(&idx).unwrap(),
+    )
+    .unwrap();
+    refused(&c, &req(&c, 2), RefusalKind::SourceFormat, "one shard");
+}
+
+#[test]
+fn a_base_index_that_disagrees_with_its_shard_is_refused() {
+    let c = case("indexdrift", base_tensors(), adapter_tensors());
+    let mut idx: Value = serde_json::from_slice(
+        &std::fs::read(c.base.join("model.safetensors.index.json")).unwrap(),
+    )
+    .unwrap();
+    idx["weight_map"]["model.language_model.extra.weight"] = json!(SHARD);
+    std::fs::write(
+        c.base.join("model.safetensors.index.json"),
+        serde_json::to_vec(&idx).unwrap(),
+    )
+    .unwrap();
+    refused(&c, &req(&c, 2), RefusalKind::SourceFormat, "index");
+}
+
+/// The target table is `qd_train.lora.LORA_TARGET_SUFFIXES`, the trainer's canonical copy.
+#[test]
+fn the_target_table_equals_the_trainers() {
+    let src = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_train/lora.py"),
+    )
+    .unwrap();
+    let start = src
+        .find("LORA_TARGET_SUFFIXES: Final[tuple[str, ...]] = (")
+        .expect("the tuple");
+    let body = &src[start..];
+    let body = &body[body.find('(').unwrap() + 1..body.find("\n)").unwrap()];
+    let py: Vec<String> = body
+        .lines()
+        .map(str::trim)
+        .filter(|l| l.starts_with('"'))
+        .map(|l| l.trim_end_matches(',').trim_matches('"').to_string())
+        .collect();
+    assert_eq!(
+        py,
+        LORA_TARGET_SUFFIXES
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+    );
+}
