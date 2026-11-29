@@ -16,6 +16,15 @@
 //! the base file (the rest of the text tower, the vision tower, the MTP head) is copied byte for
 //! byte, so the output is a drop-in snapshot.
 //!
+//! **Relation to `tools/ckpt_average.py --from lora-merged`.** That is the v1 release path's merge: it
+//! reads the v1 reference arm's checkpoint bodies (`model_state` tower / lora_A / lora_B / lora_r /
+//! lora_alpha), averages merged weights over seeds, and writes the `tower.*` checkpoint qd-export
+//! releases (which also needs a span head and v1 ft rows the J-track does not have). This module
+//! reads the J-track's adapter-only files and writes a snapshot. Same formula, different
+//! arithmetic: there B @ A is a float32 matmul (implementation-defined summation order); here the
+//! sum is f64, which differs on 3,165 of 1,371,537,408 elements (one bf16 ulp) for quick2 seed 0
+//! epoch 3 (AUDIT/job-model-2026-11-09/lora-merge-2026-11-29/RESULT.md).
+//!
 //! **What the merge cannot keep.** A bf16 weight has 8 significant bits, so the part of a small
 //! update below half an ulp of `W` is rounded away. Each merged tensor reports `delta_l2` (the L2
 //! norm of the exact update) and `delta_rel_l2_error` (the L2 norm of what was lost, over

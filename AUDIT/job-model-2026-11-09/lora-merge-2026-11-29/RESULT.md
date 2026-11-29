@@ -59,3 +59,11 @@ for an existing merge).
   ulp each; oracle_f32_canonical.py, numpy emulation of the formula, not ckpt_average itself).
 - Two owners of one formula is the drift the engineering rules forbid. Converging on one is an owner decision, raised
   before the parity probe is registered.
+
+## Owner decision and the revised recommendation (2026-11-29)
+The lead recommended folding the J-track into ckpt_average (option 1); the owner said "Next", read as "take the
+recommendation". Checking option 1 before acting showed its premise was wrong: qd-export's release path needs a span head
+(crates/qd-export/src/export.rs:1349) and completed v1 ft ledger rows carrying train_manifest_sha256 with a v1 train
+manifest (export.rs:486-556, 1306-1325), none of which the J-track has. Extending ckpt_average would not deliver a release
+and would bypass most of its checks for adapter-only inputs. So qd-merge-lora is kept for the J-track's adapter format; the
+relation is recorded in its module docs; the J-track release step remains owed either way. Nothing was deleted.
