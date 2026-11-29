@@ -22,3 +22,10 @@ Wall: val 97 s (forward 92 s, load 2.6 s), gate 204 s (forward 199 s, load 2.3 s
 
 ## Not shown
 - Anything about a runtime LoRA path (not built). One adapter's merged weights (seed 0, epoch 3). No label read; no held-out test set read. Latency was not measured here.
+
+## Added after the verdict (descriptive; nothing here re-reads it)
+- **The C2 val flip is the merge's, carried through, not a kernel flip.** Val row 12 (role_fit, k 5): U picks option 2 (top-2 margin 0.245); T, the torch merged arm, picks 4 (margin 0.031); Q picks 4 (margin 0.012). Q agrees with T, so qd-metal reproduced the torch merged decision. Read from the logits on disk; no label was read.
+- **tessl is the pin, not canonical HEAD.** The worktree's path dependency resolves to build/tessl -> build/tessl-pin-31f81446. 31f81446 is a commit in canonical tessl (~/Code/research/tessl, HEAD 01488db0). The two differ in GEMM sources, among others kernels/gemm_coop.h and kernels/matmul_tensorops.metal (diff -rq). The gap measured here is for the pinned tessl inside binary 6768b268. A canonical tessl edit (plan piece 2) would not be seen by this worktree until the pin moves, and moving it needs its own parity rerun.
+- **Not run:** qd-metal's #[ignore]d GPU suites; clippy and rustfmt workspace-wide (only -p qd-metal and the new files).
+- **No noise floor:** 0.0160 against 0.0205 is one run per set, compared with a point constant, as registered.
+- **Order of runs:** the base-weights wiring smoke (pooled 0.0164 on 64 synthetic rows) ran after Fable fixed the rule and constant and before the registration commit, as the registration's status line says.
