@@ -46,3 +46,16 @@ parity probe measures.
   (crates/qd-metal/src/weights.rs:150 reads the projections with `r.bf16(...)`), not verified.
 - Navigation: DevMap search "lora" truncated (24 of 819 shown); qd-metal's lack of a LoRA path is rg -uu derived
   (GAP-V2-COLAB-ARM-QD-METAL-NO-LORA-SERVE-PATH-2026-11-29).
+
+## Finding after commit: a second merge owner exists (2026-11-29)
+`tools/ckpt_average.py --from lora-merged` (Python, v1 release path; python/tests/test_ckpt_average_lora_merged.py)
+already merges LoRA: `W' = W + (alpha/r) * (B @ A)`, B @ A in float32, the inputs' W' accumulated in float64 and cast to
+the tower dtype once (LORA_MERGE_FORMULA, tools/ckpt_average.py:938-941). It reads the v1 reference arm's checkpoint
+layout (model_state tower / lora_A / lora_B / lora_r / lora_alpha), averages merged weights over seeds, and writes the
+`tower.*` checkpoint qd-export turns into a servable release. It does not read the J-track's adapter-only safetensors.
+This was missed before qd-merge-lora was written (a navigation miss: the search was for a qd-metal LoRA path, not
+for an existing merge).
+- qd-merge-lora's f64 accumulation differs from a B @ A-in-float32 merge on 3,165 of 1,371,537,408 elements (one bf16
+  ulp each; oracle_f32_canonical.py, numpy emulation of the formula, not ckpt_average itself).
+- Two owners of one formula is the drift the engineering rules forbid. Converging on one is an owner decision, raised
+  before the parity probe is registered.
