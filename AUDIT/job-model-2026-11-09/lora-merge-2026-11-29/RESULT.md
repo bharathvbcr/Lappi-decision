@@ -12,27 +12,37 @@ how much of the update bf16 kept. Rust, no new dependency. New refusal kind `Ada
 
 ## Verified
 - Fail-first: `tests/lora_merge.rs` written before the module; it failed to compile (no module, no
-  `RefusalKind::Adapter`): failfirst.txt.
+  `RefusalKind::Adapter`): failfirst.txt. That log predates three edits to the committed test file (the overflow case's
+  alpha, `as_chunks` in two readers, rustfmt); the committed file (95d3236a) still cannot compile without the module.
 - 19/19 lora_merge tests pass; every qd-export test binary passes; clippy -p qd-export --all-targets --no-deps
-  -D warnings clean: gates.txt. One test input was corrected after the first run (the overflow case did not overflow at
+  -D warnings clean (`--no-deps`, qd-export only): gates.txt. One test input was corrected after the first run (the overflow case did not overflow at
   alpha 2; alpha 64 now does); the assertion is unchanged.
 - The target table equals `qd_train.lora.LORA_TARGET_SUFFIXES` (a test parses python/qd_train/lora.py).
 - Real merge, quick2 seed 0 epoch 3 (adapter sha256 9ba9950c..., ledger/job-model-lora-quick2-2026-11-19.jsonl seed-0
   train row) into Qwen3.5-2B-Base (928acbf1..., the registration's pin), alpha 16: 150 merged, 482 copied, output
   model.safetensors c7a3c4f5... (real-merge-seed0-epoch3.txt, seed0-epoch3.lora-merge.json). Output at
   build/job-model-2026-11-09/lora-merge/seed0-epoch3 (gitignored, 4.3 GB).
-- An independent numpy float64 oracle (oracle.py) gives 0 bit mismatches on 3 real tensors (33.5 M elements:
-  layers.0 in_proj_qkv, layers.3 q_proj, layers.23 down_proj).
+- An independent numpy float64 oracle gives **0 bit mismatches on all 150 merged tensors (1,371,537,408 elements,
+  all 10 module kinds)** (oracle_full.py; the first pass, oracle.py, covered 3).
 
 ## Finding: bf16 keeps most, not all, of the update
-Relative L2 of the update lost to bf16, over the 150 merged tensors: p10 0.064, median 0.097, p90 0.176, max 0.664
+A weight-space diagnostic, not a decision measure. Aggregate over all 150 tensors (sqrt of summed squared loss over
+sqrt of summed squared update): **0.095**. Per tensor, relative L2 of the update lost to bf16, over the 150 merged tensors: p10 0.064, median 0.097, p90 0.176, max 0.664
 (layers.23.mlp.down_proj); 2 tensors over 0.3, 1 over 0.5. By module, mean: self_attn.o_proj 0.172, v_proj 0.163,
 mlp.down_proj 0.155, the rest 0.085-0.117. Whether that moves served decisions is not known; it is what the
 parity probe measures.
 
 ## Not verified / open
 - qd-metal has not loaded the merged snapshot; no decision has been compared (the parity probe is the next step).
-- If bf16 loss flips decisions, the options are F32 storage of the 150 adapted linears (qd-metal reads them as bf16
-  today, so that alone does not help) or a runtime LoRA path in qd-metal. Neither is built.
+- **A merged snapshot is not a servable release.** qd_runtime refuses a release without `calibration.json` and
+  `release_manifest.json` (qd-export lib.rs table), and `qd-export` takes a `tower.*` checkpoint, not a snapshot. A
+  merged snapshot -> release step is owed before Vani can shadow a candidate.
+- `--alpha` is typed by hand and not bound to the adapter's train row; bind it before any promotable use.
+- Parity probe design (owed before it runs): commit a per-slot flip bound first (quick2 gate precedent); split it into
+  torch-on-merged vs the pinned quick2 val forwards (merge rounding) and qd-metal vs torch on the merged snapshot
+  (kernels); identical token ids and letter readout on both sides.
+- If bf16 loss flips decisions, the options are F32 storage of the 150 adapted linears or a runtime LoRA path in
+  qd-metal. Neither is built. That F32 storage alone would not help is inferred from one call site
+  (crates/qd-metal/src/weights.rs:150 reads the projections with `r.bf16(...)`), not verified.
 - Navigation: DevMap search "lora" truncated (24 of 819 shown); qd-metal's lack of a LoRA path is rg -uu derived
   (GAP-V2-COLAB-ARM-QD-METAL-NO-LORA-SERVE-PATH-2026-11-29).

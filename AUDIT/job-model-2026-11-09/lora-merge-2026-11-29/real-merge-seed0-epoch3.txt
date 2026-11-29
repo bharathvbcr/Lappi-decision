@@ -20,5 +20,8 @@ d039cd7d88b3502a99edd455496b75b44ecf7dd3b3669748bafac37e6cecc085  video_preproce
 ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003  vocab.json
 mac_heavy: 2026-11-29T01:04:19Z 'v2-merge-real' finished with exit 0
 
-=== numpy float64 oracle (3 tensors, bitwise) ===
+=== numpy float64 oracle (3 tensors, bitwise; oracle.py) ===
 {"layers.0.linear_attn.in_proj_qkv": {"elements": 12582912, "bit_mismatches": 0}, "layers.3.self_attn.q_proj": {"elements": 8388608, "bit_mismatches": 0}, "layers.23.mlp.down_proj": {"elements": 12582912, "bit_mismatches": 0}}
+
+=== numpy float64 oracle (all 150 merged tensors, bitwise; oracle_full.py) ===
+{"tensors": 150, "elements": 1371537408, "bit_mismatches": 0, "mismatched_tensors": [], "aggregate_update_lost_rel_l2": 0.09468697091189689}
