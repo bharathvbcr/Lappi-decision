@@ -1,0 +1,24 @@
+# Throwaway check (not shipped): each file through qd_train.ledger Ledger.verify_chain and LedgerRow.from_json, the two calls
+# python/tests/test_ledger_row_schema.py::test_every_committed_ledger_parses_unchanged_and_its_chain_verifies makes per file.
+# cmd: PYTHONPATH=<wt>/python .venv/bin/python -I laneb_ledger_check.py <three ledgers>
+# script:
+#   
+#   import json, sys
+#   from qd_train.ledger import Ledger, LedgerRow
+#   for p in sys.argv[1:]:
+#       out = {"file": p.split("/")[-1]}
+#       try:
+#           Ledger(p).verify_chain(); out["chain"] = "ok"
+#       except Exception as e:
+#           out["chain"] = type(e).__name__ + ": " + str(e)[:160]
+#       try:
+#           for line in Ledger(p).raw_lines():
+#               LedgerRow.from_json(json.loads(line))
+#           out["rows"] = "parse ok"
+#       except Exception as e:
+#           out["rows"] = type(e).__name__ + ": " + str(e)[:160]
+#       print(json.dumps(out))
+#   
+{"file": "qd-metal-merge-serve-2026-12-04.jsonl", "chain": "KeyError: 'protocol'", "rows": "KeyError: 'protocol'"}
+{"file": "qd-metal-kernel-parity-2026-11-29.jsonl", "chain": "KeyError: 'protocol'", "rows": "KeyError: 'protocol'"}
+{"file": "lora-merge-probe-2026-11-29.jsonl", "chain": "KeyError: 'protocol'", "rows": "KeyError: 'protocol'"}

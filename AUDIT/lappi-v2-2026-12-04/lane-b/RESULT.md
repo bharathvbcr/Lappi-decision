@@ -58,14 +58,33 @@ Row 1 per slot (n, agree, max rel-L2, pooled rel-L2, max/mean abs dlogp):
   to 1e-16 (validation-comparator-vs-1129-C2.json) [V].
 
 ## Latency (qd-metal, merged 2B, M5 Pro, batch 1, one forward from nothing per row)
+**Quiet run (ledger row 4, MAC_HEAVY_MAX_LOAD=12, logits again c70c85fc):** load 2.0 s; per row p50 242 ms,
+p90 347 ms, p99 502 ms, max 582 ms, mean 245 ms; forward 89 s for 364 rows
+(11-29: 92 s). One run, no min-of-N: a single reading, not a benchmark.
+
+First run (ledger row 1, under contention, an upper bound):
 Load 7.8 s. Per row (run + score): p50 606 ms, p90 891 ms,
 p99 1168 ms, max 1339 ms; 409346 tokens over 364 rows (max 2193).
 **Measured under load ~23-29 (other lanes building)**; the 11-29 run did the same rows in 92 s forward vs 222 s here, so this
 is a pessimistic single run, not a benchmark (no min-of-N, no interleaving) [V numbers, I interpretation].
 
 ## Not done / owed
+- **"Plus D17 when present" (ruling D2) is not delivered; it is owed with the release step.** Three things stop a D17 riding with a merged
+  tower today [V, read]: `qd-merge-lora` refuses any adapter key that is not a LoRA factor (lora_merge.rs `plan`);
+  `weights::open_answer_delta` refuses a `d17.safetensors` unless `release_manifest.json` carries a matching `d17` block (sha256,
+  hidden_size, row_letters), which a merged snapshot does not have; `qd-metal-letter-logits` refuses a model carrying a D17.
 - A merged snapshot is still not a servable release (`calibration.json`, `release_manifest.json`; qd-export's release path wants a span head
-  and v1 ft rows). `qd serve`/backend loads snapshot + bound D17 already (backend.rs:484-489) but was not run on the merged tower.
+  and v1 ft rows). The backend's load path (backend.rs:484-489: `Model::load` then `open_answer_delta`) was not run on the merged tower.
+- **Unbound mode:** with explicit pins and no train row, alpha is still typed by hand; `tools/qd_metal_serve_gate.py` uses that mode
+  (its registration's alpha and `qd_train.lora.LORA_RANK`).
+- **Ledger rows are probe-style:** ledger/qd-metal-merge-serve-2026-12-04.jsonl does not parse as `LedgerRow` (KeyError 'protocol'), the
+  same failure as ledger/qd-metal-kernel-parity-2026-11-29.jsonl and ledger/lora-merge-probe-2026-11-29.jsonl [V, gates-ledger-parse.txt,
+  the three files]; `test_every_committed_ledger_parses_unchanged_and_its_chain_verifies` is already red on this branch for those files.
+- `cargo fmt -p qd-export -p qd-metal --check` fails on three untouched files (qd-export tests adv_visibility_wc.rs, calibration_gate.rs,
+  ensemble.rs), none of them changed by this lane [V: gates-fmt.txt]; every touched file passes rustfmt --check.
+- **Writes outside the worktree** (gitignored, flagged by the MANVI gate hook, let through by bypass mode): build/lane-b-merge-serve-2026-12-04/bin/
+  (durable binary copies), build/job-model-2026-11-09/heldout/lane-b-merge-serve-2026-12-04*/ (val logits, under the held-out segment), the
+  re-merged duplicate (deleted), and the target dir .gitpulse/scratch/target-v2w1-laneb (deleted at lane end).
 - No D17 / noul readout parity (none exists for quick2). No gate-set rerun (11-29 rows on disk). qd-metal #[ignore]d GPU suites not run.
 - Binaries (durable copies, gitignored): build/lane-b-merge-serve-2026-12-04/bin/ — qd-merge-lora 31f2d641..., qd-metal-letter-logits
   e8101e2e..., qd-metal-letter-parity 1125385c...; tessl = build/tessl -> build/tessl-pin-31f81446. Ledger rows record code_commit
