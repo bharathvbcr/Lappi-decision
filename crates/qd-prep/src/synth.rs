@@ -56,6 +56,7 @@ pub const JARVIS_SOURCE: &str = "lappi/synth-jarvis";
 pub const TOOLS_SOURCE: &str = "lappi/synth-tools";
 pub const ROUTE_SOURCE: &str = "lappi/synth-route";
 pub const CAREER_SOURCE: &str = "lappi/synth-career";
+pub const FORM_SOURCE: &str = "lappi/synth-form";
 /// `qd_data.decisions.MAX_POOL_ROWS`: a pool past it is refused at load, so it is refused here.
 pub const MAX_ROWS: usize = 400_000;
 pub const MAX_ROWS_PER_TEMPLATE: usize = 10_000;
@@ -75,6 +76,8 @@ pub enum Kind {
     Route,
     /// Vani's job-posting triage (`career.jd_*`), four single-slot families, by rule.
     Career,
+    /// Synthetic-persona form, skills-picker and bullet-relevance rows ([`crate::synth_form`]).
+    Form,
 }
 
 impl Kind {
@@ -85,9 +88,10 @@ impl Kind {
             "tools" => Ok(Self::Tools),
             "route" => Ok(Self::Route),
             "career" => Ok(Self::Career),
+            "form" => Ok(Self::Form),
             other => Err(format!(
-                "config: kind {other:?} is not \"email\", \"jarvis\", \"tools\", \"route\" or \
-                 \"career\""
+                "config: kind {other:?} is not \"email\", \"jarvis\", \"tools\", \"route\", \
+                 \"career\" or \"form\""
             )),
         }
     }
@@ -99,6 +103,7 @@ impl Kind {
             Self::Tools => "tools",
             Self::Route => "route",
             Self::Career => "career",
+            Self::Form => "form",
         }
     }
 
@@ -109,6 +114,7 @@ impl Kind {
             Self::Tools => TOOLS_SOURCE,
             Self::Route => ROUTE_SOURCE,
             Self::Career => CAREER_SOURCE,
+            Self::Form => FORM_SOURCE,
         }
     }
 }
@@ -875,6 +881,7 @@ pub fn generate(cfg: &Config) -> Result<Generated, String> {
         Kind::Tools => crate::synth_tools::generate(cfg),
         Kind::Route => crate::synth_tools::generate_route(cfg),
         Kind::Career => crate::synth_career::generate(cfg),
+        Kind::Form => crate::synth_form::generate(cfg),
     }
 }
 

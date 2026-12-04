@@ -97,6 +97,7 @@ pub mod sha256;
 pub mod spancheck;
 pub mod synth;
 pub mod synth_career;
+pub mod synth_form;
 pub mod synth_email;
 pub mod synth_jarvis;
 pub mod synth_tools;
