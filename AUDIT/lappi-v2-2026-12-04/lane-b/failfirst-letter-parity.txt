@@ -1,0 +1,42 @@
+# fail-first: tests/letter_rows_cpu.rs with the 2026-12-04 tests, against letter_rows.rs at e191ef6d (restored for this run, then the implementation put back)
+# cmd: MAC_HEAVY_MAX_WAIT_S=28800 MAC_HEAVY_MAX_LOAD=24 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb bash tools/mac_heavy.sh laneb-failfirst-qdm cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-metal --test letter_rows_cpu --no-fail-fast
+# exit 101
+mac_heavy: 2026-12-04T22:12:57Z 'laneb-failfirst-qdm' waiting 0s for the lock; holder: label=lappi-v2-laneA-verify pid=15015 start=2026-12-04T22:12:39Z cwd=/Users/bharath/Code/research/ojas/.gitpulse/worktrees/agent-afe04fd438ed98e8c 
+mac_heavy: 2026-12-04T22:16:37Z 'laneb-failfirst-qdm' holds the lock (waited 220s; load 9.48, 1078 processes); running: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-metal --test letter_rows_cpu --no-fail-fast
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export)
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-train)
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-metal)
+error[E0432]: unresolved imports `qd_metal::letter_rows::TORCH_LOGITS_FORMAT`, `qd_metal::letter_rows::compare_arms`, `qd_metal::letter_rows::latency_summary`, `qd_metal::letter_rows::read_arm`
+ --> crates/qd-metal/tests/letter_rows_cpu.rs:7:66
+  |
+7 |     self, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS, TORCH_LOGITS_FORMAT,
+  |                                                                  ^^^^^^^^^^^^^^^^^^^ no `TORCH_LOGITS_FORMAT` in `letter_rows`
+8 |     check_out_dir, compare_arms, latency_summary, parse_rows, read_arm, read_rows, write_arm,
+  |                    ^^^^^^^^^^^^  ^^^^^^^^^^^^^^^              ^^^^^^^^ no `read_arm` in `letter_rows`
+  |                    |             |
+  |                    |             no `latency_summary` in `letter_rows`
+  |                    no `compare_arms` in `letter_rows`
+  |
+help: a similar name exists in the module
+  |
+7 -     self, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS, TORCH_LOGITS_FORMAT,
+7 +     self, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS, LOGITS_FORMAT,
+  |
+
+error[E0425]: cannot find type `Arm` in module `letter_rows`
+   --> crates/qd-metal/tests/letter_rows_cpu.rs:247:74
+    |
+247 | fn two_arms(dir: &Path, a: &[Vec<f32>], b: &[Vec<f32>]) -> (letter_rows::Arm, letter_rows::Arm) {
+    |                                                                          ^^^ not found in `letter_rows`
+
+error[E0425]: cannot find type `Arm` in module `letter_rows`
+   --> crates/qd-metal/tests/letter_rows_cpu.rs:247:92
+    |
+247 | fn two_arms(dir: &Path, a: &[Vec<f32>], b: &[Vec<f32>]) -> (letter_rows::Arm, letter_rows::Arm) {
+    |                                                                                            ^^^ not found in `letter_rows`
+
+Some errors have detailed explanations: E0425, E0432.
+For more information about an error, try `rustc --explain E0425`.
+error: could not compile `qd-metal` (test "letter_rows_cpu") due to 3 previous errors
+warning: build failed, waiting for other jobs to finish...
+mac_heavy: 2026-12-04T22:16:46Z 'laneb-failfirst-qdm' finished with exit 101
