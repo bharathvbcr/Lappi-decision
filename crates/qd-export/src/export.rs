@@ -218,7 +218,7 @@ pub(crate) fn read_small(path: &Path, kind: RefusalKind) -> Result<Vec<u8>> {
 }
 
 /// Read a file whole, refused from its length alone, before a byte is read, when past `limit`.
-fn read_bounded(path: &Path, kind: RefusalKind, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path, kind: RefusalKind, limit: u64) -> Result<Vec<u8>> {
     let meta =
         std::fs::metadata(path).map_err(|e| refuse(kind, format!("{}: {e}", path.display())))?;
     if !meta.is_file() {

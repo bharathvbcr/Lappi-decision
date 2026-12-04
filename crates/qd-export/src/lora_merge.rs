@@ -31,8 +31,22 @@
 //! `delta_l2`; 0 keeps all of it, 1 keeps none). Whether what survives is enough is a parity
 //! question for the served decisions, which this tool does not answer.
 //!
-//! Refusals (nothing is left behind): the output exists; the adapter is not the pinned file; a
-//! key is not a LoRA factor; a module is outside [`LORA_TARGET_SUFFIXES`]; a factor is unpaired,
+//! **Pins.** A merge names four values before it reads a weight: the base shard's sha256, the
+//! adapter's sha256, the rank and alpha. The adapter file carries neither rank as a pin nor alpha,
+//! so the four come from the adapter's train ledger row ([`pins_from_train_row`]: `lora.r`,
+//! `lora.alpha`, `base_safetensors_sha256` and the epoch's `adapters[].sha256`, as
+//! `tools/job_lora_run.py` writes them), and a value given by hand must equal the row's
+//! ([`GivenPins::resolve`]). The manifest names the row it came from.
+//!
+//! **Arithmetic, stated against the registered wording.** `campaign/lora-2b-preregistered.json`
+//! words the release merge "in f32, rounded once to bf16, RNE". This module sums the rank terms in
+//! f64, rounds to f32, then rounds to bf16 once (RNE): no bf16 intermediate, and the f32 step is
+//! where the f32 wording's own rounding sits. Against a B @ A-in-f32 merge it differs by one bf16
+//! ulp on 3,165 of 1,371,537,408 elements for quick2 seed 0 epoch 3 (RESULT.md above); the merged
+//! file c7a3c4f5... and every logit read from it were made by this rule, so it is kept.
+//!
+//! Refusals (nothing is left behind): the output exists; the base shard or the adapter is not the
+//! pinned file; the adapter's rank is not the pinned rank; a key is not a LoRA factor; a module is outside [`LORA_TARGET_SUFFIXES`]; a factor is unpaired,
 //! not F32, not 2-D or not finite; ranks disagree; the adapter names a module the base lacks or
 //! leaves a base target unmerged; a factor's shape does not fit its base weight; the base is split
 //! over more than one shard or its index disagrees with its shard; a merged value is not finite in
@@ -79,6 +93,8 @@ const INDEX_FILE: &str = "model.safetensors.index.json";
 pub const MAX_RANK: usize = 256;
 /// The largest side file copied (tokenizer.json is about 11 MiB).
 const MAX_SIDE_FILE_BYTES: u64 = 512 * 1024 * 1024;
+/// The largest train ledger read for a row (the quick2 ledger is about 75 KB).
+pub const MAX_TRAIN_LEDGER_BYTES: u64 = 64 * 1024 * 1024;
 
 /// One merge.
 #[derive(Debug, Clone)]
@@ -86,15 +102,227 @@ pub struct MergeRequest {
     /// A Hugging Face snapshot directory: `config.json`, the tokenizer, and the weights in one
     /// shard (with or without `model.safetensors.index.json`).
     pub base_snapshot: PathBuf,
+    /// The base shard's sha256, 64 hex; refused, before anything is written, unless the shard
+    /// hashes to this.
+    pub base_sha256: String,
     /// The adapter-only safetensors file.
     pub adapter: PathBuf,
     /// The adapter's sha256, 64 hex; the file is refused unless it hashes to this.
     pub adapter_sha256: String,
-    /// LoRA alpha (the scaling is alpha / r). Not in the adapter file, so it is passed and
+    /// The rank every factor pair must have.
+    pub rank: usize,
+    /// LoRA alpha (the scaling is alpha / r). Not in the adapter file, so it is pinned and
     /// recorded.
     pub alpha: u32,
+    /// The train ledger row the pins were read from, recorded in the manifest; `None` when they
+    /// were given by hand.
+    pub train_row: Option<TrainRowRef>,
     /// The snapshot directory to create. It must not exist.
     pub out: PathBuf,
+}
+
+/// Where a merge's pins came from: one train ledger row and the epoch whose adapter is merged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrainRowRef {
+    pub ledger: PathBuf,
+    pub run_id: String,
+    pub epoch: u32,
+}
+
+/// The four values a merge is pinned to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AdapterPins {
+    pub base_sha256: String,
+    pub adapter_sha256: String,
+    pub rank: usize,
+    pub alpha: u32,
+}
+
+/// Pins given by hand; each one may be absent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GivenPins {
+    pub base_sha256: Option<String>,
+    pub adapter_sha256: Option<String>,
+    pub rank: Option<usize>,
+    pub alpha: Option<u32>,
+}
+
+impl GivenPins {
+    /// With a train row: the row's pins, and every value given by hand must equal the row's. With
+    /// none: every pin must be given.
+    pub fn resolve(self, row: Option<&AdapterPins>) -> Result<AdapterPins> {
+        let Some(row) = row else {
+            let missing: Vec<&str> = [
+                ("base sha256", self.base_sha256.is_none()),
+                ("adapter sha256", self.adapter_sha256.is_none()),
+                ("rank", self.rank.is_none()),
+                ("alpha", self.alpha.is_none()),
+            ]
+            .into_iter()
+            .filter_map(|(n, absent)| absent.then_some(n))
+            .collect();
+            return match (self.base_sha256, self.adapter_sha256, self.rank, self.alpha) {
+                (Some(base_sha256), Some(adapter_sha256), Some(rank), Some(alpha)) => {
+                    Ok(AdapterPins {
+                        base_sha256,
+                        adapter_sha256,
+                        rank,
+                        alpha,
+                    })
+                }
+                _ => Err(adapter_err(format!(
+                    "with no train row every pin is given by hand; missing {missing:?}"
+                ))),
+            };
+        };
+        let differs = |what: &str, given: String, pinned: String| {
+            adapter_err(format!(
+                "the {what} given ({given}) is not the train row's ({pinned})"
+            ))
+        };
+        if let Some(v) = self.base_sha256
+            && v != row.base_sha256
+        {
+            return Err(differs("base sha256", v, row.base_sha256.clone()));
+        }
+        if let Some(v) = self.adapter_sha256
+            && v != row.adapter_sha256
+        {
+            return Err(differs("adapter sha256", v, row.adapter_sha256.clone()));
+        }
+        if let Some(v) = self.rank
+            && v != row.rank
+        {
+            return Err(differs("rank", v.to_string(), row.rank.to_string()));
+        }
+        if let Some(v) = self.alpha
+            && v != row.alpha
+        {
+            return Err(differs("alpha", v.to_string(), row.alpha.to_string()));
+        }
+        Ok(row.clone())
+    }
+}
+
+fn is_hex64(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+/// The one row of `ledger` whose `run_id` is `run_id`. Every line must be a JSON object; zero
+/// or several matching rows are refused.
+pub fn read_train_row(ledger: &Path, run_id: &str) -> Result<Value> {
+    let bytes = crate::export::read_bounded(ledger, RefusalKind::Adapter, MAX_TRAIN_LEDGER_BYTES)?;
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| adapter_err(format!("{}: not UTF-8: {e}", ledger.display())))?;
+    let mut found = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(line).map_err(|e| {
+            adapter_err(format!(
+                "{} line {}: not JSON: {e}",
+                ledger.display(),
+                n + 1
+            ))
+        })?;
+        if v.get("run_id").and_then(Value::as_str) == Some(run_id) {
+            found.push(v);
+        }
+    }
+    match found.len() {
+        1 => Ok(found.remove(0)),
+        0 => Err(adapter_err(format!(
+            "{}: no row has run_id {run_id:?}",
+            ledger.display()
+        ))),
+        n => Err(adapter_err(format!(
+            "{}: {n} rows have run_id {run_id:?}",
+            ledger.display()
+        ))),
+    }
+}
+
+/// The pins of epoch `epoch`'s adapter in a completed train row (`tools/job_lora_run.py`'s
+/// `*-train` kinds): `lora.r`, `lora.alpha`, `base_safetensors_sha256` and the one
+/// `adapters[]` entry of that epoch.
+pub fn pins_from_train_row(row: &Value, epoch: u32) -> Result<AdapterPins> {
+    let kind = row.get("kind").and_then(Value::as_str).unwrap_or("");
+    if !kind.ends_with("-train") {
+        return Err(adapter_err(format!(
+            "the row's kind {kind:?} is not a *-train row"
+        )));
+    }
+    let status = row.get("status").and_then(Value::as_str).unwrap_or("");
+    if status != "completed" {
+        return Err(adapter_err(format!(
+            "the train row's status is {status:?}, not \"completed\""
+        )));
+    }
+    let lora = row.get("lora");
+    let int = |key: &str| -> Result<u64> {
+        lora.and_then(|l| l.get(key))
+            .and_then(Value::as_u64)
+            .filter(|v| *v > 0)
+            .ok_or_else(|| {
+                adapter_err(format!(
+                    "the train row's lora.{key} is not a positive integer"
+                ))
+            })
+    };
+    let rank = usize::try_from(int("r")?)
+        .ok()
+        .filter(|r| *r <= MAX_RANK)
+        .ok_or_else(|| adapter_err(format!("the train row's lora.r is over {MAX_RANK}")))?;
+    let alpha = u32::try_from(int("alpha")?)
+        .map_err(|_| adapter_err("the train row's lora.alpha does not fit u32"))?;
+    let base_sha256 = row
+        .get("base_safetensors_sha256")
+        .and_then(Value::as_str)
+        .filter(|s| is_hex64(s))
+        .ok_or_else(|| adapter_err("the train row's base_safetensors_sha256 is not 64 hex"))?
+        .to_string();
+    let entries: Vec<&Value> = row
+        .get("adapters")
+        .and_then(Value::as_array)
+        .map(|a| {
+            a.iter()
+                .filter(|e| e.get("epoch").and_then(Value::as_u64) == Some(u64::from(epoch)))
+                .collect()
+        })
+        .unwrap_or_default();
+    let entry = match entries.as_slice() {
+        [one] => *one,
+        [] => {
+            return Err(adapter_err(format!(
+                "the train row lists no adapter for epoch {epoch}"
+            )));
+        }
+        many => {
+            return Err(adapter_err(format!(
+                "the train row lists {} adapters for epoch {epoch}",
+                many.len()
+            )));
+        }
+    };
+    let adapter_sha256 = entry
+        .get("sha256")
+        .and_then(Value::as_str)
+        .filter(|s| is_hex64(s))
+        .ok_or_else(|| {
+            adapter_err(format!(
+                "the train row's epoch {epoch} adapter sha256 is not 64 hex"
+            ))
+        })?
+        .to_string();
+    Ok(AdapterPins {
+        base_sha256,
+        adapter_sha256,
+        rank,
+        alpha,
+    })
 }
 
 /// One merged weight and how much of its update the output dtype kept.
@@ -158,14 +386,19 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
         return Err(adapter_err("alpha must be positive, got 0"));
     }
     let pin = req.adapter_sha256.as_str();
-    if pin.len() != 64
-        || !pin
-            .bytes()
-            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
-    {
+    if !is_hex64(pin) {
         return Err(adapter_err(format!(
             "the adapter pin {pin:?} is not 64 hex (lower case)"
         )));
+    }
+    if !is_hex64(&req.base_sha256) {
+        return Err(refuse(
+            RefusalKind::Base,
+            format!(
+                "the base pin {:?} is not 64 hex (lower case)",
+                req.base_sha256
+            ),
+        ));
     }
     let adapter_sha256 = hex(sha256_file(&req.adapter)?);
     if adapter_sha256 != pin {
@@ -177,11 +410,28 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
 
     let (shard, index_names) = locate_base(&req.base_snapshot)?;
     let base = SafeTensorsFile::open(&shard)?;
+    let base_sha256 = hex(base.sha256()?);
+    if base_sha256 != req.base_sha256 {
+        return Err(refuse(
+            RefusalKind::Base,
+            format!(
+                "{}: sha256 is {base_sha256}, not the pinned {}",
+                shard.display(),
+                req.base_sha256
+            ),
+        ));
+    }
     if let Some(names) = index_names {
         check_index(&names, &base)?;
     }
     let adapter = SafeTensorsFile::open(&req.adapter)?;
     let (rank, targets) = plan(&base, &adapter)?;
+    if rank != req.rank {
+        return Err(adapter_err(format!(
+            "the adapter's rank is {rank}, not the pinned rank {}",
+            req.rank
+        )));
+    }
     let scaling = f64::from(req.alpha) / rank as f64;
 
     let Some(parent) = req.out.parent() else {
@@ -207,6 +457,7 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
         &staging,
         &shard,
         &base,
+        &base_sha256,
         rank,
         scaling,
         &targets,
@@ -570,12 +821,13 @@ fn write_snapshot(
     staging: &Path,
     shard: &Path,
     base: &SafeTensorsFile,
+    base_sha256: &str,
     rank: usize,
     scaling: f64,
     targets: &[Target],
     adapter_sha256: &str,
 ) -> Result<MergeSummary> {
-    let base_sha256 = hex(base.sha256()?);
+    let base_sha256 = base_sha256.to_string();
     let by_name: BTreeMap<&str, &Target> =
         targets.iter().map(|t| (t.base_name.as_str(), t)).collect();
     let plan: Vec<PlannedTensor> = base
@@ -682,6 +934,9 @@ fn write_snapshot(
         "rank": rank,
         "alpha": req.alpha,
         "scaling": scaling,
+        "train_row": req.train_row.as_ref().map(|t| json!({
+            "ledger": t.ledger.display().to_string(), "run_id": t.run_id, "epoch": t.epoch,
+        })),
         "merged": merged.iter().map(|m| json!({
             "name": m.name, "delta_l2": m.delta_l2, "delta_rel_l2_error": m.delta_rel_l2_error,
         })).collect::<Vec<_>>(),

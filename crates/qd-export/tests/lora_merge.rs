@@ -9,7 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use qd_export::RefusalKind;
 use qd_export::bf16::{bf16_bits_to_f32, f32_to_bf16_rne};
 use qd_export::lora_merge::{
-    LORA_TARGET_SUFFIXES, MANIFEST_FILE, MODEL_FILE, MergeRequest, merge_lora,
+    AdapterPins, GivenPins, LORA_TARGET_SUFFIXES, MANIFEST_FILE, MODEL_FILE, MergeRequest,
+    TrainRowRef, merge_lora, pins_from_train_row, read_train_row,
 };
 use qd_export::safetensors::{Dtype, PlannedTensor, SafeTensorsFile, Writer, sha256_file};
 use serde_json::{Value, json};
@@ -187,9 +188,12 @@ fn hex(b: [u8; 32]) -> String {
 fn req(c: &Case, alpha: u32) -> MergeRequest {
     MergeRequest {
         base_snapshot: c.base.clone(),
+        base_sha256: hex(sha256_file(&c.base.join(SHARD)).unwrap()),
         adapter: c.adapter.clone(),
         adapter_sha256: hex(sha256_file(&c.adapter).unwrap()),
+        rank: R,
         alpha,
+        train_row: None,
         out: c.out.clone(),
     }
 }
@@ -568,4 +572,274 @@ fn the_target_table_equals_the_trainers() {
             .map(|s| s.to_string())
             .collect::<Vec<_>>()
     );
+}
+
+// ---- 2026-12-04 (Lappi v2 wave 1, lane B): pins bound before anything is written, and a tiny
+// tower whose merged bits are worked out by hand.
+
+/// A tower with one target, `gate_proj` `[5, 1]`, rank 1, alpha 2 (scaling 2), A = [[1.0]], so the
+/// update of row `o` is exactly `2 * B[o]`. The expected bits are worked out by hand, not by a
+/// second implementation:
+///
+/// | o | W (bits) | 2 * B[o] | exact W' | bf16 W' | why |
+/// |---|---|---|---|---|---|
+/// | 0 | 1.0 (3F80) | 2^-8 | 1.00390625 | 3F80 | a tie at half an ulp; the even neighbour is below |
+/// | 1 | 1.0078125 (3F81) | 2^-8 | 1.01171875 | 3F82 | a tie; the even neighbour is above |
+/// | 2 | 1.0 (3F80) | 0.001 | 1.001 | 3F80 | under half an ulp: the update is lost |
+/// | 3 | 1.9921875 (3FFF) | 0.004 | 1.9961875 | 4000 | over half an ulp: rounds up, carrying into the exponent |
+/// | 4 | -1.0 (BF80) | -0.005 | -1.005 | BF81 | over half an ulp below: the magnitude grows |
+///
+/// Characterization: this rule is the one the module had before the pins (it passes on e191ef6d's
+/// arithmetic); it pins the rounding with constants, which the in-test `oracle` cannot.
+#[test]
+fn a_hand_computed_tiny_tower_merges_to_known_bf16_bits() {
+    let w_bits: [u16; 5] = [0x3F80, 0x3F81, 0x3F80, 0x3FFF, 0xBF80];
+    let w: Vec<u8> = w_bits.iter().flat_map(|b| b.to_le_bytes()).collect();
+    let base = vec![
+        t(GATE, Dtype::Bf16, &[5, 1], w),
+        t(
+            EMBED,
+            Dtype::Bf16,
+            &[10, 4],
+            bf16_bytes(&ramp(40, 0.02, 0.3)),
+        ),
+        t(NORM, Dtype::Bf16, &[4], bf16_bytes(&[1.0, 0.5, 0.25, 2.0])),
+    ];
+    let adapter = vec![
+        t(
+            "layers.0.mlp.gate_proj.lora_A.weight",
+            Dtype::F32,
+            &[1, 1],
+            f32_bytes(&[1.0]),
+        ),
+        t(
+            "layers.0.mlp.gate_proj.lora_B.weight",
+            Dtype::F32,
+            &[5, 1],
+            f32_bytes(&[0.001_953_125, 0.001_953_125, 0.0005, 0.002, -0.0025]),
+        ),
+    ];
+    let c = case("hand", base, adapter);
+    let mut r = req(&c, 2);
+    r.rank = 1;
+    let s = merge_lora(&r).expect("merge");
+    assert_eq!((s.rank, s.alpha, s.scaling), (1, 2, 2.0));
+    let f = SafeTensorsFile::open(&c.out.join(MODEL_FILE)).unwrap();
+    let got: Vec<u16> = read_all(&f, GATE)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| u16::from_le_bytes(*b))
+        .collect();
+    assert_eq!(got, vec![0x3F80, 0x3F82, 0x3F80, 0x4000, 0xBF81]);
+}
+
+#[test]
+fn a_base_that_is_not_the_pinned_file_is_refused() {
+    let c = case("basepin", base_tensors(), adapter_tensors());
+    let mut r = req(&c, 2);
+    r.base_sha256 = "0".repeat(64);
+    refused(&c, &r, RefusalKind::Base, "sha256");
+    let mut r = req(&c, 2);
+    r.base_sha256 = "ABC".into();
+    refused(&c, &r, RefusalKind::Base, "64 hex");
+}
+
+#[test]
+fn an_adapter_whose_rank_is_not_the_pinned_rank_is_refused() {
+    let c = case("rankpin", base_tensors(), adapter_tensors());
+    let mut r = req(&c, 2);
+    r.rank = R + 1;
+    refused(&c, &r, RefusalKind::Adapter, "rank");
+}
+
+#[test]
+fn the_manifest_records_both_hashes_the_pins_and_the_train_row() {
+    let c = case("manifest-pins", base_tensors(), adapter_tensors());
+    let mut r = req(&c, 2);
+    let row = TrainRowRef {
+        ledger: PathBuf::from("ledger/job-model-lora-quick2-2026-11-19.jsonl"),
+        run_id: "run-1".into(),
+        epoch: 3,
+    };
+    r.train_row = Some(row);
+    merge_lora(&r).expect("merge");
+    let m: Value =
+        serde_json::from_slice(&std::fs::read(c.out.join(MANIFEST_FILE)).unwrap()).unwrap();
+    assert_eq!(m["base"]["safetensors_sha256"], json!(r.base_sha256));
+    assert_eq!(m["adapter"]["sha256"], json!(r.adapter_sha256));
+    assert_eq!(m["rank"], json!(R));
+    assert_eq!(m["alpha"], json!(2));
+    assert_eq!(
+        m["train_row"],
+        json!({"ledger": "ledger/job-model-lora-quick2-2026-11-19.jsonl", "run_id": "run-1", "epoch": 3})
+    );
+}
+
+const BASE_HEX: &str = "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d";
+const E3_HEX: &str = "9ba9950ca58fd5dc425ac4cb8bffe50eb0f82bb400a4b6a2abaede562aff6c7f";
+
+/// The shape of a `tools/job_lora_run.py` train row (the quick2 seed-0 row's pins; nothing else).
+fn train_row() -> Value {
+    json!({
+        "kind": "job-model-lora-quick2-train",
+        "run_id": "7114358a-0716-42c8-ac7b-572ed172418f",
+        "status": "completed",
+        "seed": 0,
+        "base_safetensors_sha256": BASE_HEX,
+        "lora": {"adapted_linears": 150, "alpha": 16, "r": 16},
+        "adapters": [
+            {"epoch": 1, "file": "adapter-epoch1.safetensors", "sha256": "1".repeat(64)},
+            {"epoch": 3, "file": "adapter-epoch3.safetensors", "sha256": E3_HEX},
+        ],
+    })
+}
+
+#[test]
+fn a_train_row_gives_the_pins_of_one_epoch() {
+    let p = pins_from_train_row(&train_row(), 3).expect("pins");
+    assert_eq!(
+        p,
+        AdapterPins {
+            base_sha256: BASE_HEX.into(),
+            adapter_sha256: E3_HEX.into(),
+            rank: 16,
+            alpha: 16,
+        }
+    );
+}
+
+/// An edit to a train row.
+type Mutate = Box<dyn Fn(&mut Value)>;
+
+#[test]
+fn a_train_row_that_cannot_pin_is_refused() {
+    let cases: Vec<(&str, Mutate, u32)> = vec![
+        ("completed", Box::new(|r| r["status"] = json!("running")), 3),
+        (
+            "-train",
+            Box::new(|r| r["kind"] = json!("job-model-lora-quick2-export")),
+            3,
+        ),
+        ("epoch 2", Box::new(|_| {}), 2),
+        (
+            "epoch 3",
+            Box::new(|r| {
+                r["adapters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"epoch": 3, "sha256": "2".repeat(64)}));
+            }),
+            3,
+        ),
+        ("lora.r", Box::new(|r| r["lora"]["r"] = json!(0)), 3),
+        ("lora.r", Box::new(|r| r["lora"]["r"] = json!(16.5)), 3),
+        (
+            "lora.alpha",
+            Box::new(|r| r["lora"]["alpha"] = Value::Null),
+            3,
+        ),
+        (
+            "base_safetensors_sha256",
+            Box::new(|r| r["base_safetensors_sha256"] = json!("x")),
+            3,
+        ),
+        (
+            "sha256",
+            Box::new(|r| r["adapters"][1]["sha256"] = json!(7)),
+            3,
+        ),
+    ];
+    for (needle, mutate, epoch) in cases {
+        let mut row = train_row();
+        mutate(&mut row);
+        let e = pins_from_train_row(&row, epoch).expect_err(needle);
+        assert_eq!(e.kind, RefusalKind::Adapter, "{e}");
+        assert!(
+            e.detail.contains(needle),
+            "{needle:?} not in {:?}",
+            e.detail
+        );
+    }
+}
+
+/// A value given by hand must equal the train row's; with no row, every pin must be given.
+#[test]
+fn given_pins_must_agree_with_the_train_row() {
+    let row = pins_from_train_row(&train_row(), 3).unwrap();
+    let none = GivenPins::default();
+    assert_eq!(none.clone().resolve(Some(&row)).unwrap(), row);
+    let same = GivenPins {
+        base_sha256: Some(BASE_HEX.into()),
+        adapter_sha256: Some(E3_HEX.into()),
+        rank: Some(16),
+        alpha: Some(16),
+    };
+    assert_eq!(same.clone().resolve(Some(&row)).unwrap(), row);
+    assert_eq!(same.resolve(None).unwrap(), row);
+    for (needle, given) in [
+        (
+            "alpha",
+            GivenPins {
+                alpha: Some(32),
+                ..GivenPins::default()
+            },
+        ),
+        (
+            "rank",
+            GivenPins {
+                rank: Some(8),
+                ..GivenPins::default()
+            },
+        ),
+        (
+            "base",
+            GivenPins {
+                base_sha256: Some("0".repeat(64)),
+                ..GivenPins::default()
+            },
+        ),
+        (
+            "adapter",
+            GivenPins {
+                adapter_sha256: Some("0".repeat(64)),
+                ..GivenPins::default()
+            },
+        ),
+    ] {
+        let e = given.resolve(Some(&row)).expect_err(needle);
+        assert_eq!(e.kind, RefusalKind::Adapter, "{e}");
+        assert!(
+            e.detail.contains(needle),
+            "{needle:?} not in {:?}",
+            e.detail
+        );
+    }
+    let e = GivenPins {
+        alpha: Some(16),
+        ..GivenPins::default()
+    }
+    .resolve(None)
+    .expect_err("no row and missing pins");
+    assert!(e.detail.contains("train row"), "{}", e.detail);
+}
+
+#[test]
+fn the_train_row_is_found_once_by_its_run_id() {
+    let root = TempDir::new("ledger");
+    let path = root.0.join("train.jsonl");
+    let other = json!({"kind": "job-model-lora-quick2-mac-environment", "run_id": "env-1"});
+    let text = format!("{other}\n{}\n", train_row());
+    std::fs::write(&path, text).unwrap();
+    let row = read_train_row(&path, "7114358a-0716-42c8-ac7b-572ed172418f").expect("row");
+    assert_eq!(row["seed"], json!(0));
+    let e = read_train_row(&path, "missing").expect_err("absent");
+    assert!(e.detail.contains("no row"), "{}", e.detail);
+    let twice = format!("{}\n{}\n", train_row(), train_row());
+    std::fs::write(&path, twice).unwrap();
+    let e = read_train_row(&path, "7114358a-0716-42c8-ac7b-572ed172418f").expect_err("twice");
+    assert!(e.detail.contains("2 rows"), "{}", e.detail);
+    std::fs::write(&path, "{not json\n").unwrap();
+    let e = read_train_row(&path, "x").expect_err("bad line");
+    assert!(e.detail.contains("line 1"), "{}", e.detail);
 }

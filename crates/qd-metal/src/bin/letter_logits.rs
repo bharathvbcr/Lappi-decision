@@ -22,6 +22,9 @@
 //! carries a D17 is refused (a fresh [`Model::load`] carries none). Exit 0 when both arms were
 //! written, 2 when it refused before the GPU opened, 1 when it failed after.
 //!
+//! The summary printed on stdout carries `served_latency`: per-row milliseconds of `Model::run` plus
+//! `Model::score` (nearest-rank p50/p90/p99, max, mean), the bf16-state readout left outside it.
+//!
 //! **This runs on the GPU** and loads the 4.5 GB weights: run it under `tools/mac_heavy.sh`.
 
 use std::path::PathBuf;
@@ -150,6 +153,7 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
     }
     let t0 = Instant::now();
     let mut served = Vec::with_capacity(adm.rows.len());
+    let mut row_ms = Vec::with_capacity(adm.rows.len());
     let mut bf16state = Vec::with_capacity(adm.rows.len());
     for (n, r) in adm.rows.iter().enumerate() {
         if t0.elapsed().as_secs_f64() >= a.cap_s {
@@ -161,8 +165,10 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         }
         let t = u32::try_from(r.ids.len())
             .map_err(|_| MetalError::Input(format!("row {}: too many ids", r.i)))?;
+        let t_row = Instant::now();
         let out = model.run(&r.ids, 1, t, None, false, None)?;
         let s = model.score(&out, &[t - 1], &r.letters)?;
+        row_ms.push(t_row.elapsed().as_secs_f64() * 1e3);
         if s.n_answers != r.k || s.logits.len() != r.k {
             return Err(MetalError::Input(format!(
                 "row {}: {} scores for k {}",
@@ -225,6 +231,12 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         "n": adm.rows.len(),
         "load_s": load_s,
         "forward_s": forward_s,
+        "served_latency": letter_rows::latency_summary(&row_ms),
+        "served_latency_scope": "per row: Model::run (one forward from nothing, batch 1, seq = the row's length) and Model::score, which waits for the GPU; the bf16-state readout runs after and is outside it",
+        "row_tokens": {
+            "total": adm.rows.iter().map(|r| r.ids.len()).sum::<usize>(),
+            "max": adm.rows.iter().map(|r| r.ids.len()).max().unwrap_or(0),
+        },
         "arms": {
             adm.served.clone(): served_sha,
             adm.bf16state.clone(): bf16_sha,

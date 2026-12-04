@@ -39,6 +39,8 @@ pub enum RefusalKind {
     /// A LoRA adapter is not the pinned file, or its factors do not pair up with exactly the base
     /// snapshot's target linears (`lora_merge`).
     Adapter,
+    /// The base snapshot's weight shard is not the pinned file (`lora_merge`).
+    Base,
     /// The filesystem failed.
     Io,
 }

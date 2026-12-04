@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 
 use qd_metal::letter_rows::{
-    self, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS, check_out_dir, parse_rows,
-    read_rows, write_arm,
+    self, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS, TORCH_LOGITS_FORMAT,
+    check_out_dir, compare_arms, latency_summary, parse_rows, read_arm, read_rows, write_arm,
 };
 use serde_json::json;
 
@@ -228,4 +228,170 @@ fn the_bf16_state_readout_is_the_torch_dot_in_f32() {
     let got = letter_rows::bf16_state_logits(&hidden, &emb, 2).unwrap();
     assert_eq!(got, vec![2.5, 1.0]);
     assert!(letter_rows::bf16_state_logits(&hidden, &emb[..5], 2).is_err());
+}
+
+// ---- 2026-12-04 (Lappi v2 wave 1, lane B): arms read back and compared.
+
+fn row(i: usize, slot: &str, k: usize) -> LetterRow {
+    LetterRow {
+        i,
+        slot: slot.into(),
+        ids: vec![1, 2, 3],
+        k,
+        letters: (0..k as u32).map(|x| 30 + x).collect(),
+    }
+}
+
+/// Two arms over the same two rows: role_fit (k 2) and work_mode (k 3).
+fn two_arms(dir: &Path, a: &[Vec<f32>], b: &[Vec<f32>]) -> (letter_rows::Arm, letter_rows::Arm) {
+    let rows = vec![
+        row(4, "career.jd_role_fit", 2),
+        row(9, "career.jd_work_mode", 3),
+    ];
+    write_arm(dir, "A", "val", &rows, a, &json!({})).unwrap();
+    write_arm(dir, "B", "val", &rows, b, &json!({})).unwrap();
+    let ra = read_arm(&dir.join("A.index.json"), &dir.join("A.logits.f32"), None).unwrap();
+    let rb = read_arm(&dir.join("B.index.json"), &dir.join("B.logits.f32"), None).unwrap();
+    (ra, rb)
+}
+
+#[test]
+fn an_arm_reads_back_what_write_arm_wrote_and_a_pin_binds_it() {
+    let dir = scratch("read-arm");
+    let rows = vec![
+        row(4, "career.jd_role_fit", 2),
+        row(9, "career.jd_work_mode", 3),
+    ];
+    let logits = vec![vec![1.0, 2.0], vec![3.0, 1.0, 0.0]];
+    let sha = write_arm(&dir, "A", "val", &rows, &logits, &json!({})).unwrap();
+    let arm = read_arm(
+        &dir.join("A.index.json"),
+        &dir.join("A.logits.f32"),
+        Some(&sha),
+    )
+    .unwrap();
+    assert_eq!(arm.logits, logits, "the -inf padding past k is not read");
+    assert_eq!(arm.k, vec![2, 3]);
+    assert_eq!(arm.ordinals, vec![4, 9]);
+    assert_eq!(arm.logits_sha256, sha);
+    let e = read_arm(
+        &dir.join("A.index.json"),
+        &dir.join("A.logits.f32"),
+        Some(&"0".repeat(64)),
+    )
+    .unwrap_err();
+    assert!(e.contains("pinned"), "{e}");
+}
+
+#[test]
+fn the_torch_scorers_index_is_read_and_a_bad_layout_is_refused() {
+    let dir = scratch("read-arm-torch");
+    let vals: Vec<u8> = [0.5f32, 1.5, f32::NEG_INFINITY, 2.0, 1.0, 3.0]
+        .iter()
+        .flat_map(|v| v.to_le_bytes())
+        .collect();
+    std::fs::write(dir.join("t.f32"), &vals).unwrap();
+    let index = json!({"format": TORCH_LOGITS_FORMAT, "n": 2, "kmax": 3, "k": [2, 3],
+        "ordinals": [0, 1], "slots": ["career.jd_role_fit", "career.jd_seniority"]});
+    std::fs::write(dir.join("t.json"), index.to_string()).unwrap();
+    let arm = read_arm(&dir.join("t.json"), &dir.join("t.f32"), None).unwrap();
+    assert_eq!(arm.logits, vec![vec![0.5, 1.5], vec![2.0, 1.0, 3.0]]);
+
+    let refused = |index: serde_json::Value, bytes: &[u8], needle: &str| {
+        std::fs::write(dir.join("bad.json"), index.to_string()).unwrap();
+        std::fs::write(dir.join("bad.f32"), bytes).unwrap();
+        let e = read_arm(&dir.join("bad.json"), &dir.join("bad.f32"), None).unwrap_err();
+        assert!(e.contains(needle), "{needle:?} not in {e}");
+    };
+    let mut other = index.clone();
+    other["format"] = json!("qd-something-else.v1");
+    refused(other, &vals, "format");
+    refused(index.clone(), &vals[..20], "bytes");
+    let mut wide = index.clone();
+    wide["k"] = json!([2, 4]);
+    refused(wide, &vals, "k of 4");
+    let mut nan = vals.clone();
+    nan[0..4].copy_from_slice(&f32::NAN.to_le_bytes());
+    refused(index, &nan, "non-finite");
+}
+
+#[test]
+fn the_comparison_follows_its_stated_definitions() {
+    let dir = scratch("compare");
+    let a = vec![vec![1.0, 2.0], vec![3.0, 1.0, 0.0]];
+    let b = vec![vec![1.0, 2.5], vec![1.0, 3.0, 0.0]];
+    let (ra, rb) = two_arms(&dir, &a, &b);
+    let r = compare_arms(&ra, &rb).unwrap();
+    let rel0 = 0.5f64 / 7.25f64.sqrt();
+    let rel1 = 8.0f64.sqrt() / 10.0f64.sqrt();
+    let close = |x: f64, y: f64| (x - y).abs() < 1e-12;
+    assert_eq!(r.overall.n, 2);
+    assert_eq!(r.overall.argmax_agree, 1);
+    assert_eq!(r.disagreements, vec![9]);
+    assert!(
+        close(r.overall.max_rel_l2, rel1),
+        "{}",
+        r.overall.max_rel_l2
+    );
+    assert_eq!(r.overall.max_rel_l2_ordinal, 9);
+    assert!(close(r.overall.mean_rel_l2, (rel0 + rel1) / 2.0));
+    assert!(close(
+        r.overall.pooled_rel_l2,
+        8.25f64.sqrt() / 17.25f64.sqrt()
+    ));
+    let rf = &r.per_slot["career.jd_role_fit"];
+    assert_eq!((rf.n, rf.argmax_agree), (1, 1));
+    assert!(close(rf.max_rel_l2, rel0));
+    // log_softmax([1, 2]) - log_softmax([1, 2.5]) = ln(e + e^2.5) - ln(e + e^2) - [0, 0.5]
+    let z = (1f64.exp() + 2.5f64.exp()).ln() - (1f64.exp() + 2f64.exp()).ln();
+    let d0 = [z.abs(), (z - 0.5).abs()];
+    assert!(close(rf.max_abs_dlogp, d0[0].max(d0[1])));
+    assert!(close(rf.mean_abs_dlogp, (d0[0] + d0[1]) / 2.0));
+}
+
+#[test]
+fn a_shift_shared_by_every_option_moves_rel_l2_but_no_log_probability() {
+    let dir = scratch("compare-shift");
+    let b = vec![vec![1.0, 2.0], vec![3.0, 1.0, 0.0]];
+    let a: Vec<Vec<f32>> = b
+        .iter()
+        .map(|r| r.iter().map(|x| x + 4.0).collect())
+        .collect();
+    let (ra, rb) = two_arms(&dir, &a, &b);
+    let r = compare_arms(&ra, &rb).unwrap();
+    assert_eq!(r.overall.argmax_agree, 2);
+    assert!(r.overall.max_rel_l2 > 1.0);
+    assert!(
+        r.overall.max_abs_dlogp < 1e-6,
+        "{}",
+        r.overall.max_abs_dlogp
+    );
+    assert!(r.overall.max_logprob_rel_l2 < 1e-6);
+}
+
+#[test]
+fn arms_over_different_rows_are_not_compared() {
+    let dir = scratch("compare-rows");
+    let a = vec![vec![1.0, 2.0], vec![3.0, 1.0, 0.0]];
+    let (ra, rb) = two_arms(&dir, &a, &a);
+    let mut moved = ra.clone();
+    moved.ordinals[1] = 10;
+    assert!(compare_arms(&moved, &rb).unwrap_err().contains("ordinals"));
+    let mut slot = ra.clone();
+    slot.slots[0] = "career.jd_seniority".into();
+    assert!(compare_arms(&slot, &rb).unwrap_err().contains("slots"));
+    let mut k = ra;
+    k.k[1] = 2;
+    assert!(compare_arms(&k, &rb).unwrap_err().contains("k"));
+}
+
+#[test]
+fn latency_percentiles_are_nearest_rank() {
+    let s = latency_summary(&[5.0, 1.0, 3.0, 2.0, 4.0]);
+    assert_eq!(s["n"], json!(5));
+    assert_eq!(s["p50_ms"], json!(3.0));
+    assert_eq!(s["p90_ms"], json!(5.0));
+    assert_eq!(s["max_ms"], json!(5.0));
+    assert_eq!(s["mean_ms"], json!(3.0));
+    assert_eq!(latency_summary(&[]), json!(null));
 }

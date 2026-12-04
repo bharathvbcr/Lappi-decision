@@ -3,8 +3,13 @@
 //!
 //! ```text
 //! qd-merge-lora --base-snapshot SNAPSHOT --adapter adapter-epoch3.safetensors \
-//!               --adapter-sha256 HEX --alpha 16 --out MERGED
+//!               --train-ledger ledger/<train>.jsonl --train-run-id RUN --epoch 3 --out MERGED
+//! qd-merge-lora --base-snapshot SNAPSHOT --adapter adapter-epoch3.safetensors \
+//!               --base-sha256 HEX --adapter-sha256 HEX --rank 16 --alpha 16 --out MERGED
 //! ```
+//!
+//! The pins (base shard sha256, adapter sha256, rank, alpha) come from the adapter's train ledger
+//! row; a pin also given by hand must equal the row's. With no train row, all four are given.
 //!
 //! Exit codes: 0 written; 2 refused (nothing is left behind); 1 the filesystem failed.
 
@@ -13,8 +18,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
-use qd_export::RefusalKind;
-use qd_export::lora_merge::{MergeRequest, merge_lora};
+use qd_export::lora_merge::{
+    GivenPins, MergeRequest, TrainRowRef, merge_lora, pins_from_train_row, read_train_row,
+};
+use qd_export::{Refusal, RefusalKind};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -31,29 +38,76 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     adapter: PathBuf,
 
-    /// The adapter's sha256 (64 hex, lower case), as its ledger row records it.
-    #[arg(long, value_name = "HEX")]
-    adapter_sha256: String,
+    /// The ledger holding the adapter's train row (`tools/job_lora_run.py` writes it).
+    #[arg(long, value_name = "JSONL", requires_all = ["train_run_id", "epoch"])]
+    train_ledger: Option<PathBuf>,
 
-    /// LoRA alpha; the scaling is alpha / rank. The trainer's is 16 (qd_train.lora.LORA_ALPHA).
+    /// The train row's run_id.
+    #[arg(long, value_name = "ID", requires = "train_ledger")]
+    train_run_id: Option<String>,
+
+    /// The epoch whose adapter is merged (its entry in the row's `adapters`).
+    #[arg(long, value_name = "N", requires = "train_ledger")]
+    epoch: Option<u32>,
+
+    /// The base shard's sha256 (64 hex, lower case).
+    #[arg(long, value_name = "HEX")]
+    base_sha256: Option<String>,
+
+    /// The adapter's sha256 (64 hex, lower case).
+    #[arg(long, value_name = "HEX")]
+    adapter_sha256: Option<String>,
+
+    /// The LoRA rank every factor pair must have.
     #[arg(long, value_name = "N")]
-    alpha: u32,
+    rank: Option<usize>,
+
+    /// LoRA alpha; the scaling is alpha / rank.
+    #[arg(long, value_name = "N")]
+    alpha: Option<u32>,
 
     /// The merged snapshot directory to create. It must not exist.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
 }
 
+fn request(cli: Cli) -> Result<MergeRequest, Refusal> {
+    let given = GivenPins {
+        base_sha256: cli.base_sha256,
+        adapter_sha256: cli.adapter_sha256,
+        rank: cli.rank,
+        alpha: cli.alpha,
+    };
+    let (pins, train_row) = match (cli.train_ledger, cli.train_run_id, cli.epoch) {
+        (Some(ledger), Some(run_id), Some(epoch)) => {
+            let row = read_train_row(&ledger, &run_id)?;
+            let from_row = pins_from_train_row(&row, epoch)?;
+            (
+                given.resolve(Some(&from_row))?,
+                Some(TrainRowRef {
+                    ledger,
+                    run_id,
+                    epoch,
+                }),
+            )
+        }
+        _ => (given.resolve(None)?, None),
+    };
+    Ok(MergeRequest {
+        base_snapshot: cli.base_snapshot,
+        base_sha256: pins.base_sha256,
+        adapter: cli.adapter,
+        adapter_sha256: pins.adapter_sha256,
+        rank: pins.rank,
+        alpha: pins.alpha,
+        train_row,
+        out: cli.out,
+    })
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    let req = MergeRequest {
-        base_snapshot: cli.base_snapshot,
-        adapter: cli.adapter,
-        adapter_sha256: cli.adapter_sha256,
-        alpha: cli.alpha,
-        out: cli.out,
-    };
-    match merge_lora(&req) {
+    match request(cli).and_then(|req| merge_lora(&req)) {
         Ok(s) => {
             println!("merged snapshot: {}", s.out.display());
             println!(

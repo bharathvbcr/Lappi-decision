@@ -17,8 +17,11 @@
 //!   `tools/job_lora_run.py`'s `forward_rows` writes) and `<arm>.index.json`. Neither is ever overwritten.
 //! * [`bf16_state_logits`]: the torch scorer's readout (the final-norm state rounded to bf16,
 //!   dotted with the bf16 embedding rows in f32), reported beside the served one.
+//! * [`read_arm`] and [`compare_arms`]: two arms' letter logits read back (this module's layout or
+//!   the torch scorer's `qd-quick2-letter-logits.v1`) and how far apart they are, per slot; the
+//!   definitions are on [`ParityStats`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Component, Path};
 
@@ -328,4 +331,340 @@ pub fn bf16_state_logits(hidden: &[f32], emb_rows: &[u16], k: usize) -> Result<V
                 .sum()
         })
         .collect())
+}
+
+/// The torch scorer's index format (`tools/job_lora_run.py`); it shares this module's layout keys.
+pub const TORCH_LOGITS_FORMAT: &str = "qd-quick2-letter-logits.v1";
+/// An index file larger than this is refused before it is parsed.
+pub const MAX_INDEX_BYTES: u64 = 64 << 20;
+
+/// One arm read back: the rows' layout and each row's first k letter logits.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arm {
+    pub format: String,
+    pub k: Vec<usize>,
+    pub slots: Vec<String>,
+    pub ordinals: Vec<u64>,
+    /// Row `j`'s first `k[j]` logits.
+    pub logits: Vec<Vec<f32>>,
+    /// sha256 of the logits file as read.
+    pub logits_sha256: String,
+}
+
+fn usize_list(index: &Value, key: &str) -> Result<Vec<usize>, String> {
+    index
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| format!("the index has no {key} list"))?
+        .iter()
+        .map(|v| {
+            v.as_u64()
+                .and_then(|x| usize::try_from(x).ok())
+                .ok_or_else(|| format!("{key}: {v} is not a count"))
+        })
+        .collect()
+}
+
+/// Read `index` and `logits` (little-endian f32, `[n, kmax]`). Refused: an unknown format, a
+/// layout that disagrees with itself or with the file's length, a k outside `2..=kmax`, a
+/// non-finite logit within a row's k, and a logits file that does not hash to `expect_sha256`.
+pub fn read_arm(index: &Path, logits: &Path, expect_sha256: Option<&str>) -> Result<Arm, String> {
+    let ibytes = qd_prep::files::read_bounded(index, MAX_INDEX_BYTES, "the index")?;
+    let iv: Value = serde_json::from_slice(&ibytes)
+        .map_err(|e| format!("{}: not JSON: {e}", index.display()))?;
+    let format = iv
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if format != LOGITS_FORMAT && format != TORCH_LOGITS_FORMAT {
+        return Err(format!(
+            "{}: format {format:?} is neither {LOGITS_FORMAT} nor {TORCH_LOGITS_FORMAT}",
+            index.display()
+        ));
+    }
+    let n = iv
+        .get("n")
+        .and_then(Value::as_u64)
+        .and_then(|x| usize::try_from(x).ok())
+        .filter(|n| (1..=MAX_ROWS).contains(n))
+        .ok_or_else(|| format!("{}: n is not 1..={MAX_ROWS}", index.display()))?;
+    let kmax = iv
+        .get("kmax")
+        .and_then(Value::as_u64)
+        .and_then(|x| usize::try_from(x).ok())
+        .filter(|k| (2..=MAX_OPTIONS).contains(k))
+        .ok_or_else(|| format!("{}: kmax is not 2..={MAX_OPTIONS}", index.display()))?;
+    let k = usize_list(&iv, "k")?;
+    let ordinals: Vec<u64> = usize_list(&iv, "ordinals")?
+        .into_iter()
+        .map(|x| x as u64)
+        .collect();
+    let slots: Vec<String> = iv
+        .get("slots")
+        .and_then(Value::as_array)
+        .ok_or("the index has no slots list")?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or("a slot is not a string")
+        })
+        .collect::<Result<_, _>>()?;
+    if k.len() != n || ordinals.len() != n || slots.len() != n {
+        return Err(format!(
+            "{}: n {n} but {} k, {} ordinals, {} slots",
+            index.display(),
+            k.len(),
+            ordinals.len(),
+            slots.len()
+        ));
+    }
+    if let Some(bad) = k.iter().find(|&&x| x < 2 || x > kmax) {
+        return Err(format!(
+            "{}: a k of {bad} with kmax {kmax}",
+            index.display()
+        ));
+    }
+    let want = n * kmax * 4;
+    let bytes = qd_prep::files::read_bounded(logits, want as u64, "the logits file")?;
+    if bytes.len() != want {
+        return Err(format!(
+            "{}: {} bytes, not n {n} x kmax {kmax} x 4",
+            logits.display(),
+            bytes.len()
+        ));
+    }
+    let logits_sha256 = qd_runtime::hex(&qd_runtime::sha256(&bytes));
+    if let Some(pin) = expect_sha256
+        && pin != logits_sha256
+    {
+        return Err(format!(
+            "{}: sha256 is {logits_sha256}, not the pinned {pin}",
+            logits.display()
+        ));
+    }
+    let vals: Vec<f32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect();
+    let mut rows = Vec::with_capacity(n);
+    for (j, kj) in k.iter().enumerate() {
+        let row = vals[j * kmax..j * kmax + kj].to_vec();
+        if let Some(x) = row.iter().find(|x| !x.is_finite()) {
+            return Err(format!(
+                "{}: row {j} has a non-finite letter logit {x}",
+                logits.display()
+            ));
+        }
+        rows.push(row);
+    }
+    Ok(Arm {
+        format,
+        k,
+        slots,
+        ordinals,
+        logits: rows,
+        logits_sha256,
+    })
+}
+
+/// How one arm's letter logits differ from a reference arm's over a set of rows. Every quantity is
+/// over each row's first k raw letter logits, `a` the compared arm and `b` the reference:
+///
+/// * `rel_l2` of a row: `||a - b||_2 / ||b||_2`; `max_rel_l2` and `mean_rel_l2` over rows,
+///   `max_rel_l2_ordinal` the row ordinal where the max sits;
+/// * `pooled_rel_l2`: `sqrt(sum_rows ||a - b||^2) / sqrt(sum_rows ||b||^2)`;
+/// * `argmax_agree`: rows whose argmax (the first index of the largest logit) is the same in both;
+/// * `max_abs_dlogp` and `mean_abs_dlogp`: `|log_softmax(a) - log_softmax(b)|` over every option of
+///   every row, max and mean (the mean is over options, as `tools/lora_merge_probe.py`'s
+///   `slot_reports`);
+/// * `max_logprob_rel_l2`: `rel_l2` of the two log-softmax vectors, max over rows (descriptive: a
+///   shift shared by every option of a row cancels in it, not in `rel_l2`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParityStats {
+    pub n: usize,
+    pub argmax_agree: usize,
+    pub max_rel_l2: f64,
+    pub max_rel_l2_ordinal: u64,
+    pub mean_rel_l2: f64,
+    pub pooled_rel_l2: f64,
+    pub max_abs_dlogp: f64,
+    pub mean_abs_dlogp: f64,
+    pub max_logprob_rel_l2: f64,
+}
+
+#[derive(Debug, Default)]
+struct Acc {
+    n: usize,
+    agree: usize,
+    max_rel: f64,
+    max_rel_ord: u64,
+    sum_rel: f64,
+    diff_sq: f64,
+    ref_sq: f64,
+    max_dlogp: f64,
+    sum_dlogp: f64,
+    options: usize,
+    max_lp_rel: f64,
+}
+
+impl Acc {
+    fn stats(&self) -> ParityStats {
+        let div = |a: f64, b: f64| if b > 0.0 { a / b } else { 0.0 };
+        ParityStats {
+            n: self.n,
+            argmax_agree: self.agree,
+            max_rel_l2: self.max_rel,
+            max_rel_l2_ordinal: self.max_rel_ord,
+            mean_rel_l2: div(self.sum_rel, self.n as f64),
+            pooled_rel_l2: div(self.diff_sq.sqrt(), self.ref_sq.sqrt()),
+            max_abs_dlogp: self.max_dlogp,
+            mean_abs_dlogp: div(self.sum_dlogp, self.options as f64),
+            max_logprob_rel_l2: self.max_lp_rel,
+        }
+    }
+}
+
+/// Both arms compared, overall and per slot, and the ordinals of the rows whose argmax differs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParityReport {
+    pub overall: ParityStats,
+    pub per_slot: BTreeMap<String, ParityStats>,
+    pub disagreements: Vec<u64>,
+}
+
+fn argmax(v: &[f32]) -> usize {
+    let mut best = 0;
+    for (j, x) in v.iter().enumerate().skip(1) {
+        if *x > v[best] {
+            best = j;
+        }
+    }
+    best
+}
+
+fn log_softmax(v: &[f32]) -> Vec<f64> {
+    let top = v
+        .iter()
+        .fold(f64::NEG_INFINITY, |m, x| m.max(f64::from(*x)));
+    let z = v
+        .iter()
+        .map(|x| (f64::from(*x) - top).exp())
+        .sum::<f64>()
+        .ln()
+        + top;
+    v.iter().map(|x| f64::from(*x) - z).collect()
+}
+
+fn rel_l2(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
+    let d: f64 = a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum();
+    let r: f64 = b.iter().map(|y| y * y).sum();
+    let rel = if r > 0.0 {
+        d.sqrt() / r.sqrt()
+    } else {
+        d.sqrt()
+    };
+    (rel, d, r)
+}
+
+/// Compare `a` with `reference` row by row. Refused unless both read the same rows in the same
+/// order (ordinals, slots and k equal).
+pub fn compare_arms(a: &Arm, reference: &Arm) -> Result<ParityReport, String> {
+    if a.ordinals != reference.ordinals {
+        return Err("the two arms list different row ordinals".into());
+    }
+    if a.slots != reference.slots {
+        return Err("the two arms list different slots".into());
+    }
+    if a.k != reference.k {
+        return Err("the two arms list different k".into());
+    }
+    let mut overall = Acc::default();
+    let mut per: BTreeMap<String, Acc> = BTreeMap::new();
+    let mut disagreements = Vec::new();
+    for j in 0..a.k.len() {
+        let (x, y) = (&a.logits[j], &reference.logits[j]);
+        let xf: Vec<f64> = x.iter().map(|v| f64::from(*v)).collect();
+        let yf: Vec<f64> = y.iter().map(|v| f64::from(*v)).collect();
+        let (rel, d, r) = rel_l2(&xf, &yf);
+        let (lx, ly) = (log_softmax(x), log_softmax(y));
+        let (lp_rel, _, _) = rel_l2(&lx, &ly);
+        let dlogp: Vec<f64> = lx.iter().zip(&ly).map(|(p, q)| (p - q).abs()).collect();
+        let agree = argmax(x) == argmax(y);
+        if !agree {
+            disagreements.push(a.ordinals[j]);
+        }
+        let slot = per.entry(a.slots[j].clone()).or_default();
+        for acc in [&mut overall, slot] {
+            acc.n += 1;
+            acc.agree += usize::from(agree);
+            if rel > acc.max_rel || acc.n == 1 {
+                acc.max_rel = rel;
+                acc.max_rel_ord = a.ordinals[j];
+            }
+            acc.sum_rel += rel;
+            acc.diff_sq += d;
+            acc.ref_sq += r;
+            acc.max_dlogp = dlogp.iter().fold(acc.max_dlogp, |m, v| m.max(*v));
+            acc.sum_dlogp += dlogp.iter().sum::<f64>();
+            acc.options += dlogp.len();
+            acc.max_lp_rel = acc.max_lp_rel.max(lp_rel);
+        }
+    }
+    Ok(ParityReport {
+        overall: overall.stats(),
+        per_slot: per
+            .iter()
+            .map(|(s, acc)| (s.clone(), acc.stats()))
+            .collect(),
+        disagreements,
+    })
+}
+
+impl ParityStats {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "n": self.n,
+            "argmax_agree": self.argmax_agree,
+            "argmax_agreement": if self.n > 0 { self.argmax_agree as f64 / self.n as f64 } else { 0.0 },
+            "max_rel_l2": self.max_rel_l2,
+            "max_rel_l2_ordinal": self.max_rel_l2_ordinal,
+            "mean_rel_l2": self.mean_rel_l2,
+            "pooled_rel_l2": self.pooled_rel_l2,
+            "max_abs_dlogp": self.max_abs_dlogp,
+            "mean_abs_dlogp": self.mean_abs_dlogp,
+            "max_logprob_rel_l2": self.max_logprob_rel_l2,
+        })
+    }
+}
+
+impl ParityReport {
+    pub fn to_json(&self) -> Value {
+        json!({
+            "overall": self.overall.to_json(),
+            "per_slot": self.per_slot.iter().map(|(s, v)| (s.clone(), v.to_json())).collect::<Map<_, _>>(),
+            "argmax_disagreement_ordinals": self.disagreements,
+        })
+    }
+}
+
+/// Per-row latency in milliseconds: nearest-rank percentiles over the rows, plus the mean and max.
+pub fn latency_summary(ms: &[f64]) -> Value {
+    if ms.is_empty() {
+        return json!(null);
+    }
+    let mut s = ms.to_vec();
+    s.sort_by(f64::total_cmp);
+    let rank = |p: f64| s[((p / 100.0 * s.len() as f64).ceil() as usize).clamp(1, s.len()) - 1];
+    json!({
+        "n": s.len(),
+        "p50_ms": rank(50.0),
+        "p90_ms": rank(90.0),
+        "p99_ms": rank(99.0),
+        "max_ms": s[s.len() - 1],
+        "mean_ms": s.iter().sum::<f64>() / s.len() as f64,
+    })
 }
