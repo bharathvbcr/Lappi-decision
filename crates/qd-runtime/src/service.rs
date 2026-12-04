@@ -30,7 +30,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::answer::Deadline;
 use crate::backend::BackendIdentity;
-use crate::refusal::BackendError;
+use crate::refusal::{BackendError, Refusal};
 use crate::runtime::{Runtime, RuntimeConfig};
 use crate::schema::{DecisionRequest, Response};
 use crate::wire::{ControlOp, Incoming, parse_line};
@@ -156,10 +156,7 @@ impl Service {
                 let response = self.handle_request(&request);
                 encode(&response)
             }
-            Err(refusal) => {
-                self.lock().refusals += 1;
-                encode(&Response::refused(refusal))
-            }
+            Err(refusal) => encode(&self.refuse(refusal)),
         }
     }
 
@@ -187,18 +184,41 @@ impl Service {
         }
     }
 
+    /// A request that was refused before it reached the runtime: counted, then wrapped. The one
+    /// place a pre-service refusal is turned into a reply, so a caller that validates a request
+    /// itself (the Jev HTTP adapter) shows up in `refusals` exactly as a socket line does.
+    pub fn refuse(&self, refusal: Refusal) -> Response {
+        self.lock().refusals += 1;
+        Response::refused(refusal)
+    }
+
     /// Answer one validated request, handling poison-and-rebuild.
     pub fn handle_request(&self, request: &DecisionRequest) -> Response {
+        self.handle_request_with(request, || Deadline::after(self.cfg.request_timeout))
+    }
+
+    /// [`Service::handle_request`] against a deadline the caller already started. Both attempts
+    /// of a poison-and-rebuild share it, so one HTTP request has one budget however it is served.
+    pub fn handle_request_by(&self, request: &DecisionRequest, deadline: Deadline) -> Response {
+        self.handle_request_with(request, || deadline)
+    }
+
+    /// The one request flow. `deadline` is asked once per attempt: the socket path hands out a
+    /// fresh `request_timeout` to each, as it always has.
+    fn handle_request_with(
+        &self,
+        request: &DecisionRequest,
+        deadline: impl Fn() -> Deadline,
+    ) -> Response {
         let response = match self.acquire() {
             Ok(acquired) => {
-                let deadline = Some(Deadline::after(self.cfg.request_timeout));
-                let first = acquired.runtime.answer(request, deadline);
+                let first = acquired.runtime.answer(request, Some(deadline()));
                 if is_poison(&first) {
                     // Release the in-flight slot before rebuilding: the rebuild takes the same
                     // lock, and a rebuild that waited on its own request would deadlock the agent
                     // exactly when it is already in trouble.
                     drop(acquired);
-                    self.rebuild_after_poison(request)
+                    self.rebuild_after_poison(request, deadline())
                 } else {
                     first
                 }
@@ -209,7 +229,7 @@ impl Service {
         response
     }
 
-    fn rebuild_after_poison(&self, request: &DecisionRequest) -> Response {
+    fn rebuild_after_poison(&self, request: &DecisionRequest, deadline: Deadline) -> Response {
         {
             let mut st = self.lock();
             if st.failed_closed {
@@ -221,8 +241,7 @@ impl Service {
         }
         match self.acquire() {
             Ok(acquired) => {
-                let deadline = Some(Deadline::after(self.cfg.request_timeout));
-                let second = acquired.runtime.answer(request, deadline);
+                let second = acquired.runtime.answer(request, Some(deadline));
                 if is_poison(&second) {
                     // Poisoned again immediately after a rebuild: this is not a transient fault and
                     // retrying forever would turn one bad request into a hot loop. Drop the warm

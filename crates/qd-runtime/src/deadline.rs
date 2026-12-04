@@ -9,17 +9,48 @@
 //! nothing left fails `TimedOut` without touching the socket.
 
 use std::io::{self, Read, Write};
+use std::net::TcpStream;
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
 
-pub(crate) struct DeadlineStream {
-    stream: UnixStream,
+/// A stream whose single read and write can be bounded, which is all [`DeadlineStream`] asks of
+/// one. Both socket families the runtime serves implement it, so the one deadline rule covers the
+/// Unix socket and the Jev HTTP adapter's loopback TCP connections alike.
+pub(crate) trait TimedStream: Read + Write {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()>;
+}
+
+impl TimedStream for UnixStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        UnixStream::set_read_timeout(self, timeout)
+    }
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        UnixStream::set_write_timeout(self, timeout)
+    }
+}
+
+impl TimedStream for TcpStream {
+    fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_read_timeout(self, timeout)
+    }
+    fn set_write_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
+        TcpStream::set_write_timeout(self, timeout)
+    }
+}
+
+pub(crate) struct DeadlineStream<S = UnixStream> {
+    stream: S,
     deadline: Instant,
 }
 
-impl DeadlineStream {
-    pub(crate) fn new(stream: UnixStream, deadline: Instant) -> Self {
+impl<S: TimedStream> DeadlineStream<S> {
+    pub(crate) fn new(stream: S, deadline: Instant) -> Self {
         Self { stream, deadline }
+    }
+
+    pub(crate) fn get_ref(&self) -> &S {
+        &self.stream
     }
 
     /// Start a new exchange on the same connection (the agent does this once per line).
@@ -69,18 +100,18 @@ fn apply(result: io::Result<()>) -> io::Result<()> {
     }
 }
 
-impl Read for DeadlineStream {
+impl<S: TimedStream> Read for DeadlineStream<S> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let left = self.remaining()?;
-        apply(self.stream.set_read_timeout(Some(left)))?;
+        apply(TimedStream::set_read_timeout(&self.stream, Some(left)))?;
         self.stream.read(buf).map_err(timed_out)
     }
 }
 
-impl Write for DeadlineStream {
+impl<S: TimedStream> Write for DeadlineStream<S> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let left = self.remaining()?;
-        apply(self.stream.set_write_timeout(Some(left)))?;
+        apply(TimedStream::set_write_timeout(&self.stream, Some(left)))?;
         self.stream.write(buf).map_err(timed_out)
     }
 

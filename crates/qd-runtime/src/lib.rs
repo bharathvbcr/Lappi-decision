@@ -24,6 +24,7 @@
 //! | [`runtime`] | hash binding, poison/rebuild, degraded |
 //! | [`service`] | **the one contract both modes share** |
 //! | [`serve`] / [`oneshot`] | `qd serve` and `qd oneshot` |
+//! | [`jev_http`] | a loopback HTTP adapter speaking the default Jev dialect over the same [`service::Service`] |
 //!
 //! # The two properties this crate exists to keep
 //!
@@ -60,6 +61,7 @@ pub mod context;
 mod deadline;
 pub mod ensemble;
 pub mod fixtures;
+pub mod jev_http;
 pub mod oneshot;
 pub mod reference;
 pub mod refusal;

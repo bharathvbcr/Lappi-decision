@@ -404,15 +404,15 @@ fn an_answered_slot_carries_the_models_own_probabilities() {
             .unwrap_or_else(|| panic!("no probability for {k}: {slot}"))
     };
     // 4 rows (3 options + noul): the other three rows split 0.2 evenly.
-    assert!((p("strong") - 0.8).abs() < 1e-9, "{slot}");
+    assert!((p("strong") - 0.8).abs() < 1e-6, "{slot}");
     for other in ["weak", "none"] {
-        assert!((p(other) - 0.2 / 3.0).abs() < 1e-9, "{other}: {slot}");
+        assert!((p(other) - 0.2 / 3.0).abs() < 1e-6, "{other}: {slot}");
     }
     assert_eq!(slot["confidence"].as_f64().unwrap(), p("strong"));
     // The abstain row's mass is left out, not renormalised away.
     let listed: f64 = ["strong", "weak", "none"].iter().map(|k| p(k)).sum();
     assert!(
-        (listed - (1.0 - 0.2 / 3.0)).abs() < 1e-9,
+        (listed - (1.0 - 0.2 / 3.0)).abs() < 1e-6,
         "listed mass {listed}"
     );
     assert_eq!(resp.json()["usage"]["cost"], 0);

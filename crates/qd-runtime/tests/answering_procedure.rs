@@ -954,3 +954,172 @@ fn row_zero_is_a_named_answer_and_never_the_abstention() {
         "row 0 for both ends is the one-line span on line 1"
     );
 }
+
+// -- the in-process option probabilities the Jev HTTP adapter reports ---------------------------------
+
+#[test]
+fn a_registered_route_choice_carries_its_calibrated_option_probabilities() {
+    let backend = ReferenceBackend::new(true);
+    let backbone = backend.identity().weight_hash.clone();
+    let scaled = |v: f32| vec![v; REFERENCE_FEATURE_DIM];
+    let mut slots = BTreeMap::new();
+    // Logits are 10*S, -10*S, 0, 0, 0 for S the sum of the pooled features: whichever sign S has,
+    // exactly one named option wins by a wide margin and the abstain row sits at 0.
+    slots.insert(
+        "verdict".to_string(),
+        HeadMatrix {
+            rows: vec![
+                scaled(10.0),
+                scaled(-10.0),
+                scaled(0.0),
+                scaled(0.0),
+                scaled(0.0),
+            ],
+        },
+    );
+    let mut registry = HeadRegistry::new();
+    registry.insert(RegisteredHead {
+        task: "devcouncil.verdict".to_string(),
+        head_hash: "head-under-test".to_string(),
+        backbone_hash: backbone,
+        feature_dim: REFERENCE_FEATURE_DIM,
+        slots,
+    });
+    let (runtime, _counting) = counting_runtime(registry);
+    let options = ["stub", "logic", "cosmetic", "clean"];
+    let mut value = choice_request(&options);
+    value["route"] = json!("registered");
+    let answer = answer_of(&runtime, &value, "verdict");
+
+    let Some(SlotValue::Choice(choice)) = &answer.value else {
+        panic!("a wide margin must answer, got {answer:?}");
+    };
+    let probabilities = answer
+        .option_probabilities
+        .as_ref()
+        .expect("an answered choice carries its option probabilities");
+    assert_eq!(probabilities.len(), options.len());
+    let index = options
+        .iter()
+        .position(|o| o == choice)
+        .expect("the choice is an option");
+    let top = probabilities
+        .iter()
+        .copied()
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(i, _)| i);
+    assert_eq!(
+        top,
+        Some(index),
+        "the answered option is the most probable one: {probabilities:?}"
+    );
+    let listed: f64 = probabilities.iter().sum();
+    assert!(
+        listed > 0.99 && listed <= 1.0,
+        "the listed options hold the mass the abstain row does not: {listed}"
+    );
+}
+
+/// Serves the four job-choice heads with fixed logits and answers no letter query at all.
+struct JobHeads {
+    identity: BackendIdentity,
+    inner: ReferenceBackend,
+    logits: Vec<f32>,
+}
+
+impl DecisionBackend for JobHeads {
+    fn identity(&self) -> &BackendIdentity {
+        &self.identity
+    }
+
+    fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+        self.inner.prefill(prefix)
+    }
+
+    fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+        self.inner.snapshot(handle)
+    }
+
+    fn decode_slot(
+        &self,
+        _snapshot: &mut StateSnapshot,
+        _query: &SlotQuery<'_>,
+        _mode: DecodeMode,
+    ) -> Result<Logits, BackendError> {
+        Err(BackendError::DecodeFailed {
+            detail: "a job-choice slot must be answered from its head, not a letter decode".into(),
+        })
+    }
+
+    fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+        self.inner.pooled_features(snapshot)
+    }
+
+    fn score_job_slots(
+        &self,
+        _snapshot: &StateSnapshot,
+    ) -> Result<Vec<qd_runtime::choice_head::SlotScore>, BackendError> {
+        Ok(qd_runtime::choice_head::SLOTS
+            .iter()
+            .map(|slot| qd_runtime::choice_head::SlotScore {
+                slot: (*slot).to_string(),
+                logits: self.logits.clone(),
+                temperature: 1.0,
+            })
+            .collect())
+    }
+}
+
+#[test]
+fn a_job_choice_slot_carries_its_calibrated_option_probabilities() {
+    let table = CalibrationTable::new("job-under-test").with_slot(
+        "role_fit",
+        qd_runtime::calibration::CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.1,
+            noul_margin: 0.05,
+        },
+    );
+    let inner = ReferenceBackend::new(true).declaring_calibration(table.hash());
+    let mut identity = inner.identity().clone();
+    identity.name = "test-job-heads".to_string();
+    identity.is_model = true;
+    // Three options and the reserved abstain row: rows = 4.
+    let logits = vec![6.0f32, 0.0, 0.0, -6.0];
+    let runtime = Runtime::with_backend(
+        Arc::new(JobHeads {
+            identity,
+            inner,
+            logits: logits.clone(),
+        }),
+        table,
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+    )
+    .expect("assembles");
+    let value = common::request_with_slots(
+        common::SAMPLE_CONTEXT.as_bytes(),
+        json!([{"name": "role_fit", "type": "choice", "options": ["strong", "weak", "none"]}]),
+    );
+    let answer = answer_of(&runtime, &value, "role_fit");
+
+    assert_eq!(
+        answer.value,
+        Some(SlotValue::Choice("strong".to_string())),
+        "{answer:?}"
+    );
+    let z: f64 = logits.iter().map(|l| f64::from(*l).exp()).sum();
+    let expected: Vec<f64> = logits[..3]
+        .iter()
+        .map(|l| f64::from(*l).exp() / z)
+        .collect();
+    let got = answer
+        .option_probabilities
+        .as_ref()
+        .expect("a job-choice answer carries its option probabilities");
+    assert_eq!(got.len(), 3);
+    for (g, e) in got.iter().zip(&expected) {
+        assert!((g - e).abs() < 1e-12, "{got:?} vs {expected:?}");
+    }
+}
