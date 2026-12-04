@@ -71,6 +71,14 @@ pub const COVERAGE_NAME: &str = "coverage.json";
 pub const SPAN_CHECK_NAME: &str = "span_check.json";
 /// `shards.SEQUENCE_INDEX_NAME`.
 pub const SEQUENCE_INDEX_NAME: &str = "sequence_index.json";
+/// The optional per-sequence loss weights (ruling D4, 2026-12-04): int32 milli-units, one per
+/// sequence, 1000 being weight 1.0. Pinned by the header's `loss_weight_sha256`.
+pub const LOSS_WEIGHT_NAME: &str = "loss_weight.npy";
+/// Milli-units in a weight of 1.0.
+pub const LOSS_WEIGHT_UNIT: i32 = 1000;
+/// The largest weight a sequence may carry, in milli-units: `objective::MAX_LOSS_WEIGHT` (64.0).
+pub const MAX_LOSS_WEIGHT_MILLI: i32 = 64 * LOSS_WEIGHT_UNIT;
+const MAX_LOSS_WEIGHT_BYTES: u64 = 1 << 30;
 /// `shards.REMAP_NAME`: `remap.npz` + `remap.json`.
 pub const REMAP_NAME: &str = "remap";
 /// `artifacts.SHARD_FORMAT`.
@@ -230,6 +238,9 @@ pub struct ShardHeader {
     /// What the set was written for ([`SHARD_PURPOSES`]); empty for a training set, which is
     /// every set written before the field existed. Hashed only when non-empty.
     pub purpose: String,
+    /// sha256 of `loss_weight.npy`, the per-sequence loss weights (ruling D4); empty when the set
+    /// carries none, which is every set written before the field existed. Hashed only when set.
+    pub loss_weight_sha256: String,
 }
 
 /// The fingerprint rules this reader knows
@@ -435,6 +446,7 @@ impl ShardHeader {
             },
             // Absent is a training set; a non-string states no purpose and is refused.
             purpose: opt_str(obj, "purpose")?.unwrap_or_default(),
+            loss_weight_sha256: opt_str(obj, "loss_weight_sha256")?.unwrap_or_default(),
         };
         header.validate()?;
         let recorded = obj.get("shard_hash").and_then(Value::as_str).ok_or(
@@ -554,6 +566,25 @@ impl ShardHeader {
                 self.purpose
             ));
         }
+        if !self.loss_weight_sha256.is_empty() {
+            let digest = &self.loss_weight_sha256;
+            if digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            {
+                return Err(format!(
+                    "loss_weight_sha256 {digest:?} is not a lowercase sha256 hex digest"
+                ));
+            }
+            if self.split != "train" {
+                return Err(format!(
+                    "loss_weight_sha256 is set on a {:?} set; only a train set carries loss weights, \
+                     because a gate scores the population as it was measured",
+                    self.split
+                ));
+            }
+        }
         Ok(())
     }
 
@@ -618,6 +649,10 @@ impl ShardHeader {
         // Tagged and last, as in Python: a training set (empty) hashes to nothing.
         if !self.purpose.is_empty() {
             parts.push(format!("purpose:{}", self.purpose).into_bytes());
+        }
+        // Tagged and last: a set without loss weights (empty) hashes to nothing.
+        if !self.loss_weight_sha256.is_empty() {
+            parts.push(format!("loss_weight_sha256:{}", self.loss_weight_sha256).into_bytes());
         }
         let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         Ok(sha256_parts(&refs))
@@ -1352,6 +1387,8 @@ pub struct ShardReader {
     span_target: Vec<[i32; 2]>,
     candidate_offsets: Vec<u64>,
     candidate_positions: Vec<i32>,
+    /// Milli-weights per sequence; `None` for a set that pins none (every row weighs 1.0).
+    loss_weight_milli: Option<Vec<i32>>,
     sequence_index: Option<SequenceIndex>,
     slot_coverage: TriState,
     coverage: TriState,
@@ -1515,6 +1552,7 @@ impl ShardReader {
         }
 
         let sup = load_supervision(files, root, n, &lengths)?;
+        let loss_weight_milli = load_loss_weights(files, root, &header, n)?;
         let (sequence_index, slot_coverage) =
             load_sequence_index(files, root, &header, &sup.slot_kind, &admitted)?;
         let coverage = side_tristate(
@@ -1551,6 +1589,7 @@ impl ShardReader {
             span_target: sup.span_target,
             candidate_offsets: sup.candidate_offsets,
             candidate_positions: sup.candidate_positions,
+            loss_weight_milli,
             sequence_index,
             slot_coverage,
             coverage,
@@ -1713,6 +1752,10 @@ impl ShardReader {
         let kinds: Vec<u8> = plan.rows.iter().map(|&i| self.slot_kind[i]).collect();
         let target: Vec<i32> = plan.rows.iter().map(|&i| self.target_index[i]).collect();
         let spans: Vec<[i32; 2]> = plan.rows.iter().map(|&i| self.span_target[i]).collect();
+        let weights = self
+            .loss_weight_milli
+            .as_ref()
+            .map(|w| plan.rows.iter().map(|&i| w[i]).collect());
         assemble_batch(
             &sequences,
             &plan.rows,
@@ -1720,6 +1763,7 @@ impl ShardReader {
             target,
             spans,
             &candidates,
+            weights,
             plan.width,
             plan.bucket,
             index,
@@ -1975,6 +2019,107 @@ fn load_supervision(
         candidate_offsets,
         candidate_positions,
     })
+}
+
+/// The writer's half of the loss-weight file: `weights` (the job pool's per-row `weight`, an f64)
+/// as `loss_weight.npy` bytes and the sha256 the header must pin in `loss_weight_sha256`. A weight
+/// that is not finite, is outside `(0, 64]`, or is not a whole number of milli-units (it would
+/// round, so the file would not say what the pool did) is refused, never rounded.
+pub fn encode_loss_weights(weights: &[f64]) -> Result<(Vec<u8>, String), String> {
+    let unit = f64::from(LOSS_WEIGHT_UNIT);
+    let mut milli = Vec::with_capacity(weights.len());
+    for (i, &w) in weights.iter().enumerate() {
+        let m = w * unit;
+        let r = m.round();
+        if !(m.is_finite()
+            && (m - r).abs() <= 1e-9 * unit
+            && (1.0..=f64::from(MAX_LOSS_WEIGHT_MILLI)).contains(&r))
+        {
+            return Err(format!(
+                "loss weight[{i}] = {w} is not a multiple of 1/{LOSS_WEIGHT_UNIT} in (0, {}]",
+                MAX_LOSS_WEIGHT_MILLI / LOSS_WEIGHT_UNIT
+            ));
+        }
+        milli.push(r as i32);
+    }
+    let mut header = format!(
+        "{{'descr': '<i4', 'fortran_order': False, 'shape': ({},), }}",
+        milli.len()
+    );
+    while (10 + header.len() + 1) % 64 != 0 {
+        header.push(' ');
+    }
+    header.push('\n');
+    let header_len = u16::try_from(header.len()).map_err(|_| "npy header too long".to_owned())?;
+    let mut out = b"\x93NUMPY\x01\x00".to_vec();
+    out.extend_from_slice(&header_len.to_le_bytes());
+    out.extend_from_slice(header.as_bytes());
+    for m in &milli {
+        out.extend_from_slice(&m.to_le_bytes());
+    }
+    let digest = hex(&Sha256::digest(&out));
+    Ok((out, digest))
+}
+
+/// The loss weights the header pins (ruling D4): `None` when it pins none. A file the header does
+/// not pin, a pin with no file, a file that is not the pinned bytes, a shape other than `(n,)`
+/// and a weight outside `[1, MAX_LOSS_WEIGHT_MILLI]` are each refused: a weight is never ignored.
+fn load_loss_weights(
+    files: &dyn ShardFiles,
+    root: &Path,
+    header: &ShardHeader,
+    n: usize,
+) -> Result<Option<Vec<i32>>, ShardError> {
+    let path = root.join(LOSS_WEIGHT_NAME);
+    let pinned = &header.loss_weight_sha256;
+    if pinned.is_empty() {
+        if files.is_file(&path) {
+            return Err(contract(
+                &path,
+                "present but the header pins no loss_weight_sha256; a weight file the header does \
+                 not vouch for is not read, and training without it would silently drop the weights",
+            ));
+        }
+        return Ok(None);
+    }
+    if !files.is_file(&path) {
+        return Err(contract(
+            &path,
+            format!("absent but the header pins loss_weight_sha256={pinned}"),
+        ));
+    }
+    let raw = read_file(files, &path, MAX_LOSS_WEIGHT_BYTES)?;
+    let found = hex(&Sha256::digest(&raw));
+    if &found != pinned {
+        return Err(contract(
+            &path,
+            format!("sha256 {found} but the header pins loss_weight_sha256={pinned}"),
+        ));
+    }
+    let array = NpyArray::parse(&raw).map_err(|e| contract(&path, e.to_string()))?;
+    if array.shape != [n] {
+        return Err(contract(
+            &path,
+            format!("loss weights are {:?}, expected ({n},)", array.shape),
+        ));
+    }
+    let weights: Vec<i32> = array
+        .cast("loss_weight")
+        .map_err(|e| contract(&path, e.to_string()))?;
+    if let Some((i, w)) = weights
+        .iter()
+        .enumerate()
+        .find(|(_, w)| !(1..=MAX_LOSS_WEIGHT_MILLI).contains(*w))
+    {
+        return Err(contract(
+            &path,
+            format!(
+                "loss weight[{i}] = {w} milli is not in [1, {MAX_LOSS_WEIGHT_MILLI}]; a zero or \
+                 negative weight trains nothing or backwards"
+            ),
+        ));
+    }
+    Ok(Some(weights))
 }
 
 /// `ShardReader._load_sequence_index`, plus every sequence's `row_id` checked against the
@@ -2393,9 +2538,20 @@ pub struct Batch {
     pub span_target: Option<Vec<[i32; 2]>>,
     /// `bool[B, width]`, present exactly when some row is `SLOT_SPAN`.
     pub line_starts: Option<Vec<bool>>,
+    /// Per-row loss weights in milli-units ([`LOSS_WEIGHT_UNIT`] = 1.0), present exactly when the
+    /// shard set pins them (not part of Python's `Batch`; folded into the consumed digest only
+    /// then, so an unweighted batch folds as it always did).
+    pub loss_weight_milli: Option<Vec<i32>>,
 }
 
 impl Batch {
+    /// Row `r`'s loss weight; 1.0 when the batch carries none.
+    pub fn loss_weight(&self, r: usize) -> f64 {
+        self.loss_weight_milli
+            .as_ref()
+            .map_or(1.0, |w| f64::from(w[r]) / f64::from(LOSS_WEIGHT_UNIT))
+    }
+
     /// Rows.
     pub fn rows(&self) -> usize {
         self.lengths.len()
@@ -2462,6 +2618,13 @@ impl Batch {
                     self.lengths[r]
                 ));
             }
+        }
+        if let Some(w) = &self.loss_weight_milli
+            && (w.len() != b || w.iter().any(|m| !(1..=MAX_LOSS_WEIGHT_MILLI).contains(m)))
+        {
+            return Err(format!(
+                "loss_weight_milli must be {b} weights in [1, {MAX_LOSS_WEIGHT_MILLI}]"
+            ));
         }
         let is_span: Vec<bool> = self.slot_kind.iter().map(|&k| k == SLOT_SPAN).collect();
         if !is_span.iter().any(|&s| s) {
@@ -2558,6 +2721,7 @@ pub fn assemble_batch(
     target_index: Vec<i32>,
     spans: Vec<[i32; 2]>,
     candidates: &[Vec<i32>],
+    loss_weight_milli: Option<Vec<i32>>,
     width: usize,
     bucket: usize,
     index: u64,
@@ -2602,6 +2766,7 @@ pub fn assemble_batch(
         target_index,
         span_target: if has_span { Some(spans) } else { None },
         line_starts,
+        loss_weight_milli,
     };
     batch.validate()?;
     Ok(batch)
@@ -2635,16 +2800,29 @@ impl Batch {
             .as_ref()
             .map(|m| m.iter().map(|&b| u8::from(b)).collect())
             .unwrap_or_default();
-        prefix.fold(&[
-            &self.index.to_be_bytes(),
-            &(self.bucket as u64).to_be_bytes(),
+        let index = self.index.to_be_bytes();
+        let bucket = (self.bucket as u64).to_be_bytes();
+        let mut parts: Vec<&[u8]> = vec![
+            &index,
+            &bucket,
             &tokens,
             &lengths,
             &self.slot_kind,
             &target,
             &spans,
             &mask,
-        ]);
+        ];
+        // Present only for a weighted set, so every unweighted batch folds exactly as Python's.
+        let weights: Vec<u8> = self
+            .loss_weight_milli
+            .iter()
+            .flatten()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        if self.loss_weight_milli.is_some() {
+            parts.push(&weights);
+        }
+        prefix.fold(&parts);
     }
 }
 
