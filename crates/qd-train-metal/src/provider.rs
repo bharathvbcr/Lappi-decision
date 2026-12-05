@@ -68,18 +68,83 @@ pub const TRAINER_CAPS: TrainerCaps = TrainerCaps {
 
 /// The base weights file and its identity, hashed once on the host: the run checks the sha256
 /// against its arm before any device opens, and the provider is opened with this identity rather
-/// than hashing the file a second time.
+/// than hashing the file a second time (a multi-GB read).
+///
+/// The fields are private so the identity cannot be paired with another path. The file's stamp
+/// (device, inode, length, modification time) is taken before and after the hash, which must
+/// agree, and [`open_lora`] / [`open_full`] re-take it before anything is loaded
+/// ([`HashedBase::recheck`]). What remains possible: a rewrite in place that keeps the inode,
+/// the length and the modification time (one that sets the time back), and a change after the
+/// recheck while ojas opens the file. Neither is an accident a stamp misses; both need a writer
+/// that means it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HashedBase {
-    pub path: PathBuf,
-    pub id: BaseIdentity,
+    path: PathBuf,
+    id: BaseIdentity,
+    stamp: FileStamp,
+}
+
+/// What [`HashedBase::recheck`] compares: cheap to take, and changed by any ordinary write,
+/// truncation, append or replacement of the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Result<Self, StepError> {
+        use std::os::unix::fs::MetadataExt;
+        let m = std::fs::metadata(path)
+            .map_err(|e| StepError::Io(format!("{}: {e}", path.display())))?;
+        Ok(Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            len: m.len(),
+            modified: m.modified().ok(),
+        })
+    }
+}
+
+impl HashedBase {
+    /// The weights file that was hashed.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Its identity (file name and sha256).
+    pub fn id(&self) -> &BaseIdentity {
+        &self.id
+    }
+
+    /// Refuse when the file at [`Self::path`] is no longer the one that was hashed (its stamp
+    /// differs), so the identity checked against the arm is the file that is loaded.
+    pub fn recheck(&self) -> Result<(), StepError> {
+        let now = FileStamp::of(&self.path)?;
+        if now != self.stamp {
+            return Err(contract(format!(
+                "the base {} changed since it was hashed (sha256 {}): stamp {:?} then, {now:?} \
+                 now; re-run so the identity checked against the arm is the file loaded",
+                self.path.display(),
+                self.id.sha256,
+                self.stamp
+            )));
+        }
+        Ok(())
+    }
 }
 
 /// `snapshot`'s one weights file ([`base_weights_file`]) and its identity ([`base_identity`]).
+/// Refused when the file changed while it was being hashed.
 pub fn hashed_base(snapshot: &Snapshot) -> Result<HashedBase, StepError> {
     let path = base_weights_file(snapshot)?;
+    let stamp = FileStamp::of(&path)?;
     let id = base_identity(&path)?;
-    Ok(HashedBase { path, id })
+    let hashed = HashedBase { path, id, stamp };
+    hashed.recheck()?;
+    Ok(hashed)
 }
 
 /// What [`open_lora`] drew, for the ledger row.
@@ -282,9 +347,11 @@ pub fn open_lora(
     buckets: &[u64],
     plan: &Preflight,
 ) -> Result<(MetalTape, LoraOpened), StepError> {
+    base.recheck()?;
     let HashedBase {
         path: base_path,
         id: base_id,
+        ..
     } = base;
     let base_sha256 = base_id.sha256.clone();
     let cfg = open_config(
@@ -344,6 +411,7 @@ pub fn open_full(
     buckets: &[u64],
     plan: &Preflight,
 ) -> Result<MetalTape, StepError> {
+    base.recheck()?;
     if operands != Operands::ExactF32 {
         return Err(contract(format!(
             "--operands {}: a full fine-tune on the Tape updates the base in place and needs an f32 \

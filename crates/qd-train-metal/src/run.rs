@@ -215,7 +215,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         .map_err(|e| RunError::Refused(e.to_string()))?;
     let base = provider::hashed_base(&snapshot)
         .map_err(|e| RunError::Refused(format!("the snapshot's weights: {e}")))?;
-    identity::require_train_base(&arm, &base.id.sha256)
+    identity::require_train_base(&arm, &base.id().sha256)
         .map_err(|e| RunError::Refused(e.to_string()))?;
     identity::require_trainable(&arm, provider::TRAINER_CAPS)
         .map_err(|e| RunError::Refused(e.to_string()))?;
