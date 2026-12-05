@@ -49,8 +49,8 @@ use qd_train::export::{
     self, ExportSummary, METAL_DEVICE, METAL_TRAINER, ManifestInfo, NamedTensor, Precision,
 };
 use qd_train::files::OsFiles;
-use qd_train::identity;
 use qd_train::ft_data::{HostSpanHead, RealBatch, load_span_head_pinned};
+use qd_train::identity;
 use qd_train::ledger::{
     self, Environment, FtRecipe, FtRow, LORA_OPTIMIZER_RECIPE, LoraInit, LoraQuickReason,
     METAL_FULL_FT_OPTIMIZER_RECIPE, Protocol, RunFacts, Status, WallClockSource, lora_ft_row,
@@ -297,17 +297,16 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     // ---- the GPU --------------------------------------------------------------------------
     let (mut provider, opened) = match &a.lora {
         Some(_) => {
-            let (p, o) =
-                provider::open_lora(
-                    &snapshot,
-                    base,
-                    a.operands,
-                    a.seed,
-                    widest,
-                    &header.buckets,
-                    plan,
-                )
-                .map_err(failed("TapeStepProvider::open_lora"))?;
+            let (p, o) = provider::open_lora(
+                &snapshot,
+                base,
+                a.operands,
+                a.seed,
+                widest,
+                &header.buckets,
+                plan,
+            )
+            .map_err(failed("TapeStepProvider::open_lora"))?;
             (p, Some(o))
         }
         None => (

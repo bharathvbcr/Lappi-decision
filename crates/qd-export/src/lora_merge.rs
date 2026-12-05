@@ -560,8 +560,14 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
     let adapter = SafeTensorsFile::open(&req.adapter)?;
     let header = AdapterIdentity::from_metadata(adapter.metadata())
         .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
-    require_merge_identity(header.as_ref(), &base_sha256, req.rank, req.alpha, arm.as_ref())
-        .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+    require_merge_identity(
+        header.as_ref(),
+        &base_sha256,
+        req.rank,
+        req.alpha,
+        arm.as_ref(),
+    )
+    .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
     let (rank, targets, d17) = plan(&base, &adapter)?;
     if rank != req.rank {
         return Err(adapter_err(format!(

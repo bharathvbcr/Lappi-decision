@@ -1460,7 +1460,13 @@ fn twin_world(tag: &str) -> TwinWorld {
     let source_sha = hex(sha256_file(&source.join("model.safetensors")).unwrap());
     let twin_sha = hex(sha256_file(&twin.join("model.safetensors")).unwrap());
     assert_ne!(source_sha, twin_sha);
-    TwinWorld { root, source, source_sha, twin, twin_sha }
+    TwinWorld {
+        root,
+        source,
+        source_sha,
+        twin,
+        twin_sha,
+    }
 }
 
 impl TwinWorld {
@@ -1491,11 +1497,22 @@ fn e4_a_checkpoint_whose_base_is_not_its_rows_is_refused() {
         out: w.root.0.join("e4-out"),
     })
     .expect_err("the row states another base");
-    assert!(e.detail.contains(&w.source_sha) && e.detail.contains(&w.twin_sha), "{e}");
+    assert!(
+        e.detail.contains(&w.source_sha) && e.detail.contains(&w.twin_sha),
+        "{e}"
+    );
 }
 
 /// Export a checkpoint trained over `base` (its row agreeing), at c2fac840's request shape.
-fn export_over(w: &TwinWorld, tag: &str, base: &Path, base_sha: &str) -> (PathBuf, qd_export::checkpoint_export::CheckpointExportSummary) {
+fn export_over(
+    w: &TwinWorld,
+    tag: &str,
+    base: &Path,
+    base_sha: &str,
+) -> (
+    PathBuf,
+    qd_export::checkpoint_export::CheckpointExportSummary,
+) {
     let (ckpt, ledger) = w.checkpoint(tag, base, base_sha);
     let out = w.root.0.join(format!("{tag}-export"));
     let s = export_checkpoint(&CheckpointExportRequest {
@@ -1511,7 +1528,14 @@ fn export_over(w: &TwinWorld, tag: &str, base: &Path, base_sha: &str) -> (PathBu
 
 /// An exported adapter merged into `into` (pinned at `into_sha`) with pins by hand, then with its
 /// export manifest: both refused.
-fn exported_into_other_base(w: &TwinWorld, out: &Path, s: &qd_export::checkpoint_export::CheckpointExportSummary, into: &Path, into_sha: &str, tag: &str) {
+fn exported_into_other_base(
+    w: &TwinWorld,
+    out: &Path,
+    s: &qd_export::checkpoint_export::CheckpointExportSummary,
+    into: &Path,
+    into_sha: &str,
+    tag: &str,
+) {
     let adapter = out.join(EXPORT_ADAPTER_FILE);
     let by_hand = merge_lora(&MergeRequest {
         base_snapshot: into.to_path_buf(),
@@ -1525,7 +1549,10 @@ fn exported_into_other_base(w: &TwinWorld, out: &Path, s: &qd_export::checkpoint
         out: w.root.0.join(format!("{tag}-hand")),
     })
     .expect_err("an exported adapter with hand pins");
-    assert!(by_hand.detail.contains("written by qd-export-checkpoint"), "{by_hand}");
+    assert!(
+        by_hand.detail.contains("written by qd-export-checkpoint"),
+        "{by_hand}"
+    );
     let by_manifest = merge_lora(&MergeRequest {
         base_snapshot: into.to_path_buf(),
         base_sha256: into_sha.to_owned(),
@@ -1600,9 +1627,11 @@ fn m5_a_release_merged_on_the_twin_fails_verification_against_the_source() {
         alpha: ALPHA,
     };
     let e = verify_merged_release(&release, Some(&expected)).expect_err("expected the source");
-    assert!(e.detail.contains(&w.source_sha) || e.detail.contains(&w.twin_sha), "{e}");
+    assert!(
+        e.detail.contains(&w.source_sha) || e.detail.contains(&w.twin_sha),
+        "{e}"
+    );
 }
-
 
 // ---- Lane QB: the refusals the identity work adds (fail-first against the unchecked inputs). ------
 
@@ -1647,7 +1676,13 @@ impl TwinWorld {
         arms_registration(&self.root.0.join("arms"), &self.source_sha, &self.twin_sha)
     }
 
-    fn export_for(&self, ckpt: PathBuf, ledger: PathBuf, sel: ArmSelection, out: &str) -> Result<qd_export::checkpoint_export::CheckpointExportSummary, qd_export::Refusal> {
+    fn export_for(
+        &self,
+        ckpt: PathBuf,
+        ledger: PathBuf,
+        sel: ArmSelection,
+        out: &str,
+    ) -> Result<qd_export::checkpoint_export::CheckpointExportSummary, qd_export::Refusal> {
         export_checkpoint(&CheckpointExportRequest {
             checkpoint: ckpt,
             ledger,
@@ -1659,8 +1694,14 @@ impl TwinWorld {
 }
 
 fn names_both(detail: &str, a: &str, b: &str) {
-    assert!(detail.contains("train base mismatch"), "not the identity refusal: {detail}");
-    assert!(detail.contains(a) && detail.contains(b), "both shas: {detail}");
+    assert!(
+        detail.contains("train base mismatch"),
+        "not the identity refusal: {detail}"
+    );
+    assert!(
+        detail.contains(a) && detail.contains(b),
+        "both shas: {detail}"
+    );
 }
 
 /// E1: a checkpoint trained over the TWIN is not exported for the bf16 arm.
@@ -1668,7 +1709,9 @@ fn names_both(detail: &str, a: &str, b: &str) {
 fn e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm() {
     let w = twin_world("qb-e1");
     let (ckpt, ledger) = w.checkpoint("e1", &w.twin, &w.twin_sha);
-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e1-out").expect_err("the bf16 arm trains over the source");
+    let e = w
+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e1-out")
+        .expect_err("the bf16 arm trains over the source");
     names_both(&e.detail, &w.source_sha, &w.twin_sha);
     assert!(e.detail.contains("2b.bf16"), "{e}");
     assert!(!w.root.0.join("e1-out").exists(), "nothing is written");
@@ -1679,7 +1722,9 @@ fn e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm() {
 fn e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm() {
     let w = twin_world("qb-e2");
     let (ckpt, ledger) = w.checkpoint("e2", &w.source, &w.source_sha);
-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e2-out").expect_err("the q8 arm trains over the twin");
+    let e = w
+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e2-out")
+        .expect_err("the q8 arm trains over the twin");
     names_both(&e.detail, &w.twin_sha, &w.source_sha);
 }
 
@@ -1690,7 +1735,9 @@ fn e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha() {
     let w = twin_world("qb-e3");
     let reg = w.reg();
     let (ckpt, ledger) = w.checkpoint("e3", &w.source, &w.source_sha);
-    let s = w.export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "e3-out").expect("the export");
+    let s = w
+        .export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "e3-out")
+        .expect("the export");
     let out = w.root.0.join("e3-out");
     let adapter = SafeTensorsFile::open(&out.join(EXPORT_ADAPTER_FILE)).unwrap();
     let meta = adapter.metadata();
@@ -1698,7 +1745,10 @@ fn e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha() {
     assert_eq!(got("qd_export_base_sha256"), Some(w.source_sha.as_str()));
     assert_eq!(got("qd_export_arm"), Some("2b.bf16"));
     assert_eq!(got("qd_export_lora_rank"), Some(RANK.to_string().as_str()));
-    assert_eq!(got("qd_export_lora_alpha"), Some(ALPHA.to_string().as_str()));
+    assert_eq!(
+        got("qd_export_lora_alpha"),
+        Some(ALPHA.to_string().as_str())
+    );
     assert_eq!(got("qd_export_checkpoint_layout"), Some("nested"));
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join(EXPORT_MANIFEST_FILE)).unwrap()).unwrap();
@@ -1707,7 +1757,10 @@ fn e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha() {
         manifest["arm"]["registration_sha256"].as_str(),
         Some(hex(sha256_file(&reg).unwrap()).as_str())
     );
-    assert_eq!(manifest["adapter"]["sha256"].as_str(), Some(s.adapter_sha256.as_str()));
+    assert_eq!(
+        manifest["adapter"]["sha256"].as_str(),
+        Some(s.adapter_sha256.as_str())
+    );
 }
 
 /// E5 (a): a checkpoint carrying a quantizer record is not exported for the bf16 arm, even over
@@ -1719,9 +1772,18 @@ fn e5a_a_quant_record_checkpoint_is_not_exported_for_the_bf16_arm() {
     std::fs::create_dir_all(&dir).unwrap();
     let ckpt = trained_checkpoint_with(&dir, &w.source, SpanEntries::RealHead, Some(q8_record()));
     let ledger = dir.join("mac-ojas-qb.jsonl");
-    std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, &w.source_sha))).unwrap();
-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e5a-out").expect_err("a quant record on a source arm");
-    assert!(e.detail.contains("ojas.adapter.quant.* record") && e.detail.contains("2b.bf16"), "{e}");
+    std::fs::write(
+        &ledger,
+        format!("{}\n", ft_row("row-1", SEED, &w.source_sha)),
+    )
+    .unwrap();
+    let e = w
+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e5a-out")
+        .expect_err("a quant record on a source arm");
+    assert!(
+        e.detail.contains("ojas.adapter.quant.* record") && e.detail.contains("2b.bf16"),
+        "{e}"
+    );
 }
 
 /// E5 (b): a twin-trained checkpoint with its record, for the twin arm, is refused at this pin:
@@ -1734,7 +1796,9 @@ fn e5b_a_twin_arm_export_is_refused_at_this_pin() {
     let ckpt = trained_checkpoint_with(&dir, &w.twin, SpanEntries::RealHead, Some(q8_record()));
     let ledger = dir.join("mac-ojas-qb.jsonl");
     std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, &w.twin_sha))).unwrap();
-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e5b-out").expect_err("not at this pin");
+    let e = w
+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e5b-out")
+        .expect_err("not at this pin");
     assert!(e.detail.contains("not available at this ojas pin"), "{e}");
 }
 
@@ -1776,7 +1840,9 @@ fn m6_an_exported_adapter_merged_under_another_arm_is_refused() {
     let w = twin_world("qb-m6");
     let reg = w.reg();
     let (ckpt, ledger) = w.checkpoint("m6", &w.source, &w.source_sha);
-    let s = w.export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "m6-export").expect("the export");
+    let s = w
+        .export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "m6-export")
+        .expect("the export");
     let out = w.root.0.join("m6-export");
     let e = merge_lora(&MergeRequest {
         base_snapshot: w.source.clone(),
@@ -1793,5 +1859,8 @@ fn m6_an_exported_adapter_merged_under_another_arm_is_refused() {
         out: w.root.0.join("m6-out"),
     })
     .expect_err("the header names 2b.bf16");
-    assert!(e.detail.contains("2b.bf16.other") && e.detail.contains("qd_export_arm"), "{e}");
+    assert!(
+        e.detail.contains("2b.bf16.other") && e.detail.contains("qd_export_arm"),
+        "{e}"
+    );
 }

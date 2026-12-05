@@ -154,7 +154,9 @@ fn request(cli: Cli) -> Result<MergeRequest, Refusal> {
         alpha: pins.alpha,
         pins_from,
         arm: match (cli.registration, cli.arm) {
-            (Some(registration), Some(arm)) => Some(qd_export::identity::ArmSelection { registration, arm }),
+            (Some(registration), Some(arm)) => {
+                Some(qd_export::identity::ArmSelection { registration, arm })
+            }
             _ => None,
         },
         out: cli.out,
