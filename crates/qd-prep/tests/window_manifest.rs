@@ -439,6 +439,10 @@ fn a_real_row_whose_id_ends_in_the_short_slot_name_is_refused_under_a_v2_export(
     assert!(!out.exists() && !dir.join("train.json.partial").exists());
 }
 
+/// `produce` opens what it wrote through the door as this host (`RunTarget::this_host()`, no
+/// flag), so a manifest holding a real row is admitted only by a macOS build. Off the Mac the same
+/// inputs are refused by the door: `off_the_mac_a_ruled_real_row_is_refused_by_the_door`.
+#[cfg(target_os = "macos")]
 #[test]
 fn a_v2_export_with_a_ruled_real_row_gets_a_private_manifest() {
     let dir = scratch("real-v2-ok");
@@ -618,4 +622,21 @@ fn a_synthetic_only_manifest_opens_under_every_target() {
         )
         .unwrap_or_else(|e| panic!("{}: {e}", t.render()));
     }
+}
+
+/// The off-Mac counterpart of `a_v2_export_with_a_ruled_real_row_gets_a_private_manifest`: the
+/// same ruled real row from a v2 export, produced by a build that is not macOS, is refused by the
+/// door's Mac-only rule (ruling 12), and neither the manifest nor its partial is left behind.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn off_the_mac_a_ruled_real_row_is_refused_by_the_door() {
+    let dir = scratch("real-v2-off-mac");
+    let id = format!("vani-agreed:000001:{}", slot_of(0));
+    let pre = relabeled(&dir, &[(0, "real", Some(id))]);
+    let rm = rows_manifest_as(&pre, &dir, "qd-r1-text-rows.v2");
+    let out = dir.join("train.json");
+    let err = produce(&pre, &rm, &out).expect_err("refused off the Mac");
+    assert!(err.contains("does not open through the door"), "{err}");
+    assert!(err.contains("only on the Mac"), "{err}");
+    assert!(!out.exists() && !dir.join("train.json.partial").exists());
 }

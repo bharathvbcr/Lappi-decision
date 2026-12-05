@@ -59,11 +59,11 @@ fn a_trainer_this_writer_does_not_know_is_refused_rather_than_filed_as_metal() {
 
 #[test]
 fn the_cuda_environment_says_cuda_and_probes_nothing() {
-    let env = Environment::rust_cuda("forge".to_owned());
+    let env = Environment::rust_cuda("gpu-host-a".to_owned());
     assert_eq!(env.device, "cuda");
     let v = env.to_json().unwrap();
     assert_eq!(v["device"], "cuda");
-    assert_eq!(v["host"], "forge");
+    assert_eq!(v["host"], "gpu-host-a");
     assert!(v["torch"].as_str().unwrap().starts_with("n/a"));
     assert_eq!(v["fla_present"]["state"], "not_run");
 }

@@ -6,8 +6,8 @@
 //! cloud-train-rows door. A transfer off the Mac is designed only when the owner's line exists.
 //!
 //! **One reader, one renderer.** Rows are selected exactly as `j5_export` selects them
-//! ([`j5_export::for_each_pool_row`], [`j5_export::for_each_floor_row`], the same pins, screens and
-//! label checks through [`j5_export::project`]), and each line's `request` is
+//! (`j5_export::for_each_pool_row`, `j5_export::for_each_floor_row`, the same pins, screens and
+//! label checks through `j5_export::project`; all crate-private), and each line's `request` is
 //! [`zero_shot::wire_request`], the request arm d and j5-export render from. Every request is also
 //! rendered and encoded once by [`zero_shot::build_prompt_from_context`] so its screens run on the
 //! same prompt text j5-export screens.
@@ -24,7 +24,8 @@
 //! file and its slot, nothing derived from the posting key. A floor row is `floor:<context_sha256>`.
 //! The join back (row id, pool id, posting key) is the Mac-only `<out>.mac-index.jsonl` beside the
 //! directory, written through j5-export's [`j5_export::index_path`] and
-//! [`j5_export::write_with_index`]; nothing under `<out>/` holds a posting key or its digest.
+//! `j5_export::write_with_index` (crate-private); nothing under `<out>/` holds a posting key or
+//! its digest.
 //!
 //! Output: `<out>/{rows.jsonl, manifest.json}` and `<out>.mac-index.jsonl`, written whole or not
 //! at all, mode 0444. Each line: [`ROW_KEYS`]. Row text stays in the gitignored build tree. Errors
