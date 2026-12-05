@@ -54,8 +54,15 @@ fn d17_logits(n: usize) -> Vec<Vec<f32>> {
 fn a_d17_arm_round_trips_with_its_17_columns_and_compares_only_with_another_d17_arm() {
     let dir = Temp::new("d17arm");
     let rs = rows(2);
-    let sha = write_d17_arm(&dir.0, "merged", "val", &rs, &d17_logits(2), &json!({"probe": "t"}))
-        .expect("a D17 arm");
+    let sha = write_d17_arm(
+        &dir.0,
+        "merged",
+        "val",
+        &rs,
+        &d17_logits(2),
+        &json!({"probe": "t"}),
+    )
+    .expect("a D17 arm");
     let arm = read_arm(
         &dir.0.join("merged.index.json"),
         &dir.0.join("merged.logits.f32"),
@@ -63,12 +70,23 @@ fn a_d17_arm_round_trips_with_its_17_columns_and_compares_only_with_another_d17_
     )
     .expect("read back");
     assert_eq!(arm.format, D17_LOGITS_FORMAT);
-    assert_eq!(arm.k, vec![17, 17], "every row holds all 17 rows, noul last");
+    assert_eq!(
+        arm.k,
+        vec![17, 17],
+        "every row holds all 17 rows, noul last"
+    );
     assert_eq!(arm.logits, d17_logits(2));
     let index: Value =
         serde_json::from_slice(&std::fs::read(dir.0.join("merged.index.json")).unwrap()).unwrap();
-    assert_eq!(index["options"], json!([3, 3]), "each row's own option count is kept");
-    assert_eq!(index["row_letters"], json!(qd_export::export::d17_row_letters()));
+    assert_eq!(
+        index["options"],
+        json!([3, 3]),
+        "each row's own option count is kept"
+    );
+    assert_eq!(
+        index["row_letters"],
+        json!(qd_export::export::d17_row_letters())
+    );
     let same = compare_arms(&arm, &arm).unwrap();
     assert_eq!(same.overall.argmax_agree, 2);
     assert_eq!(same.overall.max_rel_l2, 0.0);
@@ -91,7 +109,11 @@ fn a_d17_arm_round_trips_with_its_17_columns_and_compares_only_with_another_d17_
     assert!(e.contains("17"), "{e}");
     let mut bad = index.clone();
     bad["kmax"] = json!(16);
-    std::fs::write(dir.0.join("bad.index.json"), serde_json::to_vec(&bad).unwrap()).unwrap();
+    std::fs::write(
+        dir.0.join("bad.index.json"),
+        serde_json::to_vec(&bad).unwrap(),
+    )
+    .unwrap();
     let e = read_arm(
         &dir.0.join("bad.index.json"),
         &dir.0.join("merged.logits.f32"),
@@ -134,17 +156,32 @@ fn merged(tag: &str, with_d17: bool) -> Merged {
         else {
             continue;
         };
-        if !LORA_TARGET_SUFFIXES.iter().any(|s| module.ends_with(&format!(".{s}"))) {
+        if !LORA_TARGET_SUFFIXES
+            .iter()
+            .any(|s| module.ends_with(&format!(".{s}")))
+        {
             continue;
         }
         let (out, inp) = (info.shape[0], info.shape[1]);
         let seed = tensors.len() as f32 * 0.31;
-        tensors.push((format!("{module}.lora_A.weight"), vec![RANK, inp], ramp(RANK * inp, 0.5, seed)));
-        tensors.push((format!("{module}.lora_B.weight"), vec![out, RANK], ramp(out * RANK, 0.02, seed + 1.3)));
+        tensors.push((
+            format!("{module}.lora_A.weight"),
+            vec![RANK, inp],
+            ramp(RANK * inp, 0.5, seed),
+        ));
+        tensors.push((
+            format!("{module}.lora_B.weight"),
+            vec![out, RANK],
+            ramp(out * RANK, 0.02, seed + 1.3),
+        ));
     }
     assert!(!tensors.is_empty(), "the tiny tower has targets");
     if with_d17 {
-        tensors.push(("d17.delta".into(), vec![17, HIDDEN], ramp(17 * HIDDEN, 0.25, 0.4)));
+        tensors.push((
+            "d17.delta".into(),
+            vec![17, HIDDEN],
+            ramp(17 * HIDDEN, 0.25, 0.4),
+        ));
     }
     let adapter = root.0.join("adapter.safetensors");
     let plan = tensors
@@ -197,7 +234,12 @@ fn rows_file(dir: &Path) -> (PathBuf, String) {
     (p, sha)
 }
 
-fn harness(m: &Merged, out: &Path, readout: &str, edit: impl FnOnce(&mut Vec<(String, String)>)) -> (i32, String) {
+fn harness(
+    m: &Merged,
+    out: &Path,
+    readout: &str,
+    edit: impl FnOnce(&mut Vec<(String, String)>),
+) -> (i32, String) {
     let (rows, rows_sha) = rows_file(m.release.parent().unwrap());
     let model_sha = hex(sha256_file(&m.release.join("model.safetensors")).unwrap());
     let mut args: Vec<(String, String)> = vec![
@@ -237,13 +279,24 @@ fn the_d17_harness_refuses_a_release_whose_pins_or_d17_do_not_match_before_the_g
     for (needle, flag, value) in [
         ("alpha", "--expect-alpha", "8"),
         ("rank", "--expect-rank", "4"),
-        ("base", "--expect-base-sha256", "0000000000000000000000000000000000000000000000000000000000000000"),
-        ("adapter", "--expect-adapter-sha256", "1111111111111111111111111111111111111111111111111111111111111111"),
+        (
+            "base",
+            "--expect-base-sha256",
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        ),
+        (
+            "adapter",
+            "--expect-adapter-sha256",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        ),
     ] {
         let out = Temp::new("harness-out");
         let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| set(a, flag, value));
         assert_eq!(code, 2, "{needle}: {err}");
-        assert!(err.contains("refused") && err.contains(needle), "{needle}: {err}");
+        assert!(
+            err.contains("refused") && err.contains(needle),
+            "{needle}: {err}"
+        );
     }
     // The D17 file changed after the release was written.
     let d17 = m.release.join("d17.safetensors");
@@ -272,6 +325,26 @@ fn the_d17_harness_refuses_a_release_without_d17_and_letter_mode_refuses_the_d17
     assert!(err.contains("--readout"), "{err}");
 }
 
+/// Ruling R8: the window is a parameter whose default is the registration's eval/serve window
+/// (4,096); a row over it is refused before the GPU opens, never cut by the harness.
+#[test]
+fn a_row_over_the_window_is_refused_and_the_default_window_is_the_registrations() {
+    assert_eq!(qd_metal::letter_rows::EVAL_SERVE_WINDOW, 4096);
+    let m = merged("harness-window", true);
+    let out = Temp::new("harness-out");
+    // The rows file's one row is 18 ids.
+    let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
+        a.push(("--window".into(), "17".into()));
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("over the window of 17"), "{err}");
+    let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
+        a.push(("--window".into(), "4097".into()));
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--window 4097"), "{err}");
+}
+
 #[test]
 #[ignore = "GPU"]
 fn gpu_the_d17_harness_scores_all_17_rows_with_the_releases_d17() {
@@ -280,15 +353,21 @@ fn gpu_the_d17_harness_scores_all_17_rows_with_the_releases_d17() {
     let dir = out.0.join("o");
     let (code, err) = harness(&m, &dir, "d17", |_| {});
     assert_eq!(code, 0, "{err}");
-    let arm = read_arm(&dir.join("merged.index.json"), &dir.join("merged.logits.f32"), None)
-        .expect("the D17 arm");
+    let arm = read_arm(
+        &dir.join("merged.index.json"),
+        &dir.join("merged.logits.f32"),
+        None,
+    )
+    .expect("the D17 arm");
     assert_eq!(arm.format, D17_LOGITS_FORMAT);
     assert_eq!(arm.k, vec![17]);
 
     let rt = tessl::GpuRuntime::new().expect("runtime");
     let mut model = qd_metal::model::Model::load(&rt, &m.release).expect("load");
     let tok = qd_metal::tokenizer::QwenTokenizer::load(&m.release.join("tokenizer.json")).unwrap();
-    let ids: Vec<u32> = vec![18, 19, 20, 60, 28, 61, 62, 63, 1, 64, 2, 65, 3, 66, 17, 68, 69, 70];
+    let ids: Vec<u32> = vec![
+        18, 19, 20, 60, 28, 61, 62, 63, 1, 64, 2, 65, 3, 66, 17, 68, 69, 70,
+    ];
     let t = u32::try_from(ids.len()).unwrap();
     let run = model.run(&ids, 1, t, None, false, None).unwrap();
     let plain = model.score(&run, &[t - 1], tok.letter_ids()).unwrap();
@@ -298,7 +377,18 @@ fn gpu_the_d17_harness_scores_all_17_rows_with_the_releases_d17() {
     model.set_answer_delta(delta, *tok.letter_ids()).unwrap();
     let with = model.score(&run, &[t - 1], tok.letter_ids()).unwrap();
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
-    assert_eq!(bits(&arm.logits[0]), bits(&with.logits), "the harness's row is Model::score with D17");
-    assert_ne!(bits(&with.logits), bits(&plain.logits), "the release's D17 moves the 17 rows");
-    println!("p(noul) with the release's D17: {:.6}", with.logprobs[16].exp());
+    assert_eq!(
+        bits(&arm.logits[0]),
+        bits(&with.logits),
+        "the harness's row is Model::score with D17"
+    );
+    assert_ne!(
+        bits(&with.logits),
+        bits(&plain.logits),
+        "the release's D17 moves the 17 rows"
+    );
+    println!(
+        "p(noul) with the release's D17: {:.6}",
+        with.logprobs[16].exp()
+    );
 }

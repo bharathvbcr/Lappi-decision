@@ -898,11 +898,13 @@ name = "qd-train-metal"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
+ "ojas-cpu",
  "ojas-io",
  "ojas-metal",
  "ojas-model",
  "ojas-qwen35",
  "qd-export",
+ "qd-metal",
  "qd-preflight",
  "qd-train",
  "serde_json",

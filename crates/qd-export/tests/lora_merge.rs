@@ -868,7 +868,10 @@ fn header_metadata(path: &Path) -> serde_json::Map<String, Value> {
     let bytes = std::fs::read(path).unwrap();
     let n = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap())).unwrap();
     let header: Value = serde_json::from_slice(&bytes[8..8 + n]).unwrap();
-    header["__metadata__"].as_object().cloned().unwrap_or_default()
+    header["__metadata__"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default()
 }
 
 fn read_json(path: &Path) -> Value {
@@ -939,7 +942,8 @@ fn an_adapter_with_d17_merges_and_the_release_carries_d17_as_its_own_block() {
 }
 
 /// Lane B's merged file is unchanged by this lane when there is no D17: the header carries exactly
-/// the five keys it carried (so c7a3c4f5 re-merges to the same bytes), there is no D17 file, and the
+/// the keys it carried, the writer's `format` and lane B's five (so c7a3c4f5 re-merges to the same
+/// bytes), there is no D17 file, and the
 /// release's d17 block is null.
 #[test]
 fn a_merge_without_d17_keeps_lane_bs_header_and_writes_a_null_d17_block() {
@@ -952,6 +956,7 @@ fn a_merge_without_d17_keeps_lane_bs_header_and_writes_a_null_d17_block() {
     assert_eq!(
         keys,
         vec![
+            "format",
             "lora_merge_adapter_sha256",
             "lora_merge_alpha",
             "lora_merge_base_sha256",
@@ -976,19 +981,39 @@ fn a_d17_that_does_not_fit_the_tower_is_refused() {
     let cases: Vec<(RefusalKind, T)> = vec![
         (
             RefusalKind::ShapeMismatch,
-            t(D17_KEY, Dtype::F32, &[16, HIDDEN], f32_bytes(&d17_values()[..16 * HIDDEN])),
+            t(
+                D17_KEY,
+                Dtype::F32,
+                &[16, HIDDEN],
+                f32_bytes(&d17_values()[..16 * HIDDEN]),
+            ),
         ),
         (
             RefusalKind::ShapeMismatch,
-            t(D17_KEY, Dtype::F32, &[17, HIDDEN + 1], f32_bytes(&ramp(17 * (HIDDEN + 1), 0.1, 0.0))),
+            t(
+                D17_KEY,
+                Dtype::F32,
+                &[17, HIDDEN + 1],
+                f32_bytes(&ramp(17 * (HIDDEN + 1), 0.1, 0.0)),
+            ),
         ),
         (
             RefusalKind::ShapeMismatch,
-            t(D17_KEY, Dtype::F32, &[17 * HIDDEN], f32_bytes(&d17_values())),
+            t(
+                D17_KEY,
+                Dtype::F32,
+                &[17 * HIDDEN],
+                f32_bytes(&d17_values()),
+            ),
         ),
         (
             RefusalKind::Dtype,
-            t(D17_KEY, Dtype::Bf16, &[17, HIDDEN], bf16_bytes(&d17_values())),
+            t(
+                D17_KEY,
+                Dtype::Bf16,
+                &[17, HIDDEN],
+                bf16_bytes(&d17_values()),
+            ),
         ),
         (
             RefusalKind::NonFinite,
@@ -1003,7 +1028,12 @@ fn a_d17_that_does_not_fit_the_tower_is_refused() {
     }
     // Another non-LoRA key next to D17 is still refused.
     let mut a = adapter_tensors();
-    a.push(t(D17_KEY, Dtype::F32, &[17, HIDDEN], f32_bytes(&d17_values())));
+    a.push(t(
+        D17_KEY,
+        Dtype::F32,
+        &[17, HIDDEN],
+        f32_bytes(&d17_values()),
+    ));
     a.push(t("d17.other", Dtype::F32, &[2], f32_bytes(&[0.0, 1.0])));
     let c = case("d17stray", base_tensors(), a);
     refused(&c, &req(&c, 2), RefusalKind::Adapter, "not a LoRA factor");

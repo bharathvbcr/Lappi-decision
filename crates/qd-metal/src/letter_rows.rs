@@ -29,10 +29,23 @@ use serde_json::{Map, Value, json};
 
 /// The format of `<arm>.index.json`.
 pub const LOGITS_FORMAT: &str = "qd-metal-letter-logits.v1";
+/// The format of a D17 arm's index ([`write_d17_arm`]): every row holds all 17 readout logits,
+/// the 16 option letters A..P then noul (`row_letters`), whatever the row's own option count
+/// (kept as `options`). It compares only with another D17 arm.
+pub const D17_LOGITS_FORMAT: &str = "qd-metal-d17-logits.v1";
+/// The D17 readout's width: A..P and noul.
+pub const D17_WIDTH: usize = 17;
+/// The keys only a D17 index carries; extra metadata may not set them either.
+const D17_LAYOUT_KEYS: [&str; 2] = ["options", "row_letters"];
 /// `tools/job_lora_run.py` `MAX_ROWS`.
 pub const MAX_ROWS: usize = 1_000_000;
 /// `tools/job_lora_run.py` `MAX_ROW_TOKENS`.
 pub const MAX_ROW_TOKENS: usize = 4096;
+/// The eval and serve window in tokens: ruling R8 (2026-12-05) fixes registration 1's eval/serve
+/// window at 4,096 (train 2,048), the jd slots' window in `campaign/job-model-preregistered.json`.
+/// The harness's `--window` defaults to it. A row longer than the window is refused, never cut
+/// here: the cut is the registration's truncation function (lane T), not a scorer's.
+pub const EVAL_SERVE_WINDOW: usize = 4_096;
 /// `tools/job_lora_run.py` `MAX_OPTIONS`.
 pub const MAX_OPTIONS: usize = 16;
 /// A rows file larger than this is refused before it is parsed.
@@ -247,6 +260,32 @@ pub fn write_arm(
     logits: &[Vec<f32>],
     extra: &Value,
 ) -> Result<String, String> {
+    write_logits(out, arm, set, rows, logits, extra, false)
+}
+
+/// Write one arm's D17 readout, `[n, 17]` (A..P then noul for every row), and its index
+/// ([`D17_LOGITS_FORMAT`]: `k` is 17 for every row, each row's own option count is kept as
+/// `options`, and `row_letters` names the column order). A row that is not 17 wide is refused.
+pub fn write_d17_arm(
+    out: &Path,
+    arm: &str,
+    set: &str,
+    rows: &[LetterRow],
+    logits: &[Vec<f32>],
+    extra: &Value,
+) -> Result<String, String> {
+    write_logits(out, arm, set, rows, logits, extra, true)
+}
+
+fn write_logits(
+    out: &Path,
+    arm: &str,
+    set: &str,
+    rows: &[LetterRow],
+    logits: &[Vec<f32>],
+    extra: &Value,
+    d17: bool,
+) -> Result<String, String> {
     check_name("arm", arm)?;
     check_name("set", set)?;
     if rows.is_empty() || rows.len() != logits.len() {
@@ -259,20 +298,37 @@ pub fn write_arm(
     let extra = extra
         .as_object()
         .ok_or("the extra index metadata is not an object")?;
-    if let Some(clash) = LAYOUT_KEYS.iter().find(|k| extra.contains_key(**k)) {
+    let d17_keys: &[&str] = if d17 { &D17_LAYOUT_KEYS } else { &[] };
+    if let Some(clash) = LAYOUT_KEYS
+        .iter()
+        .chain(d17_keys)
+        .find(|k| extra.contains_key(**k))
+    {
         return Err(format!(
             "the extra index metadata sets the layout key {clash:?}"
         ));
     }
+    // The width each row is written at: its k, or all 17 readout rows.
+    let width = |r: &LetterRow| if d17 { D17_WIDTH } else { r.k };
     for (r, l) in rows.iter().zip(logits) {
-        if l.len() != r.k {
-            return Err(format!("row {}: {} logits for k {}", r.i, l.len(), r.k));
+        if l.len() != width(r) {
+            return Err(format!(
+                "row {}: {} logits, not {} ({})",
+                r.i,
+                l.len(),
+                width(r),
+                if d17 {
+                    "the 17 D17 rows A..P and noul"
+                } else {
+                    "its k"
+                }
+            ));
         }
         if l.iter().any(|x| !x.is_finite()) {
             return Err(format!("row {}: a non-finite letter logit {l:?}", r.i));
         }
     }
-    let kmax = rows.iter().map(|r| r.k).max().unwrap_or(0);
+    let kmax = rows.iter().map(width).max().unwrap_or(0);
     let mut bytes = Vec::with_capacity(rows.len() * kmax * 4);
     for l in logits {
         for c in 0..kmax {
@@ -293,18 +349,28 @@ pub fn write_arm(
     let sha = qd_runtime::hex(&qd_runtime::sha256(&bytes));
     let mut index: Map<String, Value> = extra.clone();
     let layout = json!({
-        "format": LOGITS_FORMAT,
+        "format": if d17 { D17_LOGITS_FORMAT } else { LOGITS_FORMAT },
         "set": set,
         "arm": arm,
         "n": rows.len(),
         "kmax": kmax,
-        "k": rows.iter().map(|r| r.k).collect::<Vec<_>>(),
+        "k": rows.iter().map(width).collect::<Vec<_>>(),
         "slots": rows.iter().map(|r| r.slot.as_str()).collect::<Vec<_>>(),
         "ordinals": rows.iter().map(|r| r.i).collect::<Vec<_>>(),
         "logits_sha256": sha,
     });
     if let Value::Object(m) = layout {
         index.extend(m);
+    }
+    if d17 {
+        index.insert(
+            "options".into(),
+            json!(rows.iter().map(|r| r.k).collect::<Vec<_>>()),
+        );
+        index.insert(
+            "row_letters".into(),
+            json!(qd_export::export::d17_row_letters()),
+        );
     }
     let index_bytes = serde_json::to_vec(&Value::Object(index)).map_err(|e| e.to_string())?;
     write_new(&logits_path, &bytes)?;
@@ -377,9 +443,10 @@ pub fn read_arm(index: &Path, logits: &Path, expect_sha256: Option<&str>) -> Res
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    if format != LOGITS_FORMAT && format != TORCH_LOGITS_FORMAT {
+    let d17 = format == D17_LOGITS_FORMAT;
+    if format != LOGITS_FORMAT && format != TORCH_LOGITS_FORMAT && !d17 {
         return Err(format!(
-            "{}: format {format:?} is neither {LOGITS_FORMAT} nor {TORCH_LOGITS_FORMAT}",
+            "{}: format {format:?} is not {LOGITS_FORMAT}, {TORCH_LOGITS_FORMAT} or {D17_LOGITS_FORMAT}",
             index.display()
         ));
     }
@@ -392,10 +459,35 @@ pub fn read_arm(index: &Path, logits: &Path, expect_sha256: Option<&str>) -> Res
     let kmax = iv
         .get("kmax")
         .and_then(Value::as_u64)
-        .and_then(|x| usize::try_from(x).ok())
-        .filter(|k| (2..=MAX_OPTIONS).contains(k))
-        .ok_or_else(|| format!("{}: kmax is not 2..={MAX_OPTIONS}", index.display()))?;
+        .and_then(|x| usize::try_from(x).ok());
+    let kmax = if d17 {
+        kmax.filter(|k| *k == D17_WIDTH).ok_or_else(|| {
+            format!(
+                "{}: a D17 index has kmax {kmax:?}, not {D17_WIDTH}",
+                index.display()
+            )
+        })?
+    } else {
+        kmax.filter(|k| (2..=MAX_OPTIONS).contains(k))
+            .ok_or_else(|| format!("{}: kmax is not 2..={MAX_OPTIONS}", index.display()))?
+    };
     let k = usize_list(&iv, "k")?;
+    if d17 {
+        if let Some(bad) = k.iter().find(|x| **x != D17_WIDTH) {
+            return Err(format!(
+                "{}: a D17 index has a k of {bad}; every row holds all {D17_WIDTH}",
+                index.display()
+            ));
+        }
+        let letters = iv.get("row_letters").and_then(Value::as_str);
+        let want = qd_export::export::d17_row_letters();
+        if letters != Some(want.as_str()) {
+            return Err(format!(
+                "{}: row_letters is {letters:?}, not {want:?}",
+                index.display()
+            ));
+        }
+    }
     let ordinals: Vec<u64> = usize_list(&iv, "ordinals")?
         .into_iter()
         .map(|x| x as u64)
@@ -573,6 +665,14 @@ fn rel_l2(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
 /// Compare `a` with `reference` row by row. Refused unless both read the same rows in the same
 /// order (ordinals, slots and k equal).
 pub fn compare_arms(a: &Arm, reference: &Arm) -> Result<ParityReport, String> {
+    let is_d17 = |x: &Arm| x.format == D17_LOGITS_FORMAT;
+    if is_d17(a) != is_d17(reference) {
+        return Err(format!(
+            "the two arms are different readouts ({} against {}): a D17 arm's 17 rows compare only \
+             with another D17 arm",
+            a.format, reference.format
+        ));
+    }
     if a.ordinals != reference.ordinals {
         return Err("the two arms list different row ordinals".into());
     }

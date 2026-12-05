@@ -50,7 +50,16 @@
 //! not F32, not 2-D or not finite; ranks disagree; the adapter names a module the base lacks or
 //! leaves a base target unmerged; a factor's shape does not fit its base weight; the base is split
 //! over more than one shard or its index disagrees with its shard; a merged value is not finite in
-//! the output dtype.
+//! the output dtype; the base holds a release manifest (it is a release, not a base snapshot);
+//! `d17.delta` is not F32 `[17, H]` with `H` the base's hidden size, or not finite.
+//!
+//! **D17 (lane W, 2026-12-04).** An adapter may carry [`D17_KEY`] (`d17.delta`, the 17-row readout
+//! delta a LoRA+D17 run trains). It is not folded into the tower: the merge copies it bit for bit
+//! into `d17.safetensors` and names its data hash in the tower's header ([`META_D17`], written
+//! only when D17 is present, so a merge without D17 writes exactly lane B's bytes). Every merge
+//! also writes `release_manifest.json` ([`RELEASE_FORMAT`]): the pins, every file's size and hash,
+//! and the `d17` block qd-metal's loader binds; [`verify_merged_release`] is its admission, and the
+//! merge runs it on what it wrote before the output appears.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -59,8 +68,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use sha2::{Digest, Sha256};
+
 use crate::bf16::{bf16_bits_to_f32, f32_to_bf16_rne};
-use crate::export::{read_small, refuse};
+use crate::export::{D17_FILE, d17_block, d17_row_letters, read_small, refuse};
+use crate::layout::{D17_ROWS, D17_TENSOR};
 use crate::refusal::{Refusal, RefusalKind, Result};
 use crate::safetensors::{
     CHUNK_BYTES, Dtype, PlannedTensor, SafeTensorsFile, TensorInfo, Writer, sha256_file,
@@ -89,6 +101,27 @@ pub const MODEL_FILE: &str = "model.safetensors";
 pub const MANIFEST_FILE: &str = "lora-merge.json";
 pub const MANIFEST_FORMAT: &str = "qd-lora-merge.v1";
 const INDEX_FILE: &str = "model.safetensors.index.json";
+
+/// The adapter key of the 17-row readout delta (`[17, H]` F32, rows A..P then noul) a LoRA+D17
+/// run trains beside its factors. It is not folded into the tower: the merge writes it as the
+/// release's own D17 block, which qd-metal serves as `embed[answer ids] + D17`.
+pub const D17_KEY: &str = "d17.delta";
+/// The release manifest a merge writes beside the merged tower (the name qd-metal's D17 loader
+/// reads), in [`RELEASE_FORMAT`].
+pub use crate::export::MANIFEST_FILE as RELEASE_MANIFEST_FILE;
+/// A merged release's manifest format. `qd_runtime::release::Release::open` reads only an
+/// export's format (it needs calibration, trained families and an expected identity) and refuses
+/// this one; [`verify_merged_release`] is this format's admission.
+pub const RELEASE_FORMAT: &str = "qd-lora-merged-release.v1";
+/// The merged tower's header keys, which bind the tower to its pins.
+pub const META_ADAPTER: &str = "lora_merge_adapter_sha256";
+pub const META_ALPHA: &str = "lora_merge_alpha";
+pub const META_BASE: &str = "lora_merge_base_sha256";
+pub const META_FORMAT: &str = "lora_merge_format";
+pub const META_RANK: &str = "lora_merge_rank";
+/// Written only when the adapter carries D17 (so a merge without D17 writes lane B's bytes): the
+/// sha256 of the D17 tensor's data, so a tower cannot be paired with another run's D17.
+pub const META_D17: &str = "lora_merge_d17_sha256";
 /// The largest rank admitted; the trainer's is 16.
 pub const MAX_RANK: usize = 256;
 /// The largest side file copied (tokenizer.json is about 11 MiB).
@@ -350,6 +383,28 @@ pub struct MergeSummary {
     pub model_sha256: String,
     /// Side files copied from the base snapshot, `(name, sha256)`, in name order.
     pub files: Vec<(String, String)>,
+    /// The D17 block written beside the tower, when the adapter carries `d17.delta`.
+    pub d17: Option<D17Binding>,
+}
+
+/// A release's D17 as [`verify_merged_release`] bound it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct D17Binding {
+    /// The tower's hidden size (`embed_tokens` columns), which D17's rows match.
+    pub hidden: usize,
+    /// sha256 of `d17.safetensors`.
+    pub file_sha256: String,
+    /// sha256 of the D17 tensor's data (the value the tower's `lora_merge_d17_sha256` names).
+    pub content_sha256: String,
+}
+
+/// A merged release that [`verify_merged_release`] admitted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MergedRelease {
+    pub pins: AdapterPins,
+    /// sha256 of the merged tower, `model.safetensors`.
+    pub model_sha256: String,
+    pub d17: Option<D17Binding>,
 }
 
 fn hex(b: [u8; 32]) -> String {
@@ -364,6 +419,11 @@ fn adapter_err(msg: impl Into<String>) -> Refusal {
 type Factor = (String, TensorInfo);
 /// A module's two factors as they are found: `(lora_A, lora_B)`.
 type FactorPair = (Option<Factor>, Option<Factor>);
+
+/// The adapter's D17 tensor, checked to be F32 `[17, H]` and finite.
+struct D17Src {
+    info: TensorInfo,
+}
 
 /// One target: the base weight and its two factors, values in memory.
 struct Target {
@@ -409,6 +469,16 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
     }
 
     let (shard, index_names) = locate_base(&req.base_snapshot)?;
+    let marker = req.base_snapshot.join(RELEASE_MANIFEST_FILE);
+    if fs::symlink_metadata(&marker).is_ok() {
+        return Err(refuse(
+            RefusalKind::SourceFormat,
+            format!(
+                "{}: the base holds {RELEASE_MANIFEST_FILE}, so it is a release, not a base snapshot; merge into the snapshot it was made from",
+                req.base_snapshot.display()
+            ),
+        ));
+    }
     let base = SafeTensorsFile::open(&shard)?;
     let base_sha256 = hex(base.sha256()?);
     if base_sha256 != req.base_sha256 {
@@ -425,7 +495,7 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
         check_index(&names, &base)?;
     }
     let adapter = SafeTensorsFile::open(&req.adapter)?;
-    let (rank, targets) = plan(&base, &adapter)?;
+    let (rank, targets, d17) = plan(&base, &adapter)?;
     if rank != req.rank {
         return Err(adapter_err(format!(
             "the adapter's rank is {rank}, not the pinned rank {}",
@@ -462,6 +532,8 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
         scaling,
         &targets,
         &adapter_sha256,
+        &adapter,
+        d17.as_ref(),
     );
     let finished = written.and_then(|summary| {
         if fs::symlink_metadata(&req.out).is_ok() {
@@ -589,10 +661,18 @@ fn read_f32(f: &SafeTensorsFile, name: &str, info: &TensorInfo) -> Result<Vec<f3
 }
 
 /// Pair the adapter's factors, check them against the base, and read them.
-fn plan(base: &SafeTensorsFile, adapter: &SafeTensorsFile) -> Result<(usize, Vec<Target>)> {
+fn plan(
+    base: &SafeTensorsFile,
+    adapter: &SafeTensorsFile,
+) -> Result<(usize, Vec<Target>, Option<D17Src>)> {
     // module -> (A, B)
     let mut pairs: BTreeMap<String, FactorPair> = BTreeMap::new();
+    let mut d17 = None;
     for (name, info) in adapter.tensors() {
+        if name == D17_KEY {
+            d17 = Some(check_d17(base, adapter, info)?);
+            continue;
+        }
         let (module, is_a) = if let Some(m) = name.strip_suffix(".lora_A.weight") {
             (m, true)
         } else if let Some(m) = name.strip_suffix(".lora_B.weight") {
@@ -714,7 +794,54 @@ fn plan(base: &SafeTensorsFile, adapter: &SafeTensorsFile) -> Result<(usize, Vec
         )));
     }
     let r = rank.map(|(r, _)| r).unwrap_or_default();
-    Ok((r, targets))
+    Ok((r, targets, d17))
+}
+
+/// The tower's hidden size: the column count of its `embed_tokens`.
+fn tower_hidden(f: &SafeTensorsFile) -> Option<usize> {
+    let e = f
+        .tensors()
+        .get(&format!("{TEXT_PREFIX}embed_tokens.weight"))?;
+    match e.shape.as_slice() {
+        [_, h] => Some(*h),
+        _ => None,
+    }
+}
+
+/// `d17.delta` must be F32 `[17, H]` with `H` the base's hidden size, every value finite.
+fn check_d17(
+    base: &SafeTensorsFile,
+    adapter: &SafeTensorsFile,
+    info: &TensorInfo,
+) -> Result<D17Src> {
+    if info.dtype != Dtype::F32 {
+        return Err(refuse(
+            RefusalKind::Dtype,
+            format!(
+                "{D17_KEY} is {}, not F32: D17 is the f32 delta the loader adds to the answer rows",
+                info.dtype.as_str()
+            ),
+        ));
+    }
+    let Some(hidden) = tower_hidden(base) else {
+        return Err(refuse(
+            RefusalKind::SourceFormat,
+            format!(
+                "{D17_KEY}: the base has no 2-D {TEXT_PREFIX}embed_tokens.weight to size it by"
+            ),
+        ));
+    };
+    if info.shape != [D17_ROWS, hidden] {
+        return Err(refuse(
+            RefusalKind::ShapeMismatch,
+            format!(
+                "{D17_KEY} has shape {:?}; D17 is [{D17_ROWS}, {hidden}] (A..P and noul by the tower's hidden size)",
+                info.shape
+            ),
+        ));
+    }
+    read_f32(adapter, D17_KEY, info)?;
+    Ok(D17Src { info: info.clone() })
 }
 
 /// `W + scaling * B A` for one target, in the base's dtype, and what the dtype kept.
@@ -826,8 +953,24 @@ fn write_snapshot(
     scaling: f64,
     targets: &[Target],
     adapter_sha256: &str,
+    adapter: &SafeTensorsFile,
+    d17: Option<&D17Src>,
 ) -> Result<MergeSummary> {
     let base_sha256 = base_sha256.to_string();
+    // D17's bytes, copied bit for bit, and the hash of its data the tower's header will carry.
+    let d17 = match d17 {
+        Some(s) => {
+            let mut raw = vec![
+                0u8;
+                usize::try_from(s.info.nbytes())
+                    .map_err(|e| refuse(RefusalKind::Io, e.to_string()))?
+            ];
+            adapter.read_tensor_range(&s.info, 0, &mut raw)?;
+            let content = sha256_hex(&raw);
+            Some((s, raw, content))
+        }
+        None => None,
+    };
     let by_name: BTreeMap<&str, &Target> =
         targets.iter().map(|t| (t.base_name.as_str(), t)).collect();
     let plan: Vec<PlannedTensor> = base
@@ -839,16 +982,19 @@ fn write_snapshot(
             shape: info.shape.clone(),
         })
         .collect();
-    let metadata: BTreeMap<String, String> = [
-        ("lora_merge_adapter_sha256", adapter_sha256.to_string()),
-        ("lora_merge_alpha", req.alpha.to_string()),
-        ("lora_merge_base_sha256", base_sha256.clone()),
-        ("lora_merge_format", MANIFEST_FORMAT.to_string()),
-        ("lora_merge_rank", rank.to_string()),
+    let mut metadata: BTreeMap<String, String> = [
+        (META_ADAPTER, adapter_sha256.to_string()),
+        (META_ALPHA, req.alpha.to_string()),
+        (META_BASE, base_sha256.clone()),
+        (META_FORMAT, MANIFEST_FORMAT.to_string()),
+        (META_RANK, rank.to_string()),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v))
     .collect();
+    if let Some((_, _, content)) = &d17 {
+        metadata.insert(META_D17.to_string(), content.clone());
+    }
     let model_path = staging.join(MODEL_FILE);
     let mut w = Writer::create_with_metadata(&model_path, plan, &metadata)?;
     let mut merged = Vec::with_capacity(targets.len());
@@ -885,6 +1031,7 @@ fn write_snapshot(
     let model_sha256 = hex(written.sha256);
 
     let mut files = Vec::new();
+    let mut side_bytes = Vec::new();
     let mut entries: Vec<_> = io(&req.base_snapshot, fs::read_dir(&req.base_snapshot))?
         .collect::<std::io::Result<Vec<_>>>()
         .map_err(|e| Refusal::io(&req.base_snapshot, e))?;
@@ -918,10 +1065,37 @@ fn write_snapshot(
                 format!("{name} did not copy intact"),
             ));
         }
+        side_bytes.push(meta.len());
         files.push((name, hex(b)));
     }
 
-    let manifest = json!({
+    // d17.safetensors: the one tensor `delta`, F32, bit for bit.
+    let d17_written = match &d17 {
+        Some((s, raw, content)) => {
+            let path = staging.join(D17_FILE);
+            let mut w = Writer::create(
+                &path,
+                vec![PlannedTensor {
+                    name: D17_TENSOR.to_string(),
+                    dtype: Dtype::F32,
+                    shape: s.info.shape.clone(),
+                }],
+            )?;
+            w.begin(D17_TENSOR)?;
+            w.write(raw)?;
+            w.end()?;
+            let f = w.finish()?;
+            Some((
+                hex(f.sha256),
+                f.bytes,
+                content.clone(),
+                s.info.shape.clone(),
+            ))
+        }
+        None => None,
+    };
+
+    let mut manifest = json!({
         "format": MANIFEST_FORMAT,
         "rule": "W' = round_bf16_rne(round_f32(W + (alpha / r) * sum_k B[o, k] * A[k, i])) with the sum in f64 (an F32 base target skips the bf16 round); every other base tensor copied byte for byte",
         "base": {
@@ -944,16 +1118,75 @@ fn write_snapshot(
         "output": {"model": MODEL_FILE, "model_sha256": model_sha256, "bytes": written.bytes},
         "files": files.iter().map(|(n, s)| (n.clone(), Value::from(s.clone()))).collect::<serde_json::Map<_, _>>(),
     });
-    let mpath = staging.join(MANIFEST_FILE);
-    let text = serde_json::to_string_pretty(&manifest)
-        .map_err(|e| refuse(RefusalKind::Io, e.to_string()))?;
-    let mut f = io(
-        &mpath,
-        File::options().write(true).create_new(true).open(&mpath),
-    )?;
-    io(&mpath, f.write_all(text.as_bytes()))?;
-    io(&mpath, f.write_all(b"\n"))?;
-    io(&mpath, f.sync_all())?;
+    if let Some((sha, bytes, content, shape)) = &d17_written {
+        manifest["d17"] = json!({
+            "file": D17_FILE, "sha256": sha, "bytes": bytes, "content_sha256": content,
+            "shape": shape, "tensor": D17_TENSOR, "source_key": D17_KEY,
+        });
+    }
+    let record_bytes = write_json_new(&staging.join(MANIFEST_FILE), &manifest)?;
+
+    // The release manifest: the pins, every file's hash, and the d17 block qd-metal's loader binds.
+    let mut listed = serde_json::Map::new();
+    let mut list = |name: &str, sha: String, bytes: u64| {
+        listed.insert(name.to_string(), json!({"sha256": sha, "bytes": bytes}));
+    };
+    list(MODEL_FILE, model_sha256.clone(), written.bytes);
+    for ((name, sha), bytes) in files.iter().zip(&side_bytes) {
+        list(name, sha.clone(), *bytes);
+    }
+    list(
+        MANIFEST_FILE,
+        sha256_hex(&record_bytes),
+        u64::try_from(record_bytes.len()).map_err(|e| refuse(RefusalKind::Io, e.to_string()))?,
+    );
+    let d17_json = match &d17_written {
+        Some((sha, bytes, content, shape)) => {
+            list(D17_FILE, sha.clone(), *bytes);
+            let mut b = d17_block(sha, shape[1], shape);
+            b["content_sha256"] = json!(content);
+            b
+        }
+        None => Value::Null,
+    };
+    let release = json!({
+        "format": RELEASE_FORMAT,
+        "tool": "qd-merge-lora",
+        "tool_version": env!("CARGO_PKG_VERSION"),
+        "admission": "qd_export::lora_merge::verify_merged_release: every file listed here is re-hashed, \
+                      an unlisted file is refused, the lora pins must equal the tower header's \
+                      lora_merge_* keys (and the caller's, when given), and the d17 block must bind \
+                      its file, its content and the tower. qd_runtime::release::Release::open reads \
+                      only an export's format and refuses this one.",
+        "loader": {
+            "crate": "qd-metal",
+            "weights": MODEL_FILE,
+            "tensor_prefix": TEXT_PREFIX,
+            "d17": format!("{D17_FILE} (when the adapter carried {D17_KEY}; qd-metal serves embed[answer ids] + D17)"),
+        },
+        "lora": {
+            "base_safetensors_sha256": base_sha256,
+            "adapter_sha256": adapter_sha256,
+            "rank": rank,
+            "alpha": req.alpha,
+            "scaling": scaling,
+        },
+        "merge_record": MANIFEST_FILE,
+        "train_row": req.train_row.as_ref().map(|t| json!({
+            "ledger": t.ledger.display().to_string(), "run_id": t.run_id, "epoch": t.epoch,
+        })),
+        "d17": d17_json,
+        "files": listed,
+    });
+    write_json_new(&staging.join(RELEASE_MANIFEST_FILE), &release)?;
+    // The merge admits what it wrote by the same check a reader runs.
+    let pins = AdapterPins {
+        base_sha256: base_sha256.clone(),
+        adapter_sha256: adapter_sha256.to_string(),
+        rank,
+        alpha: req.alpha,
+    };
+    let verified = verify_merged_release(staging, Some(&pins))?;
 
     Ok(MergeSummary {
         out: req.out.clone(),
@@ -966,5 +1199,326 @@ fn write_snapshot(
         adapter_sha256: adapter_sha256.to_string(),
         model_sha256,
         files,
+        d17: verified.d17,
+    })
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut a = [0u8; 32];
+    a.copy_from_slice(&Sha256::digest(bytes));
+    hex(a)
+}
+
+/// Write `v` pretty-printed plus a newline to a new file (refused if it exists); the bytes written.
+fn write_json_new(path: &Path, v: &Value) -> Result<Vec<u8>> {
+    let mut text = serde_json::to_string_pretty(v)
+        .map_err(|e| refuse(RefusalKind::Io, e.to_string()))?
+        .into_bytes();
+    text.push(b'\n');
+    let mut f = io(
+        path,
+        File::options().write(true).create_new(true).open(path),
+    )?;
+    io(path, f.write_all(&text))?;
+    io(path, f.sync_all())?;
+    Ok(text)
+}
+
+fn release_err(msg: impl Into<String>) -> Refusal {
+    refuse(RefusalKind::Release, msg)
+}
+
+/// A refusal from a reader, re-kinded as the release's.
+fn as_release(e: Refusal) -> Refusal {
+    release_err(e.detail)
+}
+
+/// Whether `dir`'s release manifest names [`RELEASE_FORMAT`] (a merged release, admitted by
+/// [`verify_merged_release`] rather than by `Release::open`). An absent or unreadable manifest is
+/// not one.
+pub fn is_merged_release(dir: &Path) -> bool {
+    read_small(&dir.join(RELEASE_MANIFEST_FILE), RefusalKind::Release)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|m| m.get("format").and_then(Value::as_str) == Some(RELEASE_FORMAT))
+}
+
+/// Admit a merged release: its manifest is [`RELEASE_FORMAT`]; every file it lists has the
+/// recorded size and sha256 and no other file is there; its LoRA pins equal the ones the merged
+/// tower's header carries (and `expected`'s, when given); and its `d17` block, when present,
+/// binds `d17.safetensors` by file hash, data hash (also in the tower's header), hidden size, row
+/// order and shape. Anything else is refused with [`RefusalKind::Release`].
+pub fn verify_merged_release(dir: &Path, expected: Option<&AdapterPins>) -> Result<MergedRelease> {
+    let mpath = dir.join(RELEASE_MANIFEST_FILE);
+    let m: Value = serde_json::from_slice(&read_small(&mpath, RefusalKind::Release)?)
+        .map_err(|e| release_err(format!("{}: not JSON: {e}", mpath.display())))?;
+    let format = m.get("format").and_then(Value::as_str);
+    if format != Some(RELEASE_FORMAT) {
+        return Err(release_err(format!(
+            "{}: format is {format:?}, not {RELEASE_FORMAT:?}",
+            mpath.display()
+        )));
+    }
+
+    // Every listed file, re-hashed; nothing unlisted.
+    let Some(files) = m.get("files").and_then(Value::as_object) else {
+        return Err(release_err(format!("{}: no files object", mpath.display())));
+    };
+    let mut listed: BTreeMap<String, String> = BTreeMap::new();
+    for (name, entry) in files {
+        if name.is_empty()
+            || name.contains('/')
+            || name.starts_with('.')
+            || name == RELEASE_MANIFEST_FILE
+        {
+            return Err(release_err(format!(
+                "files names {name:?}, which is not a file of the release"
+            )));
+        }
+        let want = entry
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| is_hex64(s))
+            .ok_or_else(|| release_err(format!("files.{name}.sha256 is not 64 hex")))?;
+        let want_bytes = entry
+            .get("bytes")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| release_err(format!("files.{name}.bytes is not a byte count")))?;
+        let p = dir.join(name);
+        let meta = fs::symlink_metadata(&p).map_err(|e| {
+            release_err(format!(
+                "{name} is listed in the manifest's files but cannot be read: {e}"
+            ))
+        })?;
+        if !meta.is_file() {
+            return Err(release_err(format!(
+                "{name} is listed in the manifest's files but is not a regular file"
+            )));
+        }
+        if meta.len() != want_bytes {
+            return Err(release_err(format!(
+                "{name} is {} bytes; the manifest's files entry records {want_bytes}",
+                meta.len()
+            )));
+        }
+        let got = hex(sha256_file(&p).map_err(as_release)?);
+        if got != want {
+            return Err(release_err(format!(
+                "{name}: sha256 is {got}; the manifest's files entry records {want}"
+            )));
+        }
+        listed.insert(name.clone(), got);
+    }
+    let entries = fs::read_dir(dir).map_err(|e| release_err(format!("{}: {e}", dir.display())))?;
+    for e in entries {
+        let e = e.map_err(|e| release_err(format!("{}: {e}", dir.display())))?;
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') || name == RELEASE_MANIFEST_FILE || listed.contains_key(&name) {
+            continue;
+        }
+        return Err(release_err(format!(
+            "{name} is in the release but not listed in its manifest's files"
+        )));
+    }
+    let Some(model_sha256) = listed.get(MODEL_FILE).cloned() else {
+        return Err(release_err(format!(
+            "the manifest's files do not list {MODEL_FILE}"
+        )));
+    };
+
+    // The pins the manifest records.
+    let Some(lora) = m.get("lora").and_then(Value::as_object) else {
+        return Err(release_err(format!("{}: no lora object", mpath.display())));
+    };
+    let hex_pin = |k: &str| {
+        lora.get(k)
+            .and_then(Value::as_str)
+            .filter(|s| is_hex64(s))
+            .map(str::to_string)
+            .ok_or_else(|| release_err(format!("lora.{k} is not 64 hex")))
+    };
+    let num_pin = |k: &str| {
+        lora.get(k)
+            .and_then(Value::as_u64)
+            .ok_or_else(|| release_err(format!("lora.{k} is not a whole number")))
+    };
+    let pins = AdapterPins {
+        base_sha256: hex_pin("base_safetensors_sha256")?,
+        adapter_sha256: hex_pin("adapter_sha256")?,
+        rank: usize::try_from(num_pin("rank")?)
+            .map_err(|e| release_err(format!("lora.rank: {e}")))?,
+        alpha: u32::try_from(num_pin("alpha")?)
+            .map_err(|e| release_err(format!("lora.alpha: {e}")))?,
+    };
+
+    // D17: present in the manifest exactly when its file is listed, and bound to it.
+    let tower = SafeTensorsFile::open(&dir.join(MODEL_FILE)).map_err(as_release)?;
+    let block = m.get("d17").filter(|b| !b.is_null());
+    let d17 = match (block, listed.get(D17_FILE)) {
+        (None, None) => None,
+        (None, Some(_)) => {
+            return Err(release_err(format!(
+                "the manifest's d17 is null but {D17_FILE} is listed: an unbound D17 is not served"
+            )));
+        }
+        (Some(_), None) => {
+            return Err(release_err(format!(
+                "the manifest records a d17 block but its files do not list {D17_FILE}"
+            )));
+        }
+        (Some(b), Some(file_sha)) => Some(bind_d17(dir, b, file_sha, &tower)?),
+    };
+
+    // The tower's own header must name the same pins (and the same D17).
+    let want: [(&str, &str, Option<String>); 6] = [
+        (
+            META_FORMAT,
+            "merge format",
+            Some(MANIFEST_FORMAT.to_string()),
+        ),
+        (
+            META_BASE,
+            "lora.base_safetensors_sha256",
+            Some(pins.base_sha256.clone()),
+        ),
+        (
+            META_ADAPTER,
+            "lora.adapter_sha256",
+            Some(pins.adapter_sha256.clone()),
+        ),
+        (META_RANK, "lora.rank", Some(pins.rank.to_string())),
+        (META_ALPHA, "lora.alpha", Some(pins.alpha.to_string())),
+        (
+            META_D17,
+            "d17.content_sha256",
+            d17.as_ref().map(|d| d.content_sha256.clone()),
+        ),
+    ];
+    let header = tower.metadata();
+    let differ: Vec<String> = want
+        .iter()
+        .filter(|(k, _, v)| header.get(*k) != v.as_ref())
+        .map(|(k, field, v)| {
+            format!(
+                "the tower's header {k} is {:?}, the manifest's {field} is {v:?}",
+                header.get(*k)
+            )
+        })
+        .collect();
+    if !differ.is_empty() {
+        return Err(release_err(format!(
+            "{MODEL_FILE} is not the tower this release's manifest records: {}",
+            differ.join("; ")
+        )));
+    }
+
+    if let Some(x) = expected {
+        let mut differ = Vec::new();
+        if x.base_sha256 != pins.base_sha256 {
+            differ.push(format!(
+                "base_safetensors_sha256: expected {}, the release's is {}",
+                x.base_sha256, pins.base_sha256
+            ));
+        }
+        if x.adapter_sha256 != pins.adapter_sha256 {
+            differ.push(format!(
+                "adapter_sha256: expected {}, the release's is {}",
+                x.adapter_sha256, pins.adapter_sha256
+            ));
+        }
+        if x.rank != pins.rank {
+            differ.push(format!(
+                "rank: expected {}, the release's is {}",
+                x.rank, pins.rank
+            ));
+        }
+        if x.alpha != pins.alpha {
+            differ.push(format!(
+                "alpha: expected {}, the release's is {}",
+                x.alpha, pins.alpha
+            ));
+        }
+        if !differ.is_empty() {
+            return Err(release_err(format!(
+                "the release is not the one the caller pinned: {}",
+                differ.join("; ")
+            )));
+        }
+    }
+    Ok(MergedRelease {
+        pins,
+        model_sha256,
+        d17,
+    })
+}
+
+/// The `d17` block against `d17.safetensors` (already re-hashed to `file_sha`) and the tower.
+fn bind_d17(dir: &Path, b: &Value, file_sha: &str, tower: &SafeTensorsFile) -> Result<D17Binding> {
+    let recorded = b.get("sha256").and_then(Value::as_str);
+    if recorded != Some(file_sha) {
+        return Err(release_err(format!(
+            "d17.sha256 is {recorded:?}; {D17_FILE} hashes to {file_sha}"
+        )));
+    }
+    let want_letters = d17_row_letters();
+    let letters = b.get("row_letters").and_then(Value::as_str);
+    if letters != Some(want_letters.as_str()) {
+        return Err(release_err(format!(
+            "d17.row_letters is {letters:?}, not {want_letters:?} (A..P then noul)"
+        )));
+    }
+    let rows = b.get("rows").and_then(Value::as_u64);
+    if rows != u64::try_from(D17_ROWS).ok() {
+        return Err(release_err(format!("d17.rows is {rows:?}, not {D17_ROWS}")));
+    }
+    let Some(hidden) = tower_hidden(tower) else {
+        return Err(release_err(format!(
+            "{MODEL_FILE} has no 2-D {TEXT_PREFIX}embed_tokens.weight to bind d17.hidden_size to"
+        )));
+    };
+    let h = b.get("hidden_size").and_then(Value::as_u64);
+    if h != u64::try_from(hidden).ok() {
+        return Err(release_err(format!(
+            "d17.hidden_size is {h:?}; the tower's hidden size is {hidden}"
+        )));
+    }
+    let f = SafeTensorsFile::open(&dir.join(D17_FILE)).map_err(as_release)?;
+    let names: Vec<&String> = f.tensors().keys().collect();
+    let Some(info) = f.tensors().get(D17_TENSOR).filter(|_| names.len() == 1) else {
+        return Err(release_err(format!(
+            "{D17_FILE} holds {names:?}, not the one tensor {D17_TENSOR:?}"
+        )));
+    };
+    if info.dtype != Dtype::F32 || info.shape != [D17_ROWS, hidden] {
+        return Err(release_err(format!(
+            "{D17_FILE}: {D17_TENSOR} is {} {:?}, not F32 [{D17_ROWS}, {hidden}]",
+            info.dtype.as_str(),
+            info.shape
+        )));
+    }
+    let mut raw =
+        vec![0u8; usize::try_from(info.nbytes()).map_err(|e| release_err(e.to_string()))?];
+    f.read_tensor_range(info, 0, &mut raw).map_err(as_release)?;
+    if let Some((i, v)) = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .enumerate()
+        .find(|(_, v)| !v.is_finite())
+    {
+        return Err(release_err(format!("{D17_FILE}: element {i} is {v}")));
+    }
+    let content = sha256_hex(&raw);
+    let want = b.get("content_sha256").and_then(Value::as_str);
+    if want != Some(content.as_str()) {
+        return Err(release_err(format!(
+            "d17.content_sha256 is {want:?}; the data in {D17_FILE} hashes to {content}"
+        )));
+    }
+    Ok(D17Binding {
+        hidden,
+        file_sha256: file_sha.to_string(),
+        content_sha256: content,
     })
 }

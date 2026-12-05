@@ -53,6 +53,26 @@ pub const KNOWN_AVERAGED_PREREGISTRATIONS: [(&str, &str); 1] = [(
 
 /// The D17 row order recorded in the manifest and required by the loader: the 16 option letters,
 /// then noul (`qd_runtime::render::OPTION_LETTERS` + `NOUL_LETTER`).
+/// The manifest's `d17` block for a D17 file whose sha256 is `sha256`: what
+/// `qd_metal::weights::open_answer_delta` binds the file by (`sha256`, `hidden_size`,
+/// `row_letters`). One builder for the export and the LoRA merge's release, so the two cannot
+/// drift.
+pub fn d17_block(sha256: &str, hidden: usize, shape: &[usize]) -> Value {
+    json!({
+        "file": D17_FILE,
+        "sha256": sha256,
+        "rows": D17_ROWS,
+        "hidden_size": hidden,
+        "tensor": D17_TENSOR,
+        "dtype": "F32",
+        "row_letters": d17_row_letters(),
+        "serving": "embed[answer ids] + D17: answer row i is the embedding row of answer id i plus \
+                    D17's row for that letter, summed in f32; D17 = 0 reproduces the \
+                    tied-embedding readout bit for bit",
+        "shape": shape,
+    })
+}
+
 pub fn d17_row_letters() -> String {
     qd_runtime::render::OPTION_LETTERS
         .iter()
@@ -1887,19 +1907,7 @@ fn write_release(
             "num_hidden_layers": plan.layout.layer_kinds.len(),
         },
         "span_head": span_head_block(plan, &head_sha),
-        "d17": plan.d17.first().map(|(_, info)| json!({
-            "file": D17_FILE,
-            "sha256": shas[D17_FILE],
-            "rows": D17_ROWS,
-            "hidden_size": plan.layout.hidden,
-            "tensor": D17_TENSOR,
-            "dtype": "F32",
-            "row_letters": d17_row_letters(),
-            "serving": "embed[answer ids] + D17: answer row i is the embedding row of answer id i plus \
-                        D17's row for that letter, summed in f32; D17 = 0 reproduces the \
-                        tied-embedding readout bit for bit",
-            "shape": info.shape,
-        })),
+        "d17": plan.d17.first().map(|(_, info)| d17_block(&shas[D17_FILE], plan.layout.hidden, &info.shape)),
         "dropped_extras": plan.dropped.iter().map(|d| json!({"name": d.name, "reason": d.reason})).collect::<Vec<_>>(),
         "calibration": calibration,
         // What goes together: this tower, served under this config.json, with this tokenizer, in

@@ -137,6 +137,19 @@ fn main() -> ExitCode {
             for (name, sha) in &s.files {
                 println!("{sha}  {name}");
             }
+            match &s.d17 {
+                Some(d) => {
+                    println!("{}  d17.safetensors", d.file_sha256);
+                    println!(
+                        "d17: [17, {}] F32, data sha256 {} (named in the tower's header)",
+                        d.hidden, d.content_sha256
+                    );
+                }
+                None => println!("d17: none (the adapter carries no d17.delta)"),
+            }
+            println!(
+                "release manifest: release_manifest.json (qd-lora-merged-release.v1), verified"
+            );
             ExitCode::SUCCESS
         }
         Err(e) => {

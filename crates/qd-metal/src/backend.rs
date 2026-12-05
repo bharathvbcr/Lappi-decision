@@ -492,6 +492,12 @@ fn decode_failed(e: impl std::fmt::Display) -> BackendError {
 
 impl Worker {
     fn new(snapshot: &std::path::Path, cfg: &MetalConfig) -> Result<Self> {
+        // A merged LoRA release (lane W) is admitted whole, every file re-hashed and its pins bound
+        // to the tower's header, before a weight is read.
+        if qd_export::lora_merge::is_merged_release(snapshot) {
+            qd_export::lora_merge::verify_merged_release(snapshot, None)
+                .map_err(|e| MetalError::Weights(format!("{}: {e}", snapshot.display())))?;
+        }
         let rt = tessl::GpuRuntime::new().map_err(MetalError::Gpu)?;
         rt.set_async_encode(true).map_err(MetalError::Gpu)?;
         let mut model = Model::load(&rt, snapshot)?;

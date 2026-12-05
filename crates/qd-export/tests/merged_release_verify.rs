@@ -90,19 +90,49 @@ fn build(tag: &str, d17: bool, alpha: u32) -> Built {
     write_st(
         &base.join("model.safetensors"),
         &[
-            ("model.language_model.layers.0.mlp.gate_proj.weight", Dtype::Bf16, vec![8, 4], bf16s(&ramp(32, 0.05, 0.1))),
-            ("model.language_model.embed_tokens.weight", Dtype::Bf16, vec![10, HIDDEN], bf16s(&ramp(40, 0.02, 0.3))),
-            ("model.language_model.norm.weight", Dtype::Bf16, vec![HIDDEN], bf16s(&[1.0, 0.5, 0.25, 2.0])),
+            (
+                "model.language_model.layers.0.mlp.gate_proj.weight",
+                Dtype::Bf16,
+                vec![8, 4],
+                bf16s(&ramp(32, 0.05, 0.1)),
+            ),
+            (
+                "model.language_model.embed_tokens.weight",
+                Dtype::Bf16,
+                vec![10, HIDDEN],
+                bf16s(&ramp(40, 0.02, 0.3)),
+            ),
+            (
+                "model.language_model.norm.weight",
+                Dtype::Bf16,
+                vec![HIDDEN],
+                bf16s(&[1.0, 0.5, 0.25, 2.0]),
+            ),
         ],
     );
     std::fs::write(base.join("config.json"), br#"{"model_type":"qwen3_5"}"#).unwrap();
     std::fs::write(base.join("tokenizer.json"), br#"{"version":"1.0"}"#).unwrap();
     let mut adapter: Vec<(&str, Dtype, Vec<usize>, Vec<u8>)> = vec![
-        ("layers.0.mlp.gate_proj.lora_A.weight", Dtype::F32, vec![R, 4], f32s(&ramp(R * 4, 0.5, 0.2))),
-        ("layers.0.mlp.gate_proj.lora_B.weight", Dtype::F32, vec![8, R], f32s(&ramp(8 * R, 0.02, 1.5))),
+        (
+            "layers.0.mlp.gate_proj.lora_A.weight",
+            Dtype::F32,
+            vec![R, 4],
+            f32s(&ramp(R * 4, 0.5, 0.2)),
+        ),
+        (
+            "layers.0.mlp.gate_proj.lora_B.weight",
+            Dtype::F32,
+            vec![8, R],
+            f32s(&ramp(8 * R, 0.02, 1.5)),
+        ),
     ];
     if d17 {
-        adapter.push(("d17.delta", Dtype::F32, vec![17, HIDDEN], f32s(&ramp(17 * HIDDEN, 0.25, 0.7))));
+        adapter.push((
+            "d17.delta",
+            Dtype::F32,
+            vec![17, HIDDEN],
+            f32s(&ramp(17 * HIDDEN, 0.25, 0.7)),
+        ));
     }
     let a = root.0.join("adapter.safetensors");
     write_st(&a, &adapter);
@@ -161,7 +191,10 @@ fn a_release_verifies_against_its_pins_and_binds_its_d17() {
         d17.file_sha256,
         hex(sha256_file(&b.release.join("d17.safetensors")).unwrap())
     );
-    assert_eq!(manifest(&b.release)["d17"]["content_sha256"], json!(d17.content_sha256));
+    assert_eq!(
+        manifest(&b.release)["d17"]["content_sha256"],
+        json!(d17.content_sha256)
+    );
     // With no expected pins the release is checked against itself only.
     assert!(verify_merged_release(&b.release, None).is_ok());
 
@@ -174,15 +207,43 @@ fn a_release_verifies_against_its_pins_and_binds_its_d17() {
 fn an_expected_pin_the_release_does_not_carry_is_refused() {
     let b = build("pins", true, 2);
     let cases: Vec<(&str, AdapterPins)> = vec![
-        ("base", AdapterPins { base_sha256: "0".repeat(64), ..b.pins.clone() }),
-        ("adapter", AdapterPins { adapter_sha256: "1".repeat(64), ..b.pins.clone() }),
-        ("rank", AdapterPins { rank: R + 1, ..b.pins.clone() }),
-        ("alpha", AdapterPins { alpha: 4, ..b.pins.clone() }),
+        (
+            "base",
+            AdapterPins {
+                base_sha256: "0".repeat(64),
+                ..b.pins.clone()
+            },
+        ),
+        (
+            "adapter",
+            AdapterPins {
+                adapter_sha256: "1".repeat(64),
+                ..b.pins.clone()
+            },
+        ),
+        (
+            "rank",
+            AdapterPins {
+                rank: R + 1,
+                ..b.pins.clone()
+            },
+        ),
+        (
+            "alpha",
+            AdapterPins {
+                alpha: 4,
+                ..b.pins.clone()
+            },
+        ),
     ];
     for (needle, expected) in cases {
         let e = verify_merged_release(&b.release, Some(&expected)).expect_err(needle);
         assert_eq!(e.kind, RefusalKind::Release, "{e}");
-        assert!(e.detail.contains(needle), "{needle:?} not in {:?}", e.detail);
+        assert!(
+            e.detail.contains(needle),
+            "{needle:?} not in {:?}",
+            e.detail
+        );
     }
 }
 
@@ -199,31 +260,88 @@ fn flip_last_byte(path: &Path) {
 /// Replace the release's tower with another merge's, and record its hash, so only what the tower's
 /// header carries can tell them apart.
 fn swap_tower(release: &Path, other: &Path) {
-    std::fs::copy(other.join("model.safetensors"), release.join("model.safetensors")).unwrap();
-    let sha = hex(sha256_file(&release.join("model.safetensors")).unwrap());
-    edit_manifest(release, |m| m["files"]["model.safetensors"]["sha256"] = json!(sha));
+    std::fs::copy(
+        other.join("model.safetensors"),
+        release.join("model.safetensors"),
+    )
+    .unwrap();
+    let tower = release.join("model.safetensors");
+    let sha = hex(sha256_file(&tower).unwrap());
+    let bytes = std::fs::metadata(&tower).unwrap().len();
+    edit_manifest(release, |m| {
+        m["files"]["model.safetensors"] = json!({"sha256": sha, "bytes": bytes})
+    });
 }
 
 #[test]
 fn a_release_that_was_edited_is_refused() {
     let cases: Vec<(&str, Edit)> = vec![
-        ("d17.safetensors", Box::new(|r, _| flip_last_byte(&r.join("d17.safetensors")))),
-        ("d17.safetensors", Box::new(|r, _| std::fs::remove_file(r.join("d17.safetensors")).unwrap())),
-        ("d17.sha256", Box::new(|r, _| edit_manifest(r, |m| m["d17"]["sha256"] = json!("0".repeat(64))))),
-        ("content_sha256", Box::new(|r, _| edit_manifest(r, |m| m["d17"]["content_sha256"] = json!("1".repeat(64))))),
-        ("row_letters", Box::new(|r, _| edit_manifest(r, |m| m["d17"]["row_letters"] = json!("ABCDEFGHIJKLMNOZP")))),
-        ("hidden_size", Box::new(|r, _| edit_manifest(r, |m| m["d17"]["hidden_size"] = json!(HIDDEN + 1)))),
-        ("d17", Box::new(|r, _| edit_manifest(r, |m| m["d17"] = Value::Null))),
-        ("alpha", Box::new(|r, _| edit_manifest(r, |m| m["lora"]["alpha"] = json!(4)))),
-        ("rank", Box::new(|r, _| edit_manifest(r, |m| m["lora"]["rank"] = json!(R + 1)))),
-        ("model.safetensors", Box::new(|r, _| flip_last_byte(&r.join("model.safetensors")))),
-        ("format", Box::new(|r, _| edit_manifest(r, |m| m["format"] = json!("qd-lora-merge.v1")))),
-        ("not listed", Box::new(|r, _| std::fs::write(r.join("extra.safetensors"), b"x").unwrap())),
-        ("config.json", Box::new(|r, _| std::fs::write(r.join("config.json"), b"{}").unwrap())),
+        (
+            "d17.safetensors",
+            Box::new(|r, _| flip_last_byte(&r.join("d17.safetensors"))),
+        ),
+        (
+            "d17.safetensors",
+            Box::new(|r, _| std::fs::remove_file(r.join("d17.safetensors")).unwrap()),
+        ),
+        (
+            "d17.sha256",
+            Box::new(|r, _| edit_manifest(r, |m| m["d17"]["sha256"] = json!("0".repeat(64)))),
+        ),
+        (
+            "content_sha256",
+            Box::new(|r, _| {
+                edit_manifest(r, |m| m["d17"]["content_sha256"] = json!("1".repeat(64)))
+            }),
+        ),
+        (
+            "row_letters",
+            Box::new(|r, _| {
+                edit_manifest(r, |m| m["d17"]["row_letters"] = json!("ABCDEFGHIJKLMNOZP"))
+            }),
+        ),
+        (
+            "hidden_size",
+            Box::new(|r, _| edit_manifest(r, |m| m["d17"]["hidden_size"] = json!(HIDDEN + 1))),
+        ),
+        (
+            "d17",
+            Box::new(|r, _| edit_manifest(r, |m| m["d17"] = Value::Null)),
+        ),
+        (
+            "alpha",
+            Box::new(|r, _| edit_manifest(r, |m| m["lora"]["alpha"] = json!(4))),
+        ),
+        (
+            "rank",
+            Box::new(|r, _| edit_manifest(r, |m| m["lora"]["rank"] = json!(R + 1))),
+        ),
+        (
+            "model.safetensors",
+            Box::new(|r, _| flip_last_byte(&r.join("model.safetensors"))),
+        ),
+        (
+            "format",
+            Box::new(|r, _| edit_manifest(r, |m| m["format"] = json!("qd-lora-merge.v1"))),
+        ),
+        (
+            "not listed",
+            Box::new(|r, _| std::fs::write(r.join("extra.safetensors"), b"x").unwrap()),
+        ),
+        (
+            "config.json",
+            Box::new(|r, _| std::fs::write(r.join("config.json"), b"{}").unwrap()),
+        ),
         // A tower merged at another alpha, its hash recorded: its header names alpha 4.
-        ("lora_merge_alpha", Box::new(|r, root| swap_tower(r, &root.join("alpha4")))),
+        (
+            "lora_merge_alpha",
+            Box::new(|r, root| swap_tower(r, &root.join("alpha4"))),
+        ),
         // The same tower merged without D17, its hash recorded: its header names no D17.
-        ("lora_merge_d17_sha256", Box::new(|r, root| swap_tower(r, &root.join("plain")))),
+        (
+            "lora_merge_d17_sha256",
+            Box::new(|r, root| swap_tower(r, &root.join("plain"))),
+        ),
     ];
     for (n, (needle, edit)) in cases.into_iter().enumerate() {
         let b = build(&format!("edit{n}"), true, 2);
@@ -234,7 +352,11 @@ fn a_release_that_was_edited_is_refused() {
         edit(&b.release, &b.root);
         let e = verify_merged_release(&b.release, Some(&b.pins)).expect_err(needle);
         assert_eq!(e.kind, RefusalKind::Release, "{needle}: {e}");
-        assert!(e.detail.contains(needle), "{needle:?} not in {:?}", e.detail);
+        assert!(
+            e.detail.contains(needle),
+            "{needle:?} not in {:?}",
+            e.detail
+        );
     }
 }
 
@@ -242,7 +364,11 @@ fn a_release_that_was_edited_is_refused() {
 fn a_release_without_d17_that_gains_a_d17_file_is_refused() {
     let b = build("plain-gains", false, 2);
     let with = build("plain-gains-d17", true, 2);
-    std::fs::copy(with.release.join("d17.safetensors"), b.release.join("d17.safetensors")).unwrap();
+    std::fs::copy(
+        with.release.join("d17.safetensors"),
+        b.release.join("d17.safetensors"),
+    )
+    .unwrap();
     let e = verify_merged_release(&b.release, Some(&b.pins)).expect_err("an unbound D17");
     assert_eq!(e.kind, RefusalKind::Release, "{e}");
     assert!(e.detail.contains("d17.safetensors"), "{}", e.detail);

@@ -41,6 +41,10 @@ pub enum RefusalKind {
     Adapter,
     /// The base snapshot's weight shard is not the pinned file (`lora_merge`).
     Base,
+    /// A merged release (`lora_merge::verify_merged_release`) is not the one its manifest
+    /// records: a file was changed, added or removed, a pin disagrees with the tower's own header
+    /// or with the caller's, or the `d17` block does not bind its file.
+    Release,
     /// The filesystem failed.
     Io,
 }
