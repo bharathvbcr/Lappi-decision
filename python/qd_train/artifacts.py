@@ -466,6 +466,12 @@ class ShardHeader:
     #: :func:`assert_shard_trainable` refuses a marked set unless the reader admits that
     #: purpose, and refuses an unmarked set to a reader that admits one.
     purpose: str = ""
+    #: sha256 of ``loss_weight.npy``, the per-sequence loss weights (ruling D4, 2026-12-04; int32
+    #: milli-units, written by :func:`qd_train.shards.encode_loss_weights`, read by the Rust
+    #: trainer). **Empty means the set carries none**, every sequence at weight 1.0, which is every
+    #: set written before the field existed: it is serialised and hashed only when set, so their
+    #: headers still verify, and it is covered, so it cannot be edited out of a weighted set.
+    loss_weight_sha256: str = ""
 
     def require_gate_population(self, *, where: str) -> None:
         """Refuse a set that is not a gate population: report-only, any span rule but
@@ -587,6 +593,18 @@ class ShardHeader:
             raise ShardContractViolation(
                 f"purpose {self.purpose!r} is not one of {list(SHARD_PURPOSES)}"
             )
+        if self.loss_weight_sha256 and (
+            len(self.loss_weight_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in self.loss_weight_sha256)
+        ):
+            raise ShardContractViolation(
+                f"loss_weight_sha256 {self.loss_weight_sha256!r} is not a lower-case sha256"
+            )
+        if self.loss_weight_sha256 and self.split != "train":
+            raise ShardContractViolation(
+                f"loss_weight_sha256 on split {self.split!r}: only a train set carries loss "
+                "weights, because a gate scores the population as it was measured"
+            )
 
     def shard_hash(self) -> str:
         return _sha256_hex(
@@ -671,6 +689,13 @@ class ShardHeader:
             # Same contract, tagged and last: a training set (empty) hashes to nothing, so
             # every header written before the field still verifies.
             *((b"purpose:" + self.purpose.encode(),) if self.purpose else ()),
+            # Same contract, tagged and after purpose (the Rust reader's order): a set without
+            # loss weights (empty) hashes to nothing.
+            *(
+                (b"loss_weight_sha256:" + self.loss_weight_sha256.encode(),)
+                if self.loss_weight_sha256
+                else ()
+            ),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -707,6 +732,8 @@ class ShardHeader:
             out["code_fingerprint_version"] = self.code_fingerprint_version
         if self.purpose:
             out["purpose"] = self.purpose
+        if self.loss_weight_sha256:
+            out["loss_weight_sha256"] = self.loss_weight_sha256
         out["shard_hash"] = self.shard_hash()
         return out
 
@@ -763,6 +790,7 @@ class ShardHeader:
             prompt_format=prompt_format,
             code_fingerprint_version=fp_version,
             purpose=purpose,
+            loss_weight_sha256=str(raw.get("loss_weight_sha256", "")),
         )
         if "shard_hash" in raw and raw["shard_hash"] != header.shard_hash():
             raise ShardContractViolation(
