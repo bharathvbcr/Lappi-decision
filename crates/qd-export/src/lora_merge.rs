@@ -38,6 +38,15 @@
 //! `tools/job_lora_run.py` writes them), and a value given by hand must equal the row's
 //! ([`GivenPins::resolve`]). The manifest names the row it came from.
 //!
+//! **Pins from a checkpoint export** ([`PinSource::ExportManifest`], `qd-merge-lora
+//! --export-manifest`). An adapter `qd-export-checkpoint` wrote takes its four pins from that
+//! export's manifest, which read rank and alpha from the trainer checkpoint's own metadata; the
+//! merge re-checks them and the adapter's D17 data against it. Only this kind of merge records the
+//! manifest it read, as an optional `export_manifest` object (`path`, `sha256`) in both
+//! `lora-merge.json` and `release_manifest.json`. The key is additive: a merge whose pins are
+//! given by hand or come from a train row writes neither file differently from before it existed
+//! (`tests/lora_merge.rs` pins those bytes), and no reader requires or refuses it.
+//!
 //! **Arithmetic, stated against the registered wording.** `campaign/lora-2b-preregistered.json`
 //! words the release merge "in f32, rounded once to bf16, RNE". This module sums the rank terms in
 //! f64, rounds to f32, then rounds to bf16 once (RNE): no bf16 intermediate, and the f32 step is

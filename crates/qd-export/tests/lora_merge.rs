@@ -1050,3 +1050,124 @@ fn a_base_that_is_itself_a_release_is_refused() {
         "release_manifest.json",
     );
 }
+
+// ---- 2026-12-05 (Lappi v2, registration 1): the optional `export_manifest` key is additive.
+
+/// sha256 of a merge's file with the case's temp root replaced by a fixed token: `lora-merge.json`
+/// names the base, adapter and output paths the caller chose, which differ per run, and
+/// `release_manifest.json` lists that record's sha256 and length.
+fn normalized_sha(c: &Case, name: &str) -> String {
+    let root = c._root.0.display().to_string();
+    let text = std::fs::read_to_string(c.out.join(name))
+        .unwrap()
+        .replace(&root, "<ROOT>");
+    if name == MANIFEST_FILE {
+        return sha_hex(text.as_bytes());
+    }
+    // The release lists the record's own sha256 and length, which carry the root too: both are
+    // replaced by tokens, exactly where the release names the record, and nowhere else.
+    let record = std::fs::read(c.out.join(MANIFEST_FILE)).unwrap();
+    let sha = sha_hex(&record);
+    assert_eq!(
+        text.matches(sha.as_str()).count(),
+        1,
+        "{name} lists the record's sha256 once"
+    );
+    let entry = format!(
+        "\"{MANIFEST_FILE}\": {{\n      \"bytes\": {},\n      \"sha256\": \"{sha}\"",
+        record.len()
+    );
+    assert_eq!(
+        text.matches(entry.as_str()).count(),
+        1,
+        "{name} lists the record as {entry:?}"
+    );
+    let token = format!(
+        "\"{MANIFEST_FILE}\": {{\n      \"bytes\": <RECORD_BYTES>,\n      \"sha256\": \"<RECORD_SHA256>\""
+    );
+    sha_hex(text.replace(entry.as_str(), &token).as_bytes())
+}
+
+/// A merge whose pins are given by hand or come from a train row writes `lora-merge.json` and
+/// `release_manifest.json` byte for byte as the writer did before the `export_manifest` key
+/// existed (pinned from eff57689, the parent of the commit that added it), with and without D17:
+/// the key is written only for an export-manifest merge, and nowhere else does a byte move.
+#[test]
+fn a_merge_without_an_export_manifest_writes_the_bytes_it_wrote_before_the_key_existed() {
+    let cases: [(&str, bool, bool, &str, &str); 4] = [
+        (
+            "pin-hand",
+            false,
+            false,
+            "77051d97b78813e6502282372b16e4656f5af2d2d71d61cbe12f3f150e390bf9",
+            "5a0ce8ea9b19b1ed45b9dad822494e402adce0e1205755ff1ea3406a50e08c12",
+        ),
+        (
+            "pin-row",
+            true,
+            false,
+            "9b3485fc287934315c31d0d8e60ee04d6c2c817b8dd5f07a3ae9ab07c7e2e641",
+            "7760bab7ce31391aa6c762f504aeded25f7fb0f783e5f1df3f1c1983867ba558",
+        ),
+        (
+            "pin-hand-d17",
+            false,
+            true,
+            "20af229c40822fbcb1dcf45ba2626be7a62d470eea6381b7c645c6ce7c8e8563",
+            "42d7418308ae67c5732cf23b8c97014a4845874c54289f2de045c899753088c1",
+        ),
+        (
+            "pin-row-d17",
+            true,
+            true,
+            "f08ae9fe02590ac7e85fa3e860cf6017e3f4558a9bebf7407cda15d98b40b1ff",
+            "57838d59ab4e0d4be9173b2ff8b291fb7755ed3a8ab06ed4d6f2605647ef8a87",
+        ),
+    ];
+    let mut got = Vec::new();
+    let mut want = Vec::new();
+    for (tag, with_row, with_d17, want_record, want_release) in cases {
+        let mut a = adapter_tensors();
+        if with_d17 {
+            a.push(t(
+                D17_KEY,
+                Dtype::F32,
+                &[17, HIDDEN],
+                f32_bytes(&d17_values()),
+            ));
+        }
+        let c = case(tag, base_tensors(), a);
+        let mut r = req(&c, 2);
+        if with_row {
+            r.pins_from = Some(PinSource::TrainRow(TrainRowRef {
+                ledger: PathBuf::from("ledger/job-model-lora-quick2-2026-11-19.jsonl"),
+                run_id: "run-1".into(),
+                epoch: 3,
+            }));
+        }
+        merge_lora(&r).expect("merge");
+        let root = c._root.0.display().to_string();
+        assert!(
+            std::fs::read_to_string(c.out.join(MANIFEST_FILE))
+                .unwrap()
+                .contains(&root),
+            "{tag}: the record names no path under the case root, so its normalisation is vacuous"
+        );
+        let (record, release) = (
+            normalized_sha(&c, MANIFEST_FILE),
+            normalized_sha(&c, "release_manifest.json"),
+        );
+        eprintln!("PIN {tag} {record} {release}");
+        for name in [MANIFEST_FILE, "release_manifest.json"] {
+            assert!(
+                read_json(&c.out.join(name))
+                    .get("export_manifest")
+                    .is_none(),
+                "{tag} {name}"
+            );
+        }
+        got.push((tag, record, release));
+        want.push((tag, want_record.to_string(), want_release.to_string()));
+    }
+    assert_eq!(got, want);
+}
