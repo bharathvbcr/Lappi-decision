@@ -18,9 +18,11 @@
 //!    "as good as bf16" claim).
 //!
 //! **The door.** Refused before anything is written: a run target off the Mac (real Vani rows stay on
-//! the Mac; [`run`] passes this host's target); an input or output path carrying a held-out marker; an input whose sha256 is not its pin;
-//! a line that is not JSON, lacks `posting_key` or `slot`, or whose `split` is not `train` (no val,
-//! test or held-out line is read into anything); a pool line without `context`; an output that exists.
+//! the Mac; [`run`] passes this host's target); an input or output path carrying a held-out marker,
+//! as written or where it resolves; an input whose sha256 is not its pin; a line that is not JSON,
+//! lacks `posting_key` or `slot`, names a slot outside the four job slots, or whose `split` is not
+//! `train` (no val, test or held-out line is read into anything); no trained row read; a pool line
+//! without `context`; an output that exists. Every slot has a count in the manifest, zero when absent.
 //!
 //! **What is written.** `rows.jsonl` (`posting_key`, `slot`, `context`, `pool`: no label, no
 //! reading, no teacher field) and `manifest.json` ([`FORMAT`]: the input pins, the rule, the rows
@@ -32,6 +34,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::files;
+use crate::job_pairs::SLOTS;
 use crate::sha256::sha256_hex;
 use qd_train::pool_rule::RunTarget;
 
@@ -72,12 +75,48 @@ pub struct Inputs {
     pub out_dir: PathBuf,
 }
 
-/// A held-out marker anywhere in the path (the owner's matcher, [`crate::heldout`]), or a `..`
-/// segment, behind which a marker would not say where the file is.
-fn held_out_marked(path: &Path) -> bool {
-    path.components()
+/// A held-out marker in `path` as given or where it really leads (the owner's matcher,
+/// [`crate::heldout`]), or a `..` segment, behind which a marker would not say where the file is.
+///
+/// The path's own segments are checked first; then its nearest existing ancestor is resolved
+/// (`canonicalize`) and the rest of the path appended, so neither a symlink into a held-out
+/// directory nor a relative path from inside one passes. An ancestor that exists but cannot be
+/// resolved is an error, never a pass. Kept here rather than in `heldout::marker_segment`: that
+/// matcher is also `check_held_out_path`'s positive predicate for evaluation outputs, whose
+/// callers ask about the path as written.
+fn held_out_marked(path: &Path) -> Result<bool, String> {
+    if path
+        .components()
         .any(|c| matches!(c, std::path::Component::ParentDir))
         || crate::heldout::marker_segment(path).is_some()
+    {
+        return Ok(true);
+    }
+    let mut base = path;
+    let mut rest: Vec<&std::ffi::OsStr> = Vec::new();
+    loop {
+        match std::fs::canonicalize(base) {
+            Ok(real) => {
+                let full = rest.iter().rev().fold(real, |p, seg| p.join(seg));
+                return Ok(crate::heldout::marker_segment(&full).is_some());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let (Some(parent), Some(name)) = (base.parent(), base.file_name()) else {
+                    return Err(format!(
+                        "{}: no existing ancestor to resolve",
+                        path.display()
+                    ));
+                };
+                rest.push(name);
+                base = if parent.as_os_str().is_empty() {
+                    Path::new(".")
+                } else {
+                    parent
+                };
+            }
+            Err(e) => return Err(format!("{}: {e}", base.display())),
+        }
+    }
 }
 
 /// One input's lines, through the door: pinned, every line JSON with a string posting_key and
@@ -111,6 +150,13 @@ fn read_lines(p: &Pinned, what: &str) -> Result<Vec<Value>, String> {
                 return Err(format!("{}: no {key}", at()));
             }
         }
+        let slot = v["slot"].as_str().unwrap_or_default();
+        if !SLOTS.contains(&slot) {
+            return Err(format!(
+                "{}: slot {slot:?} is not one of the four job slots {SLOTS:?}",
+                at()
+            ));
+        }
         let split = v.get("split").and_then(Value::as_str);
         if split != Some("train") {
             return Err(format!(
@@ -139,7 +185,11 @@ pub fn select(
 ) -> Result<(Vec<Value>, BTreeMap<String, SlotCounts>), String> {
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     let mut rows = Vec::new();
-    let mut counts: BTreeMap<String, SlotCounts> = BTreeMap::new();
+    // Every slot has a count, a zero one when no pool line names it.
+    let mut counts: BTreeMap<String, SlotCounts> = SLOTS
+        .iter()
+        .map(|s| ((*s).to_owned(), SlotCounts::default()))
+        .collect();
     for (i, lines) in pools.iter().enumerate() {
         for v in lines {
             let key = v["posting_key"].as_str().unwrap_or_default().to_owned();
@@ -188,7 +238,7 @@ pub fn run_on(io: &Inputs, target: &RunTarget) -> Result<String, String> {
         ));
     }
     for p in io.trained.iter().chain(&io.pools) {
-        if held_out_marked(&p.path) {
+        if held_out_marked(&p.path)? {
             return Err(format!(
                 "{} carries a held-out marker or a '..' segment: the set reads no held-out file",
                 p.path.display()
@@ -205,7 +255,7 @@ pub fn run_on(io: &Inputs, target: &RunTarget) -> Result<String, String> {
             ));
         }
     }
-    if held_out_marked(&io.out_dir) {
+    if held_out_marked(&io.out_dir)? {
         return Err(format!(
             "{} carries a held-out marker; the set is train-partition data",
             io.out_dir.display()
@@ -224,6 +274,13 @@ pub fn run_on(io: &Inputs, target: &RunTarget) -> Result<String, String> {
             trained_lines += 1;
             trained_keys.insert(v["posting_key"].as_str().unwrap_or_default().to_owned());
         }
+    }
+    if trained_lines == 0 {
+        return Err(
+            "no trained row was read from the trained files: with nothing to exclude, every \
+             pool posting would enter the set"
+                .to_owned(),
+        );
     }
     let pools: Vec<Vec<Value>> = io
         .pools
