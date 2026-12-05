@@ -269,6 +269,44 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Registration 1's training rows as text for `qd-window-rows` (ruling DC-2): the agreed
+    /// train rows and the floor, less the exclusion list, as `row_id` + wire `request` lines.
+    /// Mac-local: no exception, no cloud or forge target. Prints counts only.
+    R1Export {
+        /// A lappi-job-preregistration.v1 file whose row pins hold the pool and floor, inside the
+        /// repo whose clean HEAD the manifest names.
+        #[arg(long)]
+        registration: PathBuf,
+        #[arg(long)]
+        tokenizer: PathBuf,
+        #[arg(long)]
+        pool_report: PathBuf,
+        #[arg(long)]
+        agreed_rows: PathBuf,
+        #[arg(long)]
+        floor_rows: PathBuf,
+        /// JSONL: id, posting_key, slot, ruling_item, reason per line; an empty file is no row.
+        #[arg(long)]
+        exclusions: PathBuf,
+        /// A new directory: rows.jsonl and manifest.json.
+        #[arg(long)]
+        out: PathBuf,
+    },
+    /// Row-for-row parity of an r1 export with a j5 rows.jsonl (counts only), or, with --window,
+    /// how many window ids differ from the segment-wise ids of the pre-pass rows.
+    R1Check {
+        /// The r1 rows.jsonl, or qd-window-rows' rows.jsonl with --window.
+        #[arg(long)]
+        rows: PathBuf,
+        /// A qd-j5-colab-rows.v1 rows.jsonl to compare with.
+        #[arg(long)]
+        j5_rows: Option<PathBuf>,
+        /// qd-window-rows' window.jsonl.
+        #[arg(long)]
+        window: Option<PathBuf>,
+        #[arg(long)]
+        tokenizer: PathBuf,
+    },
     /// Arm a on val, once: the agreed pool's majority floor per slot (the regex floor is
     /// not_run). Reads no feature cache. Prints the ledger row kinds only.
     Floors {
@@ -1473,6 +1511,46 @@ fn main() -> ExitCode {
             })
         }
         #[cfg(target_os = "macos")]
+        Cmd::R1Export {
+            registration,
+            tokenizer,
+            pool_report,
+            agreed_rows,
+            floor_rows,
+            exclusions,
+            out,
+        } => repo_commit(&registration).and_then(|code_commit| {
+            let s = qd_heads::r1_export::run(&qd_heads::r1_export::Inputs {
+                registration: &registration,
+                tokenizer: &tokenizer,
+                pool: qd_heads::j5_export::PoolPaths {
+                    report: &pool_report,
+                    agreed_rows: &agreed_rows,
+                },
+                floor_rows: &floor_rows,
+                exclusions: &exclusions,
+                out: &out,
+                code_commit: &code_commit,
+            })?;
+            println!(
+                "r1-export: {} rows ({} real, {} synthetic, {} excluded); rows.jsonl sha256 {}",
+                s.rows, s.real, s.synthetic, s.excluded, s.rows_sha256
+            );
+            Ok(())
+        }),
+        #[cfg(target_os = "macos")]
+        Cmd::R1Check {
+            rows,
+            j5_rows,
+            window,
+            tokenizer,
+        } => match (j5_rows, window) {
+            (Some(j5), None) => qd_heads::r1_export::parity(&rows, &j5, &tokenizer),
+            (None, Some(w)) => qd_heads::r1_export::window_divergence(&rows, &w, &tokenizer),
+            _ => Err("pass exactly one of --j5-rows and --window".to_owned()),
+        }
+        .map(|v| println!("{v:#}")),
+        #[cfg(target_os = "macos")]
         Cmd::ZeroShotFreeze { build_root, ledger } => qd_heads::run::current_exe_sha256()
             .and_then(|exe| qd_heads::arm_d::freeze(&ledger, &build_root, &exe))
             .map(|_| println!("arm d frozen row written")),
@@ -1643,6 +1721,8 @@ fn main() -> ExitCode {
         #[cfg(not(target_os = "macos"))]
         Cmd::ZeroShot { .. }
         | Cmd::J5Export { .. }
+        | Cmd::R1Export { .. }
+        | Cmd::R1Check { .. }
         | Cmd::ZeroShotFreeze { .. }
         | Cmd::BridgeFeatures { .. }
         | Cmd::LetterRows { .. }

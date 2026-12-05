@@ -173,11 +173,11 @@ pub struct Summary {
     pub index: PathBuf,
 }
 
-struct Pins {
-    agreed_rows: String,
-    pool_report: String,
-    floor_rows: String,
-    base_safetensors: String,
+pub(crate) struct Pins {
+    pub(crate) agreed_rows: String,
+    pub(crate) pool_report: String,
+    pub(crate) floor_rows: String,
+    pub(crate) base_safetensors: String,
     /// The successor's gate pins, from its amendment (absent for J5).
     gate: Option<GatePins>,
     /// The successor's exception is in force (its amendment is present).
@@ -232,7 +232,7 @@ struct Projected {
     vani: Option<VaniRow>,
 }
 
-fn read(path: &Path, max: u64, what: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn read(path: &Path, max: u64, what: &str) -> Result<Vec<u8>, String> {
     refuse_training_input(path, what)?;
     if path.file_name().is_some_and(|n| n == "summary.txt") {
         return Err(format!(
@@ -243,7 +243,7 @@ fn read(path: &Path, max: u64, what: &str) -> Result<Vec<u8>, String> {
     files::read_bounded(path, max, what)
 }
 
-fn text_of(v: &Value, key: &str, at: &str) -> Result<String, String> {
+pub(crate) fn text_of(v: &Value, key: &str, at: &str) -> Result<String, String> {
     v.get(key)
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -267,13 +267,38 @@ fn pin_of(reg: &Value, pointer: &str) -> Result<String, String> {
     Ok(s.to_owned())
 }
 
-fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
+/// A registration file (`lappi-job-preregistration.v1`) parsed, with the sha256 of its bytes.
+fn load_registration(path: &Path) -> Result<(Value, String), String> {
     let bytes = read(path, MAX_SMALL_BYTES, "the registration")?;
     let reg: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("the registration: not JSON: {e}"))?;
     if reg["format"].as_str() != Some(REGISTRATION_FORMAT) {
         return Err(format!("the registration is not {REGISTRATION_FORMAT}"));
     }
+    Ok((reg, sha256_hex(&bytes)))
+}
+
+/// The four row and base pins every registration of this format states, at the same pointers.
+fn row_pins(reg: &Value) -> Result<Pins, String> {
+    Ok(Pins {
+        agreed_rows: pin_of(reg, "/rows/train_real/rows_sha256")?,
+        pool_report: pin_of(reg, "/rows/train_real/pool_report_sha256")?,
+        floor_rows: pin_of(reg, "/rows/train_synthetic/rows_sha256")?,
+        base_safetensors: pin_of(reg, "/base/safetensors_sha256")?,
+        gate: None,
+        quick2_in_force: false,
+    })
+}
+
+/// The row and base pins of a registration, with no exception binding read or implied: for an
+/// export that never leaves the Mac (`r1_export`). Returns the pins and the file's sha256.
+pub(crate) fn registration_row_pins(path: &Path) -> Result<(Pins, String), String> {
+    let (reg, sha) = load_registration(path)?;
+    Ok((row_pins(&reg)?, sha))
+}
+
+fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
+    let (reg, registration_sha256) = load_registration(path)?;
     let bound = match reg["exception"].as_str() {
         Some(J5_EXCEPTION_ID) => Bound::J5,
         Some(QUICK2_EXCEPTION_ID) => Bound::Quick2,
@@ -284,10 +309,6 @@ fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
         }
     };
     let pins = Pins {
-        agreed_rows: pin_of(&reg, "/rows/train_real/rows_sha256")?,
-        pool_report: pin_of(&reg, "/rows/train_real/pool_report_sha256")?,
-        floor_rows: pin_of(&reg, "/rows/train_synthetic/rows_sha256")?,
-        base_safetensors: pin_of(&reg, "/base/safetensors_sha256")?,
         gate: match bound {
             Bound::Quick2 => gate_pins(&reg)?,
             Bound::J5 => None,
@@ -298,8 +319,9 @@ fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
                 .and_then(|v| v.get("id"))
                 .and_then(Value::as_str)
                 == Some(QUICK2_EXCEPTION_ID),
+        ..row_pins(&reg)?
     };
-    Ok((bound, pins, sha256_hex(&bytes)))
+    Ok((bound, pins, registration_sha256))
 }
 
 /// `Err` unless `bytes` hash to `want`.
@@ -315,7 +337,7 @@ fn held_to_pin(what: &str, bytes: &[u8], want: &str) -> Result<(), String> {
 }
 
 /// The slot (`role_fit`) of a family (`career.jd_role_fit`), only for the four.
-fn slot_of_family(family: &str) -> Result<&str, String> {
+pub(crate) fn slot_of_family(family: &str) -> Result<&str, String> {
     if !J5_FAMILIES.contains(&family) {
         return Err("a family outside the four career.jd slots".into());
     }
@@ -333,7 +355,7 @@ fn spec_for<'a>(specs: &'a [Spec], family: &str) -> Result<&'a Spec, String> {
 
 /// The screens over one rendered text: residual PII, then a credential-shaped string. The kinds
 /// are static names, never the text.
-fn screen(what: &str, text: &str) -> Result<(), String> {
+pub(crate) fn screen(what: &str, text: &str) -> Result<(), String> {
     let kinds = residual(text);
     if !kinds.is_empty() {
         return Err(format!(
@@ -348,7 +370,7 @@ fn screen(what: &str, text: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn project(
+pub(crate) fn project(
     spec: &Spec,
     letters_all: &[u32],
     prompt: &Prompt,
@@ -366,15 +388,31 @@ fn project(
     Ok((prompt.ids.clone(), k, letters_all[..k].to_vec()))
 }
 
-fn real_rows(
+/// One validated agreed pool row, as [`for_each_pool_row`] hands it on: the family, its fixture
+/// spec, the gold option index, the context `synth_career::render` made of the row (bare branch:
+/// no target summary) and whether the render cut it, plus the parsed line for its identity fields.
+pub(crate) struct PoolRow<'s> {
+    pub(crate) family: String,
+    pub(crate) spec: &'s Spec,
+    pub(crate) label: usize,
+    pub(crate) context: String,
+    pub(crate) byte_cut: bool,
+    /// `agreed rows line N`, for errors.
+    pub(crate) at: String,
+    /// 1-based line in the agreed rows file.
+    pub(crate) line: usize,
+    pub(crate) v: Value,
+}
+
+/// Read the pool report and the agreed rows, each held to its registered pin, and hand every row
+/// to `f` in file order once its split, family, slot, source and label are checked. The agreed
+/// rows' line count is then held to the report's. Every export of agreed rows reads them here.
+pub(crate) fn for_each_pool_row<'s>(
     pool: &PoolPaths<'_>,
     pins: &Pins,
-    tok: &tokenizers::Tokenizer,
-    added: &std::collections::HashSet<u32>,
-    letters: &[u32],
-    specs: &[Spec],
-    first: u64,
-) -> Result<Vec<Projected>, String> {
+    specs: &'s [Spec],
+    mut f: impl FnMut(PoolRow<'s>) -> Result<(), String>,
+) -> Result<(), String> {
     let report_bytes = read(pool.report, MAX_SMALL_BYTES, "the pool report")?;
     held_to_pin("the pool report", &report_bytes, &pins.pool_report)?;
     let report: Value = serde_json::from_slice(&report_bytes)
@@ -409,8 +447,9 @@ fn real_rows(
         .ok_or("the pool report records no row count for agreed/rows.jsonl")?;
     let text =
         std::str::from_utf8(&bytes).map_err(|_| "the agreed rows are not UTF-8".to_owned())?;
-    let mut out = Vec::new();
+    let mut seen = 0u64;
     for (n, raw) in text.lines().enumerate() {
+        seen += 1;
         let at = format!("agreed rows line {}", n + 1);
         let v: Value = serde_json::from_str(raw).map_err(|_| format!("{at}: not JSON"))?;
         if v["split"].as_str() != Some("train") {
@@ -444,49 +483,75 @@ fn real_rows(
             text_of(&v, "context", &at)?,
         );
         let (rendered_context, byte_cut) = synth_career::render(&title, &location, &context, "");
+        f(PoolRow {
+            family,
+            spec,
+            label,
+            context: rendered_context,
+            byte_cut,
+            at,
+            line: n + 1,
+            v,
+        })?;
+    }
+    if seen != want_rows {
+        return Err(format!(
+            "the agreed rows hold {seen} lines, not the pool report's {want_rows}"
+        ));
+    }
+    Ok(())
+}
+
+fn real_rows(
+    pool: &PoolPaths<'_>,
+    pins: &Pins,
+    tok: &tokenizers::Tokenizer,
+    added: &std::collections::HashSet<u32>,
+    letters: &[u32],
+    specs: &[Spec],
+    first: u64,
+) -> Result<Vec<Projected>, String> {
+    let mut out = Vec::new();
+    for_each_pool_row(pool, pins, specs, |r| {
+        let at = &r.at;
         let (prompt, prompt_text) =
-            zero_shot::build_prompt_from_context(tok, added, spec, &rendered_context, byte_cut)
-                .map_err(|r| format!("{at}: {r}"))?;
+            zero_shot::build_prompt_from_context(tok, added, r.spec, &r.context, r.byte_cut)
+                .map_err(|e| format!("{at}: {e}"))?;
         let ordinal = first + out.len() as u64;
         let (ids, k, letters) = project(
-            spec,
+            r.spec,
             letters,
             &prompt,
             &prompt_text,
-            &rendered_context,
-            label,
+            &r.context,
+            r.label,
             &format!("row {ordinal} ({at})"),
         )?;
         out.push(Projected {
-            slot: family.clone(),
+            slot: r.family.clone(),
             source: "real",
             ids,
-            label,
+            label: r.label,
             k,
             letters,
             index: json!({
-                "i": ordinal, "pool": "agreed", "line": n + 1, "slot": family,
-                "id": v["id"], "posting_key": v["posting_key"],
-                "row_version_sha256": v["row_version_sha256"],
+                "i": ordinal, "pool": "agreed", "line": r.line, "slot": r.family,
+                "id": r.v["id"], "posting_key": r.v["posting_key"],
+                "row_version_sha256": r.v["row_version_sha256"],
             }),
             vani: Some(VaniRow {
                 id: format!("{ordinal}"),
                 exact_source: true,
-                family_id: family,
+                family_id: r.family,
             }),
         });
-    }
-    if out.len() as u64 != want_rows {
-        return Err(format!(
-            "the agreed rows hold {} lines, not the pool report's {want_rows}",
-            out.len()
-        ));
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 
 /// The J4 floor's text, held to its registered pin.
-fn floor_text(path: &Path, pins: &Pins) -> Result<String, String> {
+pub(crate) fn floor_text(path: &Path, pins: &Pins) -> Result<String, String> {
     let bytes = read(path, MAX_ROWS_BYTES, "the floor rows")?;
     held_to_pin("the floor rows", &bytes, &pins.floor_rows)?;
     String::from_utf8(bytes).map_err(|_| "the floor rows are not UTF-8".to_owned())
@@ -543,20 +608,31 @@ fn gate_text(gate: &Path, floor: &str, pins: &Pins) -> Result<(String, u64), Str
     Ok((kept, dropped))
 }
 
-/// Floor-format lines (`qd-job-floor.v1`) as projected rows; `pool` names them in the index.
-#[allow(clippy::too_many_arguments)]
-fn render_floor(
+/// One validated floor-format line (`qd-job-floor.v1`), as [`for_each_floor_row`] hands it on.
+pub(crate) struct FloorRow<'s> {
+    pub(crate) family: String,
+    pub(crate) spec: &'s Spec,
+    pub(crate) label: usize,
+    /// The context verbatim: `synth_career::render`'s output byte for byte.
+    pub(crate) context: String,
+    /// `<pool> rows line N`, for errors.
+    pub(crate) at: String,
+    /// 1-based line.
+    pub(crate) line: usize,
+    pub(crate) v: Value,
+}
+
+/// Hand every floor-format line of `text` to `f` in file order once its family, slot, class and
+/// context size are checked; `pool` names the lines in errors. A text with no line is refused.
+pub(crate) fn for_each_floor_row<'s>(
     text: &str,
     pool: &str,
-    tok: &tokenizers::Tokenizer,
-    added: &std::collections::HashSet<u32>,
-    letters: &[u32],
-    specs: &[Spec],
-    first: u64,
-    bare: bool,
-) -> Result<Vec<Projected>, String> {
-    let mut out = Vec::new();
+    specs: &'s [Spec],
+    mut f: impl FnMut(FloorRow<'s>) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut lines = 0usize;
     for (n, raw) in text.lines().enumerate() {
+        lines += 1;
         let at = format!("{pool} rows line {}", n + 1);
         let v: Value = serde_json::from_str(raw).map_err(|_| format!("{at}: not JSON"))?;
         let family = text_of(&v, "family", &at)?;
@@ -585,43 +661,72 @@ fn render_floor(
                 synth_career::MAX_CONTEXT_BYTES
             ));
         }
+        f(FloorRow {
+            family,
+            spec,
+            label,
+            context,
+            at,
+            line: n + 1,
+            v,
+        })?;
+    }
+    if lines == 0 {
+        return Err(format!("the {pool} rows hold no line"));
+    }
+    Ok(())
+}
+
+/// Floor-format lines (`qd-job-floor.v1`) as projected rows; `pool` names them in the index.
+#[allow(clippy::too_many_arguments)]
+fn render_floor(
+    text: &str,
+    pool: &str,
+    tok: &tokenizers::Tokenizer,
+    added: &std::collections::HashSet<u32>,
+    letters: &[u32],
+    specs: &[Spec],
+    first: u64,
+    bare: bool,
+) -> Result<Vec<Projected>, String> {
+    let mut out = Vec::new();
+    for_each_floor_row(text, pool, specs, |r| {
+        let at = &r.at;
         let (prompt, prompt_text) =
-            zero_shot::build_prompt_from_context(tok, added, spec, &context, false)
-                .map_err(|r| format!("{at}: {r}"))?;
+            zero_shot::build_prompt_from_context(tok, added, r.spec, &r.context, false)
+                .map_err(|e| format!("{at}: {e}"))?;
         let ordinal = first + out.len() as u64;
         let (ids, k, letters) = project(
-            spec,
+            r.spec,
             letters,
             &prompt,
             &prompt_text,
-            &context,
-            label,
+            &r.context,
+            r.label,
             &format!("row {ordinal} ({at})"),
         )?;
         let ids = if bare {
-            cut_verbatim(tok, &context)
+            cut_verbatim(tok, &r.context)
                 .map_err(|e| format!("row {ordinal} ({at}): {e}"))?
                 .tokens
         } else {
             ids
         };
         out.push(Projected {
-            slot: family.clone(),
+            slot: r.family.clone(),
             source: "synthetic",
             ids,
-            label,
+            label: r.label,
             k,
             letters,
             index: json!({
-                "i": ordinal, "pool": pool, "line": n + 1, "slot": family,
-                "r": v["r"], "context_sha256": v["context_sha256"],
+                "i": ordinal, "pool": pool, "line": r.line, "slot": r.family,
+                "r": r.v["r"], "context_sha256": r.v["context_sha256"],
             }),
             vani: None,
         });
-    }
-    if out.is_empty() {
-        return Err(format!("the {pool} rows hold no line"));
-    }
+        Ok(())
+    })?;
     Ok(out)
 }
 
