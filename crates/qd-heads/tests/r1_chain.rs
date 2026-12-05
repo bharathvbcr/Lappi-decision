@@ -135,12 +135,21 @@ struct Chain {
     shards: PathBuf,
 }
 
-/// Run every stage; each stage's own error is the test's failure message.
-fn chain(tag: &str) -> Chain {
-    let root = std::env::temp_dir().join(format!("qd-r1-chain-{}-{tag}", std::process::id()));
-    if root.exists() {
-        std::fs::remove_dir_all(&root).expect("clear");
-    }
+/// The chain's synthetic inputs under `root`: the pool and its report, the floor, an empty
+/// exclusion list, the fixture tokenizer extended with the contexts' words, and the registration's
+/// row pins over exactly those files (written by the caller, where its test needs it).
+struct Setup {
+    report: PathBuf,
+    agreed: PathBuf,
+    floor: PathBuf,
+    exclusions: PathBuf,
+    reg: Value,
+    tokenizer: PathBuf,
+    answer_ids: [u32; ANSWER_ROWS],
+    vocab_size: u64,
+}
+
+fn setup(root: &Path) -> Setup {
     let agreed_dir = root.join("pool-v2/agreed");
     std::fs::create_dir_all(&agreed_dir).expect("dirs");
     let agreed_body = jsonl(&fixture("agreed-rows.jsonl"));
@@ -177,8 +186,6 @@ fn chain(tag: &str) -> Chain {
             "train_synthetic": {"rows_sha256": sha256_hex(floor_body.as_bytes())},
         },
     });
-    let registration = root.join("registration.json");
-    std::fs::write(&registration, reg.to_string()).expect("registration");
     let exclusions = root.join("exclusions.jsonl");
     std::fs::write(&exclusions, b"").expect("exclusions");
     let contexts: Vec<String> = fixture("agreed-rows.jsonl")
@@ -186,7 +193,44 @@ fn chain(tag: &str) -> Chain {
         .chain(&floor_rows)
         .map(|r| r["context"].as_str().expect("context").to_owned())
         .collect();
-    let (tokenizer, answer_ids, vocab_size) = chain_tokenizer(&root, &contexts);
+    let (tokenizer, answer_ids, vocab_size) = chain_tokenizer(root, &contexts);
+    Setup {
+        report,
+        agreed,
+        floor,
+        exclusions,
+        reg,
+        tokenizer,
+        answer_ids,
+        vocab_size,
+    }
+}
+
+/// A fresh scratch root for one test.
+fn scratch_root(tag: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!("qd-r1-chain-{}-{tag}", std::process::id()));
+    if root.exists() {
+        std::fs::remove_dir_all(&root).expect("clear");
+    }
+    root
+}
+
+/// Run every stage; each stage's own error is the test's failure message.
+fn chain(tag: &str) -> Chain {
+    let root = scratch_root(tag);
+    let s = setup(&root);
+    let registration = root.join("registration.json");
+    std::fs::write(&registration, s.reg.to_string()).expect("registration");
+    let Setup {
+        report,
+        agreed,
+        floor,
+        exclusions,
+        tokenizer,
+        answer_ids,
+        vocab_size,
+        ..
+    } = s;
 
     // Stage 1: r1-export, its own output.
     let export = root.join("export");
@@ -359,4 +403,164 @@ fn the_chain_from_r1_export_opens_on_the_mac_and_is_refused_off_it() {
         };
         assert!(err.contains(&rendered), "{err}");
     }
+}
+
+/// Run a built binary; its stderr is the failure message.
+fn run_bin(bin: &Path, args: &[&std::ffi::OsStr]) -> std::process::Output {
+    std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .unwrap_or_else(|e| panic!("{}: {e}", bin.display()))
+}
+
+/// `qd-window-rows`, built beside `qd-heads` in the same target directory. It is qd-metal's binary,
+/// so Cargo names no `CARGO_BIN_EXE_` for it here; `cargo test --workspace` builds it. Absent, the
+/// test fails and says so rather than skipping.
+fn window_rows_bin() -> PathBuf {
+    let bin = Path::new(env!("CARGO_BIN_EXE_qd-heads")).with_file_name("qd-window-rows");
+    assert!(
+        bin.is_file(),
+        "{} is not built: run the workspace's tests (cargo test --workspace) or build qd-metal's bins",
+        bin.display()
+    );
+    bin
+}
+
+/// ONE registration file serves both binaries, through their own argument parsing (lead request,
+/// FIN 2026-12-05): `qd-heads r1-export --registration R` reads its row pins, `qd-window-rows
+/// --registration R --path train` reads its `window.train.tokens`, both record R's sha256, and
+/// the export's families are the table `qd-prep shards-manifest` is given ([`FAMILIES`]). The
+/// registration sits at `campaign/` in a scratch git repository with a clean HEAD, as r1-export's
+/// code-commit rule requires. A flat `window.tokens` block (no per-path keys) is refused by
+/// qd-window-rows: the reader wants `window.<train|eval|serve>.tokens`.
+#[test]
+fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binaries() {
+    let root = scratch_root("one-registration");
+    let s = setup(&root);
+    let repo = root.join("repo");
+    std::fs::create_dir_all(repo.join("campaign")).expect("repo");
+    let mut reg = s.reg.clone();
+    reg["window"] = json!({
+        "train": {"tokens": 2048},
+        "eval": {"tokens": 4096},
+        "serve": {"tokens": 4096},
+    });
+    let registration = repo.join("campaign/registration.json");
+    let reg_bytes = reg.to_string();
+    std::fs::write(&registration, &reg_bytes).expect("registration");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=r1-chain",
+                "-c",
+                "user.email=r1-chain",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["add", "campaign/registration.json"]);
+    git(&["commit", "-q", "-m", "registration"]);
+
+    let export = root.join("export");
+    let out = run_bin(
+        Path::new(env!("CARGO_BIN_EXE_qd-heads")),
+        &[
+            "r1-export".as_ref(),
+            "--registration".as_ref(),
+            registration.as_os_str(),
+            "--tokenizer".as_ref(),
+            s.tokenizer.as_os_str(),
+            "--pool-report".as_ref(),
+            s.report.as_os_str(),
+            "--agreed-rows".as_ref(),
+            s.agreed.as_os_str(),
+            "--floor-rows".as_ref(),
+            s.floor.as_os_str(),
+            "--exclusions".as_ref(),
+            s.exclusions.as_os_str(),
+            "--out".as_ref(),
+            export.as_os_str(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "qd-heads r1-export: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let window_rows = window_rows_bin();
+    let window_args = |reg: &Path, out: &Path| -> std::process::Output {
+        run_bin(
+            &window_rows,
+            &[
+                "--registration".as_ref(),
+                reg.as_os_str(),
+                "--path".as_ref(),
+                "train".as_ref(),
+                "--tokenizer".as_ref(),
+                s.tokenizer.as_os_str(),
+                "--rows".as_ref(),
+                export.join("rows.jsonl").as_os_str(),
+                "--out".as_ref(),
+                out.as_os_str(),
+            ],
+        )
+    };
+    let prepass = root.join("prepass");
+    let out = window_args(&registration, &prepass);
+    assert!(
+        out.status.success(),
+        "qd-window-rows: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // The same file, by its bytes, in both records.
+    let reg_sha = sha256_hex(reg_bytes.as_bytes());
+    let m = doc(&export.join("manifest.json"));
+    assert_eq!(m["registration_sha256"], reg_sha.as_str());
+    let summary = doc(&prepass.join("summary.json"));
+    assert_eq!(summary["registration_sha256"], reg_sha.as_str());
+    assert_eq!(summary["window_path"], "train");
+    assert_eq!(summary["window_tokens"], 2048);
+
+    // The export's families are exactly the table shards-manifest is given, and it accepts them.
+    let by_slot: std::collections::BTreeSet<&str> = m["counts"]["by_slot"]
+        .as_object()
+        .expect("by_slot")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    let table: std::collections::BTreeSet<&str> = FAMILIES.iter().map(|(f, _)| *f).collect();
+    assert_eq!(by_slot, table);
+    window_manifest::produce(&window_manifest::Inputs {
+        prepass: &prepass,
+        rows_manifest: &export.join("manifest.json"),
+        families: &FAMILIES,
+        config: &DataConfig::default(),
+        repo_root: &root,
+        out: &root.join("train.json"),
+    })
+    .expect("shards-manifest takes the binaries' outputs under the same family table");
+
+    // A flat window block is refused by the reader, which wants a per-path key.
+    let flat = root.join("flat-registration.json");
+    let mut flat_reg = reg.clone();
+    flat_reg["window"] = json!({"tokens": 2048});
+    std::fs::write(&flat, flat_reg.to_string()).expect("flat");
+    let out = window_args(&flat, &root.join("prepass-flat"));
+    assert!(!out.status.success(), "a flat window block must be refused");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("window"), "{err}");
+    assert!(!root.join("prepass-flat").exists());
 }
