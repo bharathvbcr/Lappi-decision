@@ -497,7 +497,9 @@ fn a_merged_release_scores_the_d17_distribution_of_the_lora_composed_forward() {
 //
 // The checkpoint is written by ojas-train's own loop (`train_with_table` under `TableRule::Lora`,
 // `CheckpointPolicy` every step) driving the Tape provider over the tiny tower, so its layout is
-// the one the pinned ojas writes (nested, `ckpt-N/provider/provider/`). The objective is a test
+// the one the pinned ojas writes (flat, `ckpt-N/provider/{adapters,moments}.safetensors`, ojas
+// 55a86c12 and later; the pin before the public tree, 83c1b003, wrote the nested layout, which
+// `nest` below rebuilds so the export still reads both). The objective is a test
 // one: next-token rows over the tiny vocabulary for the adapters, and a constant host gradient so
 // D17 and the span head entry move. The ledger row is a hand-built JSON line with the fields
 // the export binds (`row_id`, `run_kind`, `recipe.optimizer_recipe`, `protocol.seed`,
@@ -749,31 +751,31 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// The same checkpoint relocated to the flat layout: `provider/provider/*` moved up one level and
-/// `trainer.json`'s `provider_files` keys renamed to match, nothing else changed. A constructed
-/// layout until the workspace's ojas pin moves: it mirrors ojas 55a86c12's
-/// `save_state_with` (ojas-model `qwen35/step_provider.rs`, `write_adapter_checkpoint(dir, ..)` and
-/// `Ok(vec![dir.join(ADAPTERS_FILE), dir.join(MOMENTS_FILE)])` on ojas main).
-fn flatten(nested: &Path, to: &Path) {
-    copy_tree(nested, to);
+/// The same checkpoint relocated to the nested layout: `provider/{adapters,moments}.safetensors`
+/// moved down into `provider/provider/` and `trainer.json`'s `provider_files` keys renamed to
+/// match, nothing else changed. A constructed layout: it mirrors what ojas 83c1b003 (the pin before
+/// the public tree) wrote, `save_state_with` writing into `dir.join("provider")` (ojas-model
+/// `qwen35/step_provider.rs:1445-1447` at 83c1b003) under the loop's `ckpt-N/provider`. Each key
+/// must occur exactly once, so nothing but the two `provider_files` keys is renamed.
+fn nest(flat: &Path, to: &Path) {
+    copy_tree(flat, to);
     let p = to.join("provider");
+    std::fs::create_dir(p.join("provider")).unwrap();
     for f in ["adapters.safetensors", "moments.safetensors"] {
-        std::fs::rename(p.join("provider").join(f), p.join(f)).unwrap();
+        std::fs::rename(p.join(f), p.join("provider").join(f)).unwrap();
     }
-    std::fs::remove_dir(p.join("provider")).unwrap();
     let t = to.join("trainer.json");
-    let text = std::fs::read_to_string(&t).unwrap();
-    let flat = text
-        .replace(
-            "\"provider/adapters.safetensors\"",
-            "\"adapters.safetensors\"",
-        )
-        .replace(
-            "\"provider/moments.safetensors\"",
-            "\"moments.safetensors\"",
+    let mut text = std::fs::read_to_string(&t).unwrap();
+    for f in ["adapters.safetensors", "moments.safetensors"] {
+        let key = format!("\"{f}\"");
+        assert_eq!(
+            text.matches(&key).count(),
+            1,
+            "trainer.json names {key} once, as a provider_files key"
         );
-    assert_ne!(text, flat, "trainer.json listed the nested files");
-    std::fs::write(t, flat).unwrap();
+        text = text.replace(&key, &format!("\"provider/{f}\""));
+    }
+    std::fs::write(t, text).unwrap();
 }
 
 struct Exported {
@@ -832,18 +834,17 @@ fn f32s_of(f: &SafeTensorsFile, name: &str) -> Vec<f32> {
 fn a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17() {
     let w = exported_world("ckpt-e2e");
     assert!(
-        w.ckpt
-            .join("provider/provider/adapters.safetensors")
-            .is_file(),
-        "the pinned trainer writes the nested layout"
+        w.ckpt.join("provider/adapters.safetensors").is_file()
+            && !w.ckpt.join("provider/provider").exists(),
+        "the pinned trainer writes the flat layout"
     );
     assert_eq!(
         CheckpointLayout::detect(&w.ckpt).unwrap(),
-        CheckpointLayout::Nested
+        CheckpointLayout::Flat
     );
 
     // Fail-first: the checkpoint's own adapters file is not what the merge reads.
-    let raw = w.ckpt.join("provider/provider/adapters.safetensors");
+    let raw = w.ckpt.join("provider/adapters.safetensors");
     let raw_merge = merge_lora(&MergeRequest {
         base_snapshot: w.base.clone(),
         base_sha256: w.base_sha.clone(),
@@ -860,14 +861,14 @@ fn a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17() {
     );
 
     let s = w.export(&w.ckpt, "export").expect("the export");
-    assert_eq!(s.layout, CheckpointLayout::Nested);
+    assert_eq!(s.layout, CheckpointLayout::Flat);
     assert_eq!((s.rank, s.alpha), (RANK, ALPHA));
     assert_eq!(s.base_sha256, w.base_sha);
     assert_eq!(s.dropped, vec![SPAN_ENTRY[0].to_string()]);
     let out = w._root.0.join("export");
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join(EXPORT_MANIFEST_FILE)).unwrap()).unwrap();
-    assert_eq!(manifest["checkpoint"]["layout"], "nested");
+    assert_eq!(manifest["checkpoint"]["layout"], "flat");
     assert_eq!(manifest["dropped_host_entries"]["count"], 1);
     assert_eq!(
         manifest["adapter"]["sha256"].as_str(),
@@ -881,7 +882,7 @@ fn a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17() {
             .metadata()
             .get("qd_export_checkpoint_layout")
             .map(String::as_str),
-        Some("nested")
+        Some("flat")
     );
     let hidden = s.hidden;
     let n = D17_ROWS * hidden;
@@ -977,16 +978,17 @@ fn a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17() {
 }
 
 #[test]
-fn the_flat_layout_reads_the_same_adapter_and_every_other_shape_is_refused() {
+fn the_nested_layout_reads_the_same_adapter_and_every_other_shape_is_refused() {
     let w = exported_world("ckpt-layouts");
-    let nested = w.export(&w.ckpt, "nested").expect("nested");
-    let flat_dir = w._root.0.join("flat-ckpt");
-    flatten(&w.ckpt, &flat_dir);
+    let nested_dir = w._root.0.join("nested-ckpt");
+    nest(&w.ckpt, &nested_dir);
     assert_eq!(
-        CheckpointLayout::detect(&flat_dir).unwrap(),
-        CheckpointLayout::Flat
+        CheckpointLayout::detect(&nested_dir).unwrap(),
+        CheckpointLayout::Nested
     );
-    let flat = w.export(&flat_dir, "flat").expect("flat");
+    let nested = w.export(&nested_dir, "nested").expect("nested");
+    assert_eq!(nested.layout, CheckpointLayout::Nested);
+    let flat = w.export(&w.ckpt, "flat").expect("flat");
     assert_eq!(flat.layout, CheckpointLayout::Flat);
     assert_eq!(flat.d17_content_sha256, nested.d17_content_sha256);
     let a = |d: &str| std::fs::read(w._root.0.join(d).join(EXPORT_ADAPTER_FILE)).unwrap();
@@ -997,9 +999,10 @@ fn the_flat_layout_reads_the_same_adapter_and_every_other_shape_is_refused() {
         assert_eq!(read_bytes(&fa, name), read_bytes(&na, name), "{name}");
     }
 
-    let case = |tag: &str, edit: &dyn Fn(&Path)| -> String {
+    // The shapes below are edits of the nested checkpoint; `flat_case` edits the trainer's own.
+    let case_of = |from: &Path, tag: &str, edit: &dyn Fn(&Path)| -> String {
         let dir = w._root.0.join(format!("case-{tag}"));
-        copy_tree(&w.ckpt, &dir);
+        copy_tree(from, &dir);
         edit(&dir);
         let e = w.export(&dir, &format!("out-{tag}")).expect_err(tag);
         assert!(
@@ -1008,7 +1011,29 @@ fn the_flat_layout_reads_the_same_adapter_and_every_other_shape_is_refused() {
         );
         e.detail
     };
+    let case = |tag: &str, edit: &dyn Fn(&Path)| case_of(&nested_dir, tag, edit);
+    let flat_case = |tag: &str, edit: &dyn Fn(&Path)| case_of(&w.ckpt, tag, edit);
     let pp = |d: &Path| d.join("provider/provider");
+    let e = flat_case("flat-both", &|d| {
+        std::fs::create_dir(pp(d)).unwrap();
+        std::fs::copy(
+            d.join("provider/adapters.safetensors"),
+            pp(d).join("adapters.safetensors"),
+        )
+        .unwrap();
+    });
+    assert!(e.contains("both layouts"), "{e}");
+    let e = flat_case("partial-flat", &|d| {
+        std::fs::remove_file(d.join("provider/moments.safetensors")).unwrap()
+    });
+    assert!(
+        e.contains("partial flat") && e.contains("moments.safetensors"),
+        "{e}"
+    );
+    let e = flat_case("flat-ds-store", &|d| {
+        std::fs::write(d.join("provider/.DS_Store"), b"x").unwrap()
+    });
+    assert!(e.contains(".DS_Store"), "{e}");
     let e = case("both", &|d| {
         std::fs::copy(
             pp(d).join("adapters.safetensors"),
@@ -1323,11 +1348,11 @@ fn a_checkpoint_with_the_real_span_head_host_entries_exports_merges_and_verifies
             .collect::<Vec<_>>(),
         "the checkpoint holds what HostSpanHead registers"
     );
-    let flat = w._root.0.join("ckpt-real-head-flat");
-    flatten(&w.ckpt, &flat);
+    let nested = w._root.0.join("ckpt-real-head-nested");
+    nest(&w.ckpt, &nested);
     for (ckpt, out, layout) in [
-        (w.ckpt.clone(), "export-nested", CheckpointLayout::Nested),
-        (flat, "export-flat", CheckpointLayout::Flat),
+        (w.ckpt.clone(), "export-flat", CheckpointLayout::Flat),
+        (nested, "export-nested", CheckpointLayout::Nested),
     ] {
         let s = w
             .export(&ckpt, out)
