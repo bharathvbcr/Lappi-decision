@@ -84,7 +84,12 @@
 //! - `qd-prep shards --prepass DIR --manifest M --repo-root R --answer-ids ID,...x17
 //!   --vocab-size N --out DIR [--corpus-rev REV] [--exclusions-sha256 HEX] [--qd-data DIR]`: a
 //!   `qd-window-rows` pre-pass written as a choice shard set through `qd_train::shard_writer` (see
-//!   `qd_prep::window_shards`); `DIR` must not exist, and appears whole or not at all.
+//!   `qd_prep::window_shards`); `DIR` must not exist, and appears whole or not at all. The
+//!   manifest's `content_hash` must be each row's `rows.jsonl` line digest.
+//! - `qd-prep shards-manifest --prepass DIR --rows-manifest F --repo-root R --out M`: the
+//!   door-format training manifest for a registration-1 pre-pass and the rows export it read
+//!   (see `qd_prep::window_manifest`); `M` must not exist, and is written only once the door
+//!   opens it.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -203,6 +208,27 @@ enum Command {
     /// A shard set from lane T's context-window pre-pass (`qd_prep::window_shards`): the
     /// pre-pass ids plus each gold letter's id, written through `qd_train::shard_writer`.
     Shards(ShardsIo),
+    /// The door-format training manifest for a registration-1 pre-pass
+    /// (`qd_prep::window_manifest`), which `shards` binds by row id and content.
+    ShardsManifest(ShardsManifestIo),
+}
+
+/// `qd-prep shards-manifest`' inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct ShardsManifestIo {
+    /// The pre-pass output directory (`rows.jsonl`, `window.jsonl`, `summary.json`).
+    #[arg(long)]
+    prepass: PathBuf,
+    /// The rows export's `manifest.json` (`qd-heads r1-export`), whose `rows.jsonl` the
+    /// pre-pass read.
+    #[arg(long)]
+    rows_manifest: PathBuf,
+    /// Anchor for the door's relative held-out roots (the repository root).
+    #[arg(long)]
+    repo_root: PathBuf,
+    /// The manifest file to create.
+    #[arg(long)]
+    out: PathBuf,
 }
 
 /// `qd-prep job-floor`'s inputs. Every one is required; none has a default.
@@ -837,6 +863,7 @@ fn run_shards(io: &ShardsIo) -> Result<String, String> {
         answer_ids: ws::parse_answer_ids(&io.answer_ids)?,
         vocab_size: io.vocab_size,
         families: &ws::REGISTRATION_1_FAMILIES,
+        content_binding: ws::ContentBinding::PrepassRowLine,
         code_fingerprint,
         code_fingerprint_version,
         corpus_rev: io.corpus_rev.clone(),
@@ -845,6 +872,23 @@ fn run_shards(io: &ShardsIo) -> Result<String, String> {
         out: &io.out,
     })?;
     Ok(ws::describe(&header))
+}
+
+fn run_shards_manifest(io: &ShardsManifestIo) -> Result<String, String> {
+    use qd_prep::window_manifest as wm;
+    let config = qd_train::held_out::DataConfig::default();
+    let w = wm::produce(&wm::Inputs {
+        prepass: &io.prepass,
+        rows_manifest: &io.rows_manifest,
+        families: &qd_prep::window_shards::REGISTRATION_1_FAMILIES,
+        config: &config,
+        repo_root: &io.repo_root,
+        out: &io.out,
+    })?;
+    Ok(format!(
+        "shards-manifest: rows={} data_snapshot_hash={} manifest_sha256={}",
+        w.n_rows, w.data_snapshot_hash, w.manifest_sha256
+    ))
 }
 
 fn main() -> ExitCode {
@@ -937,6 +981,7 @@ fn main() -> ExitCode {
             out_dir: &io.out_dir,
         }),
         Command::Shards(io) => run_shards(io),
+        Command::ShardsManifest(io) => run_shards_manifest(io),
     };
     match result {
         Ok(line) => {

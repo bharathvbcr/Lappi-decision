@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use qd_prep::window_shards::{self, ANSWER_ROWS, Inputs, Prepass, read_prepass};
+use qd_prep::window_shards::{self, ANSWER_ROWS, ContentBinding, Inputs, Prepass, read_prepass};
 use qd_train::held_out::DataConfig;
 use qd_train::shard_writer::{WriteRequest, WriterPins, stage};
 use qd_train::shards::{SLOT_CHOICE, ShardHeader, ShardOpen, ShardReader};
@@ -109,6 +109,8 @@ fn write_set(set: &str, prepass: Option<&Path>, out: &Path) -> Result<ShardHeade
         answer_ids: answer_ids(),
         vocab_size: o["vocab_size"].as_u64().expect("vocab_size"),
         families: &fam_ref,
+        // The fixture's manifests are the Python writer's, whose content_hash hashes another body.
+        content_binding: ContentBinding::RowIdOnly,
         code_fingerprint: fingerprint,
         code_fingerprint_version: py["code_fingerprint_version"].as_u64().expect("version"),
         corpus_rev: o["corpus_rev"].as_str().expect("corpus_rev").to_owned(),
@@ -295,9 +297,9 @@ fn an_edited_window_record_fails_the_header_hash() {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
     );
     opts.allow_stale_code = true;
-    let err = ShardReader::open(&out, &root.join("data/pool/train.json"), &opts)
-        .err()
-        .expect("an edited window record is refused");
+    let Err(err) = ShardReader::open(&out, &root.join("data/pool/train.json"), &opts) else {
+        panic!("an edited window record is refused");
+    };
     assert!(err.to_string().contains("shard_hash"), "{err}");
 }
 

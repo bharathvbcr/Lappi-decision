@@ -28,6 +28,15 @@
 //! a sequence (prompt plus answer) over the window. The format's own refusals (the manifest door,
 //! weights, buckets, contradictions, an existing out directory) are the writer's.
 //!
+//! # Content binding
+//!
+//! Each row's `content_sha256` is the sha256 of its line in `rows.jsonl`, without the newline.
+//! With [`ContentBinding::PrepassRowLine`] the writer refuses a row whose manifest
+//! `content_hash` is not that digest, so a manifest made by `qd-prep shards-manifest`
+//! (`crate::window_manifest`) binds the set by row id and by content. A manifest written by the
+//! Python pool path hashes a different body (`qd_data.manifest.row_content_hash`) and is bound by
+//! row id only ([`ContentBinding::RowIdOnly`]).
+//!
 //! # Why the label indexes the request's order
 //!
 //! The pre-pass renders the first pass, whose permutation is empty (`render::SlotRender`): option
@@ -88,6 +97,8 @@ pub struct Inputs<'a> {
     pub vocab_size: u64,
     /// `(family, slot name)` the registration trains.
     pub families: &'a [(&'a str, &'a str)],
+    /// Whether the manifest's `content_hash` must be each row's line digest.
+    pub content_binding: ContentBinding,
     /// The code fingerprint to record (empty records none).
     pub code_fingerprint: BTreeMap<String, String>,
     pub code_fingerprint_version: u64,
@@ -98,12 +109,53 @@ pub struct Inputs<'a> {
     pub out: &'a Path,
 }
 
+/// How the writer binds a row to its manifest entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ContentBinding {
+    /// By row id, and by `content_hash` equal to the sha256 of the row's `rows.jsonl` line
+    /// (a manifest from `qd-prep shards-manifest`).
+    PrepassRowLine,
+    /// By row id only (a manifest whose `content_hash` hashes another body).
+    RowIdOnly,
+}
+
+/// One pre-pass row, cross-checked, before an answer token is chosen for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrepassRow {
+    pub row_id: String,
+    /// The row's task family (its `slot` field).
+    pub family: String,
+    /// The family's slot name in the registration.
+    pub slot_name: String,
+    /// `real` or `synthetic`.
+    pub source: String,
+    /// The gold option's index in the request's order.
+    pub label: u64,
+    /// The pre-pass's prompt ids, as served.
+    pub prompt_ids: Vec<u32>,
+    pub loss_weight: f64,
+    /// sha256 of the row's line in `rows.jsonl`, without its newline.
+    pub line_sha256: String,
+}
+
+/// A pre-pass directory, cross-checked: its rows in file order and the window they were cut to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedPrepass {
+    pub rows: Vec<PrepassRow>,
+    pub window: WindowProvenance,
+    pub tokenizer_sha256: String,
+    /// The summary's `rows_in_sha256`: the rows export's `rows.jsonl` the pre-pass read.
+    pub rows_in_sha256: String,
+}
+
 /// The rows of a pre-pass, checked, as the writer takes them, and the window they were cut to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prepass {
     pub sequences: Vec<WriterSequence>,
     pub window: WindowProvenance,
     pub tokenizer_sha256: String,
+    /// Each sequence's `rows.jsonl` line digest, in the order of `sequences`.
+    pub line_sha256: Vec<String>,
 }
 
 fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, String> {
@@ -150,18 +202,19 @@ fn get_str<'v>(o: &'v Map<String, Value>, k: &str, at: &str) -> Result<&'v str, 
         .ok_or_else(|| format!("{at}: {k} is missing or not a string"))
 }
 
-/// Read and cross-check a pre-pass directory. `answer_ids` turn each gold label into its token.
-pub fn read_prepass(
-    dir: &Path,
-    answer_ids: &[u32; ANSWER_ROWS],
-    families: &[(&str, &str)],
-) -> Result<Prepass, String> {
+/// Read and cross-check a pre-pass directory.
+pub fn check_prepass(dir: &Path, families: &[(&str, &str)]) -> Result<CheckedPrepass, String> {
     let rows_bytes = read_bounded(&dir.join("rows.jsonl"), MAX_FILE_BYTES)?;
     let window_bytes = read_bounded(&dir.join("window.jsonl"), MAX_FILE_BYTES)?;
     let summary_bytes = read_bounded(&dir.join("summary.json"), MAX_SUMMARY_BYTES)?;
     let summary: Map<String, Value> = serde_json::from_slice(&summary_bytes)
         .map_err(|e| format!("summary.json: not a JSON object: {e}"))?;
     let rows = lines(&rows_bytes, "rows.jsonl")?;
+    // `lines` has checked the bytes are UTF-8 and split them the same way.
+    let line_sha256: Vec<String> = String::from_utf8_lossy(&rows_bytes)
+        .lines()
+        .map(|l| sha256_hex(l.as_bytes()))
+        .collect();
     let windows = lines(&window_bytes, "window.jsonl")?;
     if rows.is_empty() {
         return Err("rows.jsonl holds no rows: there is nothing to write".to_owned());
@@ -173,19 +226,8 @@ pub fn read_prepass(
             windows.len()
         ));
     }
-    if let Some(dup) = answer_ids
-        .iter()
-        .enumerate()
-        .find(|(i, id)| answer_ids[..*i].contains(id))
-    {
-        return Err(format!(
-            "answer id {} appears twice; the 17 ids are distinct",
-            dup.1
-        ));
-    }
-
     let mut seen = HashSet::new();
-    let mut sequences = Vec::with_capacity(rows.len());
+    let mut checked = Vec::with_capacity(rows.len());
     let (mut truncated_rows, mut tokens_cut_total, mut max_kept) = (0u64, 0u64, 0u64);
     for (i, (row, win)) in rows.iter().zip(&windows).enumerate() {
         let at = format!("rows.jsonl line {}", i + 1);
@@ -321,14 +363,15 @@ pub fn read_prepass(
         truncated_rows += u64::from(truncated);
         tokens_cut_total += cut;
         max_kept = max_kept.max(kept);
-        let mut seq = ids;
-        seq.push(answer_ids[label as usize]);
-        sequences.push(WriterSequence {
+        checked.push(PrepassRow {
             row_id: row_id.to_owned(),
+            family: family.to_owned(),
             slot_name: slot_name.to_owned(),
-            slot_kind: SLOT_CHOICE,
-            ids: seq,
+            source: source.to_owned(),
+            label,
+            prompt_ids: ids,
             loss_weight: weight,
+            line_sha256: line_sha256[i].clone(),
         });
     }
 
@@ -363,16 +406,23 @@ pub fn read_prepass(
     if !is_hex64(&tokenizer_sha256) {
         return Err(format!("{s}: tokenizer_sha256 is not a lower-case sha256"));
     }
-    if let Some(seq) = sequences.iter().find(|q| q.ids.len() as u64 > tokens) {
+    let rows_in_sha256 = get_str(&summary, "rows_in_sha256", s)?.to_owned();
+    if !is_hex64(&rows_in_sha256) {
+        return Err(format!("{s}: rows_in_sha256 is not a lower-case sha256"));
+    }
+    if let Some(r) = checked
+        .iter()
+        .find(|r| r.prompt_ids.len() as u64 + 1 > tokens)
+    {
         return Err(format!(
             "row {:?} is {} tokens with its answer, over the {tokens}-token window the pre-pass \
              records; refused, never cut (the cut is the pre-pass's)",
-            seq.row_id,
-            seq.ids.len()
+            r.row_id,
+            r.prompt_ids.len() + 1
         ));
     }
-    Ok(Prepass {
-        sequences,
+    Ok(CheckedPrepass {
+        rows: checked,
         window: WindowProvenance {
             path,
             tokens,
@@ -381,12 +431,62 @@ pub fn read_prepass(
             prepass_summary_sha256: sha256_hex(&summary_bytes),
         },
         tokenizer_sha256,
+        rows_in_sha256,
+    })
+}
+
+/// Read and cross-check a pre-pass directory ([`check_prepass`]), then append each row's gold
+/// answer token: `answer_ids` turn a label into its token. No sequence carries a
+/// `content_sha256`; each row's line digest is in [`Prepass::line_sha256`], in the same order.
+pub fn read_prepass(
+    dir: &Path,
+    answer_ids: &[u32; ANSWER_ROWS],
+    families: &[(&str, &str)],
+) -> Result<Prepass, String> {
+    if let Some(dup) = answer_ids
+        .iter()
+        .enumerate()
+        .find(|(i, id)| answer_ids[..*i].contains(id))
+    {
+        return Err(format!(
+            "answer id {} appears twice; the 17 ids are distinct",
+            dup.1
+        ));
+    }
+    let checked = check_prepass(dir, families)?;
+    let line_sha256 = checked.rows.iter().map(|r| r.line_sha256.clone()).collect();
+    let sequences = checked
+        .rows
+        .into_iter()
+        .map(|r| {
+            let mut ids = r.prompt_ids;
+            ids.push(answer_ids[r.label as usize]);
+            WriterSequence {
+                row_id: r.row_id,
+                slot_name: r.slot_name,
+                slot_kind: SLOT_CHOICE,
+                ids,
+                loss_weight: r.loss_weight,
+                content_sha256: None,
+            }
+        })
+        .collect();
+    Ok(Prepass {
+        sequences,
+        window: checked.window,
+        tokenizer_sha256: checked.tokenizer_sha256,
+        line_sha256,
     })
 }
 
 /// Read the pre-pass and write the shard set. Returns the header written.
 pub fn write(inp: &Inputs<'_>) -> Result<ShardHeader, String> {
-    let prepass = read_prepass(inp.prepass, &inp.answer_ids, inp.families)?;
+    let mut prepass = read_prepass(inp.prepass, &inp.answer_ids, inp.families)?;
+    if inp.content_binding == ContentBinding::PrepassRowLine {
+        for (s, sha) in prepass.sequences.iter_mut().zip(&prepass.line_sha256) {
+            s.content_sha256 = Some(sha.clone());
+        }
+    }
     if let Some(id) = inp
         .answer_ids
         .iter()

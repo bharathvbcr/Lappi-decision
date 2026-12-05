@@ -79,6 +79,9 @@ pub struct WriterSequence {
     pub ids: Vec<u32>,
     /// The row's loss weight (ruling D4): a multiple of 1/1000 in (0, 64].
     pub loss_weight: f64,
+    /// The digest the manifest's `content_hash` for this row must equal, or `None` to bind by
+    /// row id only. Every sequence of one write carries one, or none does.
+    pub content_sha256: Option<String>,
 }
 
 /// The header's pins that are not derived from the sequences or the manifest.
@@ -296,6 +299,22 @@ fn build(
             format!("vocab_size {} is not in [1, {}]", pins.vocab_size, i32::MAX),
         ));
     }
+    // Content binding is all or nothing: a set bound by content for some rows and by id for
+    // others would read as content-bound while carrying rows nothing re-derived.
+    let bound = sequences
+        .iter()
+        .filter(|s| s.content_sha256.is_some())
+        .count();
+    if bound != 0 && bound != sequences.len() {
+        return Err(refuse(
+            at,
+            format!(
+                "{bound} of {} sequences carry a content digest; a write binds every row by \
+                 content or none",
+                sequences.len()
+            ),
+        ));
+    }
     // Every row the manifest admits has a sequence, and every sequence's row is admitted.
     let mut keys: HashSet<(&str, &str)> = HashSet::new();
     let mut rows: HashSet<&str> = HashSet::new();
@@ -313,6 +332,23 @@ fn build(
                      cleared, so a row that is not in it has not been cleared by anything."
                 ),
             ));
+        }
+        if let Some(want) = &s.content_sha256 {
+            let recorded = manifest
+                .content_hashes
+                .get(&s.row_id)
+                .map(String::as_str)
+                .unwrap_or("");
+            if recorded != want {
+                return Err(refuse(
+                    at,
+                    format!(
+                        "{where_}: the manifest's content_hash is {recorded:?} but the row's \
+                         content hashes to {want:?}. The manifest cleared other content under \
+                         this row id."
+                    ),
+                ));
+            }
         }
         match s.slot_kind {
             SLOT_CHOICE | SLOT_SCORE => {}
