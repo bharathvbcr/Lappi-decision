@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use qd_preflight::pool_policy::{
     RunTarget, Visibility, check_run_target, check_visibility, parse_visibility, scan_manifest,
 };
+use qd_preflight::train_data;
 use qd_prep::window_manifest;
 use qd_prep::window_shards::{self, ANSWER_ROWS, ContentBinding};
 use qd_train::files::OsFiles;
@@ -176,7 +177,7 @@ fn a_mixed_manifest_opens_through_the_door_and_its_set_opens_through_the_reader(
         &DataConfig::default(),
         &dir,
         false,
-        &qd_train::pool_rule::RunTarget::this_host(),
+        &RunTarget::Mac,
         &OsFiles,
     )
     .expect("the door opens it unflagged");
@@ -202,7 +203,7 @@ fn a_mixed_manifest_opens_through_the_door_and_its_set_opens_through_the_reader(
         DataConfig::default(),
         dir.clone(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
-        qd_train::pool_rule::RunTarget::this_host(),
+        RunTarget::Mac,
     );
     opts.expect_rev = Some(o["corpus_rev"].as_str().expect("rev").to_owned());
     let reader = ShardReader::open(&shards, &manifest, &opts).expect("the reader opens it");
@@ -376,4 +377,55 @@ fn the_shard_reader_refuses_the_mixed_set_off_the_mac() {
         Err(e) => e.to_string(),
     };
     assert!(err.contains("only on"), "{err}");
+}
+
+/// What `make preflight-train TRAIN_DATA_MANIFEST=...` hands qd-train-data (INT1, the manifest
+/// variable): the manifest `qd-prep shards-manifest` produces, beside its written set, is read by
+/// the train-data check's manifest tiers. The mac_only tier runs on it (not NOT_RUN: snapshot hash,
+/// n_rows and entries agree with the set's header), passes for the Mac and fails for an unstated
+/// target. Without the explicit path the default lookup finds no manifest and the tier is NOT_RUN.
+#[test]
+fn the_train_data_check_reads_a_produced_manifest_beside_its_set() {
+    let (dir, pre, manifest, _ids) = produced("train-data");
+    let shards = write_mixed_set(&dir, &pre, &manifest);
+    let targets = dir.join("targets.jsonl");
+    std::fs::write(
+        &targets,
+        b"{\"id\": \"t0\", \"text\": \"a synthetic target line of words\"}\n",
+    )
+    .expect("targets");
+    let run = |m: Option<PathBuf>, t: Option<RunTarget>| {
+        let v = train_data::check(&train_data::Inputs {
+            train: shards.clone(),
+            examples: None,
+            manifest: m,
+            targets: vec![("t".to_owned(), targets.clone())],
+            forbid_families: Vec::new(),
+            n: 13,
+            threshold: 0.5,
+            threads: 1,
+            run_target: t,
+        });
+        v.tiers
+            .into_iter()
+            .find(|t| t.name == "mac_only")
+            .expect("the mac_only tier is reported")
+            .state
+    };
+    match run(Some(manifest.clone()), Some(RunTarget::Mac)) {
+        qd_preflight::tristate::TriState::Ran { passed, detail, .. } => {
+            assert!(passed, "the Mac passes: {detail}")
+        }
+        other => panic!("the produced manifest is read, not NOT_RUN: {other:?}"),
+    }
+    match run(Some(manifest), None) {
+        qd_preflight::tristate::TriState::Ran { passed, .. } => {
+            assert!(!passed, "an unstated target is refused")
+        }
+        other => panic!("ran and refused, not NOT_RUN: {other:?}"),
+    }
+    assert!(
+        !run(None, Some(RunTarget::Mac)).did_run(),
+        "without the explicit path the default lookup finds nothing"
+    );
 }
