@@ -87,6 +87,22 @@ fn a_d17_arm_round_trips_with_its_17_columns_and_compares_only_with_another_d17_
         index["row_letters"],
         json!(qd_export::export::d17_row_letters())
     );
+    // Lane I's quant gate reads an arm's readout from the index's `readout_id`.
+    assert_eq!(
+        index["readout_id"],
+        json!("d17"),
+        "the D17 index names its readout"
+    );
+    let e = write_d17_arm(
+        &dir.0,
+        "named",
+        "val",
+        &rs,
+        &d17_logits(2),
+        &json!({"readout_id": "letters"}),
+    )
+    .expect_err("extra metadata cannot rename the D17 readout");
+    assert!(e.contains("readout_id"), "{e}");
     let same = compare_arms(&arm, &arm).unwrap();
     assert_eq!(same.overall.argmax_agree, 2);
     assert_eq!(same.overall.max_rel_l2, 0.0);

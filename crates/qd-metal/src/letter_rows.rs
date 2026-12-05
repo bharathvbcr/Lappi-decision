@@ -36,7 +36,10 @@ pub const D17_LOGITS_FORMAT: &str = "qd-metal-d17-logits.v1";
 /// The D17 readout's width: A..P and noul.
 pub const D17_WIDTH: usize = 17;
 /// The keys only a D17 index carries; extra metadata may not set them either.
-const D17_LAYOUT_KEYS: [&str; 2] = ["options", "row_letters"];
+const D17_LAYOUT_KEYS: [&str; 3] = ["options", "row_letters", "readout_id"];
+/// The `readout_id` a D17 index carries: the 17-row readout `embed[answer ids] + D17`, all 17
+/// scored per row (lane I's quant gate reads an arm's readout from this key).
+pub const D17_READOUT_ID: &str = "d17";
 /// `tools/job_lora_run.py` `MAX_ROWS`.
 pub const MAX_ROWS: usize = 1_000_000;
 /// `tools/job_lora_run.py` `MAX_ROW_TOKENS`.
@@ -363,6 +366,7 @@ fn write_logits(
         index.extend(m);
     }
     if d17 {
+        index.insert("readout_id".into(), json!(D17_READOUT_ID));
         index.insert(
             "options".into(),
             json!(rows.iter().map(|r| r.k).collect::<Vec<_>>()),
