@@ -30,6 +30,7 @@ from qd_train.ledger import (
     classify_ledger,
     is_flat_job_row,
 )
+from qd_train.ledger import main as ledger_main
 from qd_train.tristate import NotRun, Ran
 
 REPO = Path(__file__).resolve().parents[2]
@@ -283,6 +284,45 @@ def test_a_ledger_whose_rows_are_not_rows_is_broken_not_a_crash(tmp_path: Path) 
     path.write_text(json.dumps({"prev_row_hash": None, "row_id": "x"}) + "\n", encoding="utf-8")
     state = classify_ledger(path)
     assert state.kind == "broken" and "line 1" in state.detail
+
+
+# -- the CLI: exit codes and the three counts -------------------------------------
+
+
+def _verified_ledger(path: Path) -> None:
+    led = Ledger(path)
+    led.append_flat({"kind": "job-model-a"})
+    led.append_flat({"kind": "job-model-b"})
+
+
+def test_verify_exits_4_on_a_pinned_legacy_file_and_0_on_a_chain(tmp_path: Path) -> None:
+    assert ledger_main(["verify", "--ledger", str(_legacy_copy(tmp_path))]) == 4
+    _verified_ledger(tmp_path / "ok.jsonl")
+    assert ledger_main(["verify", "--ledger", str(tmp_path / "ok.jsonl")]) == 0
+
+
+def test_verify_all_counts_three_ways_and_never_passes_legacy(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    d = tmp_path / "ledger"
+    _verified_ledger(d / "a.jsonl")
+    assert ledger_main(["verify-all", "--dir", str(d)]) == 0
+    assert "verified 1, legacy-unchained 0, broken 0" in capsys.readouterr().out
+
+    _legacy_copy(tmp_path)  # writes ledger/job-model-j3-2026-11-12.jsonl
+    assert ledger_main(["verify-all", "--dir", str(d)]) == 4
+    out = capsys.readouterr().out
+    assert "verified 1, legacy-unchained 1, broken 0" in out
+    assert "legacy, unchained, not chain-verified: job-model-j3-2026-11-12.jsonl" in out
+
+    (d / "z.jsonl").write_text(json.dumps({"kind": "job-model-x"}) + "\n", encoding="utf-8")
+    assert ledger_main(["verify-all", "--dir", str(d)]) == 1
+    out = capsys.readouterr().out
+    assert "verified 1, legacy-unchained 1, broken 1" in out and "BROKEN: z.jsonl" in out
+
+
+def test_verify_all_on_an_empty_directory_is_not_run(tmp_path: Path) -> None:
+    assert ledger_main(["verify-all", "--dir", str(tmp_path)]) == 3
 
 
 # -- the chained flat writer --------------------------------------------------------
