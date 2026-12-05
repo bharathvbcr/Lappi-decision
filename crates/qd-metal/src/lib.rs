@@ -17,6 +17,7 @@
 //! | [`decision`] | `qd-metal-bench --decision`: one real decision, timed, A/B over flags |
 //! | [`parity_row`] | the parity gate's result as a ledger row |
 //! | [`ledger`] | `ledger/mac-qd-metal-*.jsonl` rows and what ran (executable, tessl state) |
+//! | [`window`] | a registration's context window: the shard pre-pass and the served ids, one cut |
 //!
 //! Tests that need the model snapshot or the GPU are `#[ignore]`d and named `snapshot_*` /
 //! `gpu_*`: `cargo test` never touches the GPU, and an ignored test is reported as ignored, not
@@ -35,5 +36,6 @@ pub mod serve;
 pub mod span;
 pub mod tokenizer;
 pub mod weights;
+pub mod window;
 
 pub use error::{MetalError, Result};

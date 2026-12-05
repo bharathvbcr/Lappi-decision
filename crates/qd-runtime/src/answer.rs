@@ -139,6 +139,9 @@ pub struct AnswerContext<'a> {
     /// True when the runtime itself is degraded — a rebuilt-after-poison backend, or one that is
     /// not a model. ORed with anything the procedure discovers.
     pub degraded: bool,
+    /// The registration's window, when the release serves one: every request is fitted to it by
+    /// [`crate::window::fit_request`] before it is rendered, with the backend's own encoder.
+    pub window: Option<crate::window::Window>,
 }
 
 /// A wall-clock bound, carrying the limit it was built from so
@@ -172,6 +175,25 @@ pub fn answer(
     ctx: &AnswerContext<'_>,
     request: &DecisionRequest,
 ) -> Result<AnswerEnvelope, QdError> {
+    // The window cut comes first, so everything below (the render, the span rows, the prefill)
+    // sees the request a training row of this registration holds.
+    let fitted;
+    let request = match ctx.window {
+        None => request,
+        Some(window) => {
+            let encoder =
+                ctx.backend
+                    .prompt_encoder()
+                    .ok_or_else(|| BackendError::Unavailable {
+                        detail:
+                            "the runtime serves a context window but the backend exposes no prompt \
+                         encoder to measure it with"
+                                .into(),
+                    })?;
+            fitted = crate::window::fit_request(request, ctx.caps, &window, encoder)?;
+            &fitted.request
+        }
+    };
     let prompt = render(request, ctx.caps)?;
     let identity = ctx.backend.identity();
 
