@@ -1141,7 +1141,9 @@ fn the_door_refuses_without_each_precondition() {
     );
     refusal(
         "readrow",
-        &|w| append_row(&w.q2, &json!({"kind": HELDOUT_KIND, "set": "test_time"})).unwrap(),
+        &|w| {
+            append_row(&w.q2, &json!({"kind": HELDOUT_KIND, "set": "test_time"})).unwrap();
+        },
         "read once",
     );
     refusal(
@@ -1698,7 +1700,11 @@ fn the_report_compares_beside_arm_c_and_arm_d_one_way_with_the_prompt_mismatch_l
         .find(|l| l.row["kind"] == FROZEN_KIND)
         .unwrap();
     assert_eq!(row["frozen_line_sha256"], frozen.sha256.as_str());
-    append_row(&w.q2, &row).unwrap();
+    // The returned row is the line as written, chain link included; a second copy of it goes
+    // back through the chained writer, which sets its own link.
+    let mut again = row.clone();
+    again.as_object_mut().unwrap().remove("prev_row_hash");
+    append_row(&w.q2, &again).unwrap();
     let e = q2::report_row(&w.j4, &w.q2, &w.build, EXE, COMMIT).unwrap_err();
     assert!(e.contains("written once"), "{e}");
 }

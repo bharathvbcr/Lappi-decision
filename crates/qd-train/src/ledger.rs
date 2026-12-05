@@ -925,23 +925,7 @@ pub fn append_line(
     written_at: String,
     line: impl FnOnce(&Stamp) -> Result<String, LedgerError>,
 ) -> Result<Stamp, LedgerError> {
-    let ioe = |e: std::io::Error| LedgerError::Io(format!("{}: {e}", path.display()));
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(ioe)?;
-    }
-    let mut f = fs::File::options()
-        .create(true)
-        .append(true)
-        .read(true)
-        .open(path)
-        .map_err(ioe)?;
-    f.lock().map_err(ioe)?;
-    let result = (|| {
-        let mut bytes = Vec::new();
-        fs::File::open(path)
-            .and_then(|mut r| r.read_to_end(&mut bytes))
-            .map_err(ioe)?;
-        let lines = raw_lines(&bytes);
+    append_chained(path, |lines| {
         let needle = format!("\"row_id\":\"{row_id}\"");
         if lines
             .iter()
@@ -956,16 +940,79 @@ pub fn append_line(
             written_at: written_at.clone(),
             prev_row_hash: lines.last().map(|l| hex(&Sha256::digest(l))),
         };
-        let mut out = line(&stamp)?.into_bytes();
-        out.push(b'\n');
-        f.write_all(&out).map_err(ioe)?;
+        Ok((line(&stamp)?, stamp))
+    })
+}
+
+/// `Ledger.append_flat` (`python/qd_train/ledger.py`): append a flat J-track row (a JSON object
+/// with a string `kind`, a `family` that is absent or a string, and no `protocol`) onto the
+/// `prev_row_hash` chain, under the same lock as [`append_line`]. The writer sets
+/// `prev_row_hash` (null on the first line), so a row that states its own is refused, as is any
+/// row that is not flat; nothing is written on a refusal. Returns the row as written (with its
+/// `prev_row_hash`); the line is its `serde_json` serialisation.
+pub fn append_flat(path: &Path, row: &Value) -> Result<Value, LedgerError> {
+    let Value::Object(map) = row else {
+        return refuse("a flat row is a JSON object");
+    };
+    if map.contains_key("prev_row_hash") {
+        return refuse("a flat row does not state prev_row_hash: the writer sets it");
+    }
+    let family_ok = map.get("family").is_none_or(Value::is_string);
+    if map.contains_key("protocol") || !map.get("kind").is_some_and(Value::is_string) || !family_ok
+    {
+        return refuse(
+            "a flat row needs a string kind, a family that is absent or a string, and no protocol",
+        );
+    }
+    append_chained(path, |lines| {
+        let mut out = map.clone();
+        out.insert(
+            "prev_row_hash".to_owned(),
+            lines
+                .last()
+                .map_or(Value::Null, |l| Value::from(hex(&Sha256::digest(l)))),
+        );
+        let written = Value::Object(out);
+        let line = serde_json::to_string(&written)
+            .map_err(|e| LedgerError::Refused(format!("a flat row did not serialise: {e}")))?;
+        Ok((line, written))
+    })
+}
+
+/// The chained append [`append_line`] and [`append_flat`] share: take the exclusive lock, read
+/// every line, let `build` make the new line from them (it may refuse, and then nothing is
+/// written), append it with `O_APPEND`, fsync, unlock.
+fn append_chained<T>(
+    path: &Path,
+    build: impl FnOnce(&[&[u8]]) -> Result<(String, T), LedgerError>,
+) -> Result<T, LedgerError> {
+    let ioe = |e: std::io::Error| LedgerError::Io(format!("{}: {e}", path.display()));
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(ioe)?;
+    }
+    let mut f = fs::File::options()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(path)
+        .map_err(ioe)?;
+    f.lock().map_err(ioe)?;
+    let result: Result<T, LedgerError> = (|| {
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .and_then(|mut r| r.read_to_end(&mut bytes))
+            .map_err(ioe)?;
+        let (line, out) = build(&raw_lines(&bytes))?;
+        let mut line = line.into_bytes();
+        line.push(b'\n');
+        f.write_all(&line).map_err(ioe)?;
         f.sync_all().map_err(ioe)?;
-        Ok(stamp)
+        Ok(out)
     })();
     let unlock = f.unlock().map_err(ioe);
-    let stamp = result?;
+    let out = result?;
     unlock?;
-    Ok(stamp)
+    Ok(out)
 }
 
 /// A version-4 UUID from the OS's random source, as `uuid.uuid4()` formats it.
