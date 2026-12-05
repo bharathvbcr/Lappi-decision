@@ -174,7 +174,8 @@ impl FtRecipe {
         }
         let tool = match self.trainer.as_str() {
             crate::export::METAL_TRAINER => "crates/qd-train-metal",
-            crate::export::CUDA_TRAINER => "crates/qd-train-cuda",
+            // Built out of tree (the private repo), so its tool is its name, not a path here.
+            crate::export::CUDA_TRAINER => crate::export::CUDA_TRAINER,
             other => {
                 return refuse(format!(
                     "recipe.trainer {other:?} is neither {:?} nor {:?}: the row's tool is named by \

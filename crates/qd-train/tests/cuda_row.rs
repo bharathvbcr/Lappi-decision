@@ -39,7 +39,7 @@ fn recipe(trainer: &str, device: &str) -> FtRecipe {
 fn a_cuda_row_names_its_own_tool_trainer_and_device() {
     assert_eq!((CUDA_TRAINER, CUDA_DEVICE), ("qd-train-cuda", "cuda"));
     let v = recipe(CUDA_TRAINER, CUDA_DEVICE).to_json().unwrap();
-    assert_eq!(v["tool"], "crates/qd-train-cuda");
+    assert_eq!(v["tool"], "qd-train-cuda");
     assert_eq!(v["trainer"], "qd-train-cuda");
     assert_eq!(v["device"], "cuda");
 }
