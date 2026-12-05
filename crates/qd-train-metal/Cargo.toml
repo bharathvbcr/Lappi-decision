@@ -51,6 +51,8 @@ ojas-metal = { path = "../../../ojas/ojas-metal" }
 # block is opened through qd-metal's own loader, the one serving uses.
 [dev-dependencies]
 qd-metal = { path = "../qd-metal" }
+# Lane INT3's eval pre-pass test (the request wire's base64, the window path).
+qd-runtime = { path = "../qd-runtime" }
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 ojas-cpu = { path = "../../../ojas/ojas-cpu" }
