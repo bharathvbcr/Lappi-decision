@@ -4,105 +4,73 @@
     "seed": 20261006,
     "val_templates_per_class": 1
   },
-  "examples_sha256": "6037c6c05477eeb34e714b4beaaeaf8e8ae0adb889343ce837720296a84ae400",
+  "examples_sha256": "7fd27ca2372050896cb115e1df8c6840ae739ca4d8bc02f93285aa75818c61c8",
   "families": {
     "career.bullet_relevance": {
       "max_options": 3,
       "min_options": 3,
       "noul": 0,
       "train": 414,
-      "val": 18
+      "val": 162
     },
     "career.skill_pick": {
       "max_options": 16,
       "min_options": 3,
-      "noul": 96,
-      "train": 180,
-      "val": 12
+      "noul": 48,
+      "train": 161,
+      "val": 175
     },
     "form.field_input": {
-      "max_options": 16,
+      "max_options": 9,
       "min_options": 2,
-      "noul": 360,
-      "train": 600,
-      "val": 120
+      "noul": 78,
+      "train": 350,
+      "val": 196
     },
     "form.field_select": {
-      "max_options": 8,
+      "max_options": 7,
       "min_options": 3,
-      "noul": 0,
-      "train": 300,
-      "val": 60
+      "noul": 69,
+      "train": 349,
+      "val": 188
     }
   },
   "selected": {
     "career.bullet_relevance/irrelevant": {
       "train": 138,
-      "val": 6
+      "val": 54
     },
     "career.bullet_relevance/partial": {
       "train": 138,
-      "val": 6
+      "val": 54
     },
     "career.bullet_relevance/relevant": {
       "train": 138,
-      "val": 6
+      "val": 54
     },
     "career.skill_pick/noul": {
-      "train": 90,
-      "val": 6
+      "train": 23,
+      "val": 25
     },
     "career.skill_pick/pick": {
-      "train": 90,
-      "val": 6
+      "train": 138,
+      "val": 150
     },
     "form.field_input/noul": {
-      "train": 300,
-      "val": 60
+      "train": 50,
+      "val": 28
     },
     "form.field_input/pick": {
       "train": 300,
-      "val": 60
+      "val": 168
     },
-    "form.field_select/education": {
-      "train": 30,
-      "val": 6
+    "form.field_select/noul": {
+      "train": 49,
+      "val": 20
     },
-    "form.field_select/employment": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/experience": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/field_of_study": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/notice": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/referral": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/relocation": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/sponsorship": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/work_auth": {
-      "train": 30,
-      "val": 6
-    },
-    "form.field_select/work_mode": {
-      "train": 30,
-      "val": 6
+    "form.field_select/pick": {
+      "train": 300,
+      "val": 168
     }
   }
 }
