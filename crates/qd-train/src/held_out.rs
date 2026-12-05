@@ -1223,6 +1223,8 @@ pub struct TrainingManifest {
     pub data_snapshot_hash: String,
     /// Every row id the manifest admits.
     pub row_ids: HashSet<String>,
+    /// Each admitted row's recorded `content_hash`, by row id.
+    pub content_hashes: HashMap<String, String>,
     /// The checks, by name, as `open_training_data` records them.
     pub checks: Vec<(String, TriState)>,
 }
@@ -1283,6 +1285,15 @@ fn snapshot_hash(raw: &RawManifest) -> Result<String, pyjson::PyJsonError> {
     });
     let text = pyjson::dumps(&body, CANONICAL)?;
     Ok(hex(&Sha256::digest(text.as_bytes())))
+}
+
+/// The `data_snapshot_hash` the door re-derives for a manifest's bytes: what a producer records
+/// so that `open_training_manifest` finds its own derivation in the file. The bytes are parsed
+/// as the door parses them; nothing else is checked here.
+pub fn manifest_snapshot_hash(bytes: &[u8]) -> Result<String, String> {
+    let raw: RawManifest = serde_json::from_slice(bytes)
+        .map_err(|e| format!("not a manifest this door can read: {e}"))?;
+    snapshot_hash(&raw).map_err(|e| e.to_string())
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -1486,12 +1497,18 @@ pub fn open_training_manifest(
         _ => {}
     }
     let n = raw.entries.len() as u64;
+    let content_hashes: HashMap<String, String> = raw
+        .entries
+        .iter()
+        .map(|e| (e.row_id.clone(), e.content_hash.clone()))
+        .collect();
     let row_ids: HashSet<String> = raw.entries.into_iter().map(|e| e.row_id).collect();
     Ok(TrainingManifest {
         path: path.to_path_buf(),
         split: raw.split.clone(),
         data_snapshot_hash: data_snapshot_hash.clone(),
         row_ids,
+        content_hashes,
         checks: vec![
             (
                 "path_not_held_out".to_owned(),

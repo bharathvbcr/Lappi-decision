@@ -179,7 +179,7 @@ fn contract(path: &Path, detail: impl Into<String>) -> ShardError {
     }
 }
 
-fn sha256_parts(parts: &[&[u8]]) -> String {
+pub(crate) fn sha256_parts(parts: &[&[u8]]) -> String {
     let mut h = Sha256::new();
     for p in parts {
         h.update(p);
@@ -241,6 +241,81 @@ pub struct ShardHeader {
     /// sha256 of `loss_weight.npy`, the per-sequence loss weights (ruling D4); empty when the set
     /// carries none, which is every set written before the field existed. Hashed only when set.
     pub loss_weight_sha256: String,
+    /// The context window the sequences were fitted to before they were written (lane T's
+    /// `qd-window-rows` pre-pass, ruling R8); `None` for every set written without one. Hashed
+    /// only when set, tagged and last.
+    pub window: Option<WindowProvenance>,
+}
+
+/// Which registered window a set's sequences were cut to, and what the cut did: the pre-pass's
+/// `summary.json` counts, and that file's sha256. A set records it so its header says which
+/// window its widest sequence was fitted to, and the hash covers it so it cannot be edited.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WindowProvenance {
+    /// `train` (a train set) or `eval` (a val set): the registration's path the window was read
+    /// for.
+    pub path: String,
+    /// The window in tokens: a sequence (the prompt plus its answer token) is at most this long.
+    pub tokens: u64,
+    /// Rows whose context the pre-pass cut.
+    pub truncated_rows: u64,
+    /// Context tokens the pre-pass removed, over every row.
+    pub tokens_cut_total: u64,
+    /// sha256 of the pre-pass's `summary.json`, which pins its rows and ids files.
+    pub prepass_summary_sha256: String,
+}
+
+impl WindowProvenance {
+    const KEYS: [&'static str; 5] = [
+        "path",
+        "tokens",
+        "truncated_rows",
+        "tokens_cut_total",
+        "prepass_summary_sha256",
+    ];
+
+    /// Exactly the five keys, each of its type; anything else is refused.
+    fn from_json(raw: &Value) -> Result<Self, String> {
+        let obj = raw
+            .as_object()
+            .filter(|o| {
+                o.len() == Self::KEYS.len() && Self::KEYS.iter().all(|k| o.contains_key(*k))
+            })
+            .ok_or(format!(
+                "window is {raw}; a header states it as {{{}}}",
+                Self::KEYS.join(", ")
+            ))?;
+        let num = |k: &str| {
+            obj[k].as_u64().ok_or(format!(
+                "window.{k} is {}, not a non-negative integer",
+                obj[k]
+            ))
+        };
+        let text = |k: &str| {
+            obj[k]
+                .as_str()
+                .map(str::to_owned)
+                .ok_or(format!("window.{k} is {}, not a string", obj[k]))
+        };
+        Ok(Self {
+            path: text("path")?,
+            tokens: num("tokens")?,
+            truncated_rows: num("truncated_rows")?,
+            tokens_cut_total: num("tokens_cut_total")?,
+            prepass_summary_sha256: text("prepass_summary_sha256")?,
+        })
+    }
+
+    /// The five keys as JSON.
+    pub fn to_json(&self) -> Value {
+        json!({
+            "path": self.path,
+            "tokens": self.tokens,
+            "truncated_rows": self.truncated_rows,
+            "tokens_cut_total": self.tokens_cut_total,
+            "prepass_summary_sha256": self.prepass_summary_sha256,
+        })
+    }
 }
 
 /// The fingerprint rules this reader knows
@@ -447,6 +522,10 @@ impl ShardHeader {
             // Absent is a training set; a non-string states no purpose and is refused.
             purpose: opt_str(obj, "purpose")?.unwrap_or_default(),
             loss_weight_sha256: opt_str(obj, "loss_weight_sha256")?.unwrap_or_default(),
+            window: obj
+                .get("window")
+                .map(WindowProvenance::from_json)
+                .transpose()?,
         };
         header.validate()?;
         let recorded = obj.get("shard_hash").and_then(Value::as_str).ok_or(
@@ -585,7 +664,119 @@ impl ShardHeader {
                 ));
             }
         }
+        if let Some(w) = &self.window {
+            let want = match self.split.as_str() {
+                "train" => "train",
+                "val" => "eval",
+                other => {
+                    return Err(format!(
+                        "window on split {other:?}: only a train or val set records the window \
+                         it was fitted to"
+                    ));
+                }
+            };
+            if w.path != want {
+                return Err(format!(
+                    "window.path {:?} on a {:?} set: a {} set is cut at the registration's \
+                     {want:?} window (ruling R8)",
+                    w.path, self.split, self.split
+                ));
+            }
+            if w.tokens < 2 {
+                return Err(format!(
+                    "window.tokens {} holds no prompt token and answer token",
+                    w.tokens
+                ));
+            }
+            if self.max_seq_len > w.tokens {
+                return Err(format!(
+                    "max_seq_len {} is over window.tokens {}: a sequence wider than the window \
+                     it records was fitted to was never cut to it",
+                    self.max_seq_len, w.tokens
+                ));
+            }
+            if w.tokens_cut_total < w.truncated_rows {
+                return Err(format!(
+                    "window.tokens_cut_total {} is below window.truncated_rows {}: every cut row \
+                     lost at least one token",
+                    w.tokens_cut_total, w.truncated_rows
+                ));
+            }
+            if !is_lower_hex64(&w.prepass_summary_sha256) {
+                return Err(format!(
+                    "window.prepass_summary_sha256 {:?} is not a lower-case sha256",
+                    w.prepass_summary_sha256
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// `ShardHeader.to_json()`: the object `header.json` holds, `shard_hash` included. Optional
+    /// fields appear only when set, as in Python. `created_at` is the writer's timestamp, which
+    /// no hash covers.
+    pub fn to_json(&self, created_at: &str) -> Result<Value, pyjson::PyJsonError> {
+        let fp: Map<String, Value> = self
+            .code_fingerprint
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::from(v.clone())))
+            .collect();
+        let mut out = json!({
+            "format": SHARD_FORMAT,
+            "split": self.split,
+            "data_snapshot_hash": self.data_snapshot_hash,
+            "tokenizer_hash": self.tokenizer_hash,
+            "remap_hash": self.remap_hash,
+            "vocab_size": self.vocab_size,
+            "n_sequences": self.n_sequences,
+            "total_tokens": self.total_tokens,
+            "max_seq_len": self.max_seq_len,
+            "buckets": self.buckets,
+            "packed": false,
+            "dtype": TOKEN_DTYPE,
+            "created_at": created_at,
+            "code_fingerprint": Value::Object(fp),
+            "corpus_rev": self.corpus_rev,
+            "sequence_index_hash": self.sequence_index_hash,
+        });
+        let obj = out
+            .as_object_mut()
+            .ok_or_else(|| pyjson::PyJsonError::UnrepresentableNumber("header".to_owned()))?;
+        if !matches!(self.span_collapse_policy.as_str(), "" | "refuse-any") {
+            obj.insert(
+                "span_collapse_policy".into(),
+                json!(self.span_collapse_policy),
+            );
+        }
+        if self.report_only {
+            obj.insert("report_only".into(), json!(true));
+        }
+        if !self.exclusions_sha256.is_empty() {
+            obj.insert("exclusions_sha256".into(), json!(self.exclusions_sha256));
+        }
+        if let Some(rows) = &self.contrast_rows {
+            obj.insert("contrast_rows".into(), rows.to_json());
+        }
+        if self.prompt_format != 1 {
+            obj.insert("prompt_format".into(), json!(self.prompt_format));
+        }
+        if self.code_fingerprint_version != 1 {
+            obj.insert(
+                "code_fingerprint_version".into(),
+                json!(self.code_fingerprint_version),
+            );
+        }
+        if !self.purpose.is_empty() {
+            obj.insert("purpose".into(), json!(self.purpose));
+        }
+        if !self.loss_weight_sha256.is_empty() {
+            obj.insert("loss_weight_sha256".into(), json!(self.loss_weight_sha256));
+        }
+        if let Some(w) = &self.window {
+            obj.insert("window".into(), w.to_json());
+        }
+        obj.insert("shard_hash".into(), json!(self.shard_hash()?));
+        Ok(out)
     }
 
     /// `ShardHeader.shard_hash()`: sha256 over the format, the four identities, the
@@ -653,6 +844,11 @@ impl ShardHeader {
         // Tagged and last: a set without loss weights (empty) hashes to nothing.
         if !self.loss_weight_sha256.is_empty() {
             parts.push(format!("loss_weight_sha256:{}", self.loss_weight_sha256).into_bytes());
+        }
+        // Tagged and last: a set written without a window (None) hashes to nothing.
+        if let Some(w) = &self.window {
+            let text = pyjson::dumps(&w.to_json(), SORTED_DEFAULT)?;
+            parts.push(format!("window:{text}").into_bytes());
         }
         let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         Ok(sha256_parts(&refs))
@@ -2042,21 +2238,9 @@ pub fn encode_loss_weights(weights: &[f64]) -> Result<(Vec<u8>, String), String>
         }
         milli.push(r as i32);
     }
-    let mut header = format!(
-        "{{'descr': '<i4', 'fortran_order': False, 'shape': ({},), }}",
-        milli.len()
-    );
-    while (10 + header.len() + 1) % 64 != 0 {
-        header.push(' ');
-    }
-    header.push('\n');
-    let header_len = u16::try_from(header.len()).map_err(|_| "npy header too long".to_owned())?;
-    let mut out = b"\x93NUMPY\x01\x00".to_vec();
-    out.extend_from_slice(&header_len.to_le_bytes());
-    out.extend_from_slice(header.as_bytes());
-    for m in &milli {
-        out.extend_from_slice(&m.to_le_bytes());
-    }
+    let data: Vec<u8> = milli.iter().flat_map(|m| m.to_le_bytes()).collect();
+    let out = crate::npy::encode(crate::npy::Dtype::I32, &[milli.len()], &data)
+        .map_err(|e| e.to_string())?;
     let digest = hex(&Sha256::digest(&out));
     Ok((out, digest))
 }

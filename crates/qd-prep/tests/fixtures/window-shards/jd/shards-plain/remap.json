@@ -1,0 +1,8 @@
+{
+  "format": "qd-remap-v1",
+  "remap_hash": "b47d4d5e2d53cbbf01e6eeb0d361af7cdcdd28e639b3cbea3ff6deb6fc1994fb",
+  "source_vocab_size": 256,
+  "special_ids": [],
+  "tokenizer_hash": "8c205a5663049d6e0d103a145e9950d1bd48d42986a7f18cd8c1b15464453cae",
+  "vocab_size": 256
+}

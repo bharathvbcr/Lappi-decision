@@ -1530,6 +1530,7 @@ def write_shards(
     exclusions_sha256: str = "",
     contrast_rows: ContrastRows | None = None,
     purpose: str = "",
+    window: dict[str, Any] | None = None,
 ) -> ShardHeader:
     """Tokenize a cleared corpus into a shard set and return its header.
 
@@ -1921,6 +1922,8 @@ def write_shards(
         # Empty for a training set, so every set written without a purpose is what it was.
         purpose=purpose,
         loss_weight_sha256=weight_sha256,
+        # The pre-pass window record (ruling R8), passed through as given; the header checks it.
+        window=window,
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)

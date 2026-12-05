@@ -339,6 +339,96 @@ pub fn crc32(data: &[u8]) -> u32 {
     c ^ 0xffff_ffff
 }
 
+/// `np.savez(path, **members)` as bytes, in the members' order: every member STORED under a
+/// local header carrying a ZIP64 extra field (`zipfile.open(..., force_zip64=True)`), dated
+/// 1980-01-01 00:00 as numpy dates them, then a central directory without ZIP64 fields and the
+/// end record. The layout numpy writes for archives under 4 GiB, so the same arrays give the same
+/// bytes; [`StoredZip::parse`] reads it back. A member name gets `.npy` appended, as numpy does.
+pub fn write_stored(members: &[(&str, &[u8])]) -> Result<Vec<u8>, NpzError> {
+    if members.len() > MAX_MEMBERS {
+        return Err(NpzError::Malformed(format!(
+            "{} members, over {MAX_MEMBERS}",
+            members.len()
+        )));
+    }
+    const VERSION: u16 = 45;
+    const MADE_BY_UNIX: u16 = (3 << 8) | VERSION;
+    const DOS_TIME: u16 = 0;
+    const DOS_DATE_1980_01_01: u16 = (1 << 5) | 1;
+    // `-rw-------` in the high half, as zipfile records a member written through `open('w')`.
+    const EXTERNAL_ATTR: u32 = 0o600 << 16;
+    let small = |n: usize, what: &str| -> Result<u32, NpzError> {
+        u32::try_from(n)
+            .ok()
+            .filter(|v| *v != u32::MAX)
+            .ok_or_else(|| NpzError::Malformed(format!("{what} {n} needs ZIP64 central fields")))
+    };
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    let mut central = Vec::new();
+    for (key, data) in members {
+        let name = format!("{key}.npy");
+        if !seen.insert(name.clone()) {
+            return Err(NpzError::Malformed(format!("duplicate member {name:?}")));
+        }
+        let name_len = u16::try_from(name.len())
+            .map_err(|_| NpzError::Malformed(format!("member name {name:?} too long")))?;
+        let offset = small(out.len(), "local header offset")?;
+        let size = small(data.len(), "member size")?;
+        let crc = crc32(data);
+        out.extend_from_slice(&LOCAL_SIG.to_le_bytes());
+        out.extend_from_slice(&VERSION.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&DOS_TIME.to_le_bytes());
+        out.extend_from_slice(&DOS_DATE_1980_01_01.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.extend_from_slice(&u32::MAX.to_le_bytes());
+        out.extend_from_slice(&name_len.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(&ZIP64_EXTRA_ID.to_le_bytes());
+        out.extend_from_slice(&16u16.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+        out.extend_from_slice(data);
+
+        central.extend_from_slice(&CENTRAL_SIG.to_le_bytes());
+        central.extend_from_slice(&MADE_BY_UNIX.to_le_bytes());
+        central.extend_from_slice(&VERSION.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&DOS_TIME.to_le_bytes());
+        central.extend_from_slice(&DOS_DATE_1980_01_01.to_le_bytes());
+        central.extend_from_slice(&crc.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&size.to_le_bytes());
+        central.extend_from_slice(&name_len.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&0u16.to_le_bytes());
+        central.extend_from_slice(&EXTERNAL_ATTR.to_le_bytes());
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let cd_offset = small(out.len(), "central directory offset")?;
+    let cd_size = small(central.len(), "central directory size")?;
+    let count = u16::try_from(members.len())
+        .map_err(|_| NpzError::Malformed("too many members".to_owned()))?;
+    out.extend_from_slice(&central);
+    out.extend_from_slice(&EOCD_SIG.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
