@@ -8,6 +8,8 @@
 //! pool rows stand in for real `vani-agreed` rows so the v2 id path is exercised), qd-metal's
 //! window fixture tokenizer (extended in the test with the fixture contexts' words) and
 //! registration, and qd-prep's window-shards oracle corpus rev. No real pool, row or label is read.
+//! The last test reads registration 1's committed DRAFT (`campaign/lappi-d-r1-preregistered.draft.json`)
+//! through every reader of a registration, with only its row pins pointed at those fixtures.
 #![cfg(target_os = "macos")]
 
 use std::path::{Path, PathBuf};
@@ -563,4 +565,214 @@ fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binar
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(err.contains("window"), "{err}");
     assert!(!root.join("prepass-flat").exists());
+}
+
+/// Registration 1's DRAFT, as committed under `campaign/`.
+const DRAFT_REL: &str = "campaign/lappi-d-r1-preregistered.draft.json";
+/// The pointers `qd-heads r1-export` reads as lowercase sha256 pins (`j5_export::row_pins`).
+const ROW_PIN_POINTERS: [&str; 4] = [
+    "/rows/train_real/rows_sha256",
+    "/rows/train_real/pool_report_sha256",
+    "/rows/train_synthetic/rows_sha256",
+    "/base/safetensors_sha256",
+];
+
+fn is_sha256(v: Option<&Value>) -> bool {
+    v.and_then(Value::as_str).is_some_and(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
+/// Registration 1's DRAFT file passes every reader that exists for its shape (lane J2), and the
+/// forge door still refuses its exception.
+///
+/// * Read as committed: `qd-window-rows`' and the trainers' `window.train.tokens` (2,048), the
+///   letter-logits harness's and the D3 gate's scoring window (`window.eval.tokens`, 4,096, equal
+///   to `window.serve.tokens`), `qd serve`'s `window.serve.tokens`, and `qd-prereg-bind`'s
+///   `data.train_shard.shard_hash`, which is present and PENDING, so the bind is NOT_RUN for that
+///   reason and never for a missing key.
+/// * Through the binaries: the draft with only its four row and base pins replaced by the
+///   synthetic fixtures' pins (each pointer must already hold a sha256 in the draft, so a pin
+///   under another name fails here) drives `qd-heads r1-export`, then `qd-window-rows` on the
+///   train and the eval path, then `qd-prep shards-manifest`'s producer.
+/// * The forge door: the draft's exception is the one entry of `NAMED_NOT_IN_FORCE`, bound to
+///   this file's path, absent from `BOUND_EXCEPTIONS`, and `check_cloud_train_rows` refuses it.
+#[test]
+fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stays_refused() {
+    use qd_preflight::pool_policy::{
+        BOUND_EXCEPTIONS, FORGE_R1_EXCEPTION_ID, J5_AGREED_ROWS_SHA256, NAMED_NOT_IN_FORCE,
+        STOPPED_EXCEPTIONS, check_cloud_train_rows,
+    };
+    use qd_preflight::prereg_bind::check_shard_hash;
+    use qd_preflight::tristate::TriState;
+    use qd_runtime::window::Window;
+
+    let draft_path = here().join("../..").join(DRAFT_REL);
+    let draft = doc(&draft_path);
+    assert_eq!(draft["format"], "lappi-job-preregistration.v1");
+    let status = draft["status"].as_str().expect("status");
+    assert!(status.starts_with("DRAFT"), "{status:?}");
+
+    // Read as committed.
+    let train = Window::from_registration_file(&draft_path, WindowPath::Train)
+        .expect("the train window (qd-window-rows --path train, the trainers)");
+    assert_eq!(train.tokens(), 2048);
+    let scoring = qd_metal::window::scoring_window_file(&draft_path)
+        .expect("the scoring window (qd-metal-letter-logits --window-registration)");
+    assert_eq!(scoring.tokens(), 4096);
+    let gate = qd_metal::window::scoring_window(&draft).expect("the D3 gate's window");
+    assert_eq!(gate.tokens(), 4096);
+    let serve = Window::from_registration_file(&draft_path, WindowPath::Serve)
+        .expect("the serve window (qd-metal-serve)");
+    assert_eq!(serve.tokens(), 4096);
+    let root = scratch_root("draft-registration-1");
+    std::fs::create_dir_all(&root).expect("root");
+    match check_shard_hash(&draft, &root.join("no-shard-set")) {
+        TriState::NotRun { reason } => assert!(
+            reason.contains("is not a sha256") && reason.contains("PENDING"),
+            "data.train_shard.shard_hash must be present and PENDING: {reason}"
+        ),
+        other => panic!("qd-prereg-bind on a draft must be NOT_RUN: {other:?}"),
+    }
+    for p in ROW_PIN_POINTERS {
+        assert!(
+            is_sha256(draft.pointer(p)),
+            "{p}: r1-export reads a lowercase sha256 here"
+        );
+    }
+
+    // Through the binaries, with only the row and base pins pointed at the synthetic fixtures.
+    let s = setup(&root);
+    let mut reg = draft.clone();
+    for p in ROW_PIN_POINTERS {
+        *reg.pointer_mut(p).expect("pin") = s.reg.pointer(p).expect("fixture pin").clone();
+    }
+    let repo = root.join("repo");
+    std::fs::create_dir_all(repo.join("campaign")).expect("repo");
+    let registration = repo.join(DRAFT_REL);
+    let reg_bytes = serde_json::to_string_pretty(&reg).expect("json");
+    std::fs::write(&registration, &reg_bytes).expect("registration");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=r1-chain",
+                "-c",
+                "user.email=r1-chain",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["add", DRAFT_REL]);
+    git(&["commit", "-q", "-m", "draft registration 1"]);
+
+    let export = root.join("export");
+    let out = run_bin(
+        Path::new(env!("CARGO_BIN_EXE_qd-heads")),
+        &[
+            "r1-export".as_ref(),
+            "--registration".as_ref(),
+            registration.as_os_str(),
+            "--tokenizer".as_ref(),
+            s.tokenizer.as_os_str(),
+            "--pool-report".as_ref(),
+            s.report.as_os_str(),
+            "--agreed-rows".as_ref(),
+            s.agreed.as_os_str(),
+            "--floor-rows".as_ref(),
+            s.floor.as_os_str(),
+            "--exclusions".as_ref(),
+            s.exclusions.as_os_str(),
+            "--out".as_ref(),
+            export.as_os_str(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "qd-heads r1-export on the draft: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let reg_sha = sha256_hex(reg_bytes.as_bytes());
+    assert_eq!(
+        doc(&export.join("manifest.json"))["registration_sha256"],
+        reg_sha.as_str()
+    );
+    let window_rows = window_rows_bin();
+    for (path, tokens) in [("train", 2048), ("eval", 4096)] {
+        let prepass = root.join(format!("prepass-{path}"));
+        let out = run_bin(
+            &window_rows,
+            &[
+                "--registration".as_ref(),
+                registration.as_os_str(),
+                "--path".as_ref(),
+                path.as_ref(),
+                "--tokenizer".as_ref(),
+                s.tokenizer.as_os_str(),
+                "--rows".as_ref(),
+                export.join("rows.jsonl").as_os_str(),
+                "--out".as_ref(),
+                prepass.as_os_str(),
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "qd-window-rows --path {path} on the draft: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let summary = doc(&prepass.join("summary.json"));
+        assert_eq!(summary["registration_sha256"], reg_sha.as_str());
+        assert_eq!(summary["window_path"], path);
+        assert_eq!(summary["window_tokens"], tokens);
+    }
+    window_manifest::produce(&window_manifest::Inputs {
+        prepass: &root.join("prepass-train"),
+        rows_manifest: &export.join("manifest.json"),
+        families: &FAMILIES,
+        config: &DataConfig::default(),
+        repo_root: &root,
+        out: &root.join("train.json"),
+    })
+    .expect("shards-manifest takes the draft's train pre-pass");
+
+    // The forge door: named, not in force, and refused.
+    assert_eq!(draft["exception"], FORGE_R1_EXCEPTION_ID);
+    let named: Vec<(&str, &str)> = NAMED_NOT_IN_FORCE
+        .iter()
+        .map(|(id, rel, _)| (*id, *rel))
+        .collect();
+    assert_eq!(named, [(FORGE_R1_EXCEPTION_ID, DRAFT_REL)]);
+    assert!(
+        !BOUND_EXCEPTIONS
+            .iter()
+            .any(|(id, _)| *id == FORGE_R1_EXCEPTION_ID)
+    );
+    let refusal = check_cloud_train_rows(
+        FORGE_R1_EXCEPTION_ID,
+        &[],
+        None,
+        J5_AGREED_ROWS_SHA256,
+        STOPPED_EXCEPTIONS,
+    )
+    .expect_err("the forge exception admits nothing");
+    assert!(refusal.contains("named, not in force"), "{refusal}");
+    let exception_status = draft["exception_status"]
+        .as_str()
+        .expect("exception_status");
+    assert!(
+        exception_status.starts_with("named, not in force"),
+        "{exception_status:?}"
+    );
 }
