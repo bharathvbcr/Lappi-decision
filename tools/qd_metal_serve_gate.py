@@ -19,7 +19,7 @@ Q vs U is bounded on gate per slot (flips <= floor(0.005 n)); val is reported. S
 only (a pin, the harness check, the row layout, a non-finite logit, a refusal, a death). Labels are
 never read. Run (Mac, under the lock)::
 
-    bash tools/mac_heavy.sh qdm-serve-gate /Users/bharath/.venvs/ml/bin/python \
+    bash tools/mac_heavy.sh qdm-serve-gate python \
         tools/qd_metal_serve_gate.py --merge-bin <qd-merge-lora> --letters-bin \
         <qd-metal-letter-logits> --base <snapshot> --code-commit <sha> --data-root <checkout>
 """

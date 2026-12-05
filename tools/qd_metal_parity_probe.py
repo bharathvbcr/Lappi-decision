@@ -19,7 +19,7 @@ bound is a fail at any size.
 This tool drives the binary (sha256-pinned) once per set, then compares; every pin is the
 registration's. Run (Mac, under the lock)::
 
-    bash tools/mac_heavy.sh qdm-kernel-parity /Users/bharath/.venvs/ml/bin/python \
+    bash tools/mac_heavy.sh qdm-kernel-parity python \
         tools/qd_metal_parity_probe.py --bin <qd-metal-letter-logits> --code-commit <sha> \
         --data-root <checkout holding build/>
 """

@@ -16,7 +16,7 @@ edited: both are pinned by sha256 in quick2's rows.
 Every pin comes from the registration; there is no flag for an adapter, a bound, a device or a
 dtype. Run (Mac, under the lock)::
 
-    bash tools/mac_heavy.sh lora-merge-probe /Users/bharath/.venvs/ml/bin/python \
+    bash tools/mac_heavy.sh lora-merge-probe python \
         tools/lora_merge_probe.py --base <snapshot> --code-commit <sha>
 """
 
