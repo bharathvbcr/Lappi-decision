@@ -643,6 +643,8 @@ mod tests {
     const S: &str = "1111111111111111111111111111111111111111111111111111111111111111";
     const T8: &str = "2222222222222222222222222222222222222222222222222222222222222222";
     const T4: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    /// The packed q8 file a resident arm trains over: a different file from the q8 twin.
+    const P8: &str = "4444444444444444444444444444444444444444444444444444444444444444";
 
     /// A fresh directory per call: tests run in parallel and several read `good`, so a shared
     /// name let one test's remove race another's read (seen in the qb-red hold).
@@ -664,7 +666,7 @@ mod tests {
                                      "quant": {"scheme": "affine", "bits": 8, "group_size": 64}},
                 "2b.q4.affine-g64": {"train_base": {"role": "twin", "safetensors_sha256": T4},
                                      "quant": {"scheme": "affine", "bits": 4, "group_size": 64}},
-                "2b.q8.resident": {"train_base": {"role": "resident", "safetensors_sha256": T8},
+                "2b.q8.resident": {"train_base": {"role": "resident", "safetensors_sha256": P8},
                                    "quant": {"scheme": "affine", "bits": 8, "group_size": 64}}
             }
         })
@@ -758,6 +760,42 @@ mod tests {
             ArmRegistration::read(&write("empty", "reg.json", &v)),
             Err(IdentityError::Format { .. })
         ));
+    }
+
+    /// Ruling R9e: a row resolves to the ONE arm whose train base sha256 is the row's, so one
+    /// table may not name a file twice. A PENDING sha is refused as itself first and so never
+    /// takes part in the comparison.
+    #[test]
+    fn two_arms_over_one_train_base_are_refused_naming_both() {
+        for (n, (dup_arm, sha)) in [("2b.q4.affine-g64", T8), ("2b.q8.affine-g64", S)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut v = good();
+            v["arms"][dup_arm]["train_base"]["safetensors_sha256"] = sha.into();
+            let e = ArmRegistration::read(&write(&format!("dup{n}"), "reg.json", &v)).unwrap_err();
+            let m = e.to_string();
+            assert!(
+                matches!(&e, IdentityError::BadArm { field, .. } if field == "train_base.safetensors_sha256"),
+                "{m}"
+            );
+            assert!(m.contains(dup_arm) && m.contains(sha), "{m}");
+            let other = if sha == T8 {
+                "2b.q8.affine-g64"
+            } else {
+                "2b.bf16"
+            };
+            assert!(m.contains(other), "names both arms: {m}");
+        }
+        let mut v = good();
+        v["arms"]["2b.q8.affine-g64"]["train_base"]["safetensors_sha256"] = "PENDING".into();
+        v["arms"]["2b.q4.affine-g64"]["train_base"]["safetensors_sha256"] = "PENDING".into();
+        let e = ArmRegistration::read(&write("dup-pending", "reg.json", &v)).unwrap_err();
+        let m = e.to_string();
+        assert!(
+            m.contains("PENDING") && m.contains("not 64 lowercase hex"),
+            "{m}"
+        );
     }
 
     #[test]

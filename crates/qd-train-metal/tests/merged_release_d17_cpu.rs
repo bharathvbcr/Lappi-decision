@@ -1635,8 +1635,8 @@ fn m5_a_release_merged_on_the_twin_fails_verification_against_the_source() {
 
 // ---- Lane QB: the refusals the identity work adds (fail-first against the unchecked inputs). ------
 
-/// A synthetic registration with a source arm, a second source arm over the same file, and a q8
-/// twin arm.
+/// A synthetic registration with a source arm and a q8 twin arm. One table names each file once
+/// (ruling R9e); M6's second arm over the source file sits in a registration of its own.
 fn arms_registration(dir: &Path, source_sha: &str, twin_sha: &str) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
     let path = dir.join("arms.json");
@@ -1646,7 +1646,6 @@ fn arms_registration(dir: &Path, source_sha: &str, twin_sha: &str) -> PathBuf {
         "status": "synthetic test fixture",
         "arms": {
             "2b.bf16": {"train_base": {"role": "source", "safetensors_sha256": source_sha}, "quant": null},
-            "2b.bf16.other": {"train_base": {"role": "source", "safetensors_sha256": source_sha}, "quant": null},
             "2b.q8.affine-g64": {"train_base": {"role": "twin", "safetensors_sha256": twin_sha},
                                  "quant": {"scheme": "affine", "bits": 8, "group_size": 64}},
         }
@@ -1833,8 +1832,25 @@ fn m4_a_header_less_adapter_into_a_twin_arm_is_refused() {
     assert!(!w.root.0.join("m4-out").exists(), "nothing is written");
 }
 
-/// M6: an exported adapter merged by its manifest under another arm (same file, another id): the
-/// header's arm is not the merge's.
+/// A second synthetic registration whose one arm, `2b.bf16.other`, trains over the source file.
+fn other_registration(w: &TwinWorld) -> PathBuf {
+    let dir = w.root.0.join("arms-other");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("arms.json");
+    let reg = serde_json::json!({
+        "format": "lappi-arm-registration.v1",
+        "name": "qb-arms-synthetic-other",
+        "status": "synthetic test fixture",
+        "arms": {
+            "2b.bf16.other": {"train_base": {"role": "source", "safetensors_sha256": w.source_sha}, "quant": null},
+        }
+    });
+    std::fs::write(&path, serde_json::to_vec_pretty(&reg).unwrap()).unwrap();
+    path
+}
+
+/// M6: an exported adapter merged by its manifest under another arm (same file, another id, from a
+/// second registration): the header's arm is not the merge's.
 #[test]
 fn m6_an_exported_adapter_merged_under_another_arm_is_refused() {
     let w = twin_world("qb-m6");
@@ -1855,7 +1871,7 @@ fn m6_an_exported_adapter_merged_under_another_arm_is_refused() {
             path: out.join(EXPORT_MANIFEST_FILE),
             sha256: s.manifest_sha256.clone(),
         })),
-        arm: Some(arm(&reg, "2b.bf16.other")),
+        arm: Some(arm(&other_registration(&w), "2b.bf16.other")),
         out: w.root.0.join("m6-out"),
     })
     .expect_err("the header names 2b.bf16");
