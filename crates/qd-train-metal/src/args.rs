@@ -294,7 +294,7 @@ pub const USAGE: &str = "qd-train-metal \
 /// The one flag that takes no value: run although ojas is not at the locked commit.
 pub const UNPINNED_OJAS: &str = "--unpinned-ojas";
 
-const TAKES_VALUE: [&str; 35] = [
+const TAKES_VALUE: [&str; 37] = [
     "--purpose",
     "--optimizer-recipe",
     "--answer-ids",

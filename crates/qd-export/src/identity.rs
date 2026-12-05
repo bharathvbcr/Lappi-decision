@@ -139,20 +139,64 @@ pub struct AdapterIdentity {
 /// Every refusal of this module. Each names the arm and both shas where there are two.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IdentityError {
-    Read { path: String, msg: String },
-    Format { path: String, msg: String },
-    Draft { path: String, why: String },
-    BadArm { arm: String, field: String, msg: String },
-    UnknownArm { id: String, known: Vec<String> },
-    TrainBaseMismatch { arm: String, expected: String, got: String },
-    NotAvailableAtPin { arm: String, role: &'static str, what: String },
-    QuantRecordOnSourceArm { arm: String },
-    HeaderPartial { missing: Vec<&'static str> },
-    HeaderBad { key: &'static str, msg: String },
-    HeaderBaseMismatch { header: String, base: String },
-    HeaderPinMismatch { what: &'static str, header: String, pinned: String },
-    HeaderArmMismatch { header: String, arm: String },
-    ProvenanceUnknown { arm: String, role: &'static str },
+    Read {
+        path: String,
+        msg: String,
+    },
+    Format {
+        path: String,
+        msg: String,
+    },
+    Draft {
+        path: String,
+        why: String,
+    },
+    BadArm {
+        arm: String,
+        field: String,
+        msg: String,
+    },
+    UnknownArm {
+        id: String,
+        known: Vec<String>,
+    },
+    TrainBaseMismatch {
+        arm: String,
+        expected: String,
+        got: String,
+    },
+    NotAvailableAtPin {
+        arm: String,
+        role: &'static str,
+        what: String,
+    },
+    QuantRecordOnSourceArm {
+        arm: String,
+    },
+    HeaderPartial {
+        missing: Vec<&'static str>,
+    },
+    HeaderBad {
+        key: &'static str,
+        msg: String,
+    },
+    HeaderBaseMismatch {
+        header: String,
+        base: String,
+    },
+    HeaderPinMismatch {
+        what: &'static str,
+        header: String,
+        pinned: String,
+    },
+    HeaderArmMismatch {
+        header: String,
+        arm: String,
+    },
+    ProvenanceUnknown {
+        arm: String,
+        role: &'static str,
+    },
 }
 
 impl fmt::Display for IdentityError {
@@ -160,7 +204,10 @@ impl fmt::Display for IdentityError {
         match self {
             Self::Read { path, msg } => write!(f, "the arm registration {path}: {msg}"),
             Self::Format { path, msg } => {
-                write!(f, "the arm registration {path} is not {ARM_REGISTRATION_FORMAT}: {msg}")
+                write!(
+                    f,
+                    "the arm registration {path} is not {ARM_REGISTRATION_FORMAT}: {msg}"
+                )
             }
             Self::Draft { path, why } => write!(
                 f,
@@ -171,7 +218,10 @@ impl fmt::Display for IdentityError {
                 write!(f, "arm {arm:?}: {field}: {msg}")
             }
             Self::UnknownArm { id, known } => {
-                write!(f, "arm {id:?} is not in the registration (its arms: {known:?})")
+                write!(
+                    f,
+                    "arm {id:?} is not in the registration (its arms: {known:?})"
+                )
             }
             Self::TrainBaseMismatch { arm, expected, got } => write!(
                 f,
@@ -224,11 +274,16 @@ impl fmt::Display for IdentityError {
 impl std::error::Error for IdentityError {}
 
 fn is_hex64(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    s.len() == 64
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 impl ArmRegistration {
@@ -325,9 +380,12 @@ fn parse_arm(id: &str, a: &Value) -> Result<Arm, IdentityError> {
         .and_then(Value::as_object)
         .ok_or_else(|| bad("train_base", "missing or not an object".into()))?;
     let role_text = tb.get("role").and_then(Value::as_str);
-    let role = role_text
-        .and_then(TrainBaseRole::parse)
-        .ok_or_else(|| bad("train_base.role", format!("{role_text:?} is not source, twin or resident")))?;
+    let role = role_text.and_then(TrainBaseRole::parse).ok_or_else(|| {
+        bad(
+            "train_base.role",
+            format!("{role_text:?} is not source, twin or resident"),
+        )
+    })?;
     let sha = tb.get("safetensors_sha256").and_then(Value::as_str);
     let base_sha256 = sha
         .filter(|s| is_hex64(s))
@@ -586,8 +644,12 @@ mod tests {
     const T8: &str = "2222222222222222222222222222222222222222222222222222222222222222";
     const T4: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 
+    /// A fresh directory per call: tests run in parallel and several read `good`, so a shared
+    /// name let one test's remove race another's read (seen in the qb-red hold).
     fn dir(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("qd-identity-{tag}-{}", std::process::id()));
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let d = std::env::temp_dir().join(format!("qd-identity-{tag}-{}-{n}", std::process::id()));
         let _ignored = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
@@ -623,8 +685,19 @@ mod tests {
         let r = reg();
         assert_eq!(r.arms.len(), 4);
         assert_eq!(r.arm("2b.bf16").unwrap().role, TrainBaseRole::Source);
-        assert_eq!(r.arm("2b.q4.affine-g64").unwrap().quant.as_ref().unwrap().bits, 4);
-        assert!(matches!(r.arm("2b.q2"), Err(IdentityError::UnknownArm { .. })));
+        assert_eq!(
+            r.arm("2b.q4.affine-g64")
+                .unwrap()
+                .quant
+                .as_ref()
+                .unwrap()
+                .bits,
+            4
+        );
+        assert!(matches!(
+            r.arm("2b.q2"),
+            Err(IdentityError::UnknownArm { .. })
+        ));
     }
 
     #[test]
@@ -644,10 +717,19 @@ mod tests {
     #[test]
     fn a_pending_or_malformed_sha_and_inconsistent_quant_are_refused() {
         let cases: [(&str, Value); 6] = [
-            ("/arms/2b.bf16/train_base/safetensors_sha256", "PENDING".into()),
-            ("/arms/2b.bf16/train_base/safetensors_sha256", S.to_uppercase().into()),
+            (
+                "/arms/2b.bf16/train_base/safetensors_sha256",
+                "PENDING".into(),
+            ),
+            (
+                "/arms/2b.bf16/train_base/safetensors_sha256",
+                "A".repeat(64).into(),
+            ),
             ("/arms/2b.bf16/train_base/role", "packed".into()),
-            ("/arms/2b.bf16/quant", serde_json::json!({"scheme": "affine", "bits": 8, "group_size": 64})),
+            (
+                "/arms/2b.bf16/quant",
+                serde_json::json!({"scheme": "affine", "bits": 8, "group_size": 64}),
+            ),
             ("/arms/2b.q8.affine-g64/quant", Value::Null),
             ("/arms/2b.q8.affine-g64/quant/bits", 2.into()),
         ];
@@ -658,7 +740,10 @@ mod tests {
             assert!(matches!(e, IdentityError::BadArm { .. }), "{ptr}: {e}");
         }
         let mut v = good();
-        v["arms"]["2b.bf16"].as_object_mut().unwrap().remove("quant");
+        v["arms"]["2b.bf16"]
+            .as_object_mut()
+            .unwrap()
+            .remove("quant");
         let e = ArmRegistration::read(&write("noquant", "reg.json", &v)).unwrap_err();
         assert!(matches!(e, IdentityError::BadArm { .. }), "{e}");
         let mut v = good();
@@ -682,17 +767,36 @@ mod tests {
         let q8 = r.arm("2b.q8.affine-g64").unwrap();
         let e = require_train_base(bf16, T8).unwrap_err();
         let m = e.to_string();
-        assert!(m.contains(S) && m.contains(T8) && m.contains("2b.bf16"), "{m}");
+        assert!(
+            m.contains(S) && m.contains(T8) && m.contains("2b.bf16"),
+            "{m}"
+        );
         require_train_base(q8, T8).unwrap();
         // The right file for a twin arm is refused only by the pin, and only after the sha.
         assert!(matches!(
             require_trainable(q8, TrainerCaps::default()),
             Err(IdentityError::NotAvailableAtPin { .. })
         ));
-        require_trainable(q8, TrainerCaps { quantizer_record: true, resident: false }).unwrap();
+        require_trainable(
+            q8,
+            TrainerCaps {
+                quantizer_record: true,
+                resident: false,
+            },
+        )
+        .unwrap();
         require_trainable(bf16, TrainerCaps::default()).unwrap();
         let res = r.arm("2b.q8.resident").unwrap();
-        assert!(require_trainable(res, TrainerCaps { quantizer_record: true, resident: false }).is_err());
+        assert!(
+            require_trainable(
+                res,
+                TrainerCaps {
+                    quantizer_record: true,
+                    resident: false
+                }
+            )
+            .is_err()
+        );
     }
 
     #[test]
@@ -721,23 +825,43 @@ mod tests {
 
     #[test]
     fn the_header_round_trips_and_partial_or_bad_keys_are_refused() {
-        let id = AdapterIdentity { base_sha256: S.into(), arm: "2b.bf16".into(), rank: 16, alpha: 16 };
+        let id = AdapterIdentity {
+            base_sha256: S.into(),
+            arm: "2b.bf16".into(),
+            rank: 16,
+            alpha: 16,
+        };
         let meta = id.to_metadata();
-        assert_eq!(AdapterIdentity::from_metadata(&meta).unwrap(), Some(id.clone()));
-        assert_eq!(AdapterIdentity::from_metadata(&BTreeMap::new()).unwrap(), None);
+        assert_eq!(
+            AdapterIdentity::from_metadata(&meta).unwrap(),
+            Some(id.clone())
+        );
+        assert_eq!(
+            AdapterIdentity::from_metadata(&BTreeMap::new()).unwrap(),
+            None
+        );
         let mut partial = meta.clone();
         partial.remove(META_ALPHA);
         assert!(matches!(
             AdapterIdentity::from_metadata(&partial),
             Err(IdentityError::HeaderPartial { .. })
         ));
-        for (k, v) in [(META_BASE, "xyz"), (META_RANK, "016"), (META_RANK, "0"), (META_ALPHA, "1.5"), (META_ARM, "")] {
+        for (k, v) in [
+            (META_BASE, "xyz"),
+            (META_RANK, "016"),
+            (META_RANK, "0"),
+            (META_ALPHA, "1.5"),
+            (META_ARM, ""),
+        ] {
             let mut m = meta.clone();
             m.insert(k.into(), v.into());
-            assert!(matches!(
-                AdapterIdentity::from_metadata(&m),
-                Err(IdentityError::HeaderBad { .. })
-            ), "{k}={v}");
+            assert!(
+                matches!(
+                    AdapterIdentity::from_metadata(&m),
+                    Err(IdentityError::HeaderBad { .. })
+                ),
+                "{k}={v}"
+            );
         }
     }
 
@@ -746,8 +870,18 @@ mod tests {
         let r = reg();
         let bf16 = r.arm("2b.bf16").unwrap();
         let q8 = r.arm("2b.q8.affine-g64").unwrap();
-        let twin_trained = AdapterIdentity { base_sha256: T8.into(), arm: q8.id.clone(), rank: 16, alpha: 16 };
-        let source_trained = AdapterIdentity { base_sha256: S.into(), arm: bf16.id.clone(), rank: 16, alpha: 16 };
+        let twin_trained = AdapterIdentity {
+            base_sha256: T8.into(),
+            arm: q8.id.clone(),
+            rank: 16,
+            alpha: 16,
+        };
+        let source_trained = AdapterIdentity {
+            base_sha256: S.into(),
+            arm: bf16.id.clone(),
+            rank: 16,
+            alpha: 16,
+        };
         // Both directions, with or without an arm.
         let e = require_merge_identity(Some(&twin_trained), S, 16, 16, None).unwrap_err();
         assert!(matches!(e, IdentityError::HeaderBaseMismatch { .. }), "{e}");
@@ -768,7 +902,10 @@ mod tests {
             require_merge_identity(Some(&twin_trained), T8, 16, 16, Some(bf16)),
             Err(IdentityError::TrainBaseMismatch { .. })
         ));
-        let renamed = AdapterIdentity { arm: "2b.q4.affine-g64".into(), ..twin_trained.clone() };
+        let renamed = AdapterIdentity {
+            arm: "2b.q4.affine-g64".into(),
+            ..twin_trained.clone()
+        };
         assert!(matches!(
             require_merge_identity(Some(&renamed), T8, 16, 16, Some(q8)),
             Err(IdentityError::HeaderArmMismatch { .. })
