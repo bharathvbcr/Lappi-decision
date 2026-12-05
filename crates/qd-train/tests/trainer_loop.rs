@@ -26,7 +26,7 @@ use qd_train::step::{
     AdamWHyper, BankMode, HiddenGrad, RowTargets, SequenceJob, StepError, StepProvider,
 };
 use qd_train::trainer::{
-    CheckpointPolicy, ConsumedBatch, EpochSource, EtaRule, Hooks, MicroLoss, Objective,
+    CheckpointPolicy, ConsumedBatch, EpochSource, EtaRule, Hooks, MicroLoss, Objective, Progress,
     ResumeState, Termination, TrainConfig, TrainError, TrainResult, parameters_digest, train,
     train_epochs,
 };
@@ -1251,6 +1251,46 @@ fn checkpoint_bytes(ckpt: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Copy a checkpoint directory to `<root>/<its name>`, outside every policy directory. Under ojas
+/// ft-2ac45473's one-resume-point rule a resume from the original removes it once the resumed
+/// run's own checkpoint is durable; a test that reads it afterwards reads this copy.
+fn copy_checkpoint(ckpt: &Path, root: &Path) -> PathBuf {
+    fn copy(from: &Path, to: &Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for e in std::fs::read_dir(from).unwrap() {
+            let path = e.unwrap().path();
+            let dest = to.join(path.file_name().unwrap());
+            if path.is_dir() {
+                copy(&path, &dest);
+            } else {
+                std::fs::copy(&path, &dest).unwrap();
+            }
+        }
+    }
+    let dest = root.join(ckpt.file_name().unwrap());
+    copy(ckpt, &dest);
+    assert_eq!(
+        checkpoint_bytes(&dest),
+        checkpoint_bytes(ckpt),
+        "the copy is the checkpoint"
+    );
+    dest
+}
+
+/// The entries of a checkpoint policy directory, sorted by name.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap().to_string_lossy().into_owned()
+}
+
 #[test]
 fn a_call_for_epoch_one_from_epoch_zeros_checkpoint_is_refused_by_train_itself() {
     // Characterization of the refusal that stays: `train` never changes epoch on its own.
@@ -1393,6 +1433,11 @@ fn a_kill_inside_the_second_epoch_resumes_to_the_uninterrupted_two_epoch_bytes()
     assert_eq!(killed.optimizer_steps, EPOCH_LEN + 3);
     let mid = ResumeState::read(killed.final_checkpoint.as_ref().unwrap()).unwrap();
     assert_eq!((mid.epoch, mid.next_index, mid.optimizer_step), (1, 3, 9));
+    // The resume below removes this checkpoint once its own is durable (ojas ft-2ac45473), so the
+    // refusal checks at the end read a copy taken here, outside the policy directory.
+    let killed_ckpt = killed.final_checkpoint.clone().unwrap();
+    let keep = temp_dir("epoch-torn-keep");
+    let ckpt_mid = copy_checkpoint(&killed_ckpt, &keep);
 
     let (mut p, mut o) = fresh();
     let resumed = train_epoch(&mut p, &mut o, 1, epoch_data(1), Some(&torn), Some(mid)).unwrap();
@@ -1408,10 +1453,18 @@ fn a_kill_inside_the_second_epoch_resumes_to_the_uninterrupted_two_epoch_bytes()
     let got = checkpoint_bytes(resumed.final_checkpoint.as_ref().unwrap());
     assert!(!want.is_empty());
     assert_eq!(got, want, "the final checkpoints differ byte for byte");
+    // One resume point: the checkpoint the run resumed from is gone, the resumed run's is left.
+    assert!(
+        !killed_ckpt.exists(),
+        "the resumed-from checkpoint survived"
+    );
+    assert_eq!(
+        entries(&torn),
+        [file_name(resumed.final_checkpoint.as_ref().unwrap())]
+    );
 
     // The resume proves it is the same data: another epoch-1 order is refused, and so is a
     // chain whose epoch-0 link was edited.
-    let ckpt_mid = killed.final_checkpoint.clone().unwrap();
     let wrong_order = epoch_data(0);
     let (mut p, mut o) = fresh();
     let err = train_epoch(
@@ -1448,6 +1501,7 @@ fn a_kill_inside_the_second_epoch_resumes_to_the_uninterrupted_two_epoch_bytes()
     );
     std::fs::remove_dir_all(&whole).unwrap();
     std::fs::remove_dir_all(&torn).unwrap();
+    std::fs::remove_dir_all(&keep).unwrap();
 }
 
 #[test]
@@ -1675,11 +1729,14 @@ fn three_epochs_through_the_driver_are_three_epochs_chained_by_hand_to_the_byte(
         want_bytes,
         "the final checkpoints differ byte for byte"
     );
-    // The checkpoint root holds one resume point: the epoch-end checkpoints the next epoch
-    // superseded are gone (the by-hand chain keeps all of them).
-    let kept = |d: &Path| std::fs::read_dir(d).unwrap().count();
-    assert_eq!(kept(&driven), 1);
-    assert!(kept(&hand) > 1);
+    // Both roots hold one resume point, the newest: each epoch-end checkpoint is removed once the
+    // next call's own checkpoint is durable, by the driver and by the by-hand chain alike (ojas
+    // ft-2ac45473; before it the by-hand chain kept every epoch's).
+    let last = format!("ckpt-{:08}", RUN_EPOCHS * EPOCH_LEN);
+    assert_eq!(file_name(got.final_checkpoint.as_ref().unwrap()), last);
+    assert_eq!(file_name(want.final_checkpoint.as_ref().unwrap()), last);
+    assert_eq!(entries(&driven), std::slice::from_ref(&last));
+    assert_eq!(entries(&hand), [last]);
     std::fs::remove_dir_all(&hand).unwrap();
     std::fs::remove_dir_all(&driven).unwrap();
 }
@@ -1884,6 +1941,8 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
     let ckpt = killed.final_checkpoint.clone().unwrap();
     let state = || ResumeState::read(&ckpt).unwrap();
     assert_eq!((state().epoch, state().epochs), (1, RUN_EPOCHS));
+    let before = checkpoint_bytes(&ckpt);
+    assert_eq!(entries(&dir), [file_name(&ckpt)]);
 
     // The same schedule, said to be a two- or a four-epoch run: refused.
     for other in [2, 4] {
@@ -1897,10 +1956,27 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
             "{err}"
         );
         assert_eq!(p.step_count(), 0, "a refused resume trained");
+        // A refused resume consumes nothing: the checkpoint is still the policy directory's one
+        // resume point, byte for byte.
+        assert_eq!(entries(&dir), [file_name(&ckpt)]);
+        assert_eq!(
+            checkpoint_bytes(&ckpt),
+            before,
+            "a refused resume changed the checkpoint"
+        );
     }
-    // ... and the count the checkpoint recorded resumes.
+    // ... and the count the checkpoint recorded resumes. That resume removes the checkpoint once
+    // its own is durable (ojas ft-2ac45473), so the read checks below run on a copy.
+    let keep = temp_dir("drive-count-keep");
+    let copy = copy_checkpoint(&ckpt, &keep);
     let (mut p, mut o) = fresh();
-    drive(&mut p, &mut o, &cfg3, Some(state())).unwrap();
+    let done = drive(&mut p, &mut o, &cfg3, Some(state())).unwrap();
+    let newest = done.final_checkpoint.clone().unwrap();
+    assert!(!ckpt.exists(), "the resumed-from checkpoint survived");
+    assert_eq!(entries(&dir), [file_name(&newest)]);
+    ResumeState::read(&newest).unwrap();
+    let ckpt = copy;
+    let state = || ResumeState::read(&ckpt).unwrap();
 
     // Bodies no run wrote are refused at read: an `epochs` of 0 or 1 (a one-epoch run records
     // none), and an epoch past the recorded count.
@@ -1938,6 +2014,73 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
         last.advance_to_epoch(RUN_EPOCHS, EPOCH_LEN),
         Err(TrainError::Refused(m)) if m.contains("past its last")
     ));
+    std::fs::remove_dir_all(&dir).unwrap();
+    std::fs::remove_dir_all(&keep).unwrap();
+}
+
+/// ojas ft-2ac45473's retention rule, from Lappi's side: a resumed run removes the checkpoint it
+/// resumed from only once its own next checkpoint is durable. Until then the old one stays the
+/// policy directory's resume point (a crash in between still has it); afterwards the newer one is
+/// the only entry, and it loads.
+#[test]
+fn a_resume_removes_its_checkpoint_only_after_writing_a_newer_one() {
+    let dir = temp_dir("retention");
+    let mut cfg = config(12);
+    cfg.checkpoint = Some(CheckpointPolicy {
+        dir: dir.clone(),
+        every: 4,
+    });
+    let first = {
+        let (mut p, mut o) = fresh();
+        run(&mut p, &mut o, batches(6, 3), &cfg).unwrap()
+    };
+    let from = first.final_checkpoint.clone().unwrap();
+    assert_eq!(file_name(&from), "ckpt-00000006");
+    assert_eq!(entries(&dir), ["ckpt-00000006"]);
+
+    // What the policy directory holds at every optimizer step of the resumed run, taken before
+    // that step's checkpoint (if any) is written.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let mut look = |pr: &Progress| {
+        seen.borrow_mut()
+            .push((pr.record.optimizer_step, entries(&dir)));
+    };
+    let (mut p, mut o) = fresh();
+    let resumed = train(
+        &mut p,
+        &mut o,
+        batches(12, 3),
+        &cfg,
+        &MonotonicClock::new(),
+        Some(ResumeState::read(&from).unwrap()),
+        &mut Hooks {
+            on_progress: Some(&mut look),
+        },
+    )
+    .unwrap();
+    let seen = seen.into_inner();
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    // Not removed at resume time: the first step still sees it as the only resume point.
+    assert_eq!(seen[0].1, ["ckpt-00000006"], "{seen:?}");
+    // Never zero resume points, never two at a step boundary; the old one goes only after a newer
+    // one exists, and does not come back.
+    let mut gone = false;
+    for (step, names) in &seen {
+        assert_eq!(names.len(), 1, "step {step}: {names:?}");
+        if names[0] == "ckpt-00000006" {
+            assert!(!gone, "step {step}: the old checkpoint came back");
+        } else {
+            gone = true;
+        }
+    }
+    assert!(
+        gone,
+        "the resumed run wrote no checkpoint before its last step: {seen:?}"
+    );
+    let newest = resumed.final_checkpoint.clone().unwrap();
+    assert!(!from.exists(), "the resumed-from checkpoint survived");
+    assert_eq!(entries(&dir), [file_name(&newest)]);
+    assert_eq!(ResumeState::read(&newest).unwrap().optimizer_step, 12);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
