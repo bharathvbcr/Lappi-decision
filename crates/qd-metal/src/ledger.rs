@@ -6,9 +6,9 @@
 //! have one owner. This module adds what is qd-metal's:
 //!
 //! * **where** its rows may go ([`check_ledger_path`]): `ledger/mac-qd-metal-*.jsonl` only. One
-//!   exception, outside this module: `qd-metal-letter-parity` appends a probe-style row (one raw
-//!   O_APPEND line with fsync, no chain, no `Row` schema; the `tools/lora_merge_probe.py`
-//!   `append_ledger` precedent) to a `ledger/<name>.jsonl` that is neither `runs.jsonl` nor a
+//!   exception, outside this module: `qd-metal-letter-parity` appends a flat row (no `Row`
+//!   schema, chained through [`qd_train::ledger::append_flat`], as `tools/lora_merge_probe.py`
+//!   `append_ledger` does) to a `ledger/<name>.jsonl` that is neither `runs.jsonl` nor a
 //!   `mac-qd-metal-*` or `mac-ojas-*` file;
 //! * **what ran** ([`Provenance`]): the sha256 of the executable that produced the numbers (it
 //!   links qd-metal, qd-runtime and tessl, so it pins all three), this checkout's commit, and

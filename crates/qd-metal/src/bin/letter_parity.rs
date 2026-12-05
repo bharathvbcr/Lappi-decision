@@ -9,10 +9,10 @@
 //! ```
 //!
 //! CPU only: it reads two logits files and prints one JSON object. With `--ledger` it appends that
-//! object as one line (O_APPEND, fsync; never a read-modify-write) to a `ledger/*.jsonl` file that is
-//! not `runs.jsonl` and not a qd-metal or trainer ledger. Exit 0 printed (and appended), 2 refused.
+//! object as one chained flat line through [`qd_train::ledger::append_flat`] (the lock, O_APPEND,
+//! fsync and `prev_row_hash` have one owner) to a `ledger/*.jsonl` file that is not `runs.jsonl`
+//! and not a qd-metal or trainer ledger. Exit 0 printed (and appended), 2 refused.
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::SystemTime;
@@ -139,24 +139,12 @@ fn run(a: &Args) -> Result<Value, String> {
     }))
 }
 
-fn append(path: &Path, row: &Value) -> Result<(), String> {
-    let mut line = serde_json::to_string(row).map_err(|e| e.to_string())?;
-    line.push('\n');
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    f.write_all(line.as_bytes())
-        .and_then(|()| f.sync_all())
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
 fn main() -> ExitCode {
     let result = parse_args().and_then(|a| {
         let row = run(&a)?;
         if let Some(l) = &a.ledger {
-            append(l, &row)?;
+            qd_train::ledger::append_flat(l, &row)
+                .map_err(|e| format!("{}: {e}", l.display()))?;
         }
         Ok(row)
     });
