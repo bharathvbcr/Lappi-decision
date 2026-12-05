@@ -43,11 +43,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::pyjson::{CANONICAL, CANONICAL_ASCII, PyJsonError, dumps, float, obj};
-use ojas_train::lappi::recipe::{LoraHostNames, lora_adapter_layout, lora_param_groups};
+use crate::tristate::{TriState, TriStateError};
 use ojas_io::sha256::to_hex as hex;
+use ojas_train::lappi::recipe::{LoraHostNames, lora_adapter_layout, lora_param_groups};
 use ojas_train::lappi::step::ParamSpec;
 use ojas_train::lappi::trainer::{EtaRule, TrainResult};
-use crate::tristate::{TriState, TriStateError};
 
 /// `ledger.REQUIRED_GATES`, filled `not_run` when a run did not evaluate them.
 pub const REQUIRED_GATES: [&str; 5] = [
@@ -116,7 +116,9 @@ pub const METAL_FULL_FT_OPTIMIZER_RECIPE: &str = "f32";
 #[derive(Debug, Clone, PartialEq)]
 pub struct FtRecipe {
     /// The trainer that wrote the row: [`crate::export::METAL_TRAINER`] for a Metal run, which
-    /// `real_ft_run._metal_row_problems` requires of the row a Metal export is scored against.
+    /// `real_ft_run._metal_row_problems` requires of the row a Metal export is scored against, or
+    /// [`crate::export::CUDA_TRAINER`] for a CUDA run. It names the row's `tool`; any other is
+    /// refused.
     pub trainer: String,
     pub tag: String,
     pub device: String,
@@ -170,8 +172,20 @@ impl FtRecipe {
                 ));
             }
         }
+        let tool = match self.trainer.as_str() {
+            crate::export::METAL_TRAINER => "crates/qd-train-metal",
+            crate::export::CUDA_TRAINER => "crates/qd-train-cuda",
+            other => {
+                return refuse(format!(
+                    "recipe.trainer {other:?} is neither {:?} nor {:?}: the row's tool is named by \
+                     its trainer",
+                    crate::export::METAL_TRAINER,
+                    crate::export::CUDA_TRAINER
+                ));
+            }
+        };
         let mut pairs: Vec<(String, Value)> = vec![
-            ("tool".into(), Value::from("crates/qd-train-metal")),
+            ("tool".into(), Value::from(tool)),
             ("trainer".into(), Value::from(self.trainer.as_str())),
             ("tag".into(), Value::from(self.tag.as_str())),
             ("device".into(), Value::from(self.device.as_str())),
@@ -494,6 +508,15 @@ impl Environment {
             transformers_sha: "n/a: Rust trainer, no transformers in the process".into(),
             device: "metal".into(),
             host,
+        }
+    }
+
+    /// The environment of a Rust CUDA trainer (`crates/qd-train-cuda`) on `host`: as
+    /// [`Environment::rust_metal`], with device `cuda`.
+    pub fn rust_cuda(host: String) -> Self {
+        Self {
+            device: crate::export::CUDA_DEVICE.into(),
+            ..Self::rust_metal(host)
         }
     }
 
@@ -1286,7 +1309,9 @@ fn is_param_group_summary(s: &str) -> bool {
                 && count.bytes().all(|b| b.is_ascii_digit())
                 && !count.starts_with('0')
                 && count.parse::<usize>().is_ok()
-                && scale.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0)
+                && scale
+                    .parse::<f64>()
+                    .is_ok_and(|v| v.is_finite() && v >= 0.0)
         })
 }
 
@@ -1306,7 +1331,10 @@ fn check_optimizer_label(
     let Some(label) = recipe.get("optimizer_recipe") else {
         return Ok(());
     };
-    let Some(label) = label.as_str().filter(|l| OPTIMIZER_RECIPE_LABELS.contains(l)) else {
+    let Some(label) = label
+        .as_str()
+        .filter(|l| OPTIMIZER_RECIPE_LABELS.contains(l))
+    else {
         return refuse(format!(
             "recipe.optimizer_recipe {label} is not one of {OPTIMIZER_RECIPE_LABELS:?}"
         ));

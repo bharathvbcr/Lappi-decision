@@ -46,8 +46,8 @@ use qd_export::safetensors::{Dtype, PlannedTensor, Writer};
 use serde_json::Value;
 
 use crate::pyjson::{CANONICAL, PyJsonError, dumps, float, obj};
-use ojas_io::sha256::to_hex as hex;
 use crate::step::ParamSpec;
+use ojas_io::sha256::to_hex as hex;
 
 /// `real_ft_run.METAL_EXPORT_SOURCE`: the scored export's manifest `from`.
 pub const EXPORT_SOURCE: &str = "qd-train-export";
@@ -58,6 +58,10 @@ pub const MASTERS_SOURCE: &str = "qd-train-export-f32-masters";
 pub const METAL_TRAINER: &str = "qd-train-metal";
 /// `real_ft_run.METAL_DEVICE`.
 pub const METAL_DEVICE: &str = "metal";
+/// The CUDA trainer's `trainer` (`crates/qd-train-cuda`), the same row shape on another device.
+pub const CUDA_TRAINER: &str = "qd-train-cuda";
+/// The CUDA trainer's `device`.
+pub const CUDA_DEVICE: &str = "cuda";
 /// The only arm the scorer scores (`_metal_export_seed`).
 pub const EXPORT_TAG: &str = "epoch";
 /// `ckpt_average.MANIFEST_SUFFIX`.
