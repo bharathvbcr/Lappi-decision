@@ -996,7 +996,7 @@ fn main() -> ExitCode {
             out_dir: &io.out_dir,
             heldout_out_dir: &io.heldout_out_dir,
         }),
-        Command::LabelFreeSet(io) => label_free_set(&io),
+        Command::LabelFreeSet(io) => label_free_set(io),
         Command::JobPool(io) => qd_prep::job_pool::run(&qd_prep::job_pool::Inputs {
             pairs_dir: &io.pairs_dir,
             pairs_report_sha256: &io.pairs_report_sha256,
