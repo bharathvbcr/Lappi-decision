@@ -37,6 +37,7 @@ use ojas_model::qwen35::{
 };
 use ojas_model::{ActivationCheckpoint, DEFAULT_CE_CHUNK};
 use ojas_qwen35::Snapshot;
+use qd_train::identity::TrainerCaps;
 use qd_train::lora_init::recompute_lora_a;
 use qd_train::step::StepError;
 
@@ -57,6 +58,29 @@ pub const HOST_BUDGET_BYTES: u64 = 4 << 30;
 
 /// The provider this crate trains with.
 pub type MetalTape = TapeStepProvider<MetalBackend>;
+/// What this trainer's ojas (83c1b003) can write: no FakeQuantBf16 quantizer record (its record has
+/// no storage key) and no resident provider, so only a source-base arm trains here
+/// (`qd_train::identity::require_trainable`).
+pub const TRAINER_CAPS: TrainerCaps = TrainerCaps {
+    quantizer_record: false,
+    resident: false,
+};
+
+/// The base weights file and its identity, hashed once on the host: the run checks the sha256
+/// against its arm before any device opens, and the provider is opened with this identity rather
+/// than hashing the file a second time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashedBase {
+    pub path: PathBuf,
+    pub id: BaseIdentity,
+}
+
+/// `snapshot`'s one weights file ([`base_weights_file`]) and its identity ([`base_identity`]).
+pub fn hashed_base(snapshot: &Snapshot) -> Result<HashedBase, StepError> {
+    let path = base_weights_file(snapshot)?;
+    let id = base_identity(&path)?;
+    Ok(HashedBase { path, id })
+}
 
 /// What [`open_lora`] drew, for the ledger row.
 #[derive(Debug, Clone, PartialEq)]
@@ -247,17 +271,21 @@ fn preflight(
         .map(|_| ())
 }
 
-/// A LoRA provider over `snapshot`, its pre-flight passed for sequences up to `widest` tokens.
+/// A LoRA provider over `snapshot`'s weights `base` ([`hashed_base`]), its pre-flight passed for
+/// sequences up to `widest` tokens.
 pub fn open_lora(
     snapshot: &Snapshot,
+    base: HashedBase,
     operands: Operands,
     seed: u64,
     widest: usize,
     buckets: &[u64],
     plan: &Preflight,
 ) -> Result<(MetalTape, LoraOpened), StepError> {
-    let base_path = base_weights_file(snapshot)?;
-    let base_id = base_identity(&base_path)?;
+    let HashedBase {
+        path: base_path,
+        id: base_id,
+    } = base;
     let base_sha256 = base_id.sha256.clone();
     let cfg = open_config(
         snapshot,
@@ -306,9 +334,11 @@ pub fn open_lora(
     ))
 }
 
-/// A full fine-tune provider over `snapshot` (an f32 base), its pre-flight passed.
+/// A full fine-tune provider over `snapshot`'s weights `base` ([`hashed_base`], an f32 base), its
+/// pre-flight passed.
 pub fn open_full(
     snapshot: &Snapshot,
+    base: HashedBase,
     operands: Operands,
     widest: usize,
     buckets: &[u64],
@@ -322,9 +352,7 @@ pub fn open_full(
             operands.as_str()
         )));
     }
-    let base_path = base_weights_file(snapshot)?;
-    let base_id = base_identity(&base_path)?;
-    let cfg = open_config(snapshot, base_path, base_id, DType::F32, widest);
+    let cfg = open_config(snapshot, base.path, base.id, DType::F32, widest);
     let backend = MetalBackend::new(Budget::new(plan.device_budget_bytes))
         .map_err(backend_err("MetalBackend::new"))?;
     let mut provider = TapeStepProvider::open_full(backend, hooks(), cfg)?;

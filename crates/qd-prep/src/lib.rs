@@ -78,6 +78,7 @@ pub mod job_heldout_redaction;
 pub mod job_pairs;
 pub mod job_pool;
 pub mod job_split;
+pub mod label_free;
 pub mod linfit;
 pub mod linwire;
 pub mod lsh;

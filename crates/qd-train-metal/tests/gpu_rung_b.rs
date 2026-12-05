@@ -125,6 +125,7 @@ fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError
     let (buckets, widest) = widths();
     let mut p = provider::open_full(
         &snapshot(),
+        provider::hashed_base(&snapshot()).unwrap(),
         Operands::ExactF32,
         widest,
         &buckets,
@@ -327,6 +328,7 @@ fn a_tape_full_fine_tune_refuses_bf16_operands() {
     let (buckets, widest) = widths();
     let err = provider::open_full(
         &snapshot(),
+        provider::hashed_base(&snapshot()).unwrap(),
         Operands::Bf16,
         widest,
         &buckets,

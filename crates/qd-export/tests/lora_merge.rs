@@ -194,6 +194,7 @@ fn req(c: &Case, alpha: u32) -> MergeRequest {
         rank: R,
         alpha,
         pins_from: None,
+        arm: None,
         out: c.out.clone(),
     }
 }

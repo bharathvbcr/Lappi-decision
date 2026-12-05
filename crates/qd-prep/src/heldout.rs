@@ -29,7 +29,7 @@ use std::path::{Component, Path};
 pub const HELD_OUT_PATH_MARKERS: [&str; 3] = ["heldout", "held_out", "held-out"];
 
 /// The first segment of `path` that equals a held-out marker, ASCII case-insensitively.
-fn marker_segment(path: &Path) -> Option<String> {
+pub(crate) fn marker_segment(path: &Path) -> Option<String> {
     path.components().find_map(|c| match c {
         Component::Normal(seg) => {
             let s = seg.to_string_lossy();

@@ -49,6 +49,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use qd_train::ft_data::HeadInitPin;
+use qd_train::identity::ArmSelection;
 use qd_train::ledger::{
     LORA_OPTIMIZER_RECIPE, METAL_FULL_FT_OPTIMIZER_RECIPE, check_ledger_path, prompt_format_extra,
 };
@@ -112,6 +113,10 @@ pub struct TrainArgs {
     /// A Hugging Face snapshot directory (`config.json` and the weights). Its final component is
     /// the row's `backbone_snapshot`.
     pub snapshot: PathBuf,
+    /// `--registration FILE --arm ID`: the registered arm whose training base the snapshot's
+    /// weights file must be (`qd_train::identity`, checked before the device opens). Not recorded
+    /// in the row or the recipe: a bf16 run's row is unchanged.
+    pub arm: ArmSelection,
     /// The directory the held-out roots are anchored under (the v4 out directory).
     pub data_root: PathBuf,
     /// The train shard set.
@@ -276,7 +281,7 @@ impl std::fmt::Display for ArgsError {
 impl std::error::Error for ArgsError {}
 
 pub const USAGE: &str = "qd-train-metal \
---snapshot DIR --data-root DIR --shards DIR --manifest FILE --qd-data DIR [--expect-rev REV] \
+--snapshot DIR --registration FILE --arm ID --data-root DIR --shards DIR --manifest FILE --qd-data DIR [--expect-rev REV] \
 --head-init FILE --head-init-sha256 HEX --head-init-content-digest HEX \
 --out DIR --ledger ledger/mac-ojas-*.jsonl --repo DIR \
 --seed N --lr X --steps N --batch-tokens N --span-weight X --cap-s X --operands exact_f32|bf16 \
@@ -289,7 +294,7 @@ pub const USAGE: &str = "qd-train-metal \
 /// The one flag that takes no value: run although ojas is not at the locked commit.
 pub const UNPINNED_OJAS: &str = "--unpinned-ojas";
 
-const TAKES_VALUE: [&str; 35] = [
+const TAKES_VALUE: [&str; 37] = [
     "--purpose",
     "--optimizer-recipe",
     "--answer-ids",
@@ -302,6 +307,8 @@ const TAKES_VALUE: [&str; 35] = [
     "--head-init-sha256",
     "--head-init-content-digest",
     "--snapshot",
+    "--registration",
+    "--arm",
     "--data-root",
     "--shards",
     "--manifest",
@@ -627,6 +634,10 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
     };
     Ok(TrainArgs {
         snapshot: path("--snapshot")?,
+        arm: ArmSelection {
+            registration: path("--registration")?,
+            arm: req("--arm")?.to_owned(),
+        },
         data_root: path("--data-root")?,
         shards: path("--shards")?,
         manifest: path("--manifest")?,
