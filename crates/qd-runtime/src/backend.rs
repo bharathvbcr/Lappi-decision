@@ -216,6 +216,13 @@ pub trait DecisionBackend: Send + Sync {
     /// the route.
     fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError>;
 
+    /// The tokenizer [`prefill`](DecisionBackend::prefill) encodes with, for a runtime that fits
+    /// requests to a registration's window ([`crate::window`]). `None`, the default, means this
+    /// backend cannot say; a runtime with a window then refuses rather than guessing widths.
+    fn prompt_encoder(&self) -> Option<&dyn crate::window::PromptEncoder> {
+        None
+    }
+
     /// Snapshot the recurrent state and the attention KV.
     fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError>;
 
