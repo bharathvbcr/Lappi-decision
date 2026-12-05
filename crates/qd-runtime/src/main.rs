@@ -25,6 +25,7 @@
 //! in the machine. Collapsing them would put a hash mismatch and a missing model in the same bucket.
 
 use std::io::{self, Write};
+use std::net::SocketAddr;
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -33,6 +34,7 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 
+use qd_runtime::jev_http::{JevHttpOptions, JevServer, Secret};
 use qd_runtime::oneshot::{ask, read_one_line, write_reply};
 use qd_runtime::runtime::RuntimeConfig;
 use qd_runtime::serve::{ServeOptions, Server};
@@ -97,6 +99,29 @@ struct ServeArgs {
     /// Concurrent connections. Beyond this a connection is told `overloaded` and closed.
     #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(64).unwrap())]
     max_connections: NonZeroUsize,
+
+    /// Also answer the default Jev dialect over HTTP at this address, through the same service.
+    ///
+    /// 127.0.0.1 or ::1 only, as an address (no name is resolved); any other address is refused at
+    /// startup. A Jev client points its endpoint here and names its backend something other than
+    /// "jev". See the `qd_runtime::jev_http` docs for the wire and for how a `noul` or a refusal
+    /// reads through the client.
+    #[arg(long, value_name = "ADDR")]
+    jev_http: Option<SocketAddr>,
+
+    /// One deadline for reading a Jev HTTP request and answering it.
+    #[arg(long, value_name = "MS", default_value_t = NonZeroU64::new(20_000).unwrap())]
+    jev_http_deadline_ms: NonZeroU64,
+
+    /// Concurrent Jev HTTP connections. Beyond this a connection is answered 503 and closed.
+    #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(16).unwrap())]
+    jev_http_max_connections: NonZeroUsize,
+
+    /// Name of an environment variable holding a bearer token every Jev HTTP request must carry.
+    /// The token is read from the environment, never from argv, so `ps` does not show it. Without
+    /// it, any local process can ask the model.
+    #[arg(long, value_name = "VAR")]
+    jev_http_token_env: Option<String>,
 
     #[command(flatten)]
     runtime: RuntimeArgs,
@@ -177,8 +202,42 @@ fn run_serve(args: ServeArgs) -> Result<ExitCode, String> {
     let mut options = ServeOptions::new(socket);
     options.max_connections = args.max_connections.get();
 
+    // Bound before the socket, so a refused address leaves no socket file behind.
+    let jev = match args.jev_http {
+        Some(addr) => {
+            let mut jev_options = JevHttpOptions::new(addr);
+            jev_options.max_connections = args.jev_http_max_connections.get();
+            jev_options.request_deadline = Duration::from_millis(args.jev_http_deadline_ms.get());
+            if let Some(var) = &args.jev_http_token_env {
+                let token = std::env::var(var)
+                    .ok()
+                    .filter(|t| !t.is_empty())
+                    .ok_or_else(|| {
+                        format!("--jev-http-token-env {var} names an unset or empty variable")
+                    })?;
+                jev_options.bearer_token = Some(Secret::new(token));
+            }
+            let jev = JevServer::bind(Arc::clone(&service), jev_options)
+                .map_err(|e| format!("could not bind the Jev HTTP listener: {e}"))?;
+            eprintln!("qd serve: jev http listening on {}", jev.local_addr());
+            Some(jev)
+        }
+        None => None,
+    };
+
     let server = Server::bind(Arc::clone(&service), options)
         .map_err(|e| format!("could not bind the socket: {e}"))?;
+    let jev_stop = jev.as_ref().map(JevServer::shutdown_handle);
+    let jev_thread = jev.map(|jev| {
+        std::thread::Builder::new()
+            .name("qd-jev-http".to_string())
+            .spawn(move || jev.run())
+    });
+    let jev_thread = match jev_thread {
+        Some(Ok(handle)) => Some(handle),
+        Some(Err(e)) => return Err(format!("could not start the Jev HTTP thread: {e}")),
+        None => None,
+    };
     eprintln!(
         "qd serve: listening on {} (idle eviction {} ms, request timeout {} ms, backend {})",
         server.socket_path().display(),
@@ -190,7 +249,14 @@ fn run_serve(args: ServeArgs) -> Result<ExitCode, String> {
             "none (every request answers `unavailable`)"
         }
     );
-    server.run().map_err(|e| format!("serve failed: {e}"))?;
+    let served = server.run().map_err(|e| format!("serve failed: {e}"));
+    if let Some(stop) = jev_stop {
+        stop.stop();
+    }
+    if let Some(handle) = jev_thread {
+        let _ = handle.join();
+    }
+    served?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -261,6 +327,22 @@ mod tests {
                 "qd {command} {flag} 1 was refused"
             );
         }
+    }
+
+    #[test]
+    fn the_jev_http_flags_are_off_by_default_and_bounded() {
+        let Command::Serve(serve) = Cli::try_parse_from(["qd", "serve"]).unwrap().command else {
+            panic!("`qd serve` parsed as another command");
+        };
+        assert!(serve.jev_http.is_none(), "the HTTP adapter must be opt-in");
+        for flag in ["--jev-http-deadline-ms", "--jev-http-max-connections"] {
+            assert!(
+                Cli::try_parse_from(["qd", "serve", flag, "0"]).is_err(),
+                "{flag} 0 parsed"
+            );
+        }
+        // A name is not an address: nothing is resolved.
+        assert!(Cli::try_parse_from(["qd", "serve", "--jev-http", "localhost:80"]).is_err());
     }
 
     #[test]

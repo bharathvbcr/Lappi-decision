@@ -239,7 +239,7 @@ fn refuse_connection(stream: UnixStream, limit: usize) {
 
 /// Owns one `live_connections` increment. Dropped when the connection thread
 /// returns or panics, and when `spawn` fails (the closure is dropped unrun).
-struct ConnectionSlot(Arc<AtomicUsize>);
+pub(crate) struct ConnectionSlot(Arc<AtomicUsize>);
 
 impl Drop for ConnectionSlot {
     fn drop(&mut self) {
@@ -247,7 +247,7 @@ impl Drop for ConnectionSlot {
     }
 }
 
-fn spawn_connection(
+pub(crate) fn spawn_connection(
     live: &Arc<AtomicUsize>,
     body: impl FnOnce() + Send + 'static,
 ) -> io::Result<JoinHandle<()>> {
