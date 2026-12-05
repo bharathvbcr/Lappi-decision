@@ -116,7 +116,38 @@ fn answer_ids() -> [u32; ANSWER_ROWS] {
     ids.try_into().expect("17")
 }
 
+/// The pins `qd-prep shards` takes for a registration-1 set: the oracle's corpus revision and
+/// exclusion digest, and the fingerprint of this checkout's `python/qd_data` under rule 3.
+struct R1Pins {
+    corpus_rev: String,
+    exclusions_sha256: String,
+    code_fingerprint: BTreeMap<String, String>,
+}
+
+fn qd_data() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data")
+}
+
+fn r1_pins() -> R1Pins {
+    let o = oracle();
+    R1Pins {
+        corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
+        exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
+        code_fingerprint: qd_train::shards::shard_code_fingerprint(&qd_data(), 3)
+            .expect("python/qd_data fingerprints under rule 3"),
+    }
+}
+
 fn write_shards(prepass: &Path, manifest: &Path, out: &Path) -> Result<ShardHeader, String> {
+    write_shards_pinned(prepass, manifest, out, &r1_pins())
+}
+
+fn write_shards_pinned(
+    prepass: &Path,
+    manifest: &Path,
+    out: &Path,
+    pins: &R1Pins,
+) -> Result<ShardHeader, String> {
     let fam = families();
     let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
     let o = oracle();
@@ -130,10 +161,10 @@ fn write_shards(prepass: &Path, manifest: &Path, out: &Path) -> Result<ShardHead
         vocab_size: o["vocab_size"].as_u64().expect("vocab"),
         families: &fam_ref,
         content_binding: ContentBinding::PrepassRowLine,
-        code_fingerprint: BTreeMap::new(),
-        code_fingerprint_version: 1,
-        corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
-        exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
+        code_fingerprint: pins.code_fingerprint.clone(),
+        code_fingerprint_version: 3,
+        corpus_rev: pins.corpus_rev.clone(),
+        exclusions_sha256: pins.exclusions_sha256.clone(),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         out,
     })
@@ -353,4 +384,89 @@ fn a_write_binding_some_rows_by_content_and_others_by_id_is_refused() {
     let err = err.to_string();
     assert!(err.contains("by content or none"), "{err}");
     assert!(!out.exists());
+}
+
+#[test]
+fn a_registration_1_set_without_any_one_of_its_three_pins_is_refused_and_nothing_is_written() {
+    let (dir, manifest) = produced("r1-pins");
+    let cases: [(&str, fn(&mut R1Pins)); 4] = [
+        ("corpus_rev", |p| p.corpus_rev.clear()),
+        ("exclusions_sha256", |p| p.exclusions_sha256.clear()),
+        ("exclusions_sha256", |p| {
+            p.exclusions_sha256 = "not-a-digest".to_owned()
+        }),
+        ("code fingerprint", |p| p.code_fingerprint.clear()),
+    ];
+    for (i, (field, blank)) in cases.into_iter().enumerate() {
+        let mut pins = r1_pins();
+        blank(&mut pins);
+        let out = dir.join(format!("shards-{i}"));
+        let err = write_shards_pinned(&jd_prepass(), &manifest, &out, &pins).expect_err("refused");
+        assert!(
+            err.contains("registration 1") && err.contains(field),
+            "{field}: {err}"
+        );
+        assert!(
+            !out.exists(),
+            "{field}: a refused set leaves nothing behind"
+        );
+    }
+    // All three present: the same inputs write.
+    let out = dir.join("shards-pinned");
+    let h = write_shards_pinned(&jd_prepass(), &manifest, &out, &r1_pins()).expect("written");
+    assert_eq!(h.corpus_rev, r1_pins().corpus_rev);
+    assert_eq!(h.exclusions_sha256, r1_pins().exclusions_sha256);
+    assert!(!h.code_fingerprint.is_empty());
+}
+
+#[test]
+fn qd_prep_shards_requires_corpus_rev_exclusions_sha256_and_qd_data() {
+    let dir = scratch("r1-cli");
+    let base: Vec<String> = [
+        "shards",
+        "--prepass",
+        "p",
+        "--manifest",
+        "m",
+        "--repo-root",
+        ".",
+        "--answer-ids",
+        "1",
+        "--vocab-size",
+        "10",
+        "--out",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .chain([dir.join("out").display().to_string()])
+    .collect();
+    let pins = [
+        ("--corpus-rev", "rev"),
+        ("--exclusions-sha256", "ab"),
+        ("--qd-data", "q"),
+    ];
+    for (omit, _) in pins {
+        let mut args = base.clone();
+        for (flag, value) in pins {
+            if flag != omit {
+                args.push(flag.to_owned());
+                args.push(value.to_owned());
+            }
+        }
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_qd-prep"))
+            .args(&args)
+            .output()
+            .expect("qd-prep runs");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{omit}: a usage error; stderr {stderr}"
+        );
+        assert!(
+            stderr.contains(omit),
+            "{omit} is named as required: {stderr}"
+        );
+        assert!(!dir.join("out").exists());
+    }
 }
