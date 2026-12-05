@@ -1377,3 +1377,174 @@ fn a_checkpoint_mixing_bare_and_prefixed_span_entries_is_refused_naming_the_entr
     assert!(text.contains("end_proj.weight"), "{text}");
     assert!(!w._root.0.join("export").exists(), "nothing is written");
 }
+
+// ---- Lane QB (Lappi v2 R9, 2026-12-05): a twin base is told from its source only by sha256. -----
+//
+// A TWIN here is the tiny base with one data bit flipped (synthetic: the same header, config and
+// dtype map, a different file sha256), standing in for `dequant(Q(W))`. These are the cases the
+// identity design lists as characterisation: they pass on c2fac840.
+
+/// A copy of the tiny base whose weights differ in the lowest mantissa bit of one value.
+fn twin_base(root: &Path, salt: usize) -> PathBuf {
+    let src = base_snapshot(root);
+    let to = root.join(format!("twin-{salt}"));
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::copy(src.join("config.json"), to.join("config.json")).unwrap();
+    let mut bytes = std::fs::read(src.join("model.safetensors")).unwrap();
+    let header = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap())).unwrap();
+    bytes[8 + header + 2 * salt] ^= 0x01;
+    std::fs::write(to.join("model.safetensors"), bytes).unwrap();
+    to
+}
+
+struct TwinWorld {
+    root: Temp,
+    source: PathBuf,
+    source_sha: String,
+    twin: PathBuf,
+    twin_sha: String,
+}
+
+fn twin_world(tag: &str) -> TwinWorld {
+    let root = Temp::new(tag);
+    let source = base_snapshot(&root.0);
+    let twin = twin_base(&root.0, 1);
+    let source_sha = hex(sha256_file(&source.join("model.safetensors")).unwrap());
+    let twin_sha = hex(sha256_file(&twin.join("model.safetensors")).unwrap());
+    assert_ne!(source_sha, twin_sha);
+    TwinWorld { root, source, source_sha, twin, twin_sha }
+}
+
+impl TwinWorld {
+    /// A checkpoint trained over `base` under `<root>/<tag>`, and a ledger whose one row states
+    /// `row_base` as the run's base sha256.
+    fn checkpoint(&self, tag: &str, base: &Path, row_base: &str) -> (PathBuf, PathBuf) {
+        let dir = self.root.0.join(tag);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ckpt = trained_checkpoint(&dir, base);
+        let ledger = dir.join("mac-ojas-qb.jsonl");
+        std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, row_base))).unwrap();
+        (ckpt, ledger)
+    }
+}
+
+/// E4 (characterisation): a checkpoint trained over the TWIN, bound to a row that states the
+/// SOURCE, is refused by the row check.
+#[test]
+fn e4_a_checkpoint_whose_base_is_not_its_rows_is_refused() {
+    let w = twin_world("qb-e4");
+    let (ckpt, ledger) = w.checkpoint("e4", &w.twin, &w.source_sha);
+    let e = export_checkpoint(&CheckpointExportRequest {
+        checkpoint: ckpt,
+        ledger,
+        row_id: "row-1".into(),
+        out: w.root.0.join("e4-out"),
+    })
+    .expect_err("the row states another base");
+    assert!(e.detail.contains(&w.source_sha) && e.detail.contains(&w.twin_sha), "{e}");
+}
+
+/// Export a checkpoint trained over `base` (its row agreeing), at c2fac840's request shape.
+fn export_over(w: &TwinWorld, tag: &str, base: &Path, base_sha: &str) -> (PathBuf, qd_export::checkpoint_export::CheckpointExportSummary) {
+    let (ckpt, ledger) = w.checkpoint(tag, base, base_sha);
+    let out = w.root.0.join(format!("{tag}-export"));
+    let s = export_checkpoint(&CheckpointExportRequest {
+        checkpoint: ckpt,
+        ledger,
+        row_id: "row-1".into(),
+        out: out.clone(),
+    })
+    .expect("the export");
+    (out, s)
+}
+
+/// An exported adapter merged into `into` (pinned at `into_sha`) with pins by hand, then with its
+/// export manifest: both refused.
+fn exported_into_other_base(w: &TwinWorld, out: &Path, s: &qd_export::checkpoint_export::CheckpointExportSummary, into: &Path, into_sha: &str, tag: &str) {
+    let adapter = out.join(EXPORT_ADAPTER_FILE);
+    let by_hand = merge_lora(&MergeRequest {
+        base_snapshot: into.to_path_buf(),
+        base_sha256: into_sha.to_owned(),
+        adapter: adapter.clone(),
+        adapter_sha256: s.adapter_sha256.clone(),
+        rank: s.rank,
+        alpha: s.alpha,
+        pins_from: None,
+        out: w.root.0.join(format!("{tag}-hand")),
+    })
+    .expect_err("an exported adapter with hand pins");
+    assert!(by_hand.detail.contains("written by qd-export-checkpoint"), "{by_hand}");
+    let by_manifest = merge_lora(&MergeRequest {
+        base_snapshot: into.to_path_buf(),
+        base_sha256: into_sha.to_owned(),
+        adapter,
+        adapter_sha256: s.adapter_sha256.clone(),
+        rank: s.rank,
+        alpha: s.alpha,
+        pins_from: Some(PinSource::ExportManifest(ExportManifestRef {
+            path: out.join(EXPORT_MANIFEST_FILE),
+            sha256: s.manifest_sha256.clone(),
+        })),
+        out: w.root.0.join(format!("{tag}-manifest")),
+    })
+    .expect_err("the manifest names the other base");
+    assert!(
+        by_manifest.detail.contains("base sha256") && by_manifest.detail.contains(&s.base_sha256),
+        "{by_manifest}"
+    );
+}
+
+/// M1 + M3 (characterisation): a TWIN-trained export into the SOURCE, by hand pins and by manifest.
+#[test]
+fn m1_a_twin_trained_export_does_not_merge_into_the_source() {
+    let w = twin_world("qb-m1");
+    let (out, s) = export_over(&w, "m1", &w.twin, &w.twin_sha);
+    assert_eq!(s.base_sha256, w.twin_sha);
+    exported_into_other_base(&w, &out, &s, &w.source, &w.source_sha, "m1");
+}
+
+/// M2 + M3 (characterisation): a SOURCE-trained export into the TWIN, by hand pins and by manifest.
+#[test]
+fn m2_a_source_trained_export_does_not_merge_into_the_twin() {
+    let w = twin_world("qb-m2");
+    let (out, s) = export_over(&w, "m2", &w.source, &w.source_sha);
+    exported_into_other_base(&w, &out, &s, &w.twin, &w.twin_sha, "m2");
+}
+
+/// M5 (characterisation): a release merged on the TWIN (a header-less adapter by hand pins, the
+/// legacy path) is refused by release verification expecting the SOURCE.
+#[test]
+fn m5_a_release_merged_on_the_twin_fails_verification_against_the_source() {
+    let w = twin_world("qb-m5");
+    let tape = Tape::new(&w.twin);
+    let hidden = tape.snapshot.config.tape_spec().hidden;
+    let factors = synthetic_factors(&w.twin, &tape.targets, ALPHA);
+    let out_in: Vec<(usize, usize)> = tape
+        .targets
+        .iter()
+        .map(|t| (t.out_parts.iter().sum(), t.in_features))
+        .collect();
+    let adapter = w.root.0.join("legacy-adapter.safetensors");
+    write_adapter(&adapter, &factors, hidden, None, &out_in);
+    let adapter_sha = hex(sha256_file(&adapter).unwrap());
+    let release = w.root.0.join("m5-release");
+    merge_lora(&MergeRequest {
+        base_snapshot: w.twin.clone(),
+        base_sha256: w.twin_sha.clone(),
+        adapter,
+        adapter_sha256: adapter_sha.clone(),
+        rank: RANK,
+        alpha: ALPHA,
+        pins_from: None,
+        out: release.clone(),
+    })
+    .expect("the legacy hand-pinned merge into the twin");
+    let expected = qd_export::lora_merge::AdapterPins {
+        base_sha256: w.source_sha.clone(),
+        adapter_sha256: adapter_sha,
+        rank: RANK,
+        alpha: ALPHA,
+    };
+    let e = verify_merged_release(&release, Some(&expected)).expect_err("expected the source");
+    assert!(e.detail.contains(&w.source_sha) || e.detail.contains(&w.twin_sha), "{e}");
+}
