@@ -24,6 +24,10 @@ qd-prep = { path = "../qd-prep" }
 # implementation of it. No cycle: qd-export depends on qd-runtime only (and, for tests, qd-metal
 # and tessl); nothing in its tree depends on qd-preflight.
 qd-export = { path = "../qd-export" }
+# Also the workspace's own crate: pool_policy re-exports the Mac-only rule's items from
+# qd_train::pool_rule (INT1 item f), their one owner. No cycle: qd-train depends on qd-export and
+# qd-runtime only.
+qd-train = { path = "../qd-train" }
 
 # NEW DEPENDENCY, flagged deliberately (repo rule: no new dependency without asking).
 #

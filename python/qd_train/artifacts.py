@@ -466,6 +466,18 @@ class ShardHeader:
     #: :func:`assert_shard_trainable` refuses a marked set unless the reader admits that
     #: purpose, and refuses an unmarked set to a reader that admits one.
     purpose: str = ""
+    #: sha256 of ``loss_weight.npy``, the per-sequence loss weights (ruling D4, 2026-12-04; int32
+    #: milli-units, written by :func:`qd_train.shards.encode_loss_weights`, read by the Rust
+    #: trainer). **Empty means the set carries none**, every sequence at weight 1.0, which is every
+    #: set written before the field existed: it is serialised and hashed only when set, so their
+    #: headers still verify, and it is covered, so it cannot be edited out of a weighted set.
+    loss_weight_sha256: str = ""
+    #: The context window the sequences were fitted to (lane T's ``qd-window-rows`` pre-pass,
+    #: ruling R8): exactly ``{path, tokens, truncated_rows, tokens_cut_total,
+    #: prepass_summary_sha256}``. **None means the set records none**, which is every set written
+    #: before the field existed: serialised and hashed only when set, tagged and last, so their
+    #: headers still verify. Byte for byte ``qd_train::shards::WindowProvenance`` (Rust).
+    window: dict[str, Any] | None = None
 
     def require_gate_population(self, *, where: str) -> None:
         """Refuse a set that is not a gate population: report-only, any span rule but
@@ -587,6 +599,65 @@ class ShardHeader:
             raise ShardContractViolation(
                 f"purpose {self.purpose!r} is not one of {list(SHARD_PURPOSES)}"
             )
+        if self.loss_weight_sha256 and (
+            len(self.loss_weight_sha256) != 64
+            or any(c not in "0123456789abcdef" for c in self.loss_weight_sha256)
+        ):
+            raise ShardContractViolation(
+                f"loss_weight_sha256 {self.loss_weight_sha256!r} is not a lower-case sha256"
+            )
+        if self.loss_weight_sha256 and self.split != "train":
+            raise ShardContractViolation(
+                f"loss_weight_sha256 on split {self.split!r}: only a train set carries loss "
+                "weights, because a gate scores the population as it was measured"
+            )
+        if self.window is not None:
+            self._check_window()
+
+    def _check_window(self) -> None:
+        """The ``window`` record's own refusals, each the Rust reader's."""
+        w = self.window
+        keys = ("path", "tokens", "truncated_rows", "tokens_cut_total", "prepass_summary_sha256")
+        if not isinstance(w, dict) or set(w) != set(keys):
+            raise ShardContractViolation(
+                f"window is {w!r}; a header states it as {{{', '.join(keys)}}}"
+            )
+        for k in ("tokens", "truncated_rows", "tokens_cut_total"):
+            if isinstance(w[k], bool) or not isinstance(w[k], int) or w[k] < 0:
+                raise ShardContractViolation(f"window.{k} is {w[k]!r}, not a non-negative integer")
+        for k in ("path", "prepass_summary_sha256"):
+            if not isinstance(w[k], str):
+                raise ShardContractViolation(f"window.{k} is {w[k]!r}, not a string")
+        want = {"train": "train", "val": "eval"}.get(self.split)
+        if want is None:
+            raise ShardContractViolation(
+                f"window on split {self.split!r}: only a train or val set records the window "
+                "it was fitted to"
+            )
+        if w["path"] != want:
+            raise ShardContractViolation(
+                f"window.path {w['path']!r} on a {self.split!r} set: a {self.split} set is cut "
+                f"at the registration's {want!r} window (ruling R8)"
+            )
+        if w["tokens"] < 2:
+            raise ShardContractViolation(
+                f"window.tokens {w['tokens']} holds no prompt token and answer token"
+            )
+        if self.max_seq_len > w["tokens"]:
+            raise ShardContractViolation(
+                f"max_seq_len {self.max_seq_len} is over window.tokens {w['tokens']}: a sequence "
+                "wider than the window it records was fitted to was never cut to it"
+            )
+        if w["tokens_cut_total"] < w["truncated_rows"]:
+            raise ShardContractViolation(
+                f"window.tokens_cut_total {w['tokens_cut_total']} is below "
+                f"window.truncated_rows {w['truncated_rows']}: every cut row lost at least one token"
+            )
+        digest = w["prepass_summary_sha256"]
+        if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ShardContractViolation(
+                f"window.prepass_summary_sha256 {digest!r} is not a lower-case sha256"
+            )
 
     def shard_hash(self) -> str:
         return _sha256_hex(
@@ -671,6 +742,20 @@ class ShardHeader:
             # Same contract, tagged and last: a training set (empty) hashes to nothing, so
             # every header written before the field still verifies.
             *((b"purpose:" + self.purpose.encode(),) if self.purpose else ()),
+            # Same contract, tagged and after purpose (the Rust reader's order): a set without
+            # loss weights (empty) hashes to nothing.
+            *(
+                (b"loss_weight_sha256:" + self.loss_weight_sha256.encode(),)
+                if self.loss_weight_sha256
+                else ()
+            ),
+            # Same contract, tagged and last (the Rust reader's order): a set written without a
+            # window (None) hashes to nothing.
+            *(
+                (b"window:" + json.dumps(self.window, sort_keys=True).encode(),)
+                if self.window is not None
+                else ()
+            ),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -707,6 +792,10 @@ class ShardHeader:
             out["code_fingerprint_version"] = self.code_fingerprint_version
         if self.purpose:
             out["purpose"] = self.purpose
+        if self.loss_weight_sha256:
+            out["loss_weight_sha256"] = self.loss_weight_sha256
+        if self.window is not None:
+            out["window"] = dict(self.window)
         out["shard_hash"] = self.shard_hash()
         return out
 
@@ -763,6 +852,8 @@ class ShardHeader:
             prompt_format=prompt_format,
             code_fingerprint_version=fp_version,
             purpose=purpose,
+            loss_weight_sha256=str(raw.get("loss_weight_sha256", "")),
+            window=raw.get("window"),
         )
         if "shard_hash" in raw and raw["shard_hash"] != header.shard_hash():
             raise ShardContractViolation(

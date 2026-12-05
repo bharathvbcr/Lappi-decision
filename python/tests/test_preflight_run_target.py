@@ -142,3 +142,97 @@ def test_the_variable_has_no_default() -> None:
     )
     declared = [ln for ln in done.stdout.splitlines() if ln.startswith("RUN_TARGET")]
     assert declared and all(ln.replace(" ", "").endswith("=") for ln in declared), declared
+
+
+# -- TRAIN_DATA_MANIFEST: the mac_only tier on a shard set whose manifest lives elsewhere ------
+
+
+@pytest.fixture
+def produced_set(tmp_path: Path) -> tuple[Path, Path]:
+    """A shard set (its header only: the manifest tiers read nothing else) and its train manifest,
+    written where the binary's default lookup (<set>/../../data/pool/train.json) does not find it,
+    as a produced window manifest is. One ``vani-agreed`` row and one synthetic row; no row text."""
+    snapshot = "ab" * 32
+    shards = tmp_path / "out" / "shards" / "train"
+    shards.mkdir(parents=True)
+    (shards / "header.json").write_text(
+        json.dumps({"data_snapshot_hash": snapshot}), encoding="utf-8"
+    )
+    manifest = tmp_path / "produced" / "train-window.json"
+    manifest.parent.mkdir()
+    manifest.write_text(json.dumps({
+        "data_snapshot_hash": snapshot,
+        "n_rows": 2,
+        "entries": [
+            {"row_id": "v0", "source_id": "vani-agreed", "family_id": "career.jd_seniority"},
+            {"row_id": "s0", "source_id": "lappi/synth-career",
+             "family_id": "career.jd_seniority"},
+        ],
+    }), encoding="utf-8")
+    return shards, manifest
+
+
+def _run_set(
+    tmp_path: Path, shards: Path, targets: Path, fake_cargo: Path, *make_args: str
+) -> tuple[str, str]:
+    show = tmp_path / "show.mk"
+    show.write_text(SHOW, encoding="utf-8")
+    shown = subprocess.run(
+        ["make", "-f", str(MAKEFILE), "-f", str(show), "--no-print-directory", "-s",
+         f"TRAIN_SHARDS={shards}", f"BENCHMARK_TARGETS=t={targets}", *make_args, "show"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert shown.returncode == 0, shown.stderr
+    cmd = shown.stdout.strip()
+    env = {**os.environ, "PATH": f"{fake_cargo}:{os.environ['PATH']}"}
+    done = subprocess.run(
+        ["sh", "-c", cmd], capture_output=True, text=True, timeout=300, check=False, env=env
+    )
+    tier = [ln for ln in done.stdout.splitlines() if ln.startswith("tier mac_only")]
+    assert len(tier) == 1, (done.returncode, done.stdout, done.stderr)
+    return cmd, tier[0]
+
+
+def test_without_the_manifest_variable_the_tier_cannot_find_a_produced_manifest(
+    tmp_path: Path, train_set: tuple[Path, Path], produced_set: tuple[Path, Path],
+    fake_cargo: Path,
+) -> None:
+    shards, _ = produced_set
+    cmd, tier = _run_set(tmp_path, shards, train_set[1], fake_cargo, "RUN_TARGET=mac")
+    assert '--manifest "' not in cmd  # unset is passed as unset (cargo's --manifest-path aside)
+    assert not tier.startswith(("tier mac_only: PASS", "tier mac_only: FAILED")), tier
+
+
+def test_the_manifest_variable_makes_the_tier_run_and_refuse_an_unstated_target(
+    tmp_path: Path, train_set: tuple[Path, Path], produced_set: tuple[Path, Path],
+    fake_cargo: Path,
+) -> None:
+    shards, manifest = produced_set
+    cmd, tier = _run_set(
+        tmp_path, shards, train_set[1], fake_cargo, f"TRAIN_DATA_MANIFEST={manifest}"
+    )
+    assert f'--manifest "{manifest}"' in cmd
+    assert "--run-target" not in cmd
+    assert tier.startswith("tier mac_only: FAILED hits=1"), tier
+
+
+def test_the_manifest_variable_with_a_mac_run_passes_the_tier(
+    tmp_path: Path, train_set: tuple[Path, Path], produced_set: tuple[Path, Path],
+    fake_cargo: Path,
+) -> None:
+    shards, manifest = produced_set
+    cmd, tier = _run_set(
+        tmp_path, shards, train_set[1], fake_cargo,
+        f"TRAIN_DATA_MANIFEST={manifest}", "RUN_TARGET=mac",
+    )
+    assert f'--manifest "{manifest}"' in cmd and '--run-target "mac"' in cmd
+    assert tier.startswith("tier mac_only: PASS hits=0"), tier
+
+
+def test_the_manifest_variable_has_no_default() -> None:
+    done = subprocess.run(
+        ["make", "-f", str(MAKEFILE), "-pn", "--no-print-directory"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    declared = [ln for ln in done.stdout.splitlines() if ln.startswith("TRAIN_DATA_MANIFEST")]
+    assert declared and all(ln.replace(" ", "").endswith("=") for ln in declared), declared

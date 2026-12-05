@@ -31,6 +31,8 @@ from typing import Any, Final
 from .schema import Request, canonical_json
 
 __all__ = [
+    "LOSS_WEIGHT_KEY",
+    "MAX_LOSS_WEIGHT",
     "DataRow",
     "GoldAnswer",
     "gold_span_to_wire",
@@ -41,6 +43,14 @@ __all__ = [
 #: Bounded: a row's dedupe text is hashed and shingled, and both are linear in its
 #: length. The mixture refuses a row over this before it is ever constructed.
 MAX_DEDUPE_TEXT_BYTES: Final[int] = 262_144
+
+#: ``DataRow.metadata`` key carrying a pool row's ``weight`` (ruling D4, 2026-12-04) to the shard
+#: writer. Present only when the weight is not 1.0, so every row a pool wrote before the field
+#: existed, and every all-1.0 pool, is what it was. Not in :func:`row_content_hash`: the same
+#: example at another weight is the same example.
+LOSS_WEIGHT_KEY: Final[str] = "loss_weight"
+#: The largest per-row loss weight: ``qd_train::objective::MAX_LOSS_WEIGHT`` (64.0) in Rust.
+MAX_LOSS_WEIGHT: Final[float] = 64.0
 
 
 # -- the two spellings of a line span, and the one function between them ------

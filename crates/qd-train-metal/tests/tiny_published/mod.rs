@@ -147,6 +147,7 @@ impl Sequences {
             target_index: rows.iter().map(|&s| self.target_index[s]).collect(),
             span_target: any_span.then(|| rows.iter().map(|&s| self.span_target[s]).collect()),
             line_starts: any_span.then_some(line_starts),
+            loss_weight_milli: None,
         }
     }
 

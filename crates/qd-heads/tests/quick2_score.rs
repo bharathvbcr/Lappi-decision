@@ -177,7 +177,9 @@ fn world_n(name: &str, keep: &Keep, n_lines: usize) -> World {
     );
 
     // The J4 ledger (read-only to the arm): features identity, the freeze manifest, arm c's records.
-    let j4 = ledger_dir.join("job-model-j4-2026-11-13.jsonl");
+    // Not a LEGACY_UNCHAINED_LEDGERS name: the code under test appends here, and the writers refuse
+    // every name in that closed table. The pinned J2 file keeps its name; src reads it by that name.
+    let j4 = ledger_dir.join("job-model-j4-fixture.jsonl");
     write(&j4, b"");
     append_row(
         &j4,
@@ -220,19 +222,16 @@ fn world_n(name: &str, keep: &Keep, n_lines: usize) -> World {
     }
     // J2: the pinned pairs.
     let j2 = ledger_dir.join("job-model-j2-2026-11-11.jsonl");
-    write(&j2, b"");
-    append_row(
-        &j2,
-        &json!({"kind": "job-model-j2-pairs",
+    // Written raw: the writers refuse the pinned J2 name, and src reads J2 by that name.
+    let j2_row = json!({"kind": "job-model-j2-pairs",
             "report_sha256": sha(&build.join("pairs").join("report.json")),
             "held_report_sha256": sha(&held.join("report.json")),
             "files_heldout": {
                 "test_time.jsonl": {"sha256": sha(&held.join("test_time.jsonl"))},
-                "test_employer.jsonl": {"sha256": sha(&held.join("test_employer.jsonl"))}}}),
-    )
-    .unwrap();
+                "test_employer.jsonl": {"sha256": sha(&held.join("test_employer.jsonl"))}}});
+    write(&j2, format!("{j2_row}\n").as_bytes());
     // The quick2 ledger: three completed train seeds, three epochs each.
-    let q2l = ledger_dir.join("job-model-lora-quick2-2026-11-19.jsonl");
+    let q2l = ledger_dir.join("job-model-lora-quick2-fixture.jsonl");
     write(&q2l, b"");
     let adapters = root.join("adapters");
     for seed in q2::SEEDS {
@@ -1141,7 +1140,9 @@ fn the_door_refuses_without_each_precondition() {
     );
     refusal(
         "readrow",
-        &|w| append_row(&w.q2, &json!({"kind": HELDOUT_KIND, "set": "test_time"})).unwrap(),
+        &|w| {
+            append_row(&w.q2, &json!({"kind": HELDOUT_KIND, "set": "test_time"})).unwrap();
+        },
         "read once",
     );
     refusal(
@@ -1698,7 +1699,11 @@ fn the_report_compares_beside_arm_c_and_arm_d_one_way_with_the_prompt_mismatch_l
         .find(|l| l.row["kind"] == FROZEN_KIND)
         .unwrap();
     assert_eq!(row["frozen_line_sha256"], frozen.sha256.as_str());
-    append_row(&w.q2, &row).unwrap();
+    // The returned row is the line as written, chain link included; a second copy of it goes
+    // back through the chained writer, which sets its own link.
+    let mut again = row.clone();
+    again.as_object_mut().unwrap().remove("prev_row_hash");
+    append_row(&w.q2, &again).unwrap();
     let e = q2::report_row(&w.j4, &w.q2, &w.build, EXE, COMMIT).unwrap_err();
     assert!(e.contains("written once"), "{e}");
 }

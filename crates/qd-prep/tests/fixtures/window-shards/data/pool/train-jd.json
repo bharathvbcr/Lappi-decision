@@ -1,0 +1,1398 @@
+{
+  "manifest_format_version": 1,
+  "split": "train",
+  "adapter_visibility": "public",
+  "data_snapshot_hash": "a931a5cde5f5194638904a5cba431248953fdafed14a9eae8e725f2e5d7a45d9",
+  "n_rows": 62,
+  "config_fingerprint": {
+    "seed": 20260919,
+    "held_out_families": [
+      "code.language_id",
+      "qa.answerability"
+    ],
+    "dedupe_threshold": 0.8,
+    "shingle_size": 5,
+    "num_perm": 128,
+    "train_fraction": 0.9,
+    "val_fraction": 0.05,
+    "admitted_by_human": {}
+  },
+  "admitted_source_ids": [
+    "bharathvbcr/own-repositories",
+    "bigcode/commitpackft",
+    "cais/mmlu",
+    "clinc/clinc_oos",
+    "qd-mutate/commitpackft",
+    "rajpurkar/squad_v2",
+    "tau/commonsense_qa"
+  ],
+  "refused_sources": {
+    "AmazonScience/massive": [
+      "script-only: no data files on the host, and loading scripts fail under datasets>=3.0"
+    ],
+    "PolyAI/banking77": [
+      "script-only: no data files on the host, and loading scripts fail under datasets>=3.0"
+    ],
+    "Tobi-Bueck/customer-support-tickets": [
+      "licence 'cc-by-nc-4.0' is disqualifying (non-commercial); facebook/anli, lmsys/toxic-chat, Tobi-Bueck/customer-support-tickets. Non-commercial is disqualifying, not an edge case"
+    ],
+    "allenai/ai2_arc": [
+      "opt-in: 'allenai/ai2_arc' is off by default and is not in admitted_sources_by_human; share-alike (cc-by-sa-4.0). The plan's replay-licence table flags ARC and does not include it by default; a second share-alike source is a human call"
+    ],
+    "allenai/openbookqa": [
+      "licence 'unknown' needs a human call and is not in admitted_by_human; the source declares no licence. Absence of a licence is absence of permission, not permission. commitpackft emits this value per row"
+    ],
+    "allenai/sciq": [
+      "licence 'cc-by-nc-3.0' is disqualifying (non-commercial); allenai/sciq, which RSI's own replay set includes. Disqualifying"
+    ],
+    "facebook/anli": [
+      "licence 'cc-by-nc-4.0' is disqualifying (non-commercial); facebook/anli, lmsys/toxic-chat, Tobi-Bueck/customer-support-tickets. Non-commercial is disqualifying, not an edge case"
+    ],
+    "google/code_x_glue_cc_defect_detection": [
+      "licence 'c-uda' needs a human call and is not in admitted_by_human; Computational Use of Data Agreement (Devign rehost). Computational use only; not a standard OSS licence"
+    ],
+    "lmsys/toxic-chat": [
+      "licence 'cc-by-nc-4.0' is disqualifying (non-commercial); facebook/anli, lmsys/toxic-chat, Tobi-Bueck/customer-support-tickets. Non-commercial is disqualifying, not an edge case"
+    ],
+    "microsoft/CodeReviewer": [
+      "licence 'unknown' needs a human call and is not in admitted_by_human; the source declares no licence. Absence of a licence is absence of permission, not permission. commitpackft emits this value per row",
+      "not present on the declared host"
+    ],
+    "mteb/stsbenchmark-sts": [
+      "licence 'unknown' needs a human call and is not in admitted_by_human; the source declares no licence. Absence of a licence is absence of permission, not permission. commitpackft emits this value per row"
+    ],
+    "nuprl/AgentPack": [
+      "gated: a human must accept the dataset's terms before any unattended fetch succeeds"
+    ],
+    "nyu-mll/glue": [
+      "licence 'other' needs a human call and is not in admitted_by_human; nyu-mll/glue. The card defers to each upstream task's own terms, so there is no single licence to check. Needs a human call per task"
+    ]
+  },
+  "held_out_families": [
+    "code.language_id",
+    "qa.answerability"
+  ],
+  "licence_histogram": {
+    "cc-by-3.0": 48,
+    "cc-by-sa-4.0": 16,
+    "mit": 34
+  },
+  "obligations": {
+    "cc-by-3.0": [
+      "attribution"
+    ],
+    "cc-by-sa-4.0": [
+      "attribution",
+      "share-alike"
+    ],
+    "mit": [
+      "attribution"
+    ]
+  },
+  "host_histogram": {
+    "huggingface": 98
+  },
+  "mixture": {
+    "n_rows": 144,
+    "n_input": {
+      "bigcode/commitpackft": 24,
+      "clinc/clinc_oos": 24,
+      "rajpurkar/squad_v2": 24
+    },
+    "refusals": {
+      "bigcode/commitpackft": {},
+      "clinc/clinc_oos": {},
+      "rajpurkar/squad_v2": {}
+    },
+    "licence_histogram": {
+      "cc-by-3.0": 48,
+      "cc-by-sa-4.0": 24,
+      "mit": 72
+    },
+    "obligations": {
+      "cc-by-3.0": [
+        "attribution"
+      ],
+      "cc-by-sa-4.0": [
+        "attribution",
+        "share-alike"
+      ],
+      "mit": [
+        "attribution"
+      ]
+    },
+    "host_histogram": {
+      "huggingface": 144
+    },
+    "refused_sources": {},
+    "family_coverage": {
+      "code.change_scope": {
+        "state": "ran",
+        "passed": true,
+        "value": 24,
+        "n": 24,
+        "n_total": 24,
+        "detail": "code.change_scope: 24 of 24 bigcode/commitpackft rows became examples"
+      },
+      "code.commit_intent": {
+        "state": "ran",
+        "passed": true,
+        "value": 24,
+        "n": 24,
+        "n_total": 24,
+        "detail": "code.commit_intent: 24 of 24 bigcode/commitpackft rows became examples"
+      },
+      "code.language_id": {
+        "state": "ran",
+        "passed": true,
+        "value": 24,
+        "n": 24,
+        "n_total": 24,
+        "detail": "code.language_id: 24 of 24 bigcode/commitpackft rows became examples"
+      },
+      "intent.classification": {
+        "state": "ran",
+        "passed": true,
+        "value": 24,
+        "n": 24,
+        "n_total": 24,
+        "detail": "intent.classification: 24 of 24 clinc/clinc_oos rows became examples"
+      },
+      "intent.in_scope": {
+        "state": "ran",
+        "passed": true,
+        "value": 24,
+        "n": 24,
+        "n_total": 24,
+        "detail": "intent.in_scope: 24 of 24 clinc/clinc_oos rows became examples"
+      },
+      "qa.answer_span": {
+        "state": "ran",
+        "passed": true,
+        "value": 18,
+        "n": 18,
+        "n_total": 18,
+        "detail": "qa.answer_span: 18 of 18 rajpurkar/squad_v2 rows became examples; 6 rajpurkar/squad_v2 row(s) routed to another family by design"
+      },
+      "qa.answerability": {
+        "state": "ran",
+        "passed": true,
+        "value": 6,
+        "n": 6,
+        "n_total": 6,
+        "detail": "qa.answerability: 6 of 6 rajpurkar/squad_v2 rows became examples; 18 rajpurkar/squad_v2 row(s) routed to another family by design"
+      }
+    },
+    "prompt_consistency": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 144,
+      "n_total": 144,
+      "detail": "144 of 144 rows grouped into 144 distinct rendered prompts; no prompt in the emitted rows carries two different gold answers"
+    },
+    "contradictions": [],
+    "abstention": {
+      "choice": {
+        "state": "ran",
+        "passed": true,
+        "value": 3,
+        "n": 3,
+        "n_total": 102,
+        "detail": "choice: 3 of 102 rows carry a noul gold, from ['intent.classification']"
+      },
+      "score": {
+        "state": "ran",
+        "passed": false,
+        "value": 0,
+        "n": 0,
+        "n_total": 24,
+        "detail": "score: 0 of 24 rows carry a noul gold, so every step trains this channel against the abstain row. Families present: ['code.change_scope']; of those, able to abstain at all: none. No family on this channel can produce one, so this is the corpus's composition rather than a rewriter dropping them."
+      },
+      "span": {
+        "state": "ran",
+        "passed": true,
+        "value": 3,
+        "n": 3,
+        "n_total": 18,
+        "detail": "span: 3 of 18 rows carry a noul gold, from ['qa.answer_span']"
+      }
+    },
+    "status": {
+      "state": "ran",
+      "passed": true,
+      "value": 144,
+      "n": 144,
+      "n_total": 144,
+      "detail": "144 examples built, 0 rows refused across 3 sources; per-family coverage: code.change_scope=24/24, code.commit_intent=24/24, code.language_id=24/24, intent.classification=24/24, intent.in_scope=24/24, qa.answer_span=18/18, qa.answerability=6/6; self-consistency: 144/144 rows grouped, no contradictory prompt in the emitted rows"
+    }
+  },
+  "dedupe": {
+    "n_input_rows": 144,
+    "n_input_units": 72,
+    "n_kept_rows": 144,
+    "n_dropped_rows": 0,
+    "n_dropped_units": 0,
+    "n_cross_repo_pairs": 0,
+    "n_within_repo_pairs": 0,
+    "n_truncated_for_shingling": 0,
+    "threshold": 0.8,
+    "bands": 16,
+    "rows_per_band": 8,
+    "n_candidate_pairs": 0,
+    "n_possible_unit_pairs": 2556,
+    "lsh_per_pair_recall_at_threshold": 0.947049,
+    "clusters": [],
+    "status": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 0,
+      "n_total": 2556,
+      "detail": "0 of 144 rows dropped across 0 content units at Jaccard >= 0.8; 0 confirmed pairs crossed a repo boundary and would have survived a repo-level split alone; 0 confirmed pairs were within one repo and were kept. LSH is a probabilistic candidate generator, not an exhaustive search: banding b=16, r=8 proposes a pair at J=0.8 with probability 0.9470, so 0 of 2556 possible unit pairs were compared exactly and the confirmed-pair counts are a lower bound, not a complete enumeration"
+    }
+  },
+  "split_report": {
+    "counts": {
+      "train": 98,
+      "val": 9,
+      "heldout": 37
+    },
+    "holdout_breakdown": {
+      "natural_repo_holdout": 7,
+      "family_holdout": 30
+    },
+    "repo_disjoint": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 55,
+      "n_total": 55
+    },
+    "identity_disjoint": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 72,
+      "n_total": 72
+    },
+    "near_duplicate_disjoint": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 144,
+      "n_total": 144,
+      "detail": "scanned 144 rows; 96 candidate pairs, 0 of them crossing a repo split, none confirmed at threshold 0.8"
+    },
+    "held_out_families_absent_from_training": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 107,
+      "n_total": 107
+    },
+    "dedupe_status": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 0,
+      "n_total": 2556,
+      "detail": "0 of 144 rows dropped across 0 content units at Jaccard >= 0.8; 0 confirmed pairs crossed a repo boundary and would have survived a repo-level split alone; 0 confirmed pairs were within one repo and were kept. LSH is a probabilistic candidate generator, not an exhaustive search: banding b=16, r=8 proposes a pair at J=0.8 with probability 0.9470, so 0 of 2556 possible unit pairs were compared exactly and the confirmed-pair counts are a lower bound, not a complete enumeration"
+    },
+    "content_disjoint_families": {
+      "state": "ran",
+      "passed": true,
+      "value": 0,
+      "n": 24,
+      "n_total": 24
+    },
+    "task_holdout_content_disjoint": {
+      "state": "ran",
+      "passed": false,
+      "value": 42,
+      "n": 107,
+      "n_total": 107,
+      "detail": "42 of 107 training-shard rows share source content with 30 held-out-family rows (first five: ['cpft:code.change_scope:0000000000000000000000000000000000000000:6978169ea927', 'cpft:code.change_scope:0000000000000000000000000000000000000001:ff64c6f7aaf6', 'cpft:code.change_scope:0000000000000000000000000000000000000002:ad596c7d3b7d', 'cpft:code.change_scope:0000000000000000000000000000000000000003:c897d03cb14a', 'cpft:code.change_scope:0000000000000000000000000000000000000004:6818c8e6a6b9'])"
+    },
+    "status": {
+      "state": "ran",
+      "passed": true,
+      "n": 6,
+      "n_total": 6
+    }
+  },
+  "status": {
+    "state": "ran",
+    "passed": true,
+    "n": 3,
+    "n_total": 3
+  },
+  "provenance": {
+    "built_at_utc": "2026-12-05T00:00:00+00:00",
+    "oracle": "tools/qd_train_oracle_shard_writer.py"
+  },
+  "val_without_train": {
+    "count": 0,
+    "families": {}
+  },
+  "slot_shape_digest": {
+    "version": 1,
+    "sha256": "b3ceee4127b63419ee13ec9cba55b3a050939012d8995730d0d376c24509e800"
+  },
+  "entries": [
+    {
+      "row_id": "clinc:intent.classification:052f723e31130ad4:20",
+      "content_hash": "375d35e218ce687a0038f48a0d2719d398da4cb0ef3637ee78043a3576160ed4",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_020",
+      "identity_key": "clinc-intent:intent_020::052f723e31130ad4",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:40dd2ab12b9c3239:15",
+      "content_hash": "0a956ce5918573c7e6457b255c4f109497691c09a78b0bb3a8a33a0a9e7e252f",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_015",
+      "identity_key": "clinc-intent:intent_015::40dd2ab12b9c3239",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:43a764f9c3f24645:22",
+      "content_hash": "d1d9d703d035cc6a2b5cbb470a1c2e58358d4b0ade214f7a27aaa45968555a5e",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_022",
+      "identity_key": "clinc-intent:intent_022::43a764f9c3f24645",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:5c95ea5da51b42b1:19",
+      "content_hash": "eb797e57f96c3f2c80cb96fb58a19d1e59d8465f81a0272aaf8e0c837bd89333",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_019",
+      "identity_key": "clinc-intent:intent_019::5c95ea5da51b42b1",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:5fdd233b7b598ea3:11",
+      "content_hash": "f056f75b64843291d3b2ed40d4afa2c0eb5a1abaa51bc8caf569c6e25106c0ba",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_011",
+      "identity_key": "clinc-intent:intent_011::5fdd233b7b598ea3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:6c2f7724a285d45b:7",
+      "content_hash": "1ed240cea3eb23703edfcbee4032eabb10f323c409e290fe1aaf060c7525513d",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_007",
+      "identity_key": "clinc-intent:intent_007::6c2f7724a285d45b",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:7e369cf84bf6f056:14",
+      "content_hash": "29d059c583bd5fe58b4402acabd4e2072425fbe1de6bd3e1ca16bfc4b89b3a66",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_014",
+      "identity_key": "clinc-intent:intent_014::7e369cf84bf6f056",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:93e594c743428e72:23",
+      "content_hash": "c7985989be1bf5b24761c5989d496ce4b1f7a20f4e5b5e0d2539fd9d3a6ee24e",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_023",
+      "identity_key": "clinc-intent:intent_023::93e594c743428e72",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:94efb22a997a9c60:16",
+      "content_hash": "ce80b5cef6bfcfe6feed7757b55c654bd2eee72eae6eb2e1b9d29238b5664773",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_016",
+      "identity_key": "clinc-intent:intent_016::94efb22a997a9c60",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:974aaeedad8847f3:4",
+      "content_hash": "88870ccf5848f2bbfe237d5ab8bed6ec9fa302a45bf1cb79f0cfa15bcc5d5a82",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_004",
+      "identity_key": "clinc-intent:intent_004::974aaeedad8847f3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:a0581d2d37169807:6",
+      "content_hash": "b75baea4101bb70a997f71eb13b5838ffbb7232981df8c13e7a7c769e23159a6",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_006",
+      "identity_key": "clinc-intent:intent_006::a0581d2d37169807",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:a47a7f8284dd3b07:10",
+      "content_hash": "474457ae49a4ad671af473111f9c38a83634318634987e19a66c12cb9cd0b6c3",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_010",
+      "identity_key": "clinc-intent:intent_010::a47a7f8284dd3b07",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:a5581590181fe0cf:17",
+      "content_hash": "4bbff373b3dd4ecdd4d0f4b045155a3ed96a4d979fd327722f001c4f7e05d3e5",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_017",
+      "identity_key": "clinc-intent:intent_017::a5581590181fe0cf",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:ab6bd3b48a9e7709:2",
+      "content_hash": "13f2728c8f33a2e2a78cbf00f72e985694b3ae089b526bb16368512acda06b65",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_002",
+      "identity_key": "clinc-intent:intent_002::ab6bd3b48a9e7709",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:bc7d400353432857:21",
+      "content_hash": "307ac88a7c423fe445463144dc04c79333606514e687bd0cabd563345112fd9f",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_021",
+      "identity_key": "clinc-intent:intent_021::bc7d400353432857",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:c2f9c99f92dc40f3:13",
+      "content_hash": "72b4a4100dc54b71a6b1157c0762535c8f46c1d66569c2bb42f2384e35a33b91",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_013",
+      "identity_key": "clinc-intent:intent_013::c2f9c99f92dc40f3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:cef5579e29ddc8dc:1",
+      "content_hash": "2ef58f68c7fb9a277df33469e4668c81839da4d4f0dd8935e185c21a2a810ccf",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_001",
+      "identity_key": "clinc-intent:intent_001::cef5579e29ddc8dc",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:d4db992f43e7c096:12",
+      "content_hash": "a93012f881303378e716c5b5583cd43157efdc6c9b929f8bed15ba0623e062b4",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_012",
+      "identity_key": "clinc-intent:intent_012::d4db992f43e7c096",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:ee117a36ca21d936:3",
+      "content_hash": "459eebb24f173572939215940541885d3c6e992dfadf1da70ffe7b4849b68e92",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_003",
+      "identity_key": "clinc-intent:intent_003::ee117a36ca21d936",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:f8217af4b0532eca:8",
+      "content_hash": "12d9fabbc918d893a434aa98cd0b22f767cfa78aae627104c23d85d3dd06c53e",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_work_mode",
+      "repo_key": "clinc-intent:intent_008",
+      "identity_key": "clinc-intent:intent_008::f8217af4b0532eca",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.classification:f8a6cb94a773e5b3:5",
+      "content_hash": "b8bd7b183d25985d267cc95f076f8c6a0c23f842ea454c3f6b3c6f2b98b98971",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_seniority",
+      "repo_key": "clinc-intent:intent_005",
+      "identity_key": "clinc-intent:intent_005::f8a6cb94a773e5b3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:17"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:052f723e31130ad4:20",
+      "content_hash": "6fb601763569d3cee088820b234eb7c122b54f41eec823d0abac30e7f01da233",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_020",
+      "identity_key": "clinc-intent:intent_020::052f723e31130ad4",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:0b8f2036abca32c8:18",
+      "content_hash": "188131bff0e91fe6cb6312a58030bcb6634a1b34eafb2a9cee01035d479bc98b",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-oos:0b8f2036abca32c8",
+      "identity_key": "clinc-intent:oos::0b8f2036abca32c8",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:40dd2ab12b9c3239:15",
+      "content_hash": "3cdf15c3fa774ec828cc602c97f60c434148aa7b8520737f3c055cb3efe012a6",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_015",
+      "identity_key": "clinc-intent:intent_015::40dd2ab12b9c3239",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:43a764f9c3f24645:22",
+      "content_hash": "0b6fb00bd51418970a35cb325480908d894c952e27d8e90309f72659d5c8f8c2",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_022",
+      "identity_key": "clinc-intent:intent_022::43a764f9c3f24645",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:5c95ea5da51b42b1:19",
+      "content_hash": "8eafe5ca2444667026f27cc3204690c64c5169c3dc973db933909aedd95a3386",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_019",
+      "identity_key": "clinc-intent:intent_019::5c95ea5da51b42b1",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:5fdd233b7b598ea3:11",
+      "content_hash": "71ac230231e7c6b3510132201b74acf29f75dc01cbfa0fceb7bfddb0a9e69ad5",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_011",
+      "identity_key": "clinc-intent:intent_011::5fdd233b7b598ea3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:6c2f7724a285d45b:7",
+      "content_hash": "6c138d143438875b0041d12695a7055db4c5d6ea6b3e51c98fb7784643d4fc45",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_007",
+      "identity_key": "clinc-intent:intent_007::6c2f7724a285d45b",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:7e369cf84bf6f056:14",
+      "content_hash": "eb08d9b99ed7eb87e94deb58565d5e1a350a1c8bfd84b623077e2bbb31c81c33",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_014",
+      "identity_key": "clinc-intent:intent_014::7e369cf84bf6f056",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:93e594c743428e72:23",
+      "content_hash": "625a92e53eaa3a777182d98b6548e32e45ea5ed59d97111ce214126b7b333f20",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_023",
+      "identity_key": "clinc-intent:intent_023::93e594c743428e72",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:94efb22a997a9c60:16",
+      "content_hash": "b8ff8be3f5a4003ecdebb05784d22948e49cbe899789f5fe3174c0a5119b4a05",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_016",
+      "identity_key": "clinc-intent:intent_016::94efb22a997a9c60",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:974aaeedad8847f3:4",
+      "content_hash": "f11ef7d6fa970d59b9f627b4ea91cf953c2a33698bc1a498f7850227f9ff6dc3",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_004",
+      "identity_key": "clinc-intent:intent_004::974aaeedad8847f3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:a0581d2d37169807:6",
+      "content_hash": "ef410eba474916820f140e3d4ccaffa4e875875afca2dad7a5c0911c2ad07dd1",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_006",
+      "identity_key": "clinc-intent:intent_006::a0581d2d37169807",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:a47a7f8284dd3b07:10",
+      "content_hash": "fe0f9a8ad380f1112f0de270740e5b0e7265c5466d9dca371f18c74ea6290a80",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_010",
+      "identity_key": "clinc-intent:intent_010::a47a7f8284dd3b07",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:a5581590181fe0cf:17",
+      "content_hash": "c08c6997fabbbd9e9e0788b0762f90ef954dffb99707bd058b2bdd5a47a889a4",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_017",
+      "identity_key": "clinc-intent:intent_017::a5581590181fe0cf",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:ab6bd3b48a9e7709:2",
+      "content_hash": "d327a66df9d3915b5837204d653b7e6ca6c16d3568b9df2467ca235efcdbed8b",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_002",
+      "identity_key": "clinc-intent:intent_002::ab6bd3b48a9e7709",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:bc7d400353432857:21",
+      "content_hash": "4c0ac76990b401f7067d24e98f381ef33bffadb55ffff3498fab7e4a09199259",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_021",
+      "identity_key": "clinc-intent:intent_021::bc7d400353432857",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:c2f9c99f92dc40f3:13",
+      "content_hash": "48cd48d2ee4b21ecd3440d848c05dad333e91415a00ac4a87581b257a004d87c",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_013",
+      "identity_key": "clinc-intent:intent_013::c2f9c99f92dc40f3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:cef5579e29ddc8dc:1",
+      "content_hash": "8cda14aa03c3883fa32ca66237c1f1087f8fb81f07acf60b010733ad814e5d3d",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_001",
+      "identity_key": "clinc-intent:intent_001::cef5579e29ddc8dc",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:d4db992f43e7c096:12",
+      "content_hash": "f43b449cb22adb29ca34128442525aee97fe332c9cc657240a6aeb522e7666bf",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_012",
+      "identity_key": "clinc-intent:intent_012::d4db992f43e7c096",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:e36936379158e10e:0",
+      "content_hash": "bbedcdb5d28f72b4e31be3bf5970781b9a8892d68629fcfe196bb6447b137b50",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-oos:e36936379158e10e",
+      "identity_key": "clinc-intent:oos::e36936379158e10e",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:ee117a36ca21d936:3",
+      "content_hash": "aeaa3104aaddec3adaab6b22fbedd9bb7f22ba6976be56120db1335959e525f0",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_003",
+      "identity_key": "clinc-intent:intent_003::ee117a36ca21d936",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:f799bd8e7c52e613:9",
+      "content_hash": "42442ddcd464481a6b368a3fbfb43d9815f2cb8148e7ccb38ef3aa721c87e55e",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-oos:f799bd8e7c52e613",
+      "identity_key": "clinc-intent:oos::f799bd8e7c52e613",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:f8217af4b0532eca:8",
+      "content_hash": "9201d079fa76c47d8c366fa2a231251f0646528b5c5d4c718bb2e4e12c29ae57",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_008",
+      "identity_key": "clinc-intent:intent_008::f8217af4b0532eca",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "clinc:intent.in_scope:f8a6cb94a773e5b3:5",
+      "content_hash": "5a02aadb26f5e1e7a02e7f3cc56ef9c7154b4e76e7dedbc1a742b42bc15b945f",
+      "split": "train",
+      "source_id": "clinc/clinc_oos",
+      "host": "huggingface",
+      "family_id": "career.jd_sponsorship",
+      "repo_key": "clinc-intent:intent_005",
+      "identity_key": "clinc-intent:intent_005::f8a6cb94a773e5b3",
+      "licence_id": "cc-by-3.0",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000000:6978169ea927",
+      "content_hash": "502bca723fb8e978494222d1dbcd2a5c203ef2c3a99adec29be75aee499f8c6b",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo0",
+      "identity_key": "org/repo0::src/module_0.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000002:ad596c7d3b7d",
+      "content_hash": "eba5b413840c3bbe49204c31a6df556bd79de373ca85c38649f0a3e508ce606f",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo2",
+      "identity_key": "org/repo2::src/module_2.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000003:c897d03cb14a",
+      "content_hash": "9fcb23006581dc7482422138e2e920d0353a6ce26134c01cac2d246e67762e0b",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo3",
+      "identity_key": "org/repo3::src/module_3.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000004:6818c8e6a6b9",
+      "content_hash": "f7e1bfac777dd3e098bc80ab86d64e1b5c1169a780804ebf44580336bf4a8633",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo4",
+      "identity_key": "org/repo4::src/module_4.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000006:26c010e03b7b",
+      "content_hash": "13edf691f8effcc221cf94d0968729bc107336f1185f84253f6e31673e4d2cb4",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo6",
+      "identity_key": "org/repo6::src/module_6.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000007:acf0c1c0c7ce",
+      "content_hash": "55f3ac0273fce2903edea24b489739dd767f4fbd62278d8ea0d098aa2d761fc8",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo0",
+      "identity_key": "org/repo0::src/module_7.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000009:96f9682a7b90",
+      "content_hash": "4a57caf9c2f92de4c73438579019247a8f1ad3c4c7d1d4fb85cf4cc75d9d99fe",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo2",
+      "identity_key": "org/repo2::src/module_9.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:000000000000000000000000000000000000000a:a40fb713e031",
+      "content_hash": "e2dfbbd2db8016fcf2bc7ae43a97d951f7799939f7108b6fe1029df88f9592a1",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo3",
+      "identity_key": "org/repo3::src/module_10.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:000000000000000000000000000000000000000b:7d4f7040b55d",
+      "content_hash": "888115ec4691f04cc01266d3ca46508c8ac685d836c81e03a694ea8dc1c03372",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo4",
+      "identity_key": "org/repo4::src/module_11.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:000000000000000000000000000000000000000d:64426faa968b",
+      "content_hash": "a1f5489992230d357934695f35af08d9a572bf4d56d483845c0a3e7d6d8bb55d",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo6",
+      "identity_key": "org/repo6::src/module_13.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:000000000000000000000000000000000000000e:67956112fca4",
+      "content_hash": "c921e79bf723d75069e1fdee21de25d373d1faabed9b4d0971c3bf860a209cc9",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo0",
+      "identity_key": "org/repo0::src/module_14.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000010:0956f22beeaf",
+      "content_hash": "3860825019b000a40a0b1349d864da7786f3814a90559c7de61d5668d86a19f5",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo2",
+      "identity_key": "org/repo2::src/module_16.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000011:d50257fc0dc6",
+      "content_hash": "12e26925fc70d484cf405949adfbd90c3840b1b2b11ea31df298d3b461f5d951",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo3",
+      "identity_key": "org/repo3::src/module_17.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000012:e9b35157c5db",
+      "content_hash": "d05299bd1ec153def114adf559e9cbf2620c66afe6be5fcfae1360e7dc40840a",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo4",
+      "identity_key": "org/repo4::src/module_18.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000014:fe9f1ece3ab6",
+      "content_hash": "7aadc3c7681433533e8b989225c987ea7db74954ac21dea62d5a3d84273e44f3",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo6",
+      "identity_key": "org/repo6::src/module_20.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000015:c01cacd6a49a",
+      "content_hash": "f839f5dc6e55a01910fc423820e0bac5f6b196c0827088522d1d0d8cebe21645",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo0",
+      "identity_key": "org/repo0::src/module_21.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    },
+    {
+      "row_id": "cpft:code.commit_intent:0000000000000000000000000000000000000017:900429b51deb",
+      "content_hash": "60e126cb68c9c2186ea2e2bb5e821f962baa3576b170423071abda6490e21c11",
+      "split": "train",
+      "source_id": "bigcode/commitpackft",
+      "host": "huggingface",
+      "family_id": "career.jd_role_fit",
+      "repo_key": "org/repo2",
+      "identity_key": "org/repo2::src/module_23.py",
+      "licence_id": "mit",
+      "obligations": [
+        "attribution"
+      ],
+      "slot_shape": [
+        "choice:3"
+      ]
+    }
+  ]
+}

@@ -131,6 +131,7 @@ pub fn run(a: &ExtractArgs) -> Result<(), String> {
         DataConfig::default(),
         repo_root.to_path_buf(),
         a.qd_data.clone(),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.allow_not_run_snapshot = a.allow_not_run_snapshot;
     let reader = ShardReader::open(&shard_dir, &a.manifest, &opts)

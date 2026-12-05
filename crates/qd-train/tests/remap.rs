@@ -28,6 +28,7 @@ fn open(shards: PathBuf) -> ShardReader {
         DataConfig::default(),
         fixture(),
         crate_dir().join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = Some(meta["corpus_rev"].as_str().unwrap().to_owned());
     opts.allow_stale_code = true;

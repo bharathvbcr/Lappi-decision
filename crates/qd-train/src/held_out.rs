@@ -157,6 +157,15 @@ pub enum DoorError {
         /// What is wrong.
         detail: String,
     },
+    /// Real Vani rows asked to train somewhere other than the Mac, or into a public adapter
+    /// (`crate::pool_rule::check_mac_only`).
+    #[error("{path}: {detail}")]
+    MacOnly {
+        /// The manifest.
+        path: PathBuf,
+        /// What the rule refused.
+        detail: String,
+    },
     /// The path could not be resolved or read.
     #[error("{path}: {source}")]
     Io {
@@ -1189,6 +1198,10 @@ struct RawEntry {
     #[serde(default)]
     #[allow(dead_code)]
     obligations: Vec<String>,
+    /// The optional `source` a pool row may also name (`pool_policy::scan_manifest` reads it);
+    /// only a string is read, as there.
+    #[serde(default)]
+    source: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1210,6 +1223,9 @@ struct RawManifest {
     held_out_families: Vec<String>,
     #[serde(default)]
     status: Value,
+    /// Not part of the hashed body: the adapter the manifest may train (`pool_rule`).
+    #[serde(default)]
+    adapter_visibility: Option<Value>,
 }
 
 /// A manifest the door admitted, and the checks that cleared it (`TrainingData`).
@@ -1223,6 +1239,8 @@ pub struct TrainingManifest {
     pub data_snapshot_hash: String,
     /// Every row id the manifest admits.
     pub row_ids: HashSet<String>,
+    /// Each admitted row's recorded `content_hash`, by row id.
+    pub content_hashes: HashMap<String, String>,
     /// The checks, by name, as `open_training_data` records them.
     pub checks: Vec<(String, TriState)>,
 }
@@ -1283,6 +1301,15 @@ fn snapshot_hash(raw: &RawManifest) -> Result<String, pyjson::PyJsonError> {
     });
     let text = pyjson::dumps(&body, CANONICAL)?;
     Ok(hex(&Sha256::digest(text.as_bytes())))
+}
+
+/// The `data_snapshot_hash` the door re-derives for a manifest's bytes: what a producer records
+/// so that `open_training_manifest` finds its own derivation in the file. The bytes are parsed
+/// as the door parses them; nothing else is checked here.
+pub fn manifest_snapshot_hash(bytes: &[u8]) -> Result<String, String> {
+    let raw: RawManifest = serde_json::from_slice(bytes)
+        .map_err(|e| format!("not a manifest this door can read: {e}"))?;
+    snapshot_hash(&raw).map_err(|e| e.to_string())
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -1422,11 +1449,17 @@ fn sorted(items: &[String]) -> Vec<String> {
 /// Layers 1-2 run on the path **before the file is opened**; layers 3-4 and the snapshot
 /// status run on its contents. `allow_not_run_snapshot` admits a snapshot whose own status is
 /// `not_run`, deliberately; nothing admits one that ran and failed.
+///
+/// `run_target` is where the caller trains; production callers pass
+/// [`RunTarget::this_host`](crate::pool_rule::RunTarget::this_host). A manifest holding any
+/// `vani-agreed` entry opens only for the Mac and only when it states
+/// `adapter_visibility: "private"` ([`crate::pool_rule::check_mac_only`]).
 pub fn open_training_manifest(
     path: &Path,
     config: &DataConfig,
     repo_root: &Path,
     allow_not_run_snapshot: bool,
+    run_target: &crate::pool_rule::RunTarget,
     files: &dyn ShardFiles,
 ) -> Result<TrainingManifest, DoorError> {
     assert_path_not_held_out(path, config, repo_root)?;
@@ -1443,6 +1476,21 @@ pub fn open_training_manifest(
     })?;
     drop(bytes);
     let data_snapshot_hash = verify_manifest(&raw, path, config)?;
+    crate::pool_rule::check_mac_only(
+        raw.entries.iter().map(|e| {
+            (
+                e.source_id.as_str(),
+                e.licence_id.as_str(),
+                e.source.as_ref().and_then(Value::as_str),
+            )
+        }),
+        raw.adapter_visibility.as_ref(),
+        run_target,
+    )
+    .map_err(|detail| DoorError::MacOnly {
+        path: path.to_path_buf(),
+        detail,
+    })?;
     let status = parse_tristate(&raw.status, &format!("{}:status", path.display()))?;
     match &status {
         TriState::NotRun { reason } if !allow_not_run_snapshot => {
@@ -1486,12 +1534,18 @@ pub fn open_training_manifest(
         _ => {}
     }
     let n = raw.entries.len() as u64;
+    let content_hashes: HashMap<String, String> = raw
+        .entries
+        .iter()
+        .map(|e| (e.row_id.clone(), e.content_hash.clone()))
+        .collect();
     let row_ids: HashSet<String> = raw.entries.into_iter().map(|e| e.row_id).collect();
     Ok(TrainingManifest {
         path: path.to_path_buf(),
         split: raw.split.clone(),
         data_snapshot_hash: data_snapshot_hash.clone(),
         row_ids,
+        content_hashes,
         checks: vec![
             (
                 "path_not_held_out".to_owned(),

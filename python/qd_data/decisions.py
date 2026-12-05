@@ -32,7 +32,7 @@ from .general import _checked_options
 from .licences import admit_licence
 from .loaders import MalformedRowRefusal, TypedDecisionRow, parse_typed_decision
 from .mixture import RowRefused, _request, _row
-from .rows import DataRow, GoldAnswer
+from .rows import LOSS_WEIGHT_KEY, DataRow, GoldAnswer
 from .schema import ChoiceSlot
 from .sources import (
     _V6_DECISION_SOURCES,
@@ -384,5 +384,7 @@ def rewrite_typed_decision(
                 if family_id in DECISION_EXACT_CONTENT_FAMILIES
                 else {}
             ),
+            # Only a non-unit weight (ruling D4): an all-1.0 pool's rows are what they were.
+            **({LOSS_WEIGHT_KEY: repr(raw.weight)} if raw.weight != 1.0 else {}),
         },
     )

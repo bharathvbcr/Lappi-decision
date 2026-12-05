@@ -42,6 +42,7 @@ caller cannot mistake it for an abstention or for an empty dataset.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 from dataclasses import dataclass
@@ -53,6 +54,7 @@ from qd_data.errors import HeldOutViolation
 from qd_data.manifest import Manifest
 from qd_data.split import TRAINING_SPLITS
 
+from .pool_rule import RunTarget, check_mac_only
 from .tristate import NotRun, Ran, TriState
 
 __all__ = [
@@ -370,9 +372,19 @@ def _file_sha256(path: Path) -> str:
 
 
 def open_training_data(
-    path: Path, *, config: DataConfig, repo_root: Path, allow_not_run_snapshot: bool = False
+    path: Path,
+    *,
+    config: DataConfig,
+    repo_root: Path,
+    run_target: RunTarget,
+    allow_not_run_snapshot: bool = False,
 ) -> TrainingData:
     """The one way a training process opens data. Refuses held-out input, loudly.
+
+    ``run_target`` is where this process trains, with no default: production callers pass
+    :func:`qd_train.pool_rule.this_host`. A manifest holding any ``vani-agreed`` entry is refused
+    unless the target is the Mac and the manifest states ``adapter_visibility: "private"``
+    (:func:`qd_train.pool_rule.check_mac_only`; owner ruling 12, the Rust door's rule).
 
     ``allow_not_run_snapshot`` must be passed explicitly to train on a snapshot whose
     own status is ``NotRun`` (for example, one whose dedupe pass hit its bound). The
@@ -390,6 +402,7 @@ def open_training_data(
             detail=f"{path}: refusing, so a recorded train_manifest_sha256 is the file read",
         )
     assert_manifest_trainable(manifest, config=config, path=path)
+    _assert_mac_only(path, file_sha256, run_target)
 
     if isinstance(manifest.status, NotRun):
         if not allow_not_run_snapshot:
@@ -444,6 +457,31 @@ def open_training_data(
             "snapshot_status": snapshot_status,
         },
     )
+
+
+def _assert_mac_only(path: Path, file_sha256: str, run_target: RunTarget) -> None:
+    """The Mac-only rule over the manifest file just admitted. Read from the raw entries, since
+    the optional ``source`` is not a :class:`~qd_data.manifest.ManifestEntry` field, and from the
+    same bytes the door hashed (a changed file is refused, as above)."""
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != file_sha256:
+        raise HeldOutViolation(
+            expected="a manifest file unchanged while it was opened",
+            actual="its bytes changed between the hash and the Mac-only read",
+            detail=f"{path}: refusing, so the rule is applied to the file admitted",
+        )
+    raw = json.loads(data)
+    entries = [
+        (str(e["source_id"]), str(e["licence_id"]), e.get("source"))
+        for e in raw.get("entries", ())
+    ]
+    refusal = check_mac_only(entries, raw.get("adapter_visibility"), run_target)
+    if refusal is not None:
+        raise HeldOutViolation(
+            expected="real Vani rows opened only on the Mac into a private adapter",
+            actual=run_target.value,
+            detail=f"{path}: {refusal}",
+        )
 
 
 def _links_note(links: MemberLinks) -> str:

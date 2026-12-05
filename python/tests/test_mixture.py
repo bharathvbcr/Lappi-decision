@@ -55,6 +55,7 @@ from qd_data.rows import DataRow
 from qd_data.schema import MAX_CHOICE_OPTIONS, ChoiceSlot, ScoreSlot, SpanSlot
 from qd_data.split import split
 from qd_train.data_access import open_training_data
+from qd_train.pool_rule import this_host
 from qd_train.tristate import NotRun, Ran
 
 
@@ -783,7 +784,7 @@ def test_the_dropped_groups_reach_the_manifest_and_the_rest_reaches_training(
     manifests["train"].write(path)
 
     # The rest of the corpus reaches training: the pair no longer vetoes it.
-    open_training_data(path, config=config, repo_root=tmp_path)
+    open_training_data(path, run_target=this_host(), config=config, repo_root=tmp_path)
     bad = {
         "squad:qa.answer_span:q-answerable", "squad:qa.answer_span:q-unanswerable",
         "squad:qa.answerability:q-answerable", "squad:qa.answerability:q-unanswerable",
