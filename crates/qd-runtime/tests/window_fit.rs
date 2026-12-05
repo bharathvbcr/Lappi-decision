@@ -122,7 +122,7 @@ fn rows_at_and_under_the_window_are_not_cut() {
 #[test]
 fn rows_over_the_window_cut_to_exactly_the_window_from_the_end_of_the_context() {
     let w = window(2048);
-    for (seq, cut) in [(2049, 1), (2643, 595)] {
+    for (seq, cut) in [(2049, 1), (2638, 590)] {
         let req = row_of(seq);
         let f = fit(&req, &w);
         assert!(f.truncated, "{seq}");
@@ -140,7 +140,7 @@ fn rows_over_the_window_cut_to_exactly_the_window_from_the_end_of_the_context() 
 #[test]
 fn the_readout_token_and_everything_outside_the_context_survive_a_cut() {
     let w = window(2048);
-    let req = row_of(2643);
+    let req = row_of(2638);
     let f = fit(&req, &w);
     let caps = RenderCaps::default();
     let full = render(&req, &caps).expect("render");
@@ -217,7 +217,12 @@ fn a_span_slot_on_a_row_that_needs_a_cut_is_refused() {
 #[test]
 fn eval_and_serve_rows_cut_at_their_own_window_by_the_same_rule() {
     let w = serve_window(4096);
-    for (seq, truncated, cut) in [(3219, false, 0), (4096, false, 0), (4101, true, 5)] {
+    for (seq, truncated, cut) in [
+        (3214, false, 0),
+        (4095, false, 0),
+        (4096, false, 0),
+        (4097, true, 1),
+    ] {
         let req = row_of(seq);
         let f = fit(&req, &w);
         assert_eq!(f.truncated, truncated, "{seq}");
@@ -231,14 +236,14 @@ fn eval_and_serve_rows_cut_at_their_own_window_by_the_same_rule() {
 
 #[test]
 fn the_same_row_is_cut_for_training_and_served_whole() {
-    let req = row_of(2643);
+    let req = row_of(2638);
     let train = fit(&req, &window(2048));
     let serve = fit(&req, &serve_window(4096));
     assert!(train.truncated);
     assert_eq!(train.kept_tokens, 2047);
     assert!(!serve.truncated);
     assert_eq!(serve.request, req);
-    assert_eq!(serve.kept_tokens + 1, 2643);
+    assert_eq!(serve.kept_tokens + 1, 2638);
     // The eval window is the serve window: one value, read through either path.
     let reg = registration(2048, 4096);
     let eval = Window::from_registration(&reg, WindowPath::Eval).expect("eval");
@@ -413,7 +418,7 @@ mod serve_path {
 
     #[test]
     fn a_windowed_runtime_prefills_the_prompt_the_eval_cut_makes() {
-        let req = row_of(4101);
+        let req = row_of(4097);
         let (prefix, response) = prefilled(true, &req);
         assert!(!prefix.is_empty(), "nothing was prefilled: {response}");
         let fit = super::fit(&req, &serve_window(4096));
