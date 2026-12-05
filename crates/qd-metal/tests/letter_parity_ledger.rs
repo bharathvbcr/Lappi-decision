@@ -69,10 +69,17 @@ fn two_runs_append_two_chained_lines() {
     let ledger = dir.join("ledger").join("letter-parity-synthetic.jsonl");
     for _ in 0..2 {
         let out = parity(&dir, &ledger);
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     }
     let bytes = std::fs::read(&ledger).unwrap();
-    let lines: Vec<&[u8]> = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()).collect();
+    let lines: Vec<&[u8]> = bytes
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .collect();
     assert_eq!(lines.len(), 2);
     let first: Value = serde_json::from_slice(lines[0]).unwrap();
     let second: Value = serde_json::from_slice(lines[1]).unwrap();

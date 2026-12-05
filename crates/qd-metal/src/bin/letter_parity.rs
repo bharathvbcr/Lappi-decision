@@ -143,8 +143,7 @@ fn main() -> ExitCode {
     let result = parse_args().and_then(|a| {
         let row = run(&a)?;
         if let Some(l) = &a.ledger {
-            qd_train::ledger::append_flat(l, &row)
-                .map_err(|e| format!("{}: {e}", l.display()))?;
+            qd_train::ledger::append_flat(l, &row).map_err(|e| format!("{}: {e}", l.display()))?;
         }
         Ok(row)
     });
