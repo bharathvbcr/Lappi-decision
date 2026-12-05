@@ -385,6 +385,59 @@ fn arms_over_different_rows_are_not_compared() {
     assert!(compare_arms(&k, &rb).unwrap_err().contains("k"));
 }
 
+/// Two arms with the same layout (ordinals, slots, k) but scored on different rows files: the
+/// index's `rows_sha256` is the only thing that tells them apart, and it must be read and compared.
+#[test]
+fn arms_scored_on_different_rows_files_are_not_compared() {
+    let dir = scratch("compare-rows-sha");
+    let rows = vec![
+        row(4, "career.jd_role_fit", 2),
+        row(9, "career.jd_work_mode", 3),
+    ];
+    let l = vec![vec![1.0, 2.0], vec![3.0, 1.0, 0.0]];
+    let pin_a = "a".repeat(64);
+    let pin_b = "b".repeat(64);
+    write_arm(&dir, "A", "val", &rows, &l, &json!({"rows_sha256": pin_a})).unwrap();
+    write_arm(&dir, "B", "val", &rows, &l, &json!({"rows_sha256": pin_b})).unwrap();
+    write_arm(&dir, "C", "val", &rows, &l, &json!({"rows_sha256": pin_a})).unwrap();
+    let read = |n: &str| {
+        read_arm(
+            &dir.join(format!("{n}.index.json")),
+            &dir.join(format!("{n}.logits.f32")),
+            None,
+        )
+        .unwrap()
+    };
+    let (a, b, c) = (read("A"), read("B"), read("C"));
+    let err = compare_arms(&a, &b).expect_err("arms over different rows files were compared");
+    assert!(err.contains("rows"), "{err}");
+    assert!(compare_arms(&a, &c).is_ok());
+}
+
+/// Different row counts are refused by name, before any per-row field is compared.
+#[test]
+fn arms_with_different_row_counts_are_refused_by_count() {
+    let dir = scratch("compare-n");
+    let long = vec![
+        row(4, "career.jd_role_fit", 2),
+        row(9, "career.jd_work_mode", 3),
+    ];
+    write_arm(
+        &dir,
+        "A",
+        "val",
+        &long,
+        &[vec![1.0, 2.0], vec![3.0, 1.0, 0.0]],
+        &json!({}),
+    )
+    .unwrap();
+    write_arm(&dir, "B", "val", &long[..1], &[vec![1.0, 2.0]], &json!({})).unwrap();
+    let a = read_arm(&dir.join("A.index.json"), &dir.join("A.logits.f32"), None).unwrap();
+    let b = read_arm(&dir.join("B.index.json"), &dir.join("B.logits.f32"), None).unwrap();
+    let err = compare_arms(&a, &b).unwrap_err();
+    assert!(err.contains("2 rows") && err.contains("1 rows"), "{err}");
+}
+
 #[test]
 fn latency_percentiles_are_nearest_rank() {
     let s = latency_summary(&[5.0, 1.0, 3.0, 2.0, 4.0]);

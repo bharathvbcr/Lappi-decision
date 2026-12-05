@@ -337,9 +337,10 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         "batch": "1 row per forward, seq = the row's length, no padding",
         "window": a.window,
     });
-    let with = |readout: &str| {
+    let with = |readout: &str, readout_id: &str| {
         let mut v = common.clone();
         v["readout"] = json!(readout);
+        v["readout_id"] = json!(readout_id);
         v
     };
     let w = |e: String| MetalError::Ledger(e);
@@ -349,7 +350,10 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         &a.set,
         &adm.rows,
         &served,
-        &with("served: Model::score at the last position (final norm and the tied bf16 embedding, f32)"),
+        &with(
+            "served: Model::score at the last position (final norm and the tied bf16 embedding, f32)",
+            "letter",
+        ),
     )
     .map_err(w)?;
     let bf16_sha = letter_rows::write_arm(
@@ -358,7 +362,10 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         &a.set,
         &adm.rows,
         &bf16state,
-        &with("descriptive: Model::final_hidden (bf16-rounded final-norm state) . bf16 embedding rows, f32"),
+        &with(
+            "descriptive: Model::final_hidden (bf16-rounded final-norm state) . bf16 embedding rows, f32",
+            "letter-bf16state",
+        ),
     )
     .map_err(w)?;
     Ok(json!({

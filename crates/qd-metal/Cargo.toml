@@ -50,6 +50,12 @@ path = "src/bin/letter_logits.rs"
 name = "qd-metal-letter-parity"
 path = "src/bin/letter_parity.rs"
 
+# Ruling D3's quantisation gate: q8/q4 arms' flips and ECE against bf16, read against a 3-seed
+# noise floor, under a bound read from the registration (lane I of Lappi v2, 2026-12-04).
+[[bin]]
+name = "qd-metal-quant-gate"
+path = "src/bin/quant_gate.rs"
+
 # Two dependencies are new to this workspace, both approved:
 #
 # * `tessl` — the user's own Metal crate, canonical copy (CLAUDE.md rule 6). A path dependency,

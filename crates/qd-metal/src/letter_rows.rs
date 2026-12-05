@@ -19,7 +19,10 @@
 //!   dotted with the bf16 embedding rows in f32), reported beside the served one.
 //! * [`read_arm`] and [`compare_arms`]: two arms' letter logits read back (this module's layout or
 //!   the torch scorer's `qd-quick2-letter-logits.v1`) and how far apart they are, per slot; the
-//!   definitions are on [`ParityStats`].
+//!   definitions are on [`ParityStats`]. Two arms whose indexes name different rows files are
+//!   not compared.
+//! * [`read_gold`]: a gate rows file's labels, for the D3 quantisation gate's ECE only
+//!   (`crate::quant_gate`).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -102,6 +105,11 @@ fn u32_list(v: &Value, what: &str, at: &str) -> Result<Vec<u32>, String> {
 }
 
 fn parse_row(line: &[u8], ordinal: usize) -> Result<LetterRow, String> {
+    parse_row_label(line, ordinal).map(|(row, _)| row)
+}
+
+/// A row and, for a gate row, its label (validated as a non-negative integer).
+fn parse_row_label(line: &[u8], ordinal: usize) -> Result<(LetterRow, Option<u64>), String> {
     let at = format!("rows line {}", ordinal + 1);
     let v: Value = serde_json::from_slice(line).map_err(|e| format!("{at}: not JSON: {e}"))?;
     let obj = v
@@ -127,6 +135,7 @@ fn parse_row(line: &[u8], ordinal: usize) -> Result<LetterRow, String> {
             return Err(format!("{at}: label is not a non-negative integer"));
         }
     }
+    let label = obj.get("label").and_then(Value::as_u64);
     if obj["i"].as_u64() != Some(ordinal as u64) {
         return Err(format!("{at}: i is {}, the ordinal is {ordinal}", obj["i"]));
     }
@@ -156,13 +165,16 @@ fn parse_row(line: &[u8], ordinal: usize) -> Result<LetterRow, String> {
     if letters.iter().collect::<BTreeSet<_>>().len() != k {
         return Err(format!("{at}: the option letters are not distinct"));
     }
-    Ok(LetterRow {
-        i: ordinal,
-        slot: slot.to_owned(),
-        ids,
-        k,
-        letters,
-    })
+    Ok((
+        LetterRow {
+            i: ordinal,
+            slot: slot.to_owned(),
+            ids,
+            k,
+            letters,
+        },
+        label,
+    ))
 }
 
 /// Every row of a JSONL file's bytes, in order. A blank line, an empty file and more than
@@ -185,12 +197,58 @@ pub fn parse_rows(bytes: &[u8]) -> Result<Vec<LetterRow>, String> {
     Ok(rows)
 }
 
+/// A gate row's gold answer: its ordinal, slot, option count and label. Only the D3 quantisation
+/// gate (`quant_gate`) reads these, to score ECE; the letter-logits harness reads [`LetterRow`],
+/// which has no label, so a scorer still never sees one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GoldRow {
+    pub i: usize,
+    pub slot: String,
+    pub k: usize,
+    pub label: usize,
+}
+
+/// The gold rows of a gate rows file (the eval row keys plus `source` and `label`), refused
+/// unless the file hashes to `expect_sha256`, and refused when any row has no label (an eval
+/// rows file is not gold). The bounds and checks are [`read_rows`]'.
+pub fn read_gold(path: &Path, expect_sha256: &str) -> Result<Vec<GoldRow>, String> {
+    let bytes = read_pinned(path, expect_sha256)?;
+    let body = bytes.strip_suffix(b"\n").unwrap_or(&bytes);
+    if body.is_empty() {
+        return Err("the gold rows file holds no rows".into());
+    }
+    let mut gold = Vec::new();
+    for (n, line) in body.split(|&b| b == b'\n').enumerate() {
+        if n >= MAX_ROWS {
+            return Err(format!("the rows file holds more than {MAX_ROWS} rows"));
+        }
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Err(format!("rows line {} is blank", n + 1));
+        }
+        let (row, label) = parse_row_label(line, n)?;
+        let label = label
+            .and_then(|l| usize::try_from(l).ok())
+            .ok_or_else(|| format!("rows line {}: no label (an eval row is not gold)", n + 1))?;
+        gold.push(GoldRow {
+            i: row.i,
+            slot: row.slot,
+            k: row.k,
+            label,
+        });
+    }
+    Ok(gold)
+}
+
 fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// The rows of `path`, refused unless the file hashes to `expect_sha256`.
 pub fn read_rows(path: &Path, expect_sha256: &str) -> Result<Vec<LetterRow>, String> {
+    parse_rows(&read_pinned(path, expect_sha256)?)
+}
+
+fn read_pinned(path: &Path, expect_sha256: &str) -> Result<Vec<u8>, String> {
     if !is_sha256(expect_sha256) {
         return Err(format!(
             "the rows pin {expect_sha256:?} is not a lowercase sha256"
@@ -204,7 +262,7 @@ pub fn read_rows(path: &Path, expect_sha256: &str) -> Result<Vec<LetterRow>, Str
             path.display()
         ));
     }
-    parse_rows(&bytes)
+    Ok(bytes)
 }
 
 /// Refuse an output directory that a training producer could open when the rows came from a
@@ -419,6 +477,14 @@ pub struct Arm {
     pub logits: Vec<Vec<f32>>,
     /// sha256 of the logits file as read.
     pub logits_sha256: String,
+    /// The pinned rows file the arm was scored on (`rows_sha256` in the index; the letter-logits
+    /// harness writes it, the torch scorer's index has none).
+    pub rows_sha256: Option<String>,
+    /// The readout the logits come from (`readout_id` in the index: `letter` from the
+    /// letter-logits harness).
+    pub readout_id: Option<String>,
+    /// The scored weights file's pin (`model_sha256` in the index).
+    pub model_sha256: Option<String>,
 }
 
 fn usize_list(index: &Value, key: &str) -> Result<Vec<usize>, String> {
@@ -557,6 +623,13 @@ pub fn read_arm(index: &Path, logits: &Path, expect_sha256: Option<&str>) -> Res
         }
         rows.push(row);
     }
+    let opt_str = |key: &str| -> Result<Option<String>, String> {
+        match iv.get(key) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(v) => Err(format!("{}: {key} is {v}, not a string", index.display())),
+        }
+    };
     Ok(Arm {
         format,
         k,
@@ -564,6 +637,9 @@ pub fn read_arm(index: &Path, logits: &Path, expect_sha256: Option<&str>) -> Res
         ordinals,
         logits: rows,
         logits_sha256,
+        rows_sha256: opt_str("rows_sha256")?,
+        readout_id: opt_str("readout_id")?,
+        model_sha256: opt_str("model_sha256")?,
     })
 }
 
@@ -632,7 +708,8 @@ pub struct ParityReport {
     pub disagreements: Vec<u64>,
 }
 
-fn argmax(v: &[f32]) -> usize {
+/// The first index of the largest value.
+pub fn argmax(v: &[f32]) -> usize {
     let mut best = 0;
     for (j, x) in v.iter().enumerate().skip(1) {
         if *x > v[best] {
@@ -642,7 +719,8 @@ fn argmax(v: &[f32]) -> usize {
     best
 }
 
-fn log_softmax(v: &[f32]) -> Vec<f64> {
+/// `log_softmax` in f64 over f32 logits.
+pub fn log_softmax(v: &[f32]) -> Vec<f64> {
     let top = v
         .iter()
         .fold(f64::NEG_INFINITY, |m, x| m.max(f64::from(*x)));
@@ -667,7 +745,8 @@ fn rel_l2(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
 }
 
 /// Compare `a` with `reference` row by row. Refused unless both read the same rows in the same
-/// order (ordinals, slots and k equal).
+/// order: the same row count, ordinals, slots and k, and, when both indexes name the rows file
+/// they were scored on, the same rows file.
 pub fn compare_arms(a: &Arm, reference: &Arm) -> Result<ParityReport, String> {
     let is_d17 = |x: &Arm| x.format == D17_LOGITS_FORMAT;
     if is_d17(a) != is_d17(reference) {
@@ -675,6 +754,20 @@ pub fn compare_arms(a: &Arm, reference: &Arm) -> Result<ParityReport, String> {
             "the two arms are different readouts ({} against {}): a D17 arm's 17 rows compare only \
              with another D17 arm",
             a.format, reference.format
+        ));
+    }
+    if a.k.len() != reference.k.len() {
+        return Err(format!(
+            "the arm holds {} rows, the reference {} rows",
+            a.k.len(),
+            reference.k.len()
+        ));
+    }
+    if let (Some(x), Some(y)) = (&a.rows_sha256, &reference.rows_sha256)
+        && x != y
+    {
+        return Err(format!(
+            "the two arms were scored on different rows files ({x} and {y})"
         ));
     }
     if a.ordinals != reference.ordinals {
