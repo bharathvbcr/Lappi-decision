@@ -364,6 +364,23 @@ def extract_struct_fields(src: str, name: str) -> dict[str, str]:
     return fields
 
 
+#: Variant-level attributes that cannot change a variant's tag or fields on the wire: the inert
+#: field set plus thiserror's display text (``#[error("...")]``).
+_INERT_VARIANT_ATTRS = _INERT_FIELD_ATTRS | {"error"}
+
+
+def _variant_attributes_inert(attrs: list[str], what: str, variant: str) -> None:
+    """Refuse a variant-level attribute this derivation cannot judge (a serde one can rename
+    or drop the variant's tag), naming the enum and the variant."""
+    for attr in attrs:
+        head = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", attr)
+        if (head.group(1) if head else "") not in _INERT_VARIANT_ATTRS:
+            raise RustParseError(
+                f"{what}: variant {variant!r} carries #[{attr}], which this derivation cannot "
+                "judge for the wire; teach rust_source.py what it means before relying on it"
+            )
+
+
 def extract_enum_variants(src: str, name: str) -> dict[str, dict[str, str]]:
     """``pub enum NAME { A, B { x: T } }`` -> ``{"A": {}, "B": {"x": "T"}}``.
 
@@ -371,13 +388,22 @@ def extract_enum_variants(src: str, name: str) -> dict[str, dict[str, str]]:
     ``"0"`` mapped to the inner type, because an internally tagged newtype variant
     flattens its inner struct's fields onto the wire and the caller needs to know
     which struct that is.
+
+    A struct variant's fields are judged by the struct rule (:func:`_field_on_the_wire`): a
+    ``#[serde(skip)]`` field is left out, every other serde field attribute keeps the field, and
+    one this module cannot judge raises naming the enum, the variant and the field. A
+    variant-level attribute other than ``#[error(..)]`` and the inert ones raises too.
     """
     what = f"enum {name}"
-    body = _declaration_body(src, rf"\bpub\s+enum\s+{re.escape(name)}\b", what=what)
+    body = _declaration_body(
+        src, rf"\bpub\s+enum\s+{re.escape(name)}\b", what=what, keep_attributes=True
+    )
     variants: dict[str, dict[str, str]] = {}
     i = 0
     text = body
     while i < len(text):
+        attrs, rest = _leading_attributes(text[i:], what)
+        i = len(text) - len(rest)
         m = re.compile(r"\s*([A-Z][A-Za-z0-9_]*)\s*").match(text, i)
         if m is None:
             rest = text[i:].strip()
@@ -385,14 +411,21 @@ def extract_enum_variants(src: str, name: str) -> dict[str, dict[str, str]]:
                 break
             raise RustParseError(f"{what}: could not read a variant at {rest[:80]!r}")
         variant = m.group(1)
+        _variant_attributes_inert(attrs, what, variant)
         j = m.end()
         if j < len(text) and text[j] == "{":
-            inner = _strip_noise(_balanced_body(text, j, what=f"{what}::{variant}"))
-            variants[variant] = _parse_field_list(inner, f"{what}::{variant}")
+            inner = _balanced_body(text, j, what=f"{what}::{variant}")
+            variants[variant] = _parse_struct_fields(inner, f"{what}::{variant}")
             j = _skip_balanced(text, j)
         elif j < len(text) and text[j] == "(":
             close = _skip_balanced(text, j, opener="(", closer=")")
-            variants[variant] = {"0": _normalise_type(text[j + 1 : close - 1])}
+            inner = text[j + 1 : close - 1]
+            if "#[" in inner:
+                raise RustParseError(
+                    f"{what}: variant {variant!r} carries an attribute inside its tuple field "
+                    f"({inner.strip()!r}), which this derivation cannot judge for the wire"
+                )
+            variants[variant] = {"0": _normalise_type(inner)}
             j = close
         else:
             variants[variant] = {}
