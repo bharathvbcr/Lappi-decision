@@ -1,7 +1,7 @@
 //! A Jev-compatible HTTP adapter over the one [`Service`] the qd socket uses.
 //!
 //! **The qd socket stays canonical.** This module owns no model logic and no request rules: it
-//! translates the default Jev dialect (the one [`decide/jev`] sends to OpenRouter's Decisions API
+//! translates the default Jev dialect (the one `decide/jev` sends to OpenRouter's Decisions API
 //! and to any /v1/systemone server) into a qd request line, runs it through [`wire::parse_line`] and
 //! [`Service::handle_request_by`], and translates the reply back. Everything is `std`: one
 //! [`TcpListener`], one thread per connection under a cap, no HTTP crate.
@@ -38,7 +38,7 @@
 //! Jev has **no abstain**, and the default dialect has no route to `decide.Refused` (that is the
 //! Gemini wire's). The mapping below was chosen by reading `jev.go`'s `readSlot`, `send` and
 //! `Decide`, and is asserted against the real client in the Vani test
-//! `decide/jev/lappi_adapter_e2e_test.go` (run by `tests/jev_http.rs` #[ignore]d test).
+//! `decide/jev/lappi_adapter_e2e_test.go` (run by an `#[ignore]`d test in `tests/jev_http.rs`).
 //!
 //! | qd | HTTP | Jev client reads |
 //! | --- | --- | --- |
