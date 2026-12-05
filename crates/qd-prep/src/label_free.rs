@@ -301,6 +301,12 @@ pub fn run_on(io: &Inputs, target: &RunTarget) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    /// Every build here states the Mac target: [`run`] takes this host's, which off the Mac is
+    /// refused before the case under test is reached.
+    fn mac(io: &Inputs) -> Result<String, String> {
+        run_on(io, &RunTarget::Mac)
+    }
+
     fn line(key: &str, slot: &str, split: &str) -> String {
         json!({"posting_key": key, "slot": slot, "split": split, "context": format!("synthetic {key}"), "label": "x"}).to_string()
     }
@@ -345,7 +351,7 @@ mod tests {
             ],
         );
         let out = d.join("set");
-        let summary = run(&Inputs {
+        let summary = mac(&Inputs {
             trained: vec![trained],
             pools: vec![a, b],
             out_dir: out.clone(),
@@ -416,7 +422,7 @@ mod tests {
             assert!(e.contains("stay on the Mac"), "{e}");
             assert!(!d.join("o").exists());
         }
-        let parent = run(&Inputs {
+        let parent = mac(&Inputs {
             trained: vec![Pinned {
                 path: d.join("../x/agreed.jsonl"),
                 sha256: trained.sha256.clone(),
@@ -433,7 +439,7 @@ mod tests {
         let d = scratch("door");
         let trained = pinned(&d, "agreed.jsonl", &[line("k1", "role_fit", "train")]);
         let try_run = |pools: Vec<Pinned>, out: &str| {
-            run(&Inputs {
+            mac(&Inputs {
                 trained: vec![trained.clone()],
                 pools,
                 out_dir: d.join(out),
@@ -497,5 +503,87 @@ mod tests {
                 .contains("no context")
         );
         try_run(vec![good], "o-good").unwrap();
+    }
+
+    /// The door resolves paths: a symlink into a held-out directory, for an input or for the
+    /// output's parent, is refused as the marked path itself is.
+    #[test]
+    fn a_symlink_into_a_held_out_directory_is_refused_for_an_input_and_the_output() {
+        let d = scratch("link");
+        let trained = pinned(&d, "agreed.jsonl", &[line("k1", "role_fit", "train")]);
+        let hd = d.join("heldout");
+        std::fs::create_dir_all(&hd).unwrap();
+        let real = pinned(&hd, "pool.jsonl", &[line("k2", "role_fit", "train")]);
+        let link = d.join("pool-link.jsonl");
+        std::os::unix::fs::symlink(&real.path, &link).unwrap();
+        let e = mac(&Inputs {
+            trained: vec![trained.clone()],
+            pools: vec![Pinned {
+                path: link,
+                sha256: real.sha256.clone(),
+            }],
+            out_dir: d.join("o-in"),
+        })
+        .unwrap_err();
+        assert!(e.contains("held-out marker"), "{e}");
+        assert!(!d.join("o-in").exists());
+        let good = pinned(&d, "good.jsonl", &[line("k2", "role_fit", "train")]);
+        let out_link = d.join("out-link");
+        std::os::unix::fs::symlink(&hd, &out_link).unwrap();
+        let e = mac(&Inputs {
+            trained: vec![trained],
+            pools: vec![good],
+            out_dir: out_link.join("set"),
+        })
+        .unwrap_err();
+        assert!(e.contains("held-out marker"), "{e}");
+        assert!(!hd.join("set").exists());
+    }
+
+    #[test]
+    fn a_build_that_read_no_trained_row_is_refused() {
+        let d = scratch("notrained");
+        let empty = pinned(&d, "agreed.jsonl", &[]);
+        let pool = pinned(&d, "pool.jsonl", &[line("k2", "role_fit", "train")]);
+        let e = mac(&Inputs {
+            trained: vec![empty],
+            pools: vec![pool],
+            out_dir: d.join("o"),
+        })
+        .unwrap_err();
+        assert!(e.contains("no trained row"), "{e}");
+        assert!(!d.join("o").exists());
+    }
+
+    #[test]
+    fn a_slot_outside_the_four_is_refused_and_an_absent_slot_counts_zero() {
+        let d = scratch("slots");
+        let trained = pinned(&d, "agreed.jsonl", &[line("k1", "role_fit", "train")]);
+        let odd = pinned(&d, "odd.jsonl", &[line("k2", "salary", "train")]);
+        let e = mac(&Inputs {
+            trained: vec![trained.clone()],
+            pools: vec![odd],
+            out_dir: d.join("o-odd"),
+        })
+        .unwrap_err();
+        assert!(e.contains("salary"), "{e}");
+        assert!(!d.join("o-odd").exists());
+        let pool = pinned(&d, "pool.jsonl", &[line("k2", "role_fit", "train")]);
+        let out = d.join("o");
+        let summary = mac(&Inputs {
+            trained: vec![trained],
+            pools: vec![pool],
+            out_dir: out.clone(),
+        })
+        .unwrap();
+        let m: Value =
+            serde_json::from_str(&std::fs::read_to_string(out.join("manifest.json")).unwrap())
+                .unwrap();
+        for slot in crate::job_pairs::SLOTS {
+            assert!(m["per_slot"][slot].is_object(), "{slot}: {}", m["per_slot"]);
+            assert!(summary.contains(slot), "{summary}");
+        }
+        assert_eq!(m["per_slot"]["sponsorship"]["rows"], 0);
+        assert_eq!(m["per_slot"]["role_fit"]["rows"], 1);
     }
 }

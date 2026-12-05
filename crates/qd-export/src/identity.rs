@@ -815,6 +815,38 @@ mod tests {
         );
     }
 
+    /// A draft cannot hide behind an absent status: one that is missing or not a string is refused.
+    #[test]
+    fn a_status_that_is_missing_or_not_a_string_is_refused() {
+        for (n, status) in [None, Some(Value::from(5)), Some(Value::Null)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut v = good();
+            match status {
+                None => {
+                    v.as_object_mut().unwrap().remove("status");
+                }
+                Some(s) => v["status"] = s,
+            }
+            let e = ArmRegistration::read(&write(&format!("st{n}"), "reg.json", &v)).unwrap_err();
+            assert!(matches!(e, IdentityError::Format { .. }), "{e}");
+            assert!(e.to_string().contains("status"), "{e}");
+        }
+    }
+
+    /// A device, pipe or directory is refused before a byte is read.
+    #[test]
+    fn a_registration_that_is_not_a_regular_file_is_refused_unread() {
+        let e = ArmRegistration::read(Path::new("/dev/null")).unwrap_err();
+        assert!(
+            matches!(&e, IdentityError::Read { msg, .. } if msg.contains("not a file")),
+            "{e}"
+        );
+        let e = ArmRegistration::read(&dir("isdir")).unwrap_err();
+        assert!(matches!(e, IdentityError::Read { .. }), "{e}");
+    }
+
     #[test]
     fn the_trainer_checks_the_sha_before_the_pin() {
         let r = reg();
