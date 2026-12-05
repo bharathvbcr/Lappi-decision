@@ -6,6 +6,8 @@ use qd_train_metal::args::{ArgsError, parse};
 fn base() -> Vec<String> {
     [
         "--snapshot", "/nonexistent/snap/b1485b2f",
+        "--registration", "/nonexistent/registration.json",
+        "--arm", "2b.bf16",
         "--data-root", "/nonexistent/out",
         "--shards", "/nonexistent/out/shards/train",
         "--manifest", "/nonexistent/out/data/pool/train.json",
