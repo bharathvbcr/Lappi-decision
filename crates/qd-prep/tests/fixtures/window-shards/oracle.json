@@ -28,43 +28,11 @@
      "implements_claim"
     ],
     [
-     "career.jd_role_fit",
-     "in_scope"
-    ],
-    [
-     "career.jd_role_fit",
-     "intent"
-    ],
-    [
-     "career.jd_seniority",
-     "implements_claim"
-    ],
-    [
-     "career.jd_seniority",
-     "in_scope"
-    ],
-    [
      "career.jd_seniority",
      "intent"
     ],
     [
      "career.jd_sponsorship",
-     "implements_claim"
-    ],
-    [
-     "career.jd_sponsorship",
-     "in_scope"
-    ],
-    [
-     "career.jd_sponsorship",
-     "intent"
-    ],
-    [
-     "career.jd_work_mode",
-     "implements_claim"
-    ],
-    [
-     "career.jd_work_mode",
      "in_scope"
     ],
     [
@@ -75,7 +43,7 @@
    "loss_weight_sha256": "",
    "manifest": "data/pool/train-jd.json",
    "n_sequences": 62,
-   "shard_hash": "9c9f9a2c34ede28210a31a81f217e5c71200eba86861692c85d7eb491f07e833"
+   "shard_hash": "5836f15eecb1e69f081f555173f88a3801a7a542f0ede48a50e2d6866547c68b"
   },
   "unit": {
    "families": [

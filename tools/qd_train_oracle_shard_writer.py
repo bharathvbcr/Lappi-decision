@@ -10,8 +10,8 @@ hands those directories to the Rust writer and compares every member with Python
 
 * `weighted/`: the train rows given a cycle of loss weights, so `loss_weight.npy` is written.
 * `unit/`: every weight 1.0, so it is omitted (registration 1's case).
-* `jd/`: the `unit` rows with their family renamed, in rotation, to registration 1's four
-  `career.jd_*` families (`crates/qd-prep/src/synth_career.rs`), bound to
+* `jd/`: the `unit` rows with their family renamed (`JD_FAMILY_OF`) to registration 1's four
+  `career.jd_*` families, each family keeping one slot name (`crates/qd-prep/src/synth_career.rs`), bound to
   `data/pool/train-jd.json`, the same manifest with the same renaming. It shows the Python
   writer and both readers take those families; nothing in the format names a family.
   `jd/shards-plain/` is the same set written without the `window` record, so a reader that
@@ -70,9 +70,13 @@ EXCLUSIONS_SHA256 = hashlib.sha256(b"lane-s oracle exclusions").hexdigest()
 CORPUS_REV = "oracle-rev-0000000000000000000000000000000000"
 WINDOW_TOKENS = 2048
 WEIGHT_CYCLE = ("0.5", "1.0", "2.0", "0.25", "1.5")
-#: Registration 1's families, as `crates/qd-prep/src/synth_career.rs` names them.
-JD_FAMILIES = ("career.jd_role_fit", "career.jd_seniority", "career.jd_sponsorship",
-               "career.jd_work_mode")
+#: Each corpus family's registration-1 family (`crates/qd-prep/src/synth_career.rs`'s names), so
+#: every jd family keeps one slot name; `intent.classification` rows alternate between two.
+JD_FAMILY_OF = {
+    "code.commit_intent": ("career.jd_role_fit",),
+    "intent.in_scope": ("career.jd_sponsorship",),
+    "intent.classification": ("career.jd_seniority", "career.jd_work_mode"),
+}
 #: The 17 D17 answer ids under the byte tokenizer: each letter's byte, then noul's.
 ANSWER_IDS = [ord(c) for c in OPTION_LETTERS] + [ord(NOUL_LETTER)]
 PROVENANCE = {"built_at_utc": "2026-12-05T00:00:00+00:00",
@@ -169,7 +173,11 @@ def main() -> None:
     manifest.write(manifest_path)
     ordered = sorted(keep)
     cycle = {rid: WEIGHT_CYCLE[i % len(WEIGHT_CYCLE)] for i, rid in enumerate(ordered)}
-    jd_family = {rid: JD_FAMILIES[i % len(JD_FAMILIES)] for i, rid in enumerate(ordered)}
+    by_id = {r.row_id: r for r in train_rows}
+    jd_family = {}
+    for i, rid in enumerate(ordered):
+        choices = JD_FAMILY_OF[by_id[rid].family_id]
+        jd_family[rid] = choices[i % len(choices)]
     jd_manifest_path = out / "data" / "pool" / "train-jd.json"
     jd_rows = [dataclasses.replace(r, family_id=jd_family[r.row_id]) for r in train_rows]
     jd_hash = {r.row_id: row_content_hash(r) for r in jd_rows}

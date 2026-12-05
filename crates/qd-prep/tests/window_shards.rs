@@ -428,9 +428,12 @@ fn save(f: &Files, tag: &str, consistent: bool) -> PathBuf {
 
 /// The write is refused with `needle` in the reason, and no directory appears.
 fn refused(f: &Files, tag: &str, consistent: bool, needle: &str) {
-    let prepass = save(f, tag, consistent);
+    refused_at(&save(f, tag, consistent), tag, needle);
+}
+
+fn refused_at(prepass: &Path, tag: &str, needle: &str) {
     let out = prepass.parent().expect("parent").join("shards");
-    let err = write_set("unit", Some(&prepass), &out).expect_err(tag);
+    let err = write_set("unit", Some(prepass), &out).expect_err(tag);
     assert!(
         err.contains(needle),
         "{tag}: refused for another reason: {err}"
@@ -488,17 +491,25 @@ fn ids_that_do_not_hash_to_the_recorded_sha256_are_refused() {
 
 #[test]
 fn summary_counts_that_disagree_with_the_files_are_refused() {
-    let mut f = load("unit");
-    f.summary
-        .insert("rows".into(), Value::from(f.rows.len() + 1));
-    refused(&f, "summary-rows", false, "but the files hold");
+    // A consistent pre-pass, then only the summary's row count is changed.
+    let f = load("unit");
+    let prepass = save(&f, "summary-rows", true);
+    let path = prepass.join("summary.json");
+    let mut summary: Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(&path).expect("summary")).expect("parses");
+    summary.insert("rows".into(), Value::from(f.rows.len() + 1));
+    std::fs::write(&path, serde_json::to_vec_pretty(&summary).expect("summary")).expect("write");
+    refused_at(&prepass, "summary-rows", "but the files hold");
 }
 
 #[test]
 fn a_summary_file_hash_that_disagrees_is_refused() {
+    // A consistent pre-pass, then rows.jsonl alone is edited after its sha was recorded.
     let mut f = load("unit");
+    let prepass = save(&f, "summary-sha", true);
     f.rows[0].insert("source".into(), "real".into());
-    refused(&f, "summary-sha", false, "rows_out_sha256");
+    std::fs::write(prepass.join("rows.jsonl"), jsonl(&f.rows)).expect("rows");
+    refused_at(&prepass, "summary-sha", "rows_out_sha256");
 }
 
 #[test]
