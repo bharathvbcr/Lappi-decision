@@ -12,6 +12,7 @@
 //! | [`admission`] | a task the release did not train; a `code.defect_class` context not in the trained diff shape or pool language |
 //! | [`wire`] | the JSON envelope, and the only way to build a validated request |
 //! | [`render`] | `docs/hardening.md` §3 — the context is adversarial by construction |
+//! | [`window`] | a registration's context window: the one cut, from the end of the context |
 //! | [`backend`] | the four operations a model backend must provide |
 //! | [`reference`] | a deterministic reference backend that is **not** a model and says so |
 //! | [`ensemble`] | N towers behind one backend: per-row letter log-probabilities averaged |
@@ -70,6 +71,7 @@ pub mod runtime;
 pub mod schema;
 pub mod serve;
 pub mod service;
+pub mod window;
 pub mod wire;
 
 pub use context::Context;

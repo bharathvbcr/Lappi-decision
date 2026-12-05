@@ -104,6 +104,18 @@ impl QwenTokenizer {
     }
 }
 
+/// The window's measure is the encoding `qd serve` prefills with ([`QwenTokenizer::encode_untrusted`]),
+/// so a row the shard pre-pass cut and a request the runtime cut are measured by the same ids.
+impl qd_runtime::window::PromptEncoder for QwenTokenizer {
+    fn encode_with_offsets(
+        &self,
+        text: &str,
+    ) -> std::result::Result<(Vec<u32>, Vec<(usize, usize)>), String> {
+        self.encode_untrusted_with_offsets(text)
+            .map_err(|e| e.to_string())
+    }
+}
+
 fn encode_ids(tok: &tokenizers::Tokenizer, text: &str) -> Result<Vec<u32>> {
     encode_ids_offsets(tok, text, 0).map(|(ids, _)| ids)
 }
