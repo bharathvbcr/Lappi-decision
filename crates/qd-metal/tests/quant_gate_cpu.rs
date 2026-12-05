@@ -12,8 +12,16 @@ use serde_json::{Value, json};
 
 const ROLE: &str = "career.jd_role_fit";
 const WORK: &str = "career.jd_work_mode";
-/// Ruling R8: eval and serve score at 4,096 tokens; the fixtures register that window.
+/// The window the fixture arms are scored at and the fixture registrations register (eval and
+/// serve), ruling R8's 4,096.
 const WINDOW: u64 = 4096;
+
+/// A registration fixing the eval and serve windows (`window.<path>.tokens`), as
+/// [`qd_runtime::window::Window::from_registration`] reads them.
+fn window_reg(eval: u64, serve: u64) -> Value {
+    json!({"window": {"train": {"tokens": 2048}, "eval": {"tokens": eval},
+                      "serve": {"tokens": serve}}})
+}
 
 fn scratch(name: &str) -> PathBuf {
     let dir =
@@ -512,15 +520,15 @@ fn eval_rows_without_labels_are_not_gold() {
 
 #[test]
 fn the_registration_block_is_read_strictly() {
+    let reg = window_reg(WINDOW, WINDOW);
     let good = json!({
         "format": "qd-d3-quant-gate.v1",
         "readout": "letters",
-        "window": 4096,
         "precisions": ["q8", "q4"],
         "flip_rate": {"floor_multiple": 1.0, "plus": 0.0},
         "ece_difference": {"floor_multiple": 1.0, "plus": 0.005},
     });
-    let s = parse_spec(&good).unwrap();
+    let s = parse_spec(&good, &reg).unwrap();
     assert_eq!(
         s.ece_difference,
         Bound {
@@ -532,7 +540,7 @@ fn the_registration_block_is_read_strictly() {
     // The 2026-10 `d3_gate` block's bars mean something else; it is not read as this one.
     let old =
         json!({"argmax_agreement_min": 0.99, "mean_abs_delta_logp_max": 0.02, "min_prompts": 500});
-    assert!(parse_spec(&old).is_err());
+    assert!(parse_spec(&old, &reg).is_err());
     for (key, bad) in [
         ("format", json!("d3_gate")),
         ("readout", json!("")),
@@ -548,11 +556,11 @@ fn the_registration_block_is_read_strictly() {
     ] {
         let mut v = good.clone();
         v[key] = bad;
-        assert!(parse_spec(&v).is_err(), "{key}");
+        assert!(parse_spec(&v, &reg).is_err(), "{key}");
     }
     let mut extra = good.clone();
     extra["bound_fitted_later"] = json!(true);
-    assert!(parse_spec(&extra).is_err());
+    assert!(parse_spec(&extra, &reg).is_err());
 }
 
 #[test]
@@ -631,7 +639,14 @@ fn manifest_with(
 }
 
 fn registration(f: &Fixture, block: Option<Value>) -> (PathBuf, String) {
-    let mut reg = json!({"format": "synthetic-registration", "name": "lane-i-fixture"});
+    registration_at(f, block, WINDOW, WINDOW)
+}
+
+/// A fixture registration whose eval and serve windows are `eval` and `serve`.
+fn registration_at(f: &Fixture, block: Option<Value>, eval: u64, serve: u64) -> (PathBuf, String) {
+    let mut reg = window_reg(eval, serve);
+    reg["format"] = json!("synthetic-registration");
+    reg["name"] = json!("lane-i-fixture");
     if let Some(b) = block {
         reg["d3_quant_gate"] = b;
     }
@@ -645,7 +660,6 @@ fn gate_block(flip_plus: f64, ece_plus: f64) -> Value {
     json!({
         "format": "qd-d3-quant-gate.v1",
         "readout": "letters",
-        "window": 4096,
         "precisions": ["q8", "q4"],
         "flip_rate": {"floor_multiple": 1.0, "plus": flip_plus},
         "ece_difference": {"floor_multiple": 1.0, "plus": ece_plus},
@@ -773,17 +787,59 @@ fn an_arm_without_a_recorded_window_is_refused() {
     assert!(err.contains("window"), "{err}");
 }
 
+/// The gate's window is the registration's eval/serve window, read by the one owner
+/// (`Window::from_registration` through `qd_metal::window::scoring_window`); the block carries none.
 #[test]
-fn the_registration_block_must_carry_the_scoring_window() {
-    let mut b = gate_block(0.0, 0.0);
-    assert_eq!(parse_spec(&b).unwrap().window, 4096);
-    b.as_object_mut().unwrap().remove("window");
-    assert!(parse_spec(&b).is_err());
-    for bad in [json!(0), json!(-1), json!(4096.5), json!("4096")] {
-        let mut b = gate_block(0.0, 0.0);
-        b["window"] = bad.clone();
-        assert!(parse_spec(&b).is_err(), "{bad}");
+fn the_gate_window_is_the_registrations_eval_serve_window() {
+    let b = gate_block(0.0, 0.0);
+    for n in [5u64, 2048, 4096] {
+        let reg = window_reg(n, n);
+        assert_eq!(parse_spec(&b, &reg).unwrap().window, n);
+        assert_eq!(
+            qd_metal::window::scoring_window(&reg).unwrap().tokens() as u64,
+            n
+        );
     }
+    // A block stating a window of its own is a second source: refused, even when it agrees.
+    let mut own = gate_block(0.0, 0.0);
+    own["window"] = json!(4096);
+    assert!(parse_spec(&own, &window_reg(4096, 4096)).is_err());
+    // Eval and serve must be one window.
+    let err = parse_spec(&b, &window_reg(4096, 4095)).unwrap_err();
+    assert!(err.contains("eval") && err.contains("serve"), "{err}");
+    // No window registered, or one too small to hold a prompt token and the answer.
+    assert!(parse_spec(&b, &json!({"name": "no-window"})).is_err());
+    assert!(parse_spec(&b, &json!({"window": {"eval": {"tokens": 4096}}})).is_err());
+    for bad in [json!(0), json!(1), json!(-1), json!(4096.5), json!("4096")] {
+        let reg = json!({"window": {"eval": {"tokens": bad}, "serve": {"tokens": bad}}});
+        assert!(parse_spec(&b, &reg).is_err(), "{bad}");
+    }
+}
+
+/// End to end through the binary: arms scored at 4,096 pass the window check under a registration
+/// fixing 4,096, and are refused under one fixing 4,095 or 4,097 (the block is the same).
+#[test]
+fn the_binary_refuses_arms_scored_at_another_window_than_the_registrations() {
+    let f = fixture("bin-window");
+    let s = seeds(&f, &[("q8", vec![22]), ("q4", vec![5])], true);
+    let arms = manifest(&f, &s, true);
+    let (reg, sha) = registration_at(&f, Some(gate_block(1.0, 1.0)), WINDOW, WINDOW);
+    let (code, _, err) = run_gate(&reg, &sha, &arms);
+    assert_ne!(code, 2, "arms at the registered window were refused: {err}");
+    for n in [WINDOW - 1, WINDOW + 1] {
+        let (reg, sha) = registration_at(&f, Some(gate_block(1.0, 1.0)), n, n);
+        let (code, v, err) = run_gate(&reg, &sha, &arms);
+        assert_eq!(code, 2, "{n}: {err}");
+        assert_eq!(v, Value::Null);
+        assert!(
+            err.contains(&format!("the registered window {n}")),
+            "{n}: {err}"
+        );
+    }
+    let (reg, sha) = registration_at(&f, Some(gate_block(1.0, 1.0)), WINDOW, WINDOW - 1);
+    let (code, _, err) = run_gate(&reg, &sha, &arms);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("eval") && err.contains("serve"), "{err}");
 }
 
 /// A temperature is applied to every seed or to none: a mix would read some seeds' ECE after

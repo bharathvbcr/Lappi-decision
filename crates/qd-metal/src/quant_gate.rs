@@ -26,7 +26,7 @@
 //!   admits or refuses an arm; it never emits PASS (CLAUDE.md rule 7).
 //!
 //! Refused, with no verdict at all: an arm scored at a window other than the registered one or
-//! with no window recorded (ruling R8: eval and serve score at 4,096), fewer or more than three seeds, a repeated seed id, bf16 arm or
+//! with no window recorded (the registration's eval/serve window, ruling R8), fewer or more than three seeds, a repeated seed id, bf16 arm or
 //! bf16 model pin (a repeated arm makes a zero floor), an arm without the rows pin, readout or
 //! model pin in its index, an arm scored on another rows file or another row count or readout,
 //! a quantised arm carrying its seed's bf16 model pin (a dense stand-in), a model pin repeated
@@ -67,7 +67,8 @@ impl Bound {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GateSpec {
     pub readout: String,
-    /// The token window every arm must have been scored at (ruling R8: 4,096 for eval and serve).
+    /// The token window every arm must have been scored at: the registration's eval/serve window
+    /// ([`crate::window::scoring_window`]), never a number of the block's own.
     pub window: u64,
     pub precisions: Vec<String>,
     pub flip_rate: Bound,
@@ -102,15 +103,17 @@ fn parse_bound(v: &Value, what: &str) -> Result<Bound, String> {
 }
 
 /// Read a registration's gate block. Every key is required and no other is accepted, so a block
-/// written for another gate (the 2026-10 `d3_gate` bars) is refused rather than half-read.
-pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
+/// written for another gate (the 2026-10 `d3_gate` bars) is refused rather than half-read. The
+/// window is not a block key: it is `registration`'s eval/serve window
+/// ([`crate::window::scoring_window`]), so a block stating its own is refused and the gate and the
+/// harness cannot score at different windows.
+pub fn parse_spec(block: &Value, registration: &Value) -> Result<GateSpec, String> {
     let obj = block.as_object().ok_or("the gate block is not an object")?;
     exact_keys(
         obj,
         &[
             "format",
             "readout",
-            "window",
             "precisions",
             "flip_rate",
             "ece_difference",
@@ -143,12 +146,9 @@ pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
     {
         return Err("the gate block's precisions are empty or repeated".into());
     }
-    let window = obj["window"].as_u64().filter(|w| *w > 0).ok_or_else(|| {
-        format!(
-            "the gate block's window is {}, not a positive count",
-            obj["window"]
-        )
-    })?;
+    let window = crate::window::scoring_window(registration)
+        .map_err(|e| format!("the gate's scoring window: {e}"))?
+        .tokens() as u64;
     Ok(GateSpec {
         readout,
         window,

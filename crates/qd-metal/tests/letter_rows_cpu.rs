@@ -4,9 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use qd_metal::letter_rows::{
-    self, EVAL_SERVE_WINDOW, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS,
-    READOUT_LETTERS, TORCH_LOGITS_FORMAT, arm_meta, check_out_dir, check_window, compare_arms,
-    latency_summary, parse_rows, read_arm, read_rows, write_arm,
+    self, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS, READOUT_LETTERS,
+    TORCH_LOGITS_FORMAT, arm_meta, check_out_dir, check_window, compare_arms, latency_summary,
+    parse_rows, read_arm, read_rows, write_arm,
 };
 use serde_json::json;
 
@@ -486,7 +486,7 @@ fn the_harness_index_metadata_reads_back_as_the_arms_pins() {
     let dir = scratch("arm-meta");
     let rows = vec![row(4, "career.jd_role_fit", 2)];
     let common = json!({"model_sha256": "m".repeat(64), "rows_sha256": "r".repeat(64),
-                        "window": EVAL_SERVE_WINDOW, "probe": "p"});
+                        "window": 4096, "probe": "p"});
     let meta = arm_meta(&common, "served: Model::score", READOUT_LETTERS).unwrap();
     let sha = write_arm(&dir, "A", "val", &rows, &[vec![1.0, 2.0]], &meta).unwrap();
     let a = read_arm(

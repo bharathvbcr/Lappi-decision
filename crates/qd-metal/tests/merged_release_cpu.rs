@@ -250,6 +250,15 @@ fn rows_file(dir: &Path) -> (PathBuf, String) {
     (p, sha)
 }
 
+/// A registration fixing the eval and serve windows, written under `dir` as `name`.
+fn window_registration(dir: &Path, name: &str, eval: Value, serve: Value) -> PathBuf {
+    let p = dir.join(name);
+    let reg = json!({"window": {"train": {"tokens": 2048}, "eval": {"tokens": eval},
+                                "serve": {"tokens": serve}}});
+    std::fs::write(&p, reg.to_string()).unwrap();
+    p
+}
+
 fn harness(
     m: &Merged,
     out: &Path,
@@ -258,6 +267,12 @@ fn harness(
 ) -> (i32, String) {
     let (rows, rows_sha) = rows_file(m.release.parent().unwrap());
     let model_sha = hex(sha256_file(&m.release.join("model.safetensors")).unwrap());
+    let reg = window_registration(
+        m.release.parent().unwrap(),
+        "registration-4096.json",
+        json!(4096),
+        json!(4096),
+    );
     let mut args: Vec<(String, String)> = vec![
         ("--snapshot".into(), m.release.display().to_string()),
         ("--model-sha256".into(), model_sha),
@@ -269,6 +284,7 @@ fn harness(
         ("--probe".into(), "lane-w".into()),
         ("--wall-clock-cap-s".into(), "600".into()),
         ("--readout".into(), readout.into()),
+        ("--window-registration".into(), reg.display().to_string()),
         ("--expect-base-sha256".into(), m.base_sha256.clone()),
         ("--expect-adapter-sha256".into(), m.adapter_sha256.clone()),
         ("--expect-rank".into(), RANK.to_string()),
@@ -341,24 +357,69 @@ fn the_d17_harness_refuses_a_release_without_d17_and_letter_mode_refuses_the_d17
     assert!(err.contains("--readout"), "{err}");
 }
 
-/// Ruling R8: the window is a parameter whose default is the registration's eval/serve window
-/// (4,096); a row over it is refused before the GPU opens, never cut by the harness.
+/// Ruling R8: the harness scores at the registration's eval/serve window (`--window-registration`,
+/// read by the one owner `Window::from_registration`), never a number of its own; a row over it is
+/// refused before the GPU opens, never cut by the harness.
 #[test]
-fn a_row_over_the_window_is_refused_and_the_default_window_is_the_registrations() {
-    assert_eq!(qd_metal::letter_rows::EVAL_SERVE_WINDOW, 4096);
+fn a_row_over_the_registrations_window_is_refused_and_the_harness_has_no_window_of_its_own() {
     let m = merged("harness-window", true);
     let out = Temp::new("harness-out");
-    // The rows file's one row is 18 ids.
+    let dir = m.release.parent().unwrap().to_path_buf();
+    let with_reg = |name: &str, eval: Value, serve: Value| {
+        let p = window_registration(&dir, name, eval, serve);
+        move |a: &mut Vec<(String, String)>| {
+            set(a, "--window-registration", &p.display().to_string())
+        }
+    };
+    // The rows file's one row is 18 ids: a registered window of 17 refuses it, naming 17.
+    let (code, err) = harness(
+        &m,
+        &out.0.join("o"),
+        "d17",
+        with_reg("r17.json", json!(17), json!(17)),
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("over the window of 17"), "{err}");
+    // Eval and serve must be one window.
+    let (code, err) = harness(
+        &m,
+        &out.0.join("o"),
+        "d17",
+        with_reg("r-diff.json", json!(17), json!(18)),
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(
+        err.contains("window.eval.tokens") && err.contains("window.serve.tokens"),
+        "{err}"
+    );
+    // A window over the rows' bound.
+    let (code, err) = harness(
+        &m,
+        &out.0.join("o"),
+        "d17",
+        with_reg("r4097.json", json!(4097), json!(4097)),
+    );
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("registered window 4097"), "{err}");
+    // No window registered.
+    let none = dir.join("r-none.json");
+    std::fs::write(&none, json!({"name": "no-window"}).to_string()).unwrap();
+    let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
+        set(a, "--window-registration", &none.display().to_string());
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("window.eval.tokens"), "{err}");
+    // No registration at all, and the retired --window flag.
+    let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
+        a.retain(|(k, _)| k != "--window-registration");
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("--window-registration is required"), "{err}");
     let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
         a.push(("--window".into(), "17".into()));
     });
     assert_eq!(code, 2, "{err}");
-    assert!(err.contains("over the window of 17"), "{err}");
-    let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
-        a.push(("--window".into(), "4097".into()));
-    });
-    assert_eq!(code, 2, "{err}");
-    assert!(err.contains("--window 4097"), "{err}");
+    assert!(err.contains("unknown argument"), "{err}");
 }
 
 #[test]

@@ -47,10 +47,6 @@ pub const D17_READOUT_ID: &str = "d17";
 pub const MAX_ROWS: usize = 1_000_000;
 /// `tools/job_lora_run.py` `MAX_ROW_TOKENS`.
 pub const MAX_ROW_TOKENS: usize = 4096;
-/// The eval and serve window in tokens: ruling R8 (2026-12-05) fixes it at 4,096 (train 2,048).
-/// The harness's `--window` defaults to it. A row longer than the window is refused
-/// ([`check_window`]), never cut here: the cut is the registration's truncation function.
-pub const EVAL_SERVE_WINDOW: usize = 4_096;
 /// The `readout_id` of the served letter readout (`Model::score` over the row's k letters).
 pub const READOUT_LETTERS: &str = "letters";
 /// The `readout_id` of the descriptive bf16-state readout (the torch scorer's rounding).

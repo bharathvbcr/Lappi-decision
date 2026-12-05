@@ -223,7 +223,7 @@ fn run(a: &Args) -> Result<(Value, Verdict), String> {
             a.gate_block
         )
     })?;
-    let spec = parse_spec(block)?;
+    let spec = parse_spec(block, &reg)?;
     let (m, arms_sha) = read_json(&a.arms, "the arms manifest")?;
     if m.get("format").and_then(Value::as_str) != Some(ARMS_FORMAT) {
         return Err(format!("the arms manifest's format is not {ARMS_FORMAT}"));

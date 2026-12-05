@@ -5,7 +5,7 @@
 //! ```text
 //! qd-metal-letter-logits --snapshot <dir> --model-sha256 <hex> --rows <rows.jsonl> \
 //!     --rows-sha256 <hex> --set <name> --arm <name> --out <dir> --probe <name> --wall-clock-cap-s <s> \
-//!     [--window <n>]   (default letter_rows::EVAL_SERVE_WINDOW, 4,096: ruling R8)
+//!     --window-registration <registration.json>   (its eval/serve window: ruling R8)
 //! ```
 //!
 //! Per row, batch 1 with seq equal to the row's own length (no padding; `Model::run` has no mask):
@@ -67,8 +67,8 @@ struct Args {
     cap_s: f64,
     /// `Some` with the release's expected pins for `--readout d17`; `None` for the letter readout.
     d17: Option<AdapterPins>,
-    /// The longest row scored, in tokens (`--window`, default ruling R8's eval/serve window,
-    /// [`letter_rows::EVAL_SERVE_WINDOW`]); recorded in every index as `window`.
+    /// The longest row scored, in tokens: the eval/serve window of `--window-registration`
+    /// ([`qd_metal::window::scoring_window_file`], ruling R8); recorded in every index as `window`.
     window: usize,
 }
 
@@ -94,7 +94,7 @@ fn parse_args() -> std::result::Result<Args, String> {
             "--probe",
             "--wall-clock-cap-s",
             "--readout",
-            "--window",
+            "--window-registration",
             "--expect-base-sha256",
             "--expect-adapter-sha256",
             "--expect-rank",
@@ -111,15 +111,15 @@ fn parse_args() -> std::result::Result<Args, String> {
     let readout = m
         .remove("--readout")
         .unwrap_or_else(|| "letters".to_string());
-    let window = match m.remove("--window") {
-        Some(v) => v
-            .parse::<usize>()
-            .map_err(|e| format!("--window {v:?}: {e}"))?,
-        None => letter_rows::EVAL_SERVE_WINDOW,
-    };
+    let registration = m
+        .remove("--window-registration")
+        .ok_or("--window-registration is required: the scoring window is the registration's")?;
+    let window = qd_metal::window::scoring_window_file(std::path::Path::new(&registration))
+        .map_err(|e| format!("--window-registration: {e}"))?
+        .tokens();
     if !(1..=letter_rows::MAX_ROW_TOKENS).contains(&window) {
         return Err(format!(
-            "--window {window} is outside 1..={}",
+            "--window-registration: the registered window {window} is outside 1..={}",
             letter_rows::MAX_ROW_TOKENS
         ));
     }
