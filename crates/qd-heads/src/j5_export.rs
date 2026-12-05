@@ -730,6 +730,34 @@ fn render_floor(
     Ok(out)
 }
 
+/// Write the Mac-only `index` (read-only) beside `out`, then `out/` holding `entries` (each
+/// read-only), whole or not at all; a failed directory write removes the index again. Every export
+/// with a Mac-only index (j5-export, r1-export) writes through here.
+pub(crate) fn write_with_index(
+    out: &Path,
+    index: &Path,
+    index_body: &[u8],
+    entries: &[(&str, &[u8])],
+) -> Result<(), String> {
+    files::write_new_file(index, index_body)?;
+    set_read_only(index)?;
+    let written = files::write_new_dir(out, |dir| {
+        for (name, bytes) in entries {
+            let path = dir.join(name);
+            files::write_synced_new(&path, bytes)?;
+            set_read_only(&path)?;
+        }
+        Ok(())
+    });
+    if let Err(e) = written {
+        return Err(match std::fs::remove_file(index) {
+            Ok(()) => e,
+            Err(r) => format!("{e}; and {} was left: {r}", index.display()),
+        });
+    }
+    Ok(())
+}
+
 /// `<out>.mac-index.jsonl`, beside the export directory.
 pub fn index_path(out: &Path) -> Result<PathBuf, String> {
     let name = out
@@ -923,25 +951,16 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     };
 
     let index_body = joined(&index_lines);
-    files::write_new_file(&index, index_body.as_bytes())?;
-    set_read_only(&index)?;
-    let written = files::write_new_dir(io.out, |dir| {
-        for (name, bytes) in [
-            ("rows.jsonl", body.as_bytes().to_vec()),
-            ("manifest.json", manifest.to_string().into_bytes()),
-        ] {
-            let path = dir.join(name);
-            files::write_synced_new(&path, &bytes)?;
-            set_read_only(&path)?;
-        }
-        Ok(())
-    });
-    if let Err(e) = written {
-        return Err(match std::fs::remove_file(&index) {
-            Ok(()) => e,
-            Err(r) => format!("{e}; and {} was left: {r}", index.display()),
-        });
-    }
+    let manifest_bytes = manifest.to_string().into_bytes();
+    write_with_index(
+        io.out,
+        &index,
+        index_body.as_bytes(),
+        &[
+            ("rows.jsonl", body.as_bytes()),
+            ("manifest.json", &manifest_bytes),
+        ],
+    )?;
     Ok(Summary {
         rows: rows.len() as u64,
         real,

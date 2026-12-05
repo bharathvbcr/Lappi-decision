@@ -165,6 +165,26 @@ fn rows_of(dir: &Path) -> Vec<Value> {
         .collect()
 }
 
+fn index_of(w: &World, out: &str) -> Vec<Value> {
+    let path = j5_export::index_path(&w.root.join(out)).unwrap();
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Ruling DC-3's real-row id: the row's 1-based line in the pinned pool file, and the family id
+/// its rows.jsonl line carries as `slot`.
+fn line_id(n: usize) -> String {
+    let a = &fixture("agreed-rows.jsonl")[n];
+    format!(
+        "vani-agreed:{:06}:{}",
+        n + 1,
+        a["family_id"].as_str().unwrap()
+    )
+}
+
 fn manifest(dir: &Path) -> Value {
     serde_json::from_slice(&std::fs::read(dir.join("manifest.json")).unwrap()).unwrap()
 }
@@ -175,6 +195,10 @@ fn refused_and_clean(w: &World, r: Result<Summary, String>, needle: &str) {
     assert!(
         !w.root.join("out").exists(),
         "an export dir was left behind"
+    );
+    assert!(
+        !j5_export::index_path(&w.root.join("out")).unwrap().exists(),
+        "an index was left behind"
     );
 }
 
@@ -277,6 +301,14 @@ fn every_row_matches_j5_export_row_for_row_and_id_for_id() {
     .unwrap();
     assert_eq!(p["all_equal"], json!(true), "{p}");
     assert_eq!(p["ids_equal"], json!(16));
+    // parity joins by position; the two Mac-only indexes agree on which pool row each position is.
+    let r1_index = index_of(&w, "r1");
+    let j5_index = index_of(&w, "j5");
+    assert_eq!(r1_index.len(), j5_index.len());
+    for (a, b) in r1_index.iter().zip(&j5_index).take(8) {
+        assert_eq!(a["pool_id"], b["id"]);
+        assert_eq!(a["posting_key"], b["posting_key"]);
+    }
 }
 
 #[test]
@@ -336,11 +368,19 @@ fn listed_pool_and_floor_rows_leave_and_the_manifest_pins_the_list() {
         .iter()
         .map(|r| r["row_id"].as_str().unwrap().to_owned())
         .collect();
-    let agreed = fixture("agreed-rows.jsonl");
-    assert!(!ids.contains(agreed[1]["id"].as_str().unwrap()));
-    assert!(!ids.contains(agreed[5]["id"].as_str().unwrap()));
-    assert!(ids.contains(agreed[0]["id"].as_str().unwrap()));
+    assert!(!ids.contains(&line_id(1)));
+    assert!(!ids.contains(&line_id(5)));
+    assert!(ids.contains(&line_id(0)));
     assert!(!ids.contains(entry_for_floor(2)["id"].as_str().unwrap()));
+    // The Mac-only index names the pool rows that stayed, by pool id.
+    let agreed = fixture("agreed-rows.jsonl");
+    let pool_ids: BTreeSet<String> = index_of(&w, "out")
+        .iter()
+        .map(|r| r["pool_id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(!pool_ids.contains(agreed[1]["id"].as_str().unwrap()));
+    assert!(!pool_ids.contains(agreed[5]["id"].as_str().unwrap()));
+    assert!(pool_ids.contains(agreed[0]["id"].as_str().unwrap()));
     let m = manifest(&w.root.join("out"));
     assert_eq!(
         m["exclusions"],
@@ -434,6 +474,10 @@ fn two_runs_are_byte_equal() {
             "{name}"
         );
     }
+    assert_eq!(
+        std::fs::read(j5_export::index_path(&w.root.join("a")).unwrap()).unwrap(),
+        std::fs::read(j5_export::index_path(&w.root.join("b")).unwrap()).unwrap()
+    );
 }
 
 #[test]
@@ -444,4 +488,85 @@ fn a_held_out_output_or_an_existing_output_is_refused() {
     export(&w, "out", &empty(&w)).unwrap();
     let e = export(&w, "out", &empty(&w)).expect_err("existing output");
     assert!(e.contains("exists"), "{e}");
+}
+
+#[test]
+fn no_file_under_out_holds_a_posting_key_or_its_digest_and_the_index_holds_each_key() {
+    let w = world("keys");
+    export(&w, "out", &empty(&w)).unwrap();
+    let mut under_out = String::new();
+    for entry in std::fs::read_dir(w.root.join("out")).unwrap() {
+        under_out.push_str(&std::fs::read_to_string(entry.unwrap().path()).unwrap());
+    }
+    let index =
+        std::fs::read_to_string(j5_export::index_path(&w.root.join("out")).unwrap()).unwrap();
+    for a in fixture("agreed-rows.jsonl") {
+        let key = a["posting_key"].as_str().unwrap();
+        let digest = sha256_hex(key.as_bytes());
+        assert!(!under_out.contains(key), "{key} under out/");
+        assert!(
+            !under_out.contains(&digest[..16]),
+            "the digest of {key} under out/"
+        );
+        assert!(
+            !under_out.contains(a["id"].as_str().unwrap()),
+            "a pool id under out/"
+        );
+        assert!(index.contains(key), "{key} missing from the index");
+    }
+    assert_eq!(
+        manifest(&w.root.join("out"))["format"],
+        "qd-r1-text-rows.v2"
+    );
+}
+
+#[test]
+fn real_row_ids_are_pool_lines_and_stay_the_same_when_the_list_changes() {
+    let w = world("stable");
+    export(&w, "all", &empty(&w)).unwrap();
+    let path = list(
+        &w,
+        "list.jsonl",
+        &[entry_for_agreed(2, "DC-1a"), entry_for_floor(0)],
+    );
+    export(&w, "less", &path).unwrap();
+    let all = rows_of(&w.root.join("all"));
+    let less = rows_of(&w.root.join("less"));
+    for (n, r) in all.iter().take(8).enumerate() {
+        assert_eq!(r["row_id"], json!(line_id(n)), "row {n}");
+        let id = r["row_id"].as_str().unwrap();
+        assert_eq!(
+            Some(r["slot"].as_str().unwrap()),
+            id.rsplit(':').next(),
+            "row {n}"
+        );
+    }
+    let by_id = |rows: &[Value]| -> std::collections::BTreeMap<String, Value> {
+        rows.iter()
+            .map(|r| {
+                (
+                    r["row_id"].as_str().unwrap().to_owned(),
+                    r["request"].clone(),
+                )
+            })
+            .collect()
+    };
+    let (all_ids, less_ids) = (by_id(&all), by_id(&less));
+    assert_eq!(less_ids.len(), all_ids.len() - 2);
+    for (id, request) in &less_ids {
+        assert_eq!(
+            all_ids.get(id),
+            Some(request),
+            "{id} names another row once the list changed"
+        );
+    }
+}
+
+#[test]
+fn an_existing_index_is_refused_before_anything_is_written() {
+    let w = world("index-exists");
+    std::fs::write(j5_export::index_path(&w.root.join("out")).unwrap(), b"").unwrap();
+    let e = export(&w, "out", &empty(&w)).expect_err("an existing index");
+    assert!(e.contains("exists"), "{e}");
+    assert!(!w.root.join("out").exists());
 }

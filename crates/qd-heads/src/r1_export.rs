@@ -20,9 +20,15 @@
 //! list's sha256, its entry count, the rows it removed and the count per ruling item; it never
 //! carries a key or a reason.
 //!
-//! Output: `<out>/{rows.jsonl, manifest.json}`, written whole or not at all, mode 0444. Each line:
-//! [`ROW_KEYS`]. Row text stays in the gitignored build tree. Errors name lines and kinds, never
-//! text.
+//! **Row ids** (ruling DC-3, format v2). A real row is [`real_row_id`]: its line in the pinned pool
+//! file and its slot, nothing derived from the posting key. A floor row is `floor:<context_sha256>`.
+//! The join back (row id, pool id, posting key) is the Mac-only `<out>.mac-index.jsonl` beside the
+//! directory, written through j5-export's [`j5_export::index_path`] and
+//! [`j5_export::write_with_index`]; nothing under `<out>/` holds a posting key or its digest.
+//!
+//! Output: `<out>/{rows.jsonl, manifest.json}` and `<out>.mac-index.jsonl`, written whole or not
+//! at all, mode 0444. Each line: [`ROW_KEYS`]. Row text stays in the gitignored build tree. Errors
+//! name lines and kinds, never text.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
@@ -35,13 +41,13 @@ use qd_prep::synth_career;
 use serde_json::{Value, json};
 
 use crate::j5_export::{
-    self, PoolPaths, for_each_floor_row, for_each_pool_row, project, read, registration_row_pins,
-    slot_of_family, text_of,
+    self, PoolPaths, for_each_floor_row, for_each_pool_row, index_path, project, read,
+    registration_row_pins, slot_of_family, text_of, write_with_index,
 };
 use crate::zero_shot;
 
 /// The manifest's format.
-pub const FORMAT: &str = "qd-r1-text-rows.v1";
+pub const FORMAT: &str = "qd-r1-text-rows.v2";
 /// The only run target this export writes: the rows stay on this Mac.
 pub const RUN_TARGET: &str = "mac-local";
 /// The keys of one rows.jsonl line, exactly.
@@ -164,6 +170,14 @@ fn listed(
     }
 }
 
+/// A real train row's id (ruling DC-3): its 1-based line in the pinned pool file and the row's
+/// rows.jsonl `slot` value, the family id (`career.jd_role_fit`).
+/// Nothing in it derives from the posting key; the join back to the pool id and posting key is the
+/// Mac-only index beside the export.
+pub fn real_row_id(line: usize, family: &str) -> String {
+    format!("vani-agreed:{line:06}:{family}")
+}
+
 fn loss_weight(v: &Value, at: &str) -> Result<f64, String> {
     let w = v["weight"]
         .as_f64()
@@ -191,6 +205,13 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             io.out.display()
         ));
     }
+    let index = index_path(io.out)?;
+    if index.exists() {
+        return Err(format!(
+            "{} exists; refusing to overwrite it",
+            index.display()
+        ));
+    }
     let (pins, registration_sha256) = registration_row_pins(io.registration)?;
     let tok_bytes = read(io.tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
     let tokenizer_sha256 = sha256_hex(&tok_bytes);
@@ -202,11 +223,14 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     let list = read_list(io.exclusions)?;
 
     let mut lines: Vec<String> = Vec::new();
+    let mut index_lines: Vec<String> = Vec::new();
     let mut ids_seen: HashSet<String> = HashSet::new();
     let mut matched: BTreeSet<String> = BTreeSet::new();
     let mut by_slot: BTreeMap<String, u64> = BTreeMap::new();
     let (mut real, mut synthetic) = (0u64, 0u64);
     let mut emit = |row_id: String,
+                    pool_id: &str,
+                    posting_key: &str,
                     family: &str,
                     spec: &synth_career::Spec,
                     context: &str,
@@ -233,6 +257,9 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             return Err(format!("{at}: its row id repeats an earlier row's"));
         }
         *by_slot.entry(family.to_owned()).or_default() += 1;
+        index_lines.push(
+            json!({"row_id": row_id, "pool_id": pool_id, "posting_key": posting_key}).to_string(),
+        );
         lines.push(
             json!({"row_id": row_id, "request": zero_shot::wire_request(spec, context),
                    "slot": family, "label": label, "k": k, "source": source,
@@ -242,17 +269,28 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         Ok(())
     };
     for_each_pool_row(&io.pool, &pins, &specs, |r| {
-        let row_id = text_of(&r.v, "id", &r.at)?;
+        // Exclusion matches on the pool id and posting key; neither enters the row.
+        let pool_id = text_of(&r.v, "id", &r.at)?;
         let posting_key = text_of(&r.v, "posting_key", &r.at)?;
         let slot = slot_of_family(&r.family)?;
-        if listed(&list, &row_id, &posting_key, slot, &r.at)? {
-            matched.insert(row_id);
+        if listed(&list, &pool_id, &posting_key, slot, &r.at)? {
+            matched.insert(pool_id);
             return Ok(());
         }
         let weight = loss_weight(&r.v, &r.at)?;
         real += 1;
         emit(
-            row_id, &r.family, r.spec, &r.context, r.byte_cut, r.label, "real", weight, &r.at,
+            real_row_id(r.line, &r.family),
+            &pool_id,
+            &posting_key,
+            &r.family,
+            r.spec,
+            &r.context,
+            r.byte_cut,
+            r.label,
+            "real",
+            weight,
+            &r.at,
         )
     })?;
     let floor = j5_export::floor_text(io.floor_rows, &pins)?;
@@ -272,7 +310,9 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         }
         synthetic += 1;
         emit(
-            row_id,
+            row_id.clone(),
+            &row_id,
+            FLOOR_POSTING_KEY,
             &r.family,
             r.spec,
             &r.context,
@@ -335,17 +375,20 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         "files": [{"name": "rows.jsonl", "sha256": rows_sha256, "bytes": body.len()}],
         "code_commit": io.code_commit,
     });
-    files::write_new_dir(io.out, |dir| {
-        for (name, bytes) in [
-            ("rows.jsonl", body.as_bytes().to_vec()),
-            ("manifest.json", manifest.to_string().into_bytes()),
-        ] {
-            let path = dir.join(name);
-            files::write_synced_new(&path, &bytes)?;
-            set_read_only(&path)?;
-        }
-        Ok(())
-    })?;
+    let mut index_body = index_lines.join("\n");
+    if !index_body.is_empty() {
+        index_body.push('\n');
+    }
+    let manifest_bytes = manifest.to_string().into_bytes();
+    write_with_index(
+        io.out,
+        &index,
+        index_body.as_bytes(),
+        &[
+            ("rows.jsonl", body.as_bytes()),
+            ("manifest.json", &manifest_bytes),
+        ],
+    )?;
     Ok(Summary {
         rows: lines.len() as u64,
         real,
