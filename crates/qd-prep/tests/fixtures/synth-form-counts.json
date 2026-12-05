@@ -1,0 +1,108 @@
+{
+  "config": {
+    "rows_per_template": 6,
+    "seed": 20261006,
+    "val_templates_per_class": 1
+  },
+  "examples_sha256": "6037c6c05477eeb34e714b4beaaeaf8e8ae0adb889343ce837720296a84ae400",
+  "families": {
+    "career.bullet_relevance": {
+      "max_options": 3,
+      "min_options": 3,
+      "noul": 0,
+      "train": 414,
+      "val": 18
+    },
+    "career.skill_pick": {
+      "max_options": 16,
+      "min_options": 3,
+      "noul": 96,
+      "train": 180,
+      "val": 12
+    },
+    "form.field_input": {
+      "max_options": 16,
+      "min_options": 2,
+      "noul": 360,
+      "train": 600,
+      "val": 120
+    },
+    "form.field_select": {
+      "max_options": 8,
+      "min_options": 3,
+      "noul": 0,
+      "train": 300,
+      "val": 60
+    }
+  },
+  "selected": {
+    "career.bullet_relevance/irrelevant": {
+      "train": 138,
+      "val": 6
+    },
+    "career.bullet_relevance/partial": {
+      "train": 138,
+      "val": 6
+    },
+    "career.bullet_relevance/relevant": {
+      "train": 138,
+      "val": 6
+    },
+    "career.skill_pick/noul": {
+      "train": 90,
+      "val": 6
+    },
+    "career.skill_pick/pick": {
+      "train": 90,
+      "val": 6
+    },
+    "form.field_input/noul": {
+      "train": 300,
+      "val": 60
+    },
+    "form.field_input/pick": {
+      "train": 300,
+      "val": 60
+    },
+    "form.field_select/education": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/employment": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/experience": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/field_of_study": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/notice": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/referral": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/relocation": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/sponsorship": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/work_auth": {
+      "train": 30,
+      "val": 6
+    },
+    "form.field_select/work_mode": {
+      "train": 30,
+      "val": 6
+    }
+  }
+}

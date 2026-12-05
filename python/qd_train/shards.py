@@ -84,6 +84,7 @@ import hashlib
 import io
 import itertools
 import json
+import math
 import os
 import stat
 import unicodedata
@@ -100,6 +101,7 @@ from qd_data.defect_class import NOUL_ROUTE_CONTRAST, NOUL_ROUTE_KEY
 from qd_data.errors import HeldOutViolation, QdRefusal
 from qd_data.fingerprint import FINGERPRINT_VERSION, shard_code_fingerprint
 from qd_data.general import REPLAY_ONLY, REPLAY_ROLE_KEY
+from qd_data.rows import LOSS_WEIGHT_KEY, MAX_LOSS_WEIGHT
 from qd_data.render import (
     DEFAULT_CAPS,
     M_CTX_END,
@@ -204,6 +206,15 @@ SPAN_COLLAPSE_POLICIES: Final[tuple[str, ...]] = (
     SPAN_COLLAPSE_REFUSE_ANY,
     SPAN_COLLAPSE_REFUSE_GOLD,
 )
+
+#: The optional per-sequence loss weights (ruling D4, 2026-12-04): int32 milli-units, one per
+#: sequence, 1000 being weight 1.0, pinned by the header's ``loss_weight_sha256``. The encoding is
+#: ``qd_train::shards::encode_loss_weights``'s (Rust, lane C), and the Rust trainer is its only
+#: reader: :class:`ShardReader` refuses a set that carries it. Written only when a weight is not
+#: 1.0, so an all-1.0 pool writes the shard it always wrote.
+LOSS_WEIGHT_NAME: Final[str] = "loss_weight.npy"
+#: Milli-units in a weight of 1.0 (``LOSS_WEIGHT_UNIT``).
+LOSS_WEIGHT_UNIT: Final[int] = 1000
 
 #: The self-consistency report :func:`corpus_contradictions` produces, written beside the
 #: shards. It exists as a file so that "the corpus was checked" is a recorded artifact
@@ -1446,6 +1457,52 @@ def corpus_contradictions(
     }
 
 
+def encode_loss_weights(weights: Sequence[float]) -> tuple[bytes, str]:
+    """``weights`` as ``loss_weight.npy`` bytes and the sha256 the header pins.
+
+    Byte for byte ``qd_train::shards::encode_loss_weights`` (Rust): a version 1.0 ``.npy`` of
+    little-endian int32 milli-units, header padded to a multiple of 64. A weight that is not
+    finite, is outside ``(0, 64]``, or is not a whole number of milli-units (it would round, so
+    the file would not say what the pool did) is refused, never rounded.
+    """
+    unit = float(LOSS_WEIGHT_UNIT)
+    ceiling = MAX_LOSS_WEIGHT * unit
+    milli: list[int] = []
+    for i, w in enumerate(weights):
+        m = float(w) * unit if isinstance(w, (int, float)) and not isinstance(w, bool) else math.nan
+        r = round(m) if math.isfinite(m) else 0
+        if not (math.isfinite(m) and abs(m - r) <= 1e-9 * unit and 1 <= r <= ceiling):
+            raise ShardContractViolation(
+                f"loss weight[{i}] = {w!r} is not a multiple of 1/{LOSS_WEIGHT_UNIT} in "
+                f"(0, {MAX_LOSS_WEIGHT:g}]"
+            )
+        milli.append(r)
+    header = f"{{'descr': '<i4', 'fortran_order': False, 'shape': ({len(milli)},), }}"
+    while (10 + len(header) + 1) % 64 != 0:
+        header += " "
+    header += "\n"
+    raw = (
+        b"\x93NUMPY\x01\x00"
+        + len(header).to_bytes(2, "little")
+        + header.encode("latin-1")
+        + np.asarray(milli, dtype="<i4").tobytes()
+    )
+    return raw, hashlib.sha256(raw).hexdigest()
+
+
+def _row_loss_weight(row: DataRow) -> float:
+    """The weight ``row.metadata[LOSS_WEIGHT_KEY]`` states (1.0 when it states none)."""
+    stated = row.metadata.get(LOSS_WEIGHT_KEY)
+    if stated is None:
+        return 1.0
+    try:
+        return float(stated)
+    except (TypeError, ValueError):
+        raise ShardContractViolation(
+            f"row {row.row_id!r}: loss weight {stated!r} is not a number"
+        ) from None
+
+
 def write_shards(
     manifest_path: Path,
     rows: Sequence[DataRow],
@@ -1613,6 +1670,17 @@ def write_shards(
         entry_hashes[entry.content_hash] = entry_hashes.get(entry.content_hash, 0) + 1
     _match_rows_to_manifest(rows, entry_hashes, path=manifest_path)
     _check_replay_roles(rows, replay=replay, path=manifest_path)
+    # Every row's weight is read and checked before a byte is written, an excluded row's too: a
+    # weight is never silently dropped. Only a train set carries them (the header refuses the
+    # pin on any other split), so a val row at another weight is refused here, not ignored.
+    row_weights = {r.row_id: _row_loss_weight(r) for r in rows}
+    encode_loss_weights(list(row_weights.values()))
+    if manifest.split != "train" and any(w != 1.0 for w in row_weights.values()):
+        raise ShardContractViolation(
+            f"{manifest_path}: a loss weight other than 1.0 on the {manifest.split!r} split. "
+            "Only a train set carries loss weights, because a gate scores the population as it "
+            "was measured"
+        )
 
     if not rows:
         raise ShardContractViolation(
@@ -1637,6 +1705,8 @@ def write_shards(
     #: structured record SEQUENCE_INDEX_NAME carries. `excluded` above counts ROWS with
     #: nothing written and feeds coverage.json; this counts SLOTS.
     written_keys: list[tuple[str, str]] = []
+    #: The row's loss weight per written sequence, in write order.
+    sequence_weights: list[float] = []
     slot_exclusions: list[SlotExclusion] = []
     total_tokens = 0
     n_span_sequences = 0
@@ -1729,6 +1799,7 @@ def write_shards(
 
         for new_ids, where, slot_name, kind, span, cands in staged:
             written_keys.append((row.row_id, slot_name))
+            sequence_weights.append(row_weights[row.row_id])
             sequences.append(new_ids)
             labels.append(where)
             kinds.append(kind)
@@ -1802,6 +1873,13 @@ def write_shards(
         excluded=tuple(slot_exclusions),
     )
     index_bytes = (json.dumps(index.to_json(), indent=1, sort_keys=True) + "\n").encode("utf-8")
+    # Omitted when every sequence is at 1.0, so an all-1.0 pool writes the shard it always wrote
+    # and the reader's "no pin means 1.0" is true of it.
+    weight_bytes, weight_sha256 = (
+        encode_loss_weights(sequence_weights)
+        if any(w != 1.0 for w in sequence_weights)
+        else (b"", "")
+    )
 
     header = ShardHeader(
         split=manifest.split,
@@ -1842,12 +1920,15 @@ def write_shards(
         prompt_format=PROMPT_FORMAT,
         # Empty for a training set, so every set written without a purpose is what it was.
         purpose=purpose,
+        loss_weight_sha256=weight_sha256,
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # Before the header, which pins its hash: a header naming an index that is not yet on
     # disk is refused by the reader, never trusted.
     _write_bytes_atomically(out_dir / SEQUENCE_INDEX_NAME, index_bytes)
+    if weight_sha256:
+        _write_bytes_atomically(out_dir / LOSS_WEIGHT_NAME, weight_bytes)
     offsets = np.zeros(len(sequences) + 1, dtype=np.int64)
     np.cumsum(np.asarray(lengths, dtype=np.int64), out=offsets[1:])
 
@@ -2162,6 +2243,15 @@ class ShardReader:
         )
         # After the rule-3 door, so a held-out set is refused as one whatever its format.
         self.header.require_prompt_format(where=str(self.root))
+        if self.header.loss_weight_sha256:
+            # The Python trainer has no weight consumer: reading this set would train every
+            # sequence at 1.0 and call it the set the header describes. The Rust trainer
+            # (`qd-train`) reads and applies the file.
+            raise ShardContractViolation(
+                f"{self.root}: this shard set carries loss weights (loss_weight_sha256="
+                f"{self.header.loss_weight_sha256[:16]}…) and the Python reader cannot apply "
+                "them; train it with qd-train, which does"
+            )
 
         self._offsets: np.ndarray = np.load(io.BytesIO(self._member_bytes(OFFSETS_NAME)))
         if self._offsets.dtype != np.int64 or self._offsets.ndim != 1:
