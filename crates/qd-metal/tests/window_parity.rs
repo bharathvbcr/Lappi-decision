@@ -12,7 +12,8 @@
 //!   `continuation_ids`). Eval and serve ids must be identical.
 //!
 //! The committed tokenizer is a word-level fixture: every width is exact, so the 2,047 / 2,048 /
-//! 2,049 / 2,643 train rows and the 3,219 / 4,096 / 4,101 eval rows land where they are named. It
+//! 2,049 / 2,638 train rows and the 3,214 / 4,095 / 4,096 / 4,097 eval rows (ruling R8 as corrected
+//! 01:05Z; widths as stored, the renderer's own `Z. noul` line included) land where named. It
 //! cannot show a BPE merge across the cut; the ignored `snapshot_window_parity_real_tokenizer`
 //! runs the same comparisons on the Qwen3.5 tokenizer when `QD_WINDOW_TOKENIZER` names its
 //! `tokenizer.json`.
@@ -108,8 +109,8 @@ fn ctx_for(tok: &QwenTokenizer, seq: usize) -> String {
 /// The pinned rows for a path: (row id, wire request).
 fn rows(tok: &QwenTokenizer, path: WindowPath) -> Vec<(String, Value)> {
     let (seqs, newline_seq, two_slot_words): (&[usize], usize, usize) = match path {
-        WindowPath::Train => (&[2047, 2048, 2049, 2643], 2600, 3000),
-        WindowPath::Eval | WindowPath::Serve => (&[3219, 4096, 4101], 4600, 5000),
+        WindowPath::Train => (&[2047, 2048, 2049, 2638], 2600, 3000),
+        WindowPath::Eval | WindowPath::Serve => (&[3214, 4095, 4096, 4097], 4600, 5000),
     };
     let mut out = Vec::new();
     for &seq in seqs {
@@ -335,7 +336,7 @@ fn train_widths_cut_and_ledger_counts_are_the_registered_rule() {
             ("seq-2047", false, 0),
             ("seq-2048", false, 0),
             ("seq-2049", true, 1),
-            ("seq-2643", true, 595),
+            ("seq-2638", true, 590),
             ("trailing-newline", true, 552),
         ],
     );
@@ -350,9 +351,10 @@ fn eval_widths_cut_and_ledger_counts_are_the_registered_rule() {
         "eval",
         4096,
         &[
-            ("seq-3219", false, 0),
+            ("seq-3214", false, 0),
+            ("seq-4095", false, 0),
             ("seq-4096", false, 0),
-            ("seq-4101", true, 5),
+            ("seq-4097", true, 1),
             ("trailing-newline", true, 504),
         ],
     );
