@@ -17,8 +17,8 @@
 //!    tighter than it should be, which works against the quantised arm (the safe direction for an
 //!    "as good as bf16" claim).
 //!
-//! **The door.** Refused before anything is written: a build off macOS (real Vani rows stay on the
-//! Mac); an input or output path carrying a held-out marker; an input whose sha256 is not its pin;
+//! **The door.** Refused before anything is written: a run target off the Mac (real Vani rows stay on
+//! the Mac; [`run`] passes this host's target); an input or output path carrying a held-out marker; an input whose sha256 is not its pin;
 //! a line that is not JSON, lacks `posting_key` or `slot`, or whose `split` is not `train` (no val,
 //! test or held-out line is read into anything); a pool line without `context`; an output that exists.
 //!
@@ -32,11 +32,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 
 use crate::files;
-use crate::heldout::HELD_OUT_PATH_MARKERS;
 use crate::sha256::sha256_hex;
+use qd_train::pool_rule::RunTarget;
 
 /// The manifest's format.
 pub const FORMAT: &str = "qd-label-free-flip-set.v1";
+/// The only run target the set is written for: its rows stay on this Mac.
+pub const RUN_TARGET: &str = "mac-local";
 /// The largest input file read (the d1-single pool is about 85 MB).
 pub const MAX_INPUT_BYTES: u64 = 512 << 20;
 /// The rule, as the manifest states it.
@@ -70,16 +72,12 @@ pub struct Inputs {
     pub out_dir: PathBuf,
 }
 
+/// A held-out marker anywhere in the path (the owner's matcher, [`crate::heldout`]), or a `..`
+/// segment, behind which a marker would not say where the file is.
 fn held_out_marked(path: &Path) -> bool {
-    path.components().any(|c| match c {
-        std::path::Component::Normal(seg) => {
-            let s = seg.to_string_lossy();
-            HELD_OUT_PATH_MARKERS
-                .iter()
-                .any(|m| s.eq_ignore_ascii_case(m))
-        }
-        _ => false,
-    })
+    path.components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+        || crate::heldout::marker_segment(path).is_some()
 }
 
 /// One input's lines, through the door: pinned, every line JSON with a string posting_key and
@@ -159,9 +157,7 @@ pub fn select(
             let context = v
                 .get("context")
                 .filter(|c| !c.is_null())
-                .ok_or_else(|| {
-                    format!("pool {i}: a kept line in slot {slot} has no context")
-                })?
+                .ok_or_else(|| format!("pool {i}: a kept line in slot {slot} has no context"))?
                 .clone();
             c.rows += 1;
             rows.push(json!({"posting_key": key, "slot": slot, "context": context, "pool": i}));
@@ -176,22 +172,25 @@ fn set_read_only(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Build the set. The returned line is counts only.
+/// Build the set on this host ([`RunTarget::this_host`]). The returned line is counts only.
 pub fn run(io: &Inputs) -> Result<String, String> {
-    if !cfg!(target_os = "macos") {
-        return Err(
-            "the label-free set holds real Vani rows, which stay on the Mac: refused on a \
-                    build that is not macOS"
-                .into(),
-        );
-    }
-    if io.trained.is_empty() || io.pools.is_empty() {
-        return Err("give at least one --trained and one --pool input".into());
+    run_on(io, &RunTarget::this_host())
+}
+
+/// [`run`] for a stated target: anything but the Mac is refused before a file is read. Only
+/// tests state a target; the binary passes this host's.
+pub fn run_on(io: &Inputs, target: &RunTarget) -> Result<String, String> {
+    if *target != RunTarget::Mac {
+        return Err(format!(
+            "the label-free set holds real Vani rows, which stay on the Mac: refused for run \
+             target {}",
+            target.render()
+        ));
     }
     for p in io.trained.iter().chain(&io.pools) {
         if held_out_marked(&p.path) {
             return Err(format!(
-                "{} carries a held-out marker: the set reads no held-out file",
+                "{} carries a held-out marker or a '..' segment: the set reads no held-out file",
                 p.path.display()
             ));
         }
@@ -256,7 +255,8 @@ pub fn run(io: &Inputs) -> Result<String, String> {
         .collect();
     let manifest = json!({
         "format": FORMAT,
-        "rows_stay_on": "mac",
+        "run_target": RUN_TARGET,
+        "off_mac": "never",
         "purpose": "label-free flip measurement for the quantised arms (R9a C1); never a training input",
         "rule": RULE,
         "consequences": CONSEQUENCES,
@@ -391,6 +391,41 @@ mod tests {
         assert_eq!(m["per_slot"]["seniority"]["excluded_trained_key"], 1);
         assert_eq!(m["per_slot"]["seniority"]["n_for_m"], 1);
         assert_eq!(m["consequences"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_target_off_the_mac_is_refused_before_anything_is_read() {
+        let d = scratch("target");
+        let trained = pinned(&d, "agreed.jsonl", &[line("k1", "role_fit", "train")]);
+        let pool = pinned(&d, "pool.jsonl", &[line("k2", "role_fit", "train")]);
+        for target in [
+            RunTarget::Cloud,
+            RunTarget::CloudTrainRows {
+                exception: "EXC-x".into(),
+            },
+        ] {
+            let e = run_on(
+                &Inputs {
+                    trained: vec![trained.clone()],
+                    pools: vec![pool.clone()],
+                    out_dir: d.join("o"),
+                },
+                &target,
+            )
+            .unwrap_err();
+            assert!(e.contains("stay on the Mac"), "{e}");
+            assert!(!d.join("o").exists());
+        }
+        let parent = run(&Inputs {
+            trained: vec![Pinned {
+                path: d.join("../x/agreed.jsonl"),
+                sha256: trained.sha256.clone(),
+            }],
+            pools: vec![pool],
+            out_dir: d.join("o2"),
+        })
+        .unwrap_err();
+        assert!(parent.contains("held-out marker"), "{parent}");
     }
 
     #[test]
