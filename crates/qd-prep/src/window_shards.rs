@@ -547,11 +547,13 @@ pub fn write(inp: &Inputs<'_>) -> Result<ShardHeader, String> {
         created_at: inp.created_at.clone(),
         buckets: None,
     };
+    let run_target = qd_train::pool_rule::RunTarget::this_host();
     let req = WriteRequest {
         manifest: inp.manifest,
         config: inp.config,
         repo_root: inp.repo_root,
         allow_not_run_snapshot: inp.allow_not_run_snapshot,
+        run_target: &run_target,
         out: inp.out,
     };
     write_shard_set(&req, prepass.sequences, &pins).map_err(|e| e.to_string())

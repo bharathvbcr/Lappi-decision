@@ -333,7 +333,14 @@ pub fn produce(inp: &Inputs<'_>) -> Result<Written, String> {
     text.push('\n');
     write_new(&partial, text.as_bytes())?;
     // The door, unflagged, over the bytes as written: what a trainer will open.
-    let opened = open_training_manifest(&partial, inp.config, inp.repo_root, false, &OsFiles);
+    let opened = open_training_manifest(
+        &partial,
+        inp.config,
+        inp.repo_root,
+        false,
+        &qd_train::pool_rule::RunTarget::this_host(),
+        &OsFiles,
+    );
     let opened = match opened {
         Ok(m) => m,
         Err(e) => {

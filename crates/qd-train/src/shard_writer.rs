@@ -120,6 +120,9 @@ pub struct WriteRequest<'a> {
     pub repo_root: &'a Path,
     /// Admit a manifest whose snapshot status is `not_run`, deliberately.
     pub allow_not_run_snapshot: bool,
+    /// Where the set is for, as the door reads it (`crate::pool_rule`); production passes
+    /// [`RunTarget::this_host`](crate::pool_rule::RunTarget::this_host).
+    pub run_target: &'a crate::pool_rule::RunTarget,
     /// The shard directory; it must not exist, and neither may `<out>.partial`.
     pub out: &'a Path,
 }
@@ -277,6 +280,7 @@ fn build(
         req.config,
         req.repo_root,
         req.allow_not_run_snapshot,
+        req.run_target,
         &OsFiles,
     )?;
     if sequences.is_empty() {

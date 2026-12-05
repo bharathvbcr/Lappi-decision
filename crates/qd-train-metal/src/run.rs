@@ -161,6 +161,8 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         qd_data: a.qd_data.clone(),
         expect_rev: a.expect_rev.clone(),
         purpose: a.purpose.clone(),
+        // A Metal trainer runs only on a Mac; the build says so, not a flag.
+        run_target: qd_train::pool_rule::RunTarget::this_host(),
     };
     let TrainPlans {
         reader,

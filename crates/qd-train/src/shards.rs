@@ -1123,6 +1123,9 @@ pub struct ShardOpen {
     pub allow_stale_code: bool,
     /// Admit a manifest whose snapshot status is `not_run`, deliberately.
     pub allow_not_run_snapshot: bool,
+    /// Where the reading process trains, as the door reads it (`crate::pool_rule`). Required:
+    /// production passes [`RunTarget::this_host`](crate::pool_rule::RunTarget::this_host).
+    pub run_target: crate::pool_rule::RunTarget,
     /// The one purpose-marked set kind this reader opens (Fable's ruling 3): `None` refuses
     /// every marked set, and `Some` refuses every training (unmarked) set.
     pub admit_purpose: Option<String>,
@@ -1131,12 +1134,19 @@ pub struct ShardOpen {
 }
 
 impl ShardOpen {
-    /// Defaults: no flags, no expected revision, the real filesystem.
-    pub fn new(config: DataConfig, repo_root: PathBuf, qd_data_dir: PathBuf) -> Self {
+    /// Defaults: no flags, no expected revision, the real filesystem. The run target has no
+    /// default.
+    pub fn new(
+        config: DataConfig,
+        repo_root: PathBuf,
+        qd_data_dir: PathBuf,
+        run_target: crate::pool_rule::RunTarget,
+    ) -> Self {
         Self {
             config,
             repo_root,
             qd_data_dir,
+            run_target,
             expect_rev: None,
             allow_rev_mismatch: false,
             allow_stale_code: false,
@@ -1642,6 +1652,7 @@ impl ShardReader {
             &opts.config,
             &opts.repo_root,
             opts.allow_not_run_snapshot,
+            &opts.run_target,
             files,
         )?;
 

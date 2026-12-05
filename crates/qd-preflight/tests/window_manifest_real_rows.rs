@@ -171,8 +171,15 @@ fn doc(path: &Path) -> Value {
 #[test]
 fn a_mixed_manifest_opens_through_the_door_and_its_set_opens_through_the_reader() {
     let (dir, pre, manifest, ids) = produced("open");
-    let opened = open_training_manifest(&manifest, &DataConfig::default(), &dir, false, &OsFiles)
-        .expect("the door opens it unflagged");
+    let opened = open_training_manifest(
+        &manifest,
+        &DataConfig::default(),
+        &dir,
+        false,
+        &qd_train::pool_rule::RunTarget::this_host(),
+        &OsFiles,
+    )
+    .expect("the door opens it unflagged");
     assert_eq!(opened.n_rows(), 62);
     for id in &ids {
         assert!(opened.row_ids.contains(id), "{id}");
@@ -189,41 +196,13 @@ fn a_mixed_manifest_opens_through_the_door_and_its_set_opens_through_the_reader(
         assert_eq!(e["source_id"], src);
         assert_eq!(e["licence_id"], lic);
     }
-    let fam = families();
-    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let shards = write_mixed_set(&dir, &pre, &manifest);
     let o = oracle();
-    let answer_ids: [u32; ANSWER_ROWS] = o["answer_ids"]
-        .as_array()
-        .expect("ids")
-        .iter()
-        .map(|v| u32::try_from(v.as_u64().expect("id")).expect("u32"))
-        .collect::<Vec<_>>()
-        .try_into()
-        .expect("17");
-    let shards = dir.join("shards");
-    let h = window_shards::write(&window_shards::Inputs {
-        prepass: &pre,
-        manifest: &manifest,
-        config: &DataConfig::default(),
-        repo_root: &dir,
-        allow_not_run_snapshot: false,
-        answer_ids,
-        vocab_size: o["vocab_size"].as_u64().expect("vocab"),
-        families: &fam_ref,
-        content_binding: ContentBinding::PrepassRowLine,
-        code_fingerprint: BTreeMap::new(),
-        code_fingerprint_version: 1,
-        corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
-        exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
-        created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
-        out: &shards,
-    })
-    .expect("the set is written, bound by content");
-    assert_eq!(h.n_sequences, 62);
     let mut opts = ShardOpen::new(
         DataConfig::default(),
         dir.clone(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = Some(o["corpus_rev"].as_str().expect("rev").to_owned());
     let reader = ShardReader::open(&shards, &manifest, &opts).expect("the reader opens it");
@@ -281,4 +260,120 @@ fn the_run_target_check_refuses_unstated_and_cloud_and_admits_mac() {
         "a cloud target is refused"
     );
     check_run_target(n, Some(RunTarget::Mac)).expect("the Mac is admitted");
+}
+
+/// The mixed manifest's shard set, written as `qd-prep shards` writes a registration-1 set.
+fn write_mixed_set(dir: &Path, pre: &Path, manifest: &Path) -> PathBuf {
+    let fam = families();
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let o = oracle();
+    let answer_ids: [u32; ANSWER_ROWS] = o["answer_ids"]
+        .as_array()
+        .expect("ids")
+        .iter()
+        .map(|v| u32::try_from(v.as_u64().expect("id")).expect("u32"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("17");
+    let shards = dir.join("shards");
+    let h = window_shards::write(&window_shards::Inputs {
+        prepass: &pre,
+        manifest: &manifest,
+        config: &DataConfig::default(),
+        repo_root: &dir,
+        allow_not_run_snapshot: false,
+        answer_ids,
+        vocab_size: o["vocab_size"].as_u64().expect("vocab"),
+        families: &fam_ref,
+        content_binding: ContentBinding::PrepassRowLine,
+        // A registration-1 set states its shard-content code (INT1 item b): this checkout's
+        // python/qd_data under rule 3, as qd-prep shards --qd-data records it.
+        code_fingerprint: qd_train::shards::shard_code_fingerprint(
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+            3,
+        )
+        .expect("python/qd_data fingerprints under rule 3"),
+        code_fingerprint_version: 3,
+        corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
+        exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
+        created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
+        out: &shards,
+    })
+    .expect("the set is written, bound by content");
+    assert_eq!(h.n_sequences, 62);
+    shards
+}
+
+/// The door's half of ruling 12 (INT1 item f): the mixed manifest `qd-prep shards-manifest` writes
+/// opens only for the Mac, and only as a private adapter. Before item (f) it opened for any target.
+#[test]
+fn the_door_refuses_the_mixed_manifest_off_the_mac_and_opens_it_on_the_mac() {
+    let (dir, _pre, manifest, _ids) = produced("door-target");
+    let open = |t: RunTarget| {
+        open_training_manifest(&manifest, &DataConfig::default(), &dir, false, &t, &OsFiles)
+    };
+    for t in [
+        RunTarget::Cloud,
+        RunTarget::CloudTrainRows {
+            exception: "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-ROWS".into(),
+        },
+    ] {
+        let err = open(t.clone()).expect_err("refused off the Mac");
+        let text = err.to_string();
+        assert!(
+            text.contains("only on") && text.contains(&t.render()),
+            "{text}"
+        );
+    }
+    assert_eq!(open(RunTarget::Mac).expect("opens on the Mac").n_rows(), 62);
+}
+
+#[test]
+fn the_door_refuses_the_mixed_manifest_on_the_mac_when_its_adapter_is_not_private() {
+    let (dir, _pre, manifest, _ids) = produced("door-visibility");
+    for (tag, vis) in [("absent", None), ("public", Some(json!("public")))] {
+        let mut m = doc(&manifest);
+        let obj = m.as_object_mut().expect("object");
+        match vis {
+            None => {
+                obj.remove("adapter_visibility");
+            }
+            Some(v) => {
+                obj.insert("adapter_visibility".into(), v);
+            }
+        }
+        let path = dir.join(format!("train-{tag}.json"));
+        std::fs::write(&path, serde_json::to_vec_pretty(&m).expect("json")).expect("write");
+        let err = open_training_manifest(
+            &path,
+            &DataConfig::default(),
+            &dir,
+            false,
+            &RunTarget::Mac,
+            &OsFiles,
+        )
+        .expect_err("a non-private adapter is refused");
+        assert!(
+            err.to_string().contains("adapter_visibility"),
+            "{tag}: {err}"
+        );
+    }
+}
+
+#[test]
+fn the_shard_reader_refuses_the_mixed_set_off_the_mac() {
+    let (dir, pre, manifest, _ids) = produced("reader-target");
+    let shards = write_mixed_set(&dir, &pre, &manifest);
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        dir.clone(),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        RunTarget::Cloud,
+    );
+    opts.expect_rev = Some(oracle()["corpus_rev"].as_str().expect("rev").to_owned());
+    let err = match ShardReader::open(&shards, &manifest, &opts) {
+        Ok(_) => panic!("the reader opened real rows for a cloud run"),
+        Err(e) => e.to_string(),
+    };
+    assert!(err.contains("only on"), "{err}");
 }

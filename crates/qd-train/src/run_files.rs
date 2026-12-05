@@ -198,6 +198,9 @@ pub struct TrainDoor {
     pub expect_rev: Option<String>,
     /// `--purpose`: the one non-training purpose a reader may admit, or `None`.
     pub purpose: Option<String>,
+    /// Where this run trains, as the door reads it; a trainer passes
+    /// [`RunTarget::this_host`](crate::pool_rule::RunTarget::this_host).
+    pub run_target: crate::pool_rule::RunTarget,
 }
 
 /// The train shard set opened through the door and every epoch's plan, drawn before a device
@@ -231,7 +234,12 @@ pub fn open_train_plans(
     epochs: u64,
 ) -> Result<TrainPlans, RunError> {
     let config = DataConfig::default();
-    let mut opts = ShardOpen::new(config, door.data_root.clone(), door.qd_data.clone());
+    let mut opts = ShardOpen::new(
+        config,
+        door.data_root.clone(),
+        door.qd_data.clone(),
+        door.run_target.clone(),
+    );
     opts.expect_rev = door.expect_rev.clone();
     opts.admit_purpose = door.purpose.clone();
     opts.files = Arc::new(OsFiles);

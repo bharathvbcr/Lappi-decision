@@ -237,6 +237,7 @@ fn the_writer_binds_rows_to_a_produced_manifest_by_content_and_the_set_opens() {
         DataConfig::default(),
         dir.clone(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = Some(oracle()["corpus_rev"].as_str().expect("rev").to_owned());
     let reader = ShardReader::open(&out, &manifest, &opts).expect("opens through the door");
@@ -501,6 +502,7 @@ fn a_write_binding_some_rows_by_content_and_others_by_id_is_refused() {
         config: &config,
         repo_root: &dir,
         allow_not_run_snapshot: false,
+        run_target: &qd_train::pool_rule::RunTarget::this_host(),
         out: &out,
     };
     let Err(err) = stage(&req, pre.sequences, &pins) else {
@@ -593,5 +595,26 @@ fn qd_prep_shards_requires_corpus_rev_exclusions_sha256_and_qd_data() {
             "{omit} is named as required: {stderr}"
         );
         assert!(!dir.join("out").exists());
+    }
+}
+
+/// A synthetic-only manifest holds no `vani-agreed` entry, so the door's Mac-only rule (INT1 item
+/// f) does not apply: it opens for the Mac and for a cloud run alike.
+#[test]
+fn a_synthetic_only_manifest_opens_under_every_target() {
+    let (dir, manifest) = produced("any-target");
+    for t in [
+        qd_train::pool_rule::RunTarget::Mac,
+        qd_train::pool_rule::RunTarget::Cloud,
+    ] {
+        qd_train::held_out::open_training_manifest(
+            &manifest,
+            &DataConfig::default(),
+            &dir,
+            false,
+            &t,
+            &qd_train::files::OsFiles,
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", t.render()));
     }
 }

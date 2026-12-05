@@ -24,6 +24,7 @@ fn a_python_written_jd_family_choice_set_opens_and_reads() {
         DataConfig::default(),
         root.clone(),
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = Some("oracle-rev-0000000000000000000000000000000000".to_owned());
     opts.allow_stale_code = true;
