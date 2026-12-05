@@ -77,7 +77,7 @@ fn run_target_text_round_trips_unchanged() {
         assert_eq!(RunTarget::parse(raw).expect("parses").render(), raw);
     }
     assert!(RunTarget::parse("cloud-train-rows:").is_err());
-    assert!(RunTarget::parse("forge").is_err());
+    assert!(RunTarget::parse("gpu-host-a").is_err());
 }
 
 #[test]

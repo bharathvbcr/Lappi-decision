@@ -2,7 +2,7 @@
 //! (`qd-window-rows --path train`) and the shard writer after it (ruling DC-2 of 2026-12-05).
 //!
 //! **Mac-local only.** The manifest's format is [`FORMAT`], it names no exception, and its
-//! `run_target` is [`RUN_TARGET`]; there is no cloud or forge variant, and nothing here calls the
+//! `run_target` is [`RUN_TARGET`]; there is no cloud or other off-Mac variant, and nothing here calls the
 //! cloud-train-rows door. A transfer off the Mac is designed only when the owner's line exists.
 //!
 //! **One reader, one renderer.** Rows are selected exactly as `j5_export` selects them
