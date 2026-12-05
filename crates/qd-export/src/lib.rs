@@ -36,6 +36,7 @@ pub mod layout;
 pub mod lora_merge;
 pub mod refusal;
 pub mod safetensors;
+pub mod span_head_names;
 
 pub use calibration_gate::ExcludedFamily;
 pub use ensemble::{EnsembleRequest, EnsembleSummary, export_ensemble};

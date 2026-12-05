@@ -508,9 +508,11 @@ use qd_export::checkpoint_export::{
     ExportManifestRef, export_checkpoint,
 };
 use qd_export::lora_merge::{PinSource, verify_merged_release};
+use qd_train::ft_data::HostSpanHead;
 use qd_train::recipe::{LoraHostNames, OptimizerRecipe};
 use qd_train::run_control::{ConsumedPrefix, MonotonicClock, WallClockCap};
 use qd_train::schedule::LrSchedule;
+use qd_train::span_head::{PARAMETER_NAMES, SpanHead};
 use qd_train::step::ParamSpec;
 use qd_train::trainer::{
     BatchCounts, CheckpointPolicy, ConsumedBatch, Hooks, HostParams, MicroBatchPlan, MicroLoss,
@@ -519,6 +521,35 @@ use qd_train::trainer::{
 
 const SEED: u64 = 7;
 const SPAN_ENTRY: [&str; 1] = ["span_head.start"];
+
+/// The span head's host entries a checkpoint is trained with.
+#[derive(Clone, Copy)]
+enum SpanEntries {
+    /// One hand-named entry under the release's prefix, `span_head.start`.
+    HandNamed,
+    /// The real head's: what `qd_train::ft_data::HostSpanHead` registers (torch's bare names, at
+    /// their shapes), as the trainers train it.
+    RealHead,
+    /// The real head's, with the first one moved under `span_head.`: a mixed set.
+    Mixed,
+}
+
+impl SpanEntries {
+    fn specs(self, hidden: usize) -> Vec<ParamSpec> {
+        match self {
+            Self::HandNamed => vec![ParamSpec::new(SPAN_ENTRY[0], &[2])],
+            Self::RealHead | Self::Mixed => {
+                let head = HostSpanHead::new(SpanHead::zeros(hidden).expect("a zero head"))
+                    .expect("the real host span head");
+                let mut specs = head.entries();
+                if matches!(self, Self::Mixed) {
+                    specs[0].name = format!("span_head.{}", specs[0].name);
+                }
+                specs
+            }
+        }
+    }
+}
 
 struct CkptBatch(u64);
 
@@ -533,30 +564,36 @@ impl ConsumedBatch for CkptBatch {
     }
 }
 
-/// D17 (zeros at the start, as the trainer's) and one span-head entry, each stepped by a constant
-/// gradient; the adapters learn next-token rows through the provider.
+/// D17 (zeros at the start, as the trainer's) and the span head's entries, each stepped by a
+/// constant gradient; the adapters learn next-token rows through the provider.
 struct CkptObjective {
     hidden: usize,
+    span: Vec<ParamSpec>,
     values: Vec<Vec<f32>>,
     grads: Vec<Option<Vec<f32>>>,
 }
 
 impl CkptObjective {
-    fn new(hidden: usize) -> Self {
+    fn new(hidden: usize, span: Vec<ParamSpec>) -> Self {
+        let mut values = vec![vec![0.0; D17_ROWS * hidden]];
+        values.extend(
+            span.iter()
+                .map(|s| vec![0.25; s.shape.iter().product::<usize>()]),
+        );
         Self {
             hidden,
-            values: vec![vec![0.0; D17_ROWS * hidden], vec![0.25; 2]],
-            grads: vec![None, None],
+            grads: vec![None; values.len()],
+            span,
+            values,
         }
     }
 }
 
 impl HostParams for CkptObjective {
     fn entries(&self) -> Vec<ParamSpec> {
-        vec![
-            ParamSpec::new("d17.delta", &[D17_ROWS, self.hidden]),
-            ParamSpec::new(SPAN_ENTRY[0], &[2]),
-        ]
+        let mut e = vec![ParamSpec::new("d17.delta", &[D17_ROWS, self.hidden])];
+        e.extend(self.span.iter().cloned());
+        e
     }
 
     fn zero_grads(&mut self) {
@@ -637,13 +674,17 @@ impl Objective for CkptObjective {
     }
 }
 
-/// A trainer-written checkpoint of two optimizer steps over the tiny tower, under `root`.
-fn trained_checkpoint(root: &Path, base: &Path) -> PathBuf {
+/// A trainer-written checkpoint of two optimizer steps over the tiny tower, under `root`, its
+/// host holding D17 and the span head's entries spelled as `span` says.
+fn trained_checkpoint(root: &Path, base: &Path, span: SpanEntries) -> PathBuf {
     let tape = Tape::new(base);
     let hidden = tape.snapshot.config.tape_spec().hidden;
     let factors = synthetic_factors(base, &tape.targets, ALPHA);
     let mut provider = tape.open(base, 12, ALPHA, Some(&factors));
-    let mut objective = CkptObjective::new(hidden);
+    let specs = span.specs(hidden);
+    let span_names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
+    let span_refs: Vec<&str> = span_names.iter().map(String::as_str).collect();
+    let mut objective = CkptObjective::new(hidden, specs);
     let cfg = TrainConfig {
         schedule: LrSchedule::new(1e-2, 3, 1, 0.0).expect("schedule"),
         cap: WallClockCap::new(3600.0).expect("cap"),
@@ -665,7 +706,7 @@ fn trained_checkpoint(root: &Path, base: &Path) -> PathBuf {
     };
     let names = LoraHostNames {
         d17_entry: "d17.delta",
-        span_head: &SPAN_ENTRY,
+        span_head: &span_refs,
     };
     let batches = (0..2).map(|i| Ok::<_, TrainError>(CkptBatch(i)));
     let clock = MonotonicClock::new();
@@ -744,10 +785,14 @@ struct Exported {
 }
 
 fn exported_world(tag: &str) -> Exported {
+    exported_world_with(tag, SpanEntries::HandNamed)
+}
+
+fn exported_world_with(tag: &str, span: SpanEntries) -> Exported {
     let root = Temp::new(tag);
     let base = base_snapshot(&root.0);
     let base_sha = hex(sha256_file(&base.join("model.safetensors")).unwrap());
-    let ckpt = trained_checkpoint(&root.0, &base);
+    let ckpt = trained_checkpoint(&root.0, &base, span);
     let ledger = root.0.join("mac-ojas-int3.jsonl");
     std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, &base_sha))).unwrap();
     Exported {
@@ -1226,4 +1271,109 @@ fn an_eval_pre_pass_is_scored_on_the_cpu_with_logits_for_every_row() {
             r.i
         );
     }
+}
+
+// ---- The span head's host entries as the trainers write them (2026-12-05). ----------------------
+//
+// `HostSpanHead` registers torch's bare names (qd-train ft_data.rs), so every checkpoint a
+// trainer writes holds them in `host.f32`; the hand-named
+// `span_head.start` above is the release spelling. Both spellings export; a mixed set is refused.
+
+/// The export's adapter and D17 digests, and the manifest's sha256 with the one field that names
+/// a scratch path (`train_row.ledger`) blanked: what must not move when the host-entry rule is
+/// widened. Printed so the run before the change and the run after it can be compared.
+fn export_fingerprint(s: &qd_export::checkpoint_export::CheckpointExportSummary) -> String {
+    let mut m: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(s.out.join(EXPORT_MANIFEST_FILE)).unwrap()).unwrap();
+    m["train_row"]["ledger"] = serde_json::Value::from("");
+    let text = serde_json::to_vec(&m).unwrap();
+    let p = s.out.with_extension("manifest-sans-ledger.json");
+    std::fs::write(&p, text).unwrap();
+    format!(
+        "adapter={} d17={} manifest_sans_ledger={} dropped={:?}",
+        s.adapter_sha256,
+        s.d17_content_sha256,
+        hex(sha256_file(&p).unwrap()),
+        s.dropped
+    )
+}
+
+#[test]
+fn a_hand_named_prefixed_span_entry_still_exports_as_before() {
+    let w = exported_world("ckpt-prefixed");
+    let s = w
+        .export(&w.ckpt, "export")
+        .expect("the prefixed checkpoint's export");
+    assert_eq!(s.dropped, vec![SPAN_ENTRY[0].to_string()]);
+    // Compared across the runs before and after the host-entry rule moved.
+    println!("PREFIXED_EXPORT {}", export_fingerprint(&s));
+}
+
+#[test]
+fn a_checkpoint_with_the_real_span_head_host_entries_exports_merges_and_verifies() {
+    let w = exported_world_with("ckpt-real-head", SpanEntries::RealHead);
+    let state = qd_train::trainer::ResumeState::read(&w.ckpt)
+        .expect("the trainer's own reader takes its checkpoint");
+    let host: Vec<&str> = state.host_entries.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(
+        host,
+        ["d17.delta"]
+            .into_iter()
+            .chain(PARAMETER_NAMES)
+            .collect::<Vec<_>>(),
+        "the checkpoint holds what HostSpanHead registers"
+    );
+    let flat = w._root.0.join("ckpt-real-head-flat");
+    flatten(&w.ckpt, &flat);
+    for (ckpt, out, layout) in [
+        (w.ckpt.clone(), "export-nested", CheckpointLayout::Nested),
+        (flat, "export-flat", CheckpointLayout::Flat),
+    ] {
+        let s = w
+            .export(&ckpt, out)
+            .expect("a checkpoint with the real span head's host entries exports");
+        assert_eq!(s.layout, layout);
+        assert_eq!(
+            s.dropped,
+            PARAMETER_NAMES.map(String::from).to_vec(),
+            "the head's four entries are dropped, by name"
+        );
+        let manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(s.out.join(EXPORT_MANIFEST_FILE)).unwrap())
+                .unwrap();
+        assert_eq!(manifest["dropped_host_entries"]["count"], 4);
+        let adapter = SafeTensorsFile::open(&s.out.join(EXPORT_ADAPTER_FILE)).unwrap();
+        assert!(adapter.tensors().contains_key("d17.delta"));
+        for n in PARAMETER_NAMES {
+            assert!(!adapter.tensors().contains_key(n), "{n} is not exported");
+        }
+        let merged = w._root.0.join(format!("{out}-merged"));
+        let adapter_path = s.out.join(EXPORT_ADAPTER_FILE);
+        merge_lora(&MergeRequest {
+            base_snapshot: w.base.clone(),
+            base_sha256: w.base_sha.clone(),
+            adapter: adapter_path.clone(),
+            adapter_sha256: hex(sha256_file(&adapter_path).unwrap()),
+            rank: RANK,
+            alpha: ALPHA,
+            pins_from: Some(PinSource::ExportManifest(ExportManifestRef {
+                path: s.out.join(EXPORT_MANIFEST_FILE),
+                sha256: s.manifest_sha256.clone(),
+            })),
+            out: merged.clone(),
+        })
+        .expect("the merge through the export manifest");
+        verify_merged_release(&merged, None).expect("the merged release verifies");
+    }
+}
+
+#[test]
+fn a_checkpoint_mixing_bare_and_prefixed_span_entries_is_refused_naming_the_entry() {
+    let w = exported_world_with("ckpt-mixed-head", SpanEntries::Mixed);
+    let e = w
+        .export(&w.ckpt, "export")
+        .expect_err("a mixed set of span-head entries is refused");
+    let text = e.to_string();
+    assert!(text.contains("end_proj.weight"), "{text}");
+    assert!(!w._root.0.join("export").exists(), "nothing is written");
 }

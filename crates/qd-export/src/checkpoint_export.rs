@@ -24,8 +24,10 @@
 //!
 //! **What is exported.** The LoRA factors, F32, under their module names with the tower prefix
 //! [`TEXT_PREFIX`] stripped (the names `qd-merge-lora` reads), and `d17.delta`, the D17 readout's
-//! value from `host.f32` (never its AdamW moments). The span head's host entries (`span_head.*`)
-//! are dropped, and their names and count recorded. Anything else is refused.
+//! value from `host.f32` (never its AdamW moments). The span head's host entries are dropped, and
+//! their names and count recorded. They are spelled bare, as the trainers' `HostSpanHead`
+//! registers them, or under `span_head.`, never both in one checkpoint; the rule is
+//! [`crate::span_head_names`]. Anything else is refused.
 //!
 //! **Pins.** Rank, alpha and the base's sha256 come from the checkpoint (`adapters.safetensors`'s
 //! `ojas.adapter.*` metadata), cross-checked against the factor shapes; alpha must be a whole
@@ -45,6 +47,7 @@ use crate::export::{read_bounded, refuse};
 use crate::lora_merge::{D17_KEY, MAX_RANK, MAX_TRAIN_LEDGER_BYTES, TEXT_PREFIX};
 use crate::refusal::{Refusal, RefusalKind, Result};
 use crate::safetensors::{Dtype, PlannedTensor, SafeTensorsFile, Writer, sha256_file};
+use crate::span_head_names::{self, SPAN_HEAD_PREFIX};
 
 /// The manifest's format.
 pub const EXPORT_FORMAT: &str = "qd-checkpoint-adapter-export.v1";
@@ -65,8 +68,6 @@ const KEY_QUANT_FORMAT: &str = "ojas.adapter.quant.format";
 const ADAPTER_LAYOUT_VERSION: &str = "1";
 const ADAPTERS_FILE: &str = "adapters.safetensors";
 const MOMENTS_FILE: &str = "moments.safetensors";
-/// The host entry that is exported, and the prefix of those that are dropped.
-const SPAN_HEAD_PREFIX: &str = "span_head.";
 const D17_ROWS: usize = 17;
 const MAX_TRAINER_JSON_BYTES: u64 = 256 << 20;
 /// The adapter header key that records which layout the factors were read from.
@@ -422,7 +423,7 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
         }
     }
 
-    // The host: d17.delta [17, H] exported (its value only), span_head.* dropped, nothing else.
+    // The host: d17.delta [17, H] exported (its value only), the span head dropped, nothing else.
     let mut d17: Option<(Vec<usize>, &[f32])> = None;
     let mut dropped = Vec::new();
     for (e, v) in state.host_entries.iter().zip(&state.host_values) {
@@ -440,15 +441,19 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
                 return Err(ckpt_err(format!("{D17_KEY} holds a non-finite value {x}")));
             }
             d17 = Some((e.shape.clone(), v.as_slice()));
-        } else if e.name.starts_with(SPAN_HEAD_PREFIX) {
+        } else if span_head_names::classify(&e.name).is_some() {
             dropped.push(e.name.clone());
         } else {
             return Err(ckpt_err(format!(
-                "host entry {:?} is neither {D17_KEY} nor a {SPAN_HEAD_PREFIX}* entry",
-                e.name
+                "host entry {:?} is neither {D17_KEY} nor a span-head entry ({SPAN_HEAD_PREFIX}<name>, \
+                 or bare one of {:?})",
+                e.name,
+                span_head_names::PARAMETER_NAMES
             )));
         }
     }
+    span_head_names::span_head_set(dropped.iter().map(String::as_str))
+        .map_err(|e| ckpt_err(format!("{}: host.f32: {e}", ckpt.display())))?;
     let Some((d17_shape, d17_values)) = d17 else {
         return Err(ckpt_err(format!(
             "{}: host.f32 holds no {D17_KEY}; a registration-1 run trains D17 beside its \
