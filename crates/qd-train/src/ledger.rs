@@ -1006,7 +1006,7 @@ pub fn append_flat(path: &Path, row: &Value) -> Result<Value, LedgerError> {
 /// The six pinned, unchained J-track ledgers of `LEGACY_UNCHAINED_LEDGERS`
 /// (`python/qd_train/ledger.py`), by file name. Their bytes are pinned there; a chained line
 /// appended to one makes it BROKEN at the gate, so no writer here appends to a file of one of
-/// these names ([`append_chained`] refuses it before the file is opened).
+/// these names (`append_chained` refuses it before the file is opened).
 pub const LEGACY_UNCHAINED_LEDGERS: [&str; 6] = [
     "cuda-fla-attribution-quick-2026-11-19.jsonl",
     "job-model-j2-2026-11-11.jsonl",
