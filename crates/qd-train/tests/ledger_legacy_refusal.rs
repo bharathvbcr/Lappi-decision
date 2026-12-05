@@ -26,16 +26,29 @@ fn both_chained_writers_refuse_every_legacy_name_and_write_nothing() {
         let dir = scratch("absent");
         let path = dir.join("ledger").join(name);
         let e = append_flat(&path, &json!({"kind": "job-model-x"})).expect_err(name);
-        assert!(e.to_string().contains("LEGACY_UNCHAINED_LEDGERS"), "{name}: {e}");
-        let e = append_line(&path, "r1".into(), "2026-12-05T00:00:00+00:00".into(), |_| {
-            Ok("{}".into())
-        })
+        assert!(
+            e.to_string().contains("LEGACY_UNCHAINED_LEDGERS"),
+            "{name}: {e}"
+        );
+        let e = append_line(
+            &path,
+            "r1".into(),
+            "2026-12-05T00:00:00+00:00".into(),
+            |_| Ok("{}".into()),
+        )
         .expect_err(name);
-        assert!(e.to_string().contains("LEGACY_UNCHAINED_LEDGERS"), "{name}: {e}");
+        assert!(
+            e.to_string().contains("LEGACY_UNCHAINED_LEDGERS"),
+            "{name}: {e}"
+        );
         assert!(!path.exists(), "{name}: a refused write created the file");
 
         let present = scratch("present").join("ledger").join(name);
-        fs::write(&present, b"{\"kind\":\"job-model-x\",\"prev_row_hash\":null}\n").unwrap();
+        fs::write(
+            &present,
+            b"{\"kind\":\"job-model-x\",\"prev_row_hash\":null}\n",
+        )
+        .unwrap();
         let before = fs::read(&present).unwrap();
         append_flat(&present, &json!({"kind": "job-model-y"})).expect_err(name);
         assert_eq!(fs::read(&present).unwrap(), before, "{name}: bytes changed");
@@ -44,7 +57,9 @@ fn both_chained_writers_refuse_every_legacy_name_and_write_nothing() {
 
 #[test]
 fn another_name_is_an_ordinary_ledger_the_writer_extends() {
-    let path = scratch("other").join("ledger").join("job-model-j4-2026-12-05.jsonl");
+    let path = scratch("other")
+        .join("ledger")
+        .join("job-model-j4-2026-12-05.jsonl");
     append_flat(&path, &json!({"kind": "job-model-x"})).unwrap();
     append_flat(&path, &json!({"kind": "job-model-y"})).unwrap();
     assert_eq!(fs::read_to_string(&path).unwrap().lines().count(), 2);
