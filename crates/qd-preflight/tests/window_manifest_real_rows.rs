@@ -6,6 +6,13 @@
 //! cannot see `pool_policy` without a cycle. Synthetic fixtures only: the jd pre-pass of
 //! `crates/qd-prep/tests/fixtures/window-shards` with three rows marked real and renamed to the
 //! ruled id shape. No real row is read.
+//!
+//! macOS only: every test here starts from `window_manifest::produce`, which opens what it wrote
+//! through the door as this host (`RunTarget::this_host()`), so a manifest holding real rows is
+//! produced only by a macOS build. Off the Mac that refusal is asserted by qd-prep's
+//! `off_the_mac_a_ruled_real_row_is_refused_by_the_door` (tests/window_manifest.rs); the door
+//! calls below each name their target, so nothing here changes meaning by host.
+#![cfg(target_os = "macos")]
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
