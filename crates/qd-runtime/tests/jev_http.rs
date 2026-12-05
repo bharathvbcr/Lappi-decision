@@ -603,6 +603,20 @@ fn the_probability_sidecar_is_not_serialized_and_not_read_back() {
         .with_option_probabilities(vec![0.5, 0.1]);
     let wire = serde_json::to_value(&answer).unwrap();
     assert!(wire.get("option_probabilities").is_none(), "{wire}");
+    // The serialized answer is exactly the five wire keys, byte for byte what the same answer
+    // without the sidecar serializes to. The Python contract oracle (python/qd_wire/
+    // rust_source.py) leaves `#[serde(skip)]` fields out, so this is the side that pins it.
+    let mut keys: Vec<&String> = wire.as_object().unwrap().keys().collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["conformal_set", "degraded", "noul", "score", "value"]
+    );
+    let without = SlotAnswer::answered(SlotValue::Choice("x".into()), None, 0.4);
+    assert_eq!(
+        serde_json::to_vec(&answer).unwrap(),
+        serde_json::to_vec(&without).unwrap()
+    );
     let back: SlotAnswer = serde_json::from_value(wire).unwrap();
     assert_eq!(back.option_probabilities, None);
 }

@@ -191,3 +191,98 @@ def test_kind_and_the_serde_tag_are_cross_checked_inside_the_rust(derived):
     for kind in derived["refusal_kinds"]:
         assert kind == kind.lower()
         assert " " not in kind
+
+
+# -- serde(skip): a field serde never writes or reads is not on the wire ------------------------
+#
+# The oracle answers "what is on the wire". A field marked with the both-directions
+# `#[serde(skip)]` is neither serialized nor deserialized, so it is not part of the contract;
+# every other serde field attribute leaves the field on the wire in at least one direction and it
+# is kept. A field attribute the derivation cannot judge is a loud failure naming the struct and
+# the field, never a silent keep or drop.
+
+
+def _fields(body: str, name: str = "A") -> dict[str, str]:
+    from qd_wire.rust_source import extract_struct_fields
+
+    return extract_struct_fields(f"pub struct {name} {{\n{body}\n}}\n", name)
+
+
+def test_a_serde_skip_field_is_not_on_the_wire():
+    body = "    pub a: u32,\n    #[serde(skip)]\n    pub b: Option<Vec<f64>>,"
+    assert _fields(body) == {"a": "u32"}
+
+
+def test_serde_skip_is_read_in_a_combined_list_with_any_whitespace_and_on_the_fields_own_line():
+    for attr in (
+        "#[serde( skip )]",
+        "#[serde(default, skip)]",
+        "#[serde(skip,default)]",
+        '#[serde(\n        rename = "x",\n        skip\n    )]',
+    ):
+        assert _fields(f"    pub a: u32,\n    {attr}\n    pub b: f64,") == {"a": "u32"}, attr
+    assert _fields("    pub a: u32,\n    #[serde(skip)] pub b: f64,") == {"a": "u32"}
+
+
+def test_one_directional_and_other_serde_attributes_keep_the_field():
+    want = {"a": "u32", "b": "Option<f64>"}
+    for attr in (
+        '#[serde(skip_serializing_if = "Option::is_none")]',
+        "#[serde(skip_serializing)]",
+        "#[serde(skip_deserializing)]",
+        "#[serde(default)]",
+        '#[serde(rename = "skip")]',
+        "#[serde(flatten)]",
+        '#[serde(default, skip_serializing_if = "Option::is_none")]',
+        '#[serde(deserialize_with = "skip")]',
+    ):
+        assert _fields(f"    pub a: u32,\n    {attr}\n    pub b: Option<f64>,") == want, attr
+
+
+def test_a_field_with_several_attributes_is_dropped_only_when_one_of_them_is_skip():
+    kept = "    #[serde(default)]\n    #[allow(dead_code)]\n    pub b: f64,"
+    assert _fields("    pub a: u32,\n" + kept) == {"a": "u32", "b": "f64"}
+    dropped = '    #[serde(default)]\n    #[serde(rename = "x", skip)]\n    pub b: f64,'
+    assert _fields("    pub a: u32,\n" + dropped) == {"a": "u32"}
+
+
+def test_skip_on_another_structs_field_in_the_same_file_does_not_touch_this_one():
+    from qd_wire.rust_source import extract_struct_fields
+
+    src = (
+        "pub struct B {\n    pub x: u32,\n    #[serde(skip)]\n    pub b: f64,\n}\n"
+        "pub struct A {\n    pub a: u32,\n    pub b: f64,\n}\n"
+    )
+    assert extract_struct_fields(src, "A") == {"a": "u32", "b": "f64"}
+    assert extract_struct_fields(src, "B") == {"x": "u32"}
+
+
+def test_a_field_attribute_the_derivation_cannot_judge_is_a_loud_failure_naming_struct_and_field():
+    from qd_wire.rust_source import RustParseError
+
+    for attr in (
+        "#[serde(frobnicate)]",
+        "#[serde(skip = 1)]",
+        "#[serde]",
+        "#[cfg(test)]",
+        "#[cfg_attr(test, serde(skip))]",
+        "#[serde(skip",
+    ):
+        with pytest.raises(RustParseError, match=r"struct A.*\bb\b"):
+            _fields(f"    pub a: u32,\n    {attr}\n    pub b: f64,")
+
+
+def test_the_real_slot_answer_is_its_five_wire_fields(derived):
+    """Lane H's in-process `option_probabilities` (`#[serde(skip)]`) is not on the wire.
+
+    The Rust side pins the same five keys on a serialized answer that carries probabilities
+    (crates/qd-runtime/tests/answer_envelope_contract.rs).
+    """
+    assert derived["structs"]["SlotAnswer"] == contract.STRUCT_FIELDS["SlotAnswer"]
+    assert set(derived["structs"]["SlotAnswer"]) == {
+        "value",
+        "conformal_set",
+        "score",
+        "noul",
+        "degraded",
+    }
