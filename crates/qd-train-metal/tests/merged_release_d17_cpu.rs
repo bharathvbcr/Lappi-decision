@@ -23,8 +23,8 @@
 //! **The tolerance, stated before the first run (2026-12-04): rel-L2 of the 17 logits `<= 1e-3`,
 //! with the same argmax.** The first-order f32 rounding bound of a forward is about
 //! `u * sum_i n_i`, the unit roundoff `u = 2^-24` times the widths of the reductions on the path.
-//! For this tower (hidden 64, intermediate 128, GDN key 128 / value 32, attention 2 x 256 heads,
-//! o_proj 512 wide, T under 32) that sum is under 1,600, so about `1e-4`. `1e-3` allows a 10x
+//! For this tower (hidden 64, intermediate 128, GDN key 128 / value 128, attention 2 x 256 heads,
+//! o_proj 512 wide, T under 64) that sum is under 1,600, so about `1e-4`. `1e-3` allows a 10x
 //! amplification through the norms and softmaxes, and is still 14x tighter than lane B's
 //! merge-rounding-only gap on quick2 (0.0142, AUDIT/lappi-v2-2026-12-04/lane-b/RESULT.md): a merge
 //! that rounded away part of the update would not pass it. The test also asserts its own power:
@@ -52,10 +52,8 @@ use ojas_qwen35::Snapshot;
 use qd_export::bf16::bf16_bits_to_f32;
 use qd_export::lora_merge::{MergeRequest, TEXT_PREFIX, merge_lora};
 use qd_export::safetensors::{Dtype, PlannedTensor, SafeTensorsFile, Writer, sha256_file};
-use qd_export::{ExportRequest, export};
 use qd_train::d17::{D17, D17_ROWS};
 use qd_train::step::{BankMode, RowTargets, SequenceJob, StepError, StepProvider};
-use serde_json::Value;
 
 /// The tolerance on the rel-L2 of the 17 logits; see the module doc for why it is this value.
 const TOL: f64 = 1e-3;
@@ -87,48 +85,28 @@ impl Drop for Temp {
     }
 }
 
+/// qd-train's tiny published tower (`crates/qd-train/tests/fixtures/tiny-published`, the rung (b)
+/// fixture the Tape is checked against): a `qwen3_5` config with a `qwen3_5_text` text config, 4
+/// layers (3 GDN, 1 attention), hidden 64, vocab 64, the tower in bf16.
 fn tiny() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../qd-metal/tests/fixtures/span/tiny")
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../qd-train/tests/fixtures/tiny-published")
 }
 
 fn hex(b: [u8; 32]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
-/// The tiny fixture tower as a plain base snapshot: `qd_export::export` writes it as a release
-/// (as qd-metal's own tests do), and only the snapshot files are kept: config, tokenizer, weights.
+/// The tiny tower as a plain base snapshot: its config and its init weights as `model.safetensors`
+/// (the span head's f32 tensors ride along; the merge copies them as it copies any non-target).
 fn base_snapshot(root: &Path) -> PathBuf {
-    let snapshot = tiny().join("snapshot");
-    let manifest: Value = serde_json::from_slice(
-        &std::fs::read(tiny().join("source.safetensors.manifest.json")).unwrap(),
-    )
-    .unwrap();
-    let release = root.join("tiny-release");
-    export(&ExportRequest {
-        source: tiny().join("source.safetensors"),
-        source_manifest: Some(tiny().join("source.safetensors.manifest.json")),
-        base_snapshot: snapshot.clone(),
-        tokenizer_sha256: hex(sha256_file(&snapshot.join("tokenizer.json")).unwrap()),
-        expect_vocab_size: usize::try_from(manifest["vocab_size"].as_u64().unwrap()).unwrap(),
-        calibration: None,
-        calibration_report: None,
-        exclude_families: Vec::new(),
-        uncalibrated_reason: Some("tiny fixture: not served with a table".to_string()),
-        train_manifest: tiny().join("train.json"),
-        allow_extra: Vec::new(),
-        averaged_head_preregistration: None,
-        ft_ledger: None,
-        adapter_visibility: qd_export::AdapterVisibility::Public,
-        out: release.clone(),
-    })
-    .expect("the tiny fixture exports");
     let base = root.join("base");
     std::fs::create_dir_all(&base).unwrap();
-    for f in std::fs::read_dir(&snapshot).unwrap() {
-        let f = f.unwrap();
-        std::fs::copy(f.path(), base.join(f.file_name())).unwrap();
-    }
-    std::fs::copy(release.join("model.safetensors"), base.join("model.safetensors")).unwrap();
+    std::fs::copy(tiny().join("config.json"), base.join("config.json")).unwrap();
+    std::fs::copy(
+        tiny().join("init.safetensors"),
+        base.join("model.safetensors"),
+    )
+    .unwrap();
     base
 }
 
@@ -169,7 +147,11 @@ fn synthetic_factors(base: &Path, targets: &[LoraTarget], alpha: u32) -> Vec<Fac
             let mut b = vec![0f32; out * RANK];
             for (k, &flat) in order.iter().take(RANK).enumerate() {
                 let (o, i) = (flat / inp, flat % inp);
-                assert!(w[flat] != 0.0, "{}: a zero weight among the largest", t.name);
+                assert!(
+                    w[flat] != 0.0,
+                    "{}: a zero weight among the largest",
+                    t.name
+                );
                 a[k * inp + i] = 1.0;
                 // c W / s: W is bf16, s a power of two and c small, so this is exact in f32.
                 b[o * RANK + k] = (f64::from(C[k]) * f64::from(w[flat]) / s) as f32;
@@ -202,11 +184,25 @@ fn synthetic_d17(hidden: usize) -> Vec<f32> {
     d
 }
 
-fn write_adapter(path: &Path, factors: &[Factors], hidden: usize, d17: Option<&[f32]>, out_in: &[(usize, usize)]) {
+fn write_adapter(
+    path: &Path,
+    factors: &[Factors],
+    hidden: usize,
+    d17: Option<&[f32]>,
+    out_in: &[(usize, usize)],
+) {
     let mut tensors: Vec<(String, Vec<usize>, Vec<f32>)> = Vec::new();
     for (f, &(out, inp)) in factors.iter().zip(out_in) {
-        tensors.push((format!("{}.lora_A.weight", f.module), vec![RANK, inp], f.a.clone()));
-        tensors.push((format!("{}.lora_B.weight", f.module), vec![out, RANK], f.b.clone()));
+        tensors.push((
+            format!("{}.lora_A.weight", f.module),
+            vec![RANK, inp],
+            f.a.clone(),
+        ));
+        tensors.push((
+            format!("{}.lora_B.weight", f.module),
+            vec![out, RANK],
+            f.b.clone(),
+        ));
     }
     if let Some(d) = d17 {
         tensors.push(("d17.delta".to_string(), vec![D17_ROWS, hidden], d.to_vec()));
@@ -348,7 +344,9 @@ fn rel_l2(a: &[f32], b: &[f32]) -> f64 {
 }
 
 fn softmax(v: &[f32]) -> Vec<f64> {
-    let top = v.iter().fold(f64::NEG_INFINITY, |m, x| m.max(f64::from(*x)));
+    let top = v
+        .iter()
+        .fold(f64::NEG_INFINITY, |m, x| m.max(f64::from(*x)));
     let e: Vec<f64> = v.iter().map(|x| (f64::from(*x) - top).exp()).collect();
     let z: f64 = e.iter().sum();
     e.into_iter().map(|x| x / z).collect()
@@ -358,11 +356,19 @@ fn argmax(v: &[f32]) -> usize {
     (1..v.len()).fold(0, |best, j| if v[j] > v[best] { j } else { best })
 }
 
-/// Prompts over the tiny vocabulary (`tokenizer.json`): a code-defect choice prompt ending at
-/// `qd_answer`, and a shorter one.
+/// The 17 answer ids of the readout, A..P then noul: distinct ids of the tiny vocabulary (64).
+const ANSWER_IDS: [u32; D17_ROWS] = [
+    40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56,
+];
+
+/// Two prompts over the tiny vocabulary (ids 1..63; the tower is synthetic, so any ids serve),
+/// one ending on an answer id.
 const PROMPTS: [&[u32]; 2] = [
-    &[18, 19, 20, 25, 26, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 35, 41, 37, 42, 39, 47, 48, 49, 50, 51, 52, 53, 59, 60, 28, 61, 62, 63, 1, 64, 2, 65, 3, 66, 4, 67, 17, 68, 69, 70],
-    &[18, 19, 20, 48, 55, 56, 57, 58, 59, 60, 28, 61, 62, 63, 1, 64, 2, 65, 17, 68, 69, 70],
+    &[
+        3, 9, 27, 17, 51, 25, 11, 33, 37, 47, 29, 23, 5, 15, 45, 7, 21, 63, 61, 55, 1, 2, 3, 4, 6,
+        8, 10, 12, 14, 16, 18, 20, 22, 24, 26, 28, 30, 32, 34, 36, 38, 40,
+    ],
+    &[19, 38, 13, 26, 52, 41, 18, 36, 9, 58, 60, 31, 62, 57, 56],
 ];
 
 #[test]
@@ -371,9 +377,7 @@ fn a_merged_release_scores_the_d17_distribution_of_the_lora_composed_forward() {
     let base = base_snapshot(&root.0);
     let tape = Tape::new(&base);
     let hidden = tape.snapshot.config.tape_spec().hidden;
-    let ids = *qd_metal::tokenizer::QwenTokenizer::load(&base.join("tokenizer.json"))
-        .unwrap()
-        .letter_ids();
+    let ids = ANSWER_IDS;
     let out_in: Vec<(usize, usize)> = tape
         .targets
         .iter()
@@ -457,11 +461,26 @@ fn a_merged_release_scores_the_d17_distribution_of_the_lora_composed_forward() {
         let hp = last_hidden(&mut plain, prompt);
         let h2 = last_hidden(&mut merged_alpha2, prompt);
         for (what, moved) in [
-            ("the adapter alone", rel_l2(&d17_logits(&base, ids, &delta, &hp), &want)),
-            ("D17 alone", rel_l2(&d17_logits(&base, ids, &zero, &hc), &want)),
-            ("alpha doubled", rel_l2(&d17_logits(&alpha2_release, ids, &served_delta, &h2), &want)),
-            ("noul swapped with P", rel_l2(&d17_logits(&release, ids, &swapped, &hm), &want)),
-            ("D17 zeroed", rel_l2(&d17_logits(&release, ids, &zero, &hm), &want)),
+            (
+                "the adapter alone",
+                rel_l2(&d17_logits(&base, ids, &delta, &hp), &want),
+            ),
+            (
+                "D17 alone",
+                rel_l2(&d17_logits(&base, ids, &zero, &hc), &want),
+            ),
+            (
+                "alpha doubled",
+                rel_l2(&d17_logits(&alpha2_release, ids, &served_delta, &h2), &want),
+            ),
+            (
+                "noul swapped with P",
+                rel_l2(&d17_logits(&release, ids, &swapped, &hm), &want),
+            ),
+            (
+                "D17 zeroed",
+                rel_l2(&d17_logits(&release, ids, &zero, &hm), &want),
+            ),
         ] {
             println!("prompt {n}: {what} moves the logits by rel-L2 {moved:.3e}");
             assert!(
