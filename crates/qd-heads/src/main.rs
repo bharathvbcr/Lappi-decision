@@ -271,7 +271,7 @@ enum Cmd {
     },
     /// Registration 1's training rows as text for `qd-window-rows` (ruling DC-2): the agreed
     /// train rows and the floor, less the exclusion list, as `row_id` + wire `request` lines.
-    /// Mac-local: no exception, no cloud or forge target. Prints counts only.
+    /// Mac-local: no exception, no cloud or other off-Mac target. Prints counts only.
     R1Export {
         /// A lappi-job-preregistration.v1 file whose row pins hold the pool and floor, inside the
         /// repo whose clean HEAD the manifest names.
