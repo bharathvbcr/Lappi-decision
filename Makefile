@@ -241,6 +241,11 @@ SHARD_DIR        ?=
 # binary refuses. Defaulting it to mac here would make this Makefile claim where a run trains.
 # Any other value is passed through and is a usage error in the binary.
 RUN_TARGET       ?=
+# The train manifest of the TRAIN_SHARDS set, passed as `qd-train-data --manifest` only when set.
+# Unset, the binary looks for <set>/../../data/pool/train.json; a set whose manifest lives elsewhere
+# (a produced window manifest) then leaves the manifest tiers, mac_only among them, NotRun. Optional
+# and with no default: unset is passed as unset, and NOT_RUN keeps its meaning.
+TRAIN_DATA_MANIFEST ?=
 
 # preflight-release arguments. All three are required; none has a default. The release-check step
 # runs `qd-release-check check`, whose `ledger_binding` line FAILS a release whose manifest has no
@@ -281,7 +286,7 @@ qdrun = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: $(1) - carg
 need  = if [ -z "$(strip $(2))" ]; then printf 'NotRun: $(1) - $(3) is not set; this check has no default and did not run.\n'; exit $(NOT_RUN); fi;
 
 BASE_FRESH_CMD     = $(call qdrun,qd-base-fresh) --repo "$(REPO)" --into "$(BASE_INTO)"
-TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
+TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(if $(strip $(TRAIN_DATA_MANIFEST)),--manifest "$(strip $(TRAIN_DATA_MANIFEST))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
 PREREG_BIND_CMD    = $(call need,qd-prereg-bind,$(PREREG),PREREG) $(call need,qd-prereg-bind,$(SHARD_DIR),SHARD_DIR) $(call qdrun,qd-prereg-bind) --prereg "$(PREREG)" --shard-dir "$(SHARD_DIR)" --repo "$(REPO)"
 RELEASE_CHECK_CMD  = $(call need,qd-release-check,$(RELEASE_DIR),RELEASE_DIR) $(call need,qd-release-check,$(REPLAY_RESULTS),REPLAY_RESULTS) $(call need,qd-release-check,$(MIN_ANSWERED),MIN_ANSWERED) $(call need,qd-release-check,$(FT_LEDGER),FT_LEDGER) $(call qdrun,qd-release-check) check --release "$(RELEASE_DIR)" --results "$(REPLAY_RESULTS)" --min-answered "$(MIN_ANSWERED)" --repo "$(REPO)" --ft-ledger "$(FT_LEDGER)" $(if $(strip $(TRAIN_MANIFEST)),--train-manifest "$(TRAIN_MANIFEST)")
 CITE_CMD           = $(call qdrun,qd-cite) --root "$(REPO)"
