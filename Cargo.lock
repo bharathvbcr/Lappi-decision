@@ -833,6 +833,7 @@ dependencies = [
  "libloading",
  "qd-export",
  "qd-prep",
+ "qd-train",
  "serde",
  "serde_json",
  "sha2",

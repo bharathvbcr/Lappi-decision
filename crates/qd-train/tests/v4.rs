@@ -62,7 +62,12 @@ fn ledger_row() -> Value {
 }
 
 fn open(out: &Path, split: &str, rev: &str) -> ShardReader {
-    let mut opts = ShardOpen::new(DataConfig::default(), out.to_path_buf(), qd_data_dir());
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        out.to_path_buf(),
+        qd_data_dir(),
+        qd_train::pool_rule::RunTarget::this_host(),
+    );
     opts.expect_rev = Some(rev.to_owned());
     ShardReader::open(
         &out.join("shards").join(split),
@@ -268,6 +273,7 @@ fn v4_held_out_manifest_is_refused_before_a_byte_of_it_is_read() {
         &DataConfig::default(),
         &out,
         false,
+        &qd_train::pool_rule::RunTarget::this_host(),
         files.as_ref(),
     )
     .expect_err("the v4 held-out manifest must be refused");
@@ -282,7 +288,12 @@ fn v4_held_out_manifest_is_refused_before_a_byte_of_it_is_read() {
     );
     // And the real train set under a held-out root is refused before its 1.2 GB are touched.
     let files = CountingFiles::new();
-    let mut opts = ShardOpen::new(DataConfig::default(), out.clone(), qd_data_dir());
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        out.clone(),
+        qd_data_dir(),
+        qd_train::pool_rule::RunTarget::this_host(),
+    );
     opts.config = DataConfig::new(
         DataConfig::default().held_out_families().to_vec(),
         vec![PathBuf::from("shards")],

@@ -157,6 +157,15 @@ pub enum DoorError {
         /// What is wrong.
         detail: String,
     },
+    /// Real Vani rows asked to train somewhere other than the Mac, or into a public adapter
+    /// (`crate::pool_rule::check_mac_only`).
+    #[error("{path}: {detail}")]
+    MacOnly {
+        /// The manifest.
+        path: PathBuf,
+        /// What the rule refused.
+        detail: String,
+    },
     /// The path could not be resolved or read.
     #[error("{path}: {source}")]
     Io {
@@ -1189,6 +1198,10 @@ struct RawEntry {
     #[serde(default)]
     #[allow(dead_code)]
     obligations: Vec<String>,
+    /// The optional `source` a pool row may also name (`pool_policy::scan_manifest` reads it);
+    /// only a string is read, as there.
+    #[serde(default)]
+    source: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -1210,6 +1223,9 @@ struct RawManifest {
     held_out_families: Vec<String>,
     #[serde(default)]
     status: Value,
+    /// Not part of the hashed body: the adapter the manifest may train (`pool_rule`).
+    #[serde(default)]
+    adapter_visibility: Option<Value>,
 }
 
 /// A manifest the door admitted, and the checks that cleared it (`TrainingData`).
@@ -1433,11 +1449,17 @@ fn sorted(items: &[String]) -> Vec<String> {
 /// Layers 1-2 run on the path **before the file is opened**; layers 3-4 and the snapshot
 /// status run on its contents. `allow_not_run_snapshot` admits a snapshot whose own status is
 /// `not_run`, deliberately; nothing admits one that ran and failed.
+///
+/// `run_target` is where the caller trains; production callers pass
+/// [`RunTarget::this_host`](crate::pool_rule::RunTarget::this_host). A manifest holding any
+/// `vani-agreed` entry opens only for the Mac and only when it states
+/// `adapter_visibility: "private"` ([`crate::pool_rule::check_mac_only`]).
 pub fn open_training_manifest(
     path: &Path,
     config: &DataConfig,
     repo_root: &Path,
     allow_not_run_snapshot: bool,
+    run_target: &crate::pool_rule::RunTarget,
     files: &dyn ShardFiles,
 ) -> Result<TrainingManifest, DoorError> {
     assert_path_not_held_out(path, config, repo_root)?;
@@ -1454,6 +1476,21 @@ pub fn open_training_manifest(
     })?;
     drop(bytes);
     let data_snapshot_hash = verify_manifest(&raw, path, config)?;
+    crate::pool_rule::check_mac_only(
+        raw.entries.iter().map(|e| {
+            (
+                e.source_id.as_str(),
+                e.licence_id.as_str(),
+                e.source.as_ref().and_then(Value::as_str),
+            )
+        }),
+        raw.adapter_visibility.as_ref(),
+        run_target,
+    )
+    .map_err(|detail| DoorError::MacOnly {
+        path: path.to_path_buf(),
+        detail,
+    })?;
     let status = parse_tristate(&raw.status, &format!("{}:status", path.display()))?;
     match &status {
         TriState::NotRun { reason } if !allow_not_run_snapshot => {

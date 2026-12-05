@@ -175,6 +175,7 @@ fn open(set: &str, dir: &Path) -> ShardReader {
         DataConfig::default(),
         root.clone(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = Some(oracle()["corpus_rev"].as_str().expect("rev").to_owned());
     // The fixture is frozen; its qd_data fingerprint drifts as the package changes. The check
@@ -295,6 +296,7 @@ fn an_edited_window_record_fails_the_header_hash() {
         DataConfig::default(),
         root.clone(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.allow_stale_code = true;
     let Err(err) = ShardReader::open(&out, &root.join("data/pool/train.json"), &opts) else {
@@ -328,6 +330,7 @@ fn an_interrupted_write_leaves_nothing_the_reader_opens() {
         config: &config,
         repo_root: &root,
         allow_not_run_snapshot: false,
+        run_target: &qd_train::pool_rule::RunTarget::this_host(),
         out: &out,
     };
     let pins = pins(&pre);
@@ -340,7 +343,12 @@ fn an_interrupted_write_leaves_nothing_the_reader_opens() {
         "the set's directory does not exist before the rename"
     );
     assert!(partial.exists());
-    let mut opts = ShardOpen::new(DataConfig::default(), root.clone(), root.clone());
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        root.clone(),
+        root.clone(),
+        qd_train::pool_rule::RunTarget::this_host(),
+    );
     opts.allow_stale_code = true;
     assert!(ShardReader::open(&out, &manifest, &opts).is_err());
     let again = stage(&req, pre.sequences.clone(), &pins);
@@ -628,6 +636,7 @@ fn a_nan_loss_weight_handed_to_the_format_writer_is_refused() {
         config: &config,
         repo_root: &root,
         allow_not_run_snapshot: false,
+        run_target: &qd_train::pool_rule::RunTarget::this_host(),
         out: &out,
     };
     let pins = pins(&pre);
@@ -654,6 +663,7 @@ fn a_dry_run_set_opens_through_the_trainers_reader() {
         DataConfig::default(),
         dir.clone(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = Some("lane-s-dryrun".to_owned());
     let reader = ShardReader::open(&dir.join("shards"), &dir.join("manifest-train.json"), &opts)

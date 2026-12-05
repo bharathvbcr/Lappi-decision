@@ -479,8 +479,46 @@ pub fn read_prepass(
     })
 }
 
+/// A set that trains any registration-1 family must name the corpus revision its rows were read at,
+/// the exclusion list they passed through (a lower-case sha256) and the shard-content code that
+/// produced it (a non-empty code fingerprint). Without them the reader can only report those checks
+/// as not run, so the set is refused before anything is read or written.
+pub fn check_registration_1_pins(inp: &Inputs<'_>) -> Result<(), String> {
+    let r1 = inp
+        .families
+        .iter()
+        .any(|(f, _)| REGISTRATION_1_FAMILIES.iter().any(|(r, _)| r == f));
+    if !r1 {
+        return Ok(());
+    }
+    let mut missing = Vec::new();
+    if inp.corpus_rev.trim().is_empty() {
+        missing.push("corpus_rev (--corpus-rev)");
+    }
+    let x = &inp.exclusions_sha256;
+    if x.len() != 64
+        || !x
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        missing.push("exclusions_sha256 (--exclusions-sha256, a lower-case sha256)");
+    }
+    if inp.code_fingerprint.is_empty() {
+        missing.push("code fingerprint (--qd-data)");
+    }
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "a registration 1 shard set must state {}; refusing to write {}",
+        missing.join(", "),
+        inp.out.display()
+    ))
+}
+
 /// Read the pre-pass and write the shard set. Returns the header written.
 pub fn write(inp: &Inputs<'_>) -> Result<ShardHeader, String> {
+    check_registration_1_pins(inp)?;
     let mut prepass = read_prepass(inp.prepass, &inp.answer_ids, inp.families)?;
     if inp.content_binding == ContentBinding::PrepassRowLine {
         for (s, sha) in prepass.sequences.iter_mut().zip(&prepass.line_sha256) {
@@ -509,11 +547,13 @@ pub fn write(inp: &Inputs<'_>) -> Result<ShardHeader, String> {
         created_at: inp.created_at.clone(),
         buckets: None,
     };
+    let run_target = qd_train::pool_rule::RunTarget::this_host();
     let req = WriteRequest {
         manifest: inp.manifest,
         config: inp.config,
         repo_root: inp.repo_root,
         allow_not_run_snapshot: inp.allow_not_run_snapshot,
+        run_target: &run_target,
         out: inp.out,
     };
     write_shard_set(&req, prepass.sequences, &pins).map_err(|e| e.to_string())

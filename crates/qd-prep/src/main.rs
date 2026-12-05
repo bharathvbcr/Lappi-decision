@@ -82,7 +82,7 @@
 //!   one downloaded v6 dataset as a decision pool (see `qd_prep::convert`), the same pool shape
 //!   `decisions` writes; `swe-rebench-filter` and `injections` write a view and a corpus.
 //! - `qd-prep shards --prepass DIR --manifest M --repo-root R --answer-ids ID,...x17
-//!   --vocab-size N --out DIR [--corpus-rev REV] [--exclusions-sha256 HEX] [--qd-data DIR]`: a
+//!   --vocab-size N --out DIR --corpus-rev REV --exclusions-sha256 HEX --qd-data DIR`: a
 //!   `qd-window-rows` pre-pass written as a choice shard set through `qd_train::shard_writer` (see
 //!   `qd_prep::window_shards`); `DIR` must not exist, and appears whole or not at all. The
 //!   manifest's `content_hash` must be each row's `rows.jsonl` line digest.
@@ -266,15 +266,15 @@ struct ShardsIo {
     /// The shard directory to create.
     #[arg(long)]
     out: PathBuf,
-    /// A `qd_data` directory whose shard-content modules are fingerprinted into the header.
-    /// Absent records no fingerprint, which the reader reports as not run.
+    /// The `qd_data` directory whose shard-content modules are fingerprinted into the header.
+    /// Required: every family this command writes is a registration-1 family.
     #[arg(long)]
-    qd_data: Option<PathBuf>,
-    /// The revision the rows were read at; absent records none.
-    #[arg(long, default_value = "")]
+    qd_data: PathBuf,
+    /// The revision the rows were read at. Required, as above.
+    #[arg(long)]
     corpus_rev: String,
-    /// sha256 of the exclusion list the rows passed through; absent records none.
-    #[arg(long, default_value = "")]
+    /// sha256 of the exclusion list the rows passed through. Required, as above.
+    #[arg(long)]
     exclusions_sha256: String,
     /// Admit a manifest whose snapshot status is not_run, deliberately.
     #[arg(long)]
@@ -845,14 +845,9 @@ fn run_shards(io: &ShardsIo) -> Result<String, String> {
     use qd_prep::window_shards as ws;
     // The fingerprint rule the reader checks a recorded fingerprint under.
     const FINGERPRINT_RULE: u64 = 3;
-    let (code_fingerprint, code_fingerprint_version) = match &io.qd_data {
-        Some(dir) => (
-            qd_train::shards::shard_code_fingerprint(dir, FINGERPRINT_RULE)
-                .map_err(|e| e.to_string())?,
-            FINGERPRINT_RULE,
-        ),
-        None => (Default::default(), 1),
-    };
+    let code_fingerprint = qd_train::shards::shard_code_fingerprint(&io.qd_data, FINGERPRINT_RULE)
+        .map_err(|e| e.to_string())?;
+    let code_fingerprint_version = FINGERPRINT_RULE;
     let config = qd_train::held_out::DataConfig::default();
     let header = ws::write(&ws::Inputs {
         prepass: &io.prepass,

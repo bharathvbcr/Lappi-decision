@@ -60,6 +60,11 @@ fn lines(path: &Path) -> Vec<Map<String, Value>> {
 
 /// A rows-export manifest (`qd-r1-text-rows.v1`) describing the pre-pass's rows.
 fn rows_manifest(prepass: &Path, dir: &Path) -> PathBuf {
+    rows_manifest_as(prepass, dir, "qd-r1-text-rows.v1")
+}
+
+/// A rows-export manifest of the given format describing the pre-pass's rows.
+fn rows_manifest_as(prepass: &Path, dir: &Path, format: &str) -> PathBuf {
     let summary: Value =
         serde_json::from_slice(&std::fs::read(prepass.join("summary.json")).expect("s"))
             .expect("summary");
@@ -76,7 +81,7 @@ fn rows_manifest(prepass: &Path, dir: &Path) -> PathBuf {
         }
     }
     let m = json!({
-        "format": "qd-r1-text-rows.v1",
+        "format": format,
         "run_target": "mac-local",
         "split": "train",
         "redacted": true,
@@ -116,7 +121,38 @@ fn answer_ids() -> [u32; ANSWER_ROWS] {
     ids.try_into().expect("17")
 }
 
+/// The pins `qd-prep shards` takes for a registration-1 set: the oracle's corpus revision and
+/// exclusion digest, and the fingerprint of this checkout's `python/qd_data` under rule 3.
+struct R1Pins {
+    corpus_rev: String,
+    exclusions_sha256: String,
+    code_fingerprint: BTreeMap<String, String>,
+}
+
+fn qd_data() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data")
+}
+
+fn r1_pins() -> R1Pins {
+    let o = oracle();
+    R1Pins {
+        corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
+        exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
+        code_fingerprint: qd_train::shards::shard_code_fingerprint(&qd_data(), 3)
+            .expect("python/qd_data fingerprints under rule 3"),
+    }
+}
+
 fn write_shards(prepass: &Path, manifest: &Path, out: &Path) -> Result<ShardHeader, String> {
+    write_shards_pinned(prepass, manifest, out, &r1_pins())
+}
+
+fn write_shards_pinned(
+    prepass: &Path,
+    manifest: &Path,
+    out: &Path,
+    pins: &R1Pins,
+) -> Result<ShardHeader, String> {
     let fam = families();
     let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
     let o = oracle();
@@ -130,10 +166,10 @@ fn write_shards(prepass: &Path, manifest: &Path, out: &Path) -> Result<ShardHead
         vocab_size: o["vocab_size"].as_u64().expect("vocab"),
         families: &fam_ref,
         content_binding: ContentBinding::PrepassRowLine,
-        code_fingerprint: BTreeMap::new(),
-        code_fingerprint_version: 1,
-        corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
-        exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
+        code_fingerprint: pins.code_fingerprint.clone(),
+        code_fingerprint_version: 3,
+        corpus_rev: pins.corpus_rev.clone(),
+        exclusions_sha256: pins.exclusions_sha256.clone(),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         out,
     })
@@ -183,6 +219,10 @@ fn a_synthetic_pre_pass_gets_a_manifest_the_door_opens() {
         assert_eq!(e["licence_id"], "synthetic-by-rule");
         assert_eq!(e["host"], "local");
     }
+    assert!(
+        m.get("adapter_visibility").is_none(),
+        "a synthetic-only manifest records no adapter_visibility"
+    );
     assert_eq!(m["status"]["state"], "ran");
     assert_eq!(m["status"]["passed"], true);
 }
@@ -197,6 +237,7 @@ fn the_writer_binds_rows_to_a_produced_manifest_by_content_and_the_set_opens() {
         DataConfig::default(),
         dir.clone(),
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = Some(oracle()["corpus_rev"].as_str().expect("rev").to_owned());
     let reader = ShardReader::open(&out, &manifest, &opts).expect("opens through the door");
@@ -274,37 +315,153 @@ fn rows_export_counts_that_disagree_are_refused() {
     assert!(err.contains("by_source"), "{err}");
 }
 
-#[test]
-fn a_real_row_is_refused_until_the_lead_rules() {
-    // A copy of the pre-pass with its first row marked real, kept self-consistent.
-    let dir = scratch("real");
+/// A self-consistent copy of the jd pre-pass in `dir/prepass` with row `i` given `source` and, when
+/// named, a new row id (in both files). Synthetic text marked real; no real row is read.
+fn relabeled(dir: &Path, edits: &[(usize, &str, Option<String>)]) -> PathBuf {
     let pre = dir.join("prepass");
     std::fs::create_dir_all(&pre).expect("dir");
     let mut rows = lines(&jd_prepass().join("rows.jsonl"));
-    rows[0].insert("source".into(), "real".into());
-    let mut body = Vec::new();
-    for r in &rows {
-        body.extend(serde_json::to_vec(r).expect("json"));
-        body.push(b'\n');
+    let mut wins = lines(&jd_prepass().join("window.jsonl"));
+    for (i, source, id) in edits {
+        rows[*i].insert("source".into(), (*source).into());
+        if let Some(id) = id {
+            rows[*i].insert("row_id".into(), id.as_str().into());
+            wins[*i].insert("row_id".into(), id.as_str().into());
+        }
     }
-    std::fs::write(pre.join("rows.jsonl"), &body).expect("rows");
-    std::fs::copy(jd_prepass().join("window.jsonl"), pre.join("window.jsonl")).expect("window");
+    let join = |v: &[Map<String, Value>]| {
+        let mut body = Vec::new();
+        for r in v {
+            body.extend(serde_json::to_vec(r).expect("json"));
+            body.push(b'\n');
+        }
+        body
+    };
+    let (rows_body, win_body) = (join(&rows), join(&wins));
+    std::fs::write(pre.join("rows.jsonl"), &rows_body).expect("rows");
+    std::fs::write(pre.join("window.jsonl"), &win_body).expect("window");
     let mut summary: Map<String, Value> =
         serde_json::from_slice(&std::fs::read(jd_prepass().join("summary.json")).expect("s"))
             .expect("summary");
-    let sha = qd_runtime::hex(&qd_runtime::sha256(&body));
-    summary.insert("rows_out_sha256".into(), sha.clone().into());
-    summary.insert("rows_in_sha256".into(), sha.into());
+    let sha = |b: &[u8]| qd_runtime::hex(&qd_runtime::sha256(b));
+    summary.insert("rows_out_sha256".into(), sha(&rows_body).into());
+    summary.insert("rows_in_sha256".into(), sha(&rows_body).into());
+    summary.insert("window_jsonl_sha256".into(), sha(&win_body).into());
     std::fs::write(
         pre.join("summary.json"),
         serde_json::to_vec_pretty(&summary).expect("s"),
     )
     .expect("s");
-    let rm = rows_manifest(&pre, &dir);
+    pre
+}
+
+/// Row `i`'s rows.jsonl `slot` value (its family id), the last segment of a ruled real id.
+fn slot_of(i: usize) -> String {
+    let rows = lines(&jd_prepass().join("rows.jsonl"));
+    rows[i]["slot"].as_str().expect("slot").to_owned()
+}
+
+/// Row `i`'s short slot name in the jd fixture's request.
+fn slot_name_of(i: usize) -> String {
+    let rows = lines(&jd_prepass().join("rows.jsonl"));
+    rows[i]["request"]["slots"][0]["name"]
+        .as_str()
+        .expect("slot name")
+        .to_owned()
+}
+
+/// Under a v1 rows export a real row is refused as before ruling DC-3: its id may be a posting-key
+/// digest, which only a v2 export rules out.
+#[test]
+fn a_real_row_is_refused_until_the_lead_rules() {
+    let dir = scratch("real");
+    let pre = relabeled(&dir, &[(0, "real", None)]);
+    let rm = rows_manifest_as(&pre, &dir, "qd-r1-text-rows.v1");
     let out = dir.join("train.json");
     let err = produce(&pre, &rm, &out).expect_err("refused");
     assert!(err.contains("posting key"), "{err}");
     assert!(!out.exists() && !dir.join("train.json.partial").exists());
+}
+
+#[test]
+fn a_real_row_with_a_ruled_id_is_still_refused_under_a_v1_export() {
+    let dir = scratch("real-v1-ruled-id");
+    let id = format!("vani-agreed:000001:{}", slot_of(0));
+    let pre = relabeled(&dir, &[(0, "real", Some(id))]);
+    let rm = rows_manifest_as(&pre, &dir, "qd-r1-text-rows.v1");
+    let out = dir.join("train.json");
+    let err = produce(&pre, &rm, &out).expect_err("refused");
+    assert!(err.contains("qd-r1-text-rows.v2"), "{err}");
+    assert!(!out.exists() && !dir.join("train.json.partial").exists());
+}
+
+#[test]
+fn a_real_row_whose_id_is_a_digest_is_refused_under_a_v2_export() {
+    let dir = scratch("real-v2-digest");
+    let id = format!("vani-agreed:{}:0123456789abcdef", slot_of(0));
+    let pre = relabeled(&dir, &[(0, "real", Some(id))]);
+    let rm = rows_manifest_as(&pre, &dir, "qd-r1-text-rows.v2");
+    let out = dir.join("train.json");
+    let err = produce(&pre, &rm, &out).expect_err("refused");
+    assert!(err.contains("vani-agreed:NNNNNN:"), "{err}");
+    assert!(!out.exists() && !dir.join("train.json.partial").exists());
+}
+
+#[test]
+fn a_real_row_whose_id_names_another_slot_is_refused_under_a_v2_export() {
+    let dir = scratch("real-v2-slot");
+    let pre = relabeled(
+        &dir,
+        &[(0, "real", Some("vani-agreed:000001:not_its_slot".into()))],
+    );
+    let rm = rows_manifest_as(&pre, &dir, "qd-r1-text-rows.v2");
+    let out = dir.join("train.json");
+    let err = produce(&pre, &rm, &out).expect_err("refused");
+    assert!(err.contains("vani-agreed:NNNNNN:"), "{err}");
+}
+
+/// The id's last segment is the row's rows.jsonl slot value, byte for byte; the short slot name is
+/// not it.
+#[test]
+fn a_real_row_whose_id_ends_in_the_short_slot_name_is_refused_under_a_v2_export() {
+    let dir = scratch("real-v2-short-slot");
+    assert_ne!(
+        slot_of(0),
+        slot_name_of(0),
+        "the fixture tells the two apart"
+    );
+    let id = format!("vani-agreed:000001:{}", slot_name_of(0));
+    let pre = relabeled(&dir, &[(0, "real", Some(id))]);
+    let rm = rows_manifest_as(&pre, &dir, "qd-r1-text-rows.v2");
+    let out = dir.join("train.json");
+    let err = produce(&pre, &rm, &out).expect_err("refused");
+    assert!(err.contains("vani-agreed:NNNNNN:"), "{err}");
+    assert!(!out.exists() && !dir.join("train.json.partial").exists());
+}
+
+#[test]
+fn a_v2_export_with_a_ruled_real_row_gets_a_private_manifest() {
+    let dir = scratch("real-v2-ok");
+    let id = format!("vani-agreed:000001:{}", slot_of(0));
+    let pre = relabeled(&dir, &[(0, "real", Some(id.clone()))]);
+    let rm = rows_manifest_as(&pre, &dir, "qd-r1-text-rows.v2");
+    let out = dir.join("train.json");
+    produce(&pre, &rm, &out).expect("a ruled real row is admitted from a v2 export");
+    let m: Value = serde_json::from_slice(&std::fs::read(&out).expect("m")).expect("manifest");
+    assert_eq!(m["adapter_visibility"], "private");
+    let e = m["entries"]
+        .as_array()
+        .expect("entries")
+        .iter()
+        .find(|e| e["row_id"] == id.as_str())
+        .expect("the real row");
+    let family = e["family_id"].as_str().expect("family").to_owned();
+    assert_eq!(e["source_id"], "vani-agreed");
+    assert_eq!(e["licence_id"], "vani-agreed");
+    assert_eq!(e["host"], "local");
+    assert_eq!(e["repo_key"], Value::from(format!("vani-agreed:{family}")));
+    assert_eq!(e["identity_key"], Value::from(id.as_str()));
+    assert_eq!(e["obligations"], json!([]));
 }
 
 #[test]
@@ -345,6 +502,7 @@ fn a_write_binding_some_rows_by_content_and_others_by_id_is_refused() {
         config: &config,
         repo_root: &dir,
         allow_not_run_snapshot: false,
+        run_target: &qd_train::pool_rule::RunTarget::this_host(),
         out: &out,
     };
     let Err(err) = stage(&req, pre.sequences, &pins) else {
@@ -353,4 +511,111 @@ fn a_write_binding_some_rows_by_content_and_others_by_id_is_refused() {
     let err = err.to_string();
     assert!(err.contains("by content or none"), "{err}");
     assert!(!out.exists());
+}
+
+#[test]
+fn a_registration_1_set_without_any_one_of_its_three_pins_is_refused_and_nothing_is_written() {
+    let (dir, manifest) = produced("r1-pins");
+    type Blank = fn(&mut R1Pins);
+    let cases: [(&str, Blank); 4] = [
+        ("corpus_rev", |p| p.corpus_rev.clear()),
+        ("exclusions_sha256", |p| p.exclusions_sha256.clear()),
+        ("exclusions_sha256", |p| {
+            p.exclusions_sha256 = "not-a-digest".to_owned()
+        }),
+        ("code fingerprint", |p| p.code_fingerprint.clear()),
+    ];
+    for (i, (field, blank)) in cases.into_iter().enumerate() {
+        let mut pins = r1_pins();
+        blank(&mut pins);
+        let out = dir.join(format!("shards-{i}"));
+        let err = write_shards_pinned(&jd_prepass(), &manifest, &out, &pins).expect_err("refused");
+        assert!(
+            err.contains("registration 1") && err.contains(field),
+            "{field}: {err}"
+        );
+        assert!(
+            !out.exists(),
+            "{field}: a refused set leaves nothing behind"
+        );
+    }
+    // All three present: the same inputs write.
+    let out = dir.join("shards-pinned");
+    let h = write_shards_pinned(&jd_prepass(), &manifest, &out, &r1_pins()).expect("written");
+    assert_eq!(h.corpus_rev, r1_pins().corpus_rev);
+    assert_eq!(h.exclusions_sha256, r1_pins().exclusions_sha256);
+    assert!(!h.code_fingerprint.is_empty());
+}
+
+#[test]
+fn qd_prep_shards_requires_corpus_rev_exclusions_sha256_and_qd_data() {
+    let dir = scratch("r1-cli");
+    let base: Vec<String> = [
+        "shards",
+        "--prepass",
+        "p",
+        "--manifest",
+        "m",
+        "--repo-root",
+        ".",
+        "--answer-ids",
+        "1",
+        "--vocab-size",
+        "10",
+        "--out",
+    ]
+    .iter()
+    .map(|s| (*s).to_owned())
+    .chain([dir.join("out").display().to_string()])
+    .collect();
+    let pins = [
+        ("--corpus-rev", "rev"),
+        ("--exclusions-sha256", "ab"),
+        ("--qd-data", "q"),
+    ];
+    for (omit, _) in pins {
+        let mut args = base.clone();
+        for (flag, value) in pins {
+            if flag != omit {
+                args.push(flag.to_owned());
+                args.push(value.to_owned());
+            }
+        }
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_qd-prep"))
+            .args(&args)
+            .output()
+            .expect("qd-prep runs");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "{omit}: a usage error; stderr {stderr}"
+        );
+        assert!(
+            stderr.contains(omit),
+            "{omit} is named as required: {stderr}"
+        );
+        assert!(!dir.join("out").exists());
+    }
+}
+
+/// A synthetic-only manifest holds no `vani-agreed` entry, so the door's Mac-only rule (INT1 item
+/// f) does not apply: it opens for the Mac and for a cloud run alike.
+#[test]
+fn a_synthetic_only_manifest_opens_under_every_target() {
+    let (dir, manifest) = produced("any-target");
+    for t in [
+        qd_train::pool_rule::RunTarget::Mac,
+        qd_train::pool_rule::RunTarget::Cloud,
+    ] {
+        qd_train::held_out::open_training_manifest(
+            &manifest,
+            &DataConfig::default(),
+            &dir,
+            false,
+            &t,
+            &qd_train::files::OsFiles,
+        )
+        .unwrap_or_else(|e| panic!("{}: {e}", t.render()));
+    }
 }

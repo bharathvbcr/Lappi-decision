@@ -33,7 +33,12 @@ fn root() -> PathBuf {
 
 fn open() -> ShardReader {
     let root = root();
-    let mut opts = ShardOpen::new(DataConfig::default(), root.clone(), common::qd_data_dir());
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        root.clone(),
+        common::qd_data_dir(),
+        qd_train::pool_rule::RunTarget::this_host(),
+    );
     opts.expect_rev = Some(common::corpus_rev());
     opts.allow_stale_code = true;
     opts.files = Arc::new(OsFiles);

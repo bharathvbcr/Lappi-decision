@@ -32,6 +32,7 @@ from qd_train.data_access import (
     held_out_check_report,
     open_training_data,
 )
+from qd_train.pool_rule import RunTarget, this_host
 from qd_train.tristate import NotRun, Ran
 
 
@@ -63,7 +64,7 @@ def test_pointing_the_trainer_at_a_held_out_manifest_raises(
     root, config, paths = snapshot
     assert paths[HELD_OUT].exists()
     with pytest.raises(HeldOutViolation) as excinfo:
-        open_training_data(paths[HELD_OUT], config=config, repo_root=root)
+        open_training_data(paths[HELD_OUT], run_target=this_host(), config=config, repo_root=root)
     assert excinfo.value.check == "held_out_path"
     assert "rule 3" in str(excinfo.value)
 
@@ -72,7 +73,9 @@ def test_a_training_manifest_opens_and_reports_which_checks_cleared_it(
     snapshot: tuple[Path, DataConfig, dict[str, Path]],
 ) -> None:
     root, config, paths = snapshot
-    handle = open_training_data(paths["train"], config=config, repo_root=root)
+    handle = open_training_data(
+        paths["train"], config=config, repo_root=root, run_target=this_host()
+    )
     assert handle.manifest.split == "train"
     assert handle.n_rows > 0
     assert len(handle.data_snapshot_hash) == 64
@@ -92,7 +95,9 @@ def test_the_handle_carries_the_sha256_of_the_manifest_file_bytes(
     import hashlib
 
     root, config, paths = snapshot
-    handle = open_training_data(paths["train"], config=config, repo_root=root)
+    handle = open_training_data(
+        paths["train"], config=config, repo_root=root, run_target=this_host()
+    )
     assert handle.manifest_file_sha256 == hashlib.sha256(paths["train"].read_bytes()).hexdigest()
     assert handle.manifest_file_sha256 != handle.data_snapshot_hash
     assert handle.to_json()["manifest_file_sha256"] == handle.manifest_file_sha256
@@ -105,7 +110,9 @@ def test_no_held_out_family_identifier_appears_in_a_training_shard(
     training shard.*"""
     root, config, paths = snapshot
     for name in ("train", "val"):
-        handle = open_training_data(paths[name], config=config, repo_root=root)
+        handle = open_training_data(
+            paths[name], config=config, repo_root=root, run_target=this_host()
+        )
         families = {e.family_id for e in handle.manifest.entries}
         assert not families & set(config.held_out_families)
     held = Manifest.read(paths[HELD_OUT])
@@ -191,7 +198,7 @@ def test_a_held_out_manifest_moved_to_a_clean_path_is_still_refused(
     laundered.write_bytes(paths[HELD_OUT].read_bytes())
     assert_path_not_held_out(laundered, config=config, repo_root=root)  # layers 1-2 pass
     with pytest.raises(HeldOutViolation) as excinfo:
-        open_training_data(laundered, config=config, repo_root=root)
+        open_training_data(laundered, run_target=this_host(), config=config, repo_root=root)
     assert "declares itself split 'heldout'" in str(excinfo.value)
 
 
@@ -206,7 +213,7 @@ def test_a_shard_built_with_a_different_holdout_is_refused(
     root, _, paths = snapshot
     other = DataConfig(held_out_families=("code.change_scope", "intent.in_scope"))
     with pytest.raises(HeldOutViolation) as excinfo:
-        open_training_data(paths["train"], config=other, repo_root=root)
+        open_training_data(paths["train"], run_target=this_host(), config=other, repo_root=root)
     assert excinfo.value.check == "held_out_path"
     assert "different holdout" in str(excinfo.value) or "held-out task family" in str(
         excinfo.value
@@ -252,7 +259,7 @@ def test_a_train_manifest_carrying_a_held_out_family_is_refused(tmp_path: Path) 
     path = tmp_path / "data" / "pool" / "train.json"
     poisoned.write(path)
     with pytest.raises(HeldOutViolation) as excinfo:
-        open_training_data(path, config=config, repo_root=tmp_path)
+        open_training_data(path, run_target=this_host(), config=config, repo_root=tmp_path)
     assert "held-out task family" in str(excinfo.value)
 
 
@@ -273,11 +280,11 @@ def test_training_on_an_unverified_snapshot_is_refused_by_default(tmp_path: Path
     manifests["train"].write(path, allow_not_run=True)
 
     with pytest.raises(HeldOutViolation) as excinfo:
-        open_training_data(path, config=config, repo_root=tmp_path)
+        open_training_data(path, run_target=this_host(), config=config, repo_root=tmp_path)
     assert "unverified snapshot" in str(excinfo.value)
 
     handle = open_training_data(
-        path, config=config, repo_root=tmp_path, allow_not_run_snapshot=True
+        path, run_target=this_host(), config=config, repo_root=tmp_path, allow_not_run_snapshot=True
     )
     assert isinstance(handle.checks["snapshot_status"], NotRun)
 
@@ -314,13 +321,17 @@ def test_training_on_a_snapshot_that_ran_and_failed_is_refused(tmp_path: Path) -
     failed.write(path)
 
     with pytest.raises(HeldOutViolation) as excinfo:
-        open_training_data(path, config=config, repo_root=tmp_path)
+        open_training_data(path, run_target=this_host(), config=config, repo_root=tmp_path)
     assert "ran and failed" in str(excinfo.value)
     assert "the dedupe gate failed on this snapshot" in str(excinfo.value)
 
     with pytest.raises(HeldOutViolation):
         open_training_data(
-            path, config=config, repo_root=tmp_path, allow_not_run_snapshot=True
+            path,
+            config=config,
+            repo_root=tmp_path,
+            run_target=this_host(),
+            allow_not_run_snapshot=True,
         )
 
 
@@ -334,7 +345,7 @@ def test_an_edited_manifest_is_refused_by_the_training_door(
     payload["entries"].pop()
     paths["train"].write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="does not match the hash re-derived"):
-        open_training_data(paths["train"], config=config, repo_root=root)
+        open_training_data(paths["train"], run_target=this_host(), config=config, repo_root=root)
 
 
 # -- the aggregate report ----------------------------------------------------
@@ -376,3 +387,78 @@ def test_assert_manifest_trainable_names_the_split_it_refused(
     with pytest.raises(HeldOutViolation) as excinfo:
         assert_manifest_trainable(held, config=config, path=paths[HELD_OUT])
     assert excinfo.value.actual == HELD_OUT
+
+
+# -- the Mac-only rule (owner ruling 12, INT1 item f) -------------------------
+
+
+def _mixed(train: Manifest, visibility: str) -> Manifest:
+    """``train`` with its first entry relabelled as a ``vani-agreed`` row. Synthetic: the row's
+    content is the fixture's own; only the source id and licence id are the real-row source."""
+    first = replace(train.entries[0], source_id="vani-agreed", licence_id="vani-agreed")
+    return replace(train, entries=(first, *train.entries[1:]), adapter_visibility=visibility)
+
+
+def test_the_door_refuses_a_manifest_with_vani_rows_off_the_mac_and_opens_it_on_the_mac(
+    snapshot: tuple[Path, DataConfig, dict[str, Path]],
+) -> None:
+    root, config, paths = snapshot
+    _mixed(Manifest.read(paths["train"]), "private").write(paths["train"])
+    with pytest.raises(HeldOutViolation, match="only on the Mac"):
+        open_training_data(
+            paths["train"], config=config, repo_root=root, run_target=RunTarget.CLOUD
+        )
+    handle = open_training_data(
+        paths["train"], config=config, repo_root=root, run_target=RunTarget.MAC
+    )
+    assert handle.manifest.adapter_visibility == "private"
+
+
+@pytest.mark.parametrize("visibility", ["public", None])
+def test_the_door_refuses_vani_rows_on_the_mac_when_the_adapter_is_not_private(
+    snapshot: tuple[Path, DataConfig, dict[str, Path]], visibility: str | None
+) -> None:
+    root, config, paths = snapshot
+    _mixed(Manifest.read(paths["train"]), "public").write(paths["train"])
+    if visibility is None:  # absent: outside the hashed body, so the file still verifies
+        raw = json.loads(paths["train"].read_text(encoding="utf-8"))
+        del raw["adapter_visibility"]
+        paths["train"].write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(HeldOutViolation, match="public or absent"):
+        open_training_data(
+            paths["train"], config=config, repo_root=root, run_target=RunTarget.MAC
+        )
+
+
+def test_a_manifest_without_vani_rows_opens_under_every_target(
+    snapshot: tuple[Path, DataConfig, dict[str, Path]],
+) -> None:
+    root, config, paths = snapshot
+    for target in RunTarget:
+        open_training_data(paths["train"], config=config, repo_root=root, run_target=target)
+
+
+def test_the_door_reads_the_optional_source_field_as_the_rust_door_does(
+    snapshot: tuple[Path, DataConfig, dict[str, Path]],
+) -> None:
+    """A synthetic source id and licence with a ``source`` naming the agreed pool is a real row
+    (``entry_is_vani_agreed``); a non-string ``source`` is ignored (Ruling B)."""
+    root, config, paths = snapshot
+    raw = json.loads(paths["train"].read_text(encoding="utf-8"))
+    raw["entries"][0]["source"] = 7
+    paths["train"].write_text(json.dumps(raw), encoding="utf-8")
+    open_training_data(paths["train"], config=config, repo_root=root, run_target=RunTarget.CLOUD)
+    raw["entries"][0]["source"] = "vani-agreed/d1-single"
+    paths["train"].write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(HeldOutViolation, match="only on the Mac"):
+        open_training_data(
+            paths["train"], config=config, repo_root=root, run_target=RunTarget.CLOUD
+        )
+
+
+def test_the_door_has_no_default_run_target(
+    snapshot: tuple[Path, DataConfig, dict[str, Path]],
+) -> None:
+    root, config, paths = snapshot
+    with pytest.raises(TypeError, match="run_target"):
+        open_training_data(paths["train"], config=config, repo_root=root)  # type: ignore[call-arg]
