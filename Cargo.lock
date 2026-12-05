@@ -770,6 +770,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "qd-export",
+ "qd-metal",
  "qd-preflight",
  "qd-prep",
  "qd-runtime",
