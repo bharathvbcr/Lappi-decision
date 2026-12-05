@@ -71,7 +71,7 @@
     }
   },
   "identity_rules": {
-    "pool_key": "(registration name, arm id, train_base_sha256, gemm_engine). A row lacking any part is never pooled.",
+    "pool_key": "(registration name, arm id, train_base_sha256, operands). A row lacking any part is never pooled.",
     "why_sha_not_dtype": "The twin and the source share a dtype map and a precision label; only the file sha256 separates them (R9 identity section).",
     "refusals": "trainer: loaded base file sha != the arm's train_base_sha256 -> refused before the device opens. export: checkpoint base sha != the arm's train_base_sha256 -> refused. merge: the adapter's recorded base sha != the sha of the tower it is merged into -> refused, whatever the pins' source. Tests: crates/qd-train-metal/tests/identity_refusal.rs, the lane QB cases in crates/qd-train-metal/tests/merged_release_d17_cpu.rs and the unit tests in crates/qd-export/src/identity.rs."
   },
@@ -80,12 +80,12 @@
       "tokens": 2048
     },
     "eval": {
-      "tokens": 2048
+      "tokens": 4096
     },
     "serve": {
-      "tokens": 2048
+      "tokens": 4096
     },
-    "note": "per-path keys as qd_runtime::window::Window::from_registration reads them (window.rs:118-155@03ac6c59); the same cut rule as lappi-d-r1 window.cut_rule. Any 4,096 quantised arm is separate and exploratory (R9 D-E, D-7)."
+    "note": "equal to lappi-d-r1's per-path window block (ruling R8): train 2,048, eval 4,096, serve 4,096. R9 D-E's '2,048 for every arm' is the TRAIN window. Every arm is scored at the same eval window, so the tie yardstick read from registration 1's bf16 runs is at the same window. Keys as qd_runtime::window::Window::from_registration reads them; the same cut rule as lappi-d-r1 window.cut_rule. Any 4,096 quantised training arm is separate and exploratory (R9 D-E, D-7). Corrected 2026-12-05 by the lead's ruling on lane J2's finding."
   },
   "rows": {
     "train": "the lappi-d-r1 train population, the same shard set and shard_hash for every arm (PENDING the r1 pins amendment). On forge: synthetic rows only until the owner's forge data line; real-row quantised matrix on the Mac: not now (R9 D-H).",
@@ -199,7 +199,7 @@
     "measured": "registered metrics; flips; VRAM peak (nvidia-smi and device-reported); resident bytes after open; s/step median and p95 after warmup; tokens/s; dequant count per linear per step (resident runs); adapter sha",
     "stop_rules": "lappi-d-r1 kill_and_stop and caps unchanged, plus: a quant-base verify mismatch; an oracle-row fail; a pre-flight VRAM refusal; a base identity refusal; a non-finite loss, gradient or logit",
     "wall_clock": "17 x 8.97 h = 152 h; x1.18 = 180 h (as owner_machine_time); every input is unmeasured for this trainer; the sources of the inputs are kept outside this repository",
-    "owner_time": "the matrix's forge time (about 6.3-7.6 days at 17 runs on the bf16 engine by the wall_clock arithmetic, every input unmeasured for this trainer) goes to the owner as a number before this file is put in force (R9a)"
+    "owner_time": "the matrix's forge time (about 6.3-7.6 days at 17 runs with bf16 operands by the wall_clock arithmetic, every input unmeasured for this trainer) goes to the owner as a number before this file is put in force (R9a)"
   },
   "ledger": "ledger/lappi-d-qbase-<date>.jsonl, its own prev_row_hash chain; forge rows chained on the Mac (as lappi-d-r1)",
   "kill_and_stop": {
