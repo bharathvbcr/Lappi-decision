@@ -177,7 +177,9 @@ fn world_n(name: &str, keep: &Keep, n_lines: usize) -> World {
     );
 
     // The J4 ledger (read-only to the arm): features identity, the freeze manifest, arm c's records.
-    let j4 = ledger_dir.join("job-model-j4-2026-11-13.jsonl");
+    // Not a LEGACY_UNCHAINED_LEDGERS name: the code under test appends here, and the writers refuse
+    // every name in that closed table. The pinned J2 file keeps its name; src reads it by that name.
+    let j4 = ledger_dir.join("job-model-j4-fixture.jsonl");
     write(&j4, b"");
     append_row(
         &j4,
@@ -220,19 +222,16 @@ fn world_n(name: &str, keep: &Keep, n_lines: usize) -> World {
     }
     // J2: the pinned pairs.
     let j2 = ledger_dir.join("job-model-j2-2026-11-11.jsonl");
-    write(&j2, b"");
-    append_row(
-        &j2,
-        &json!({"kind": "job-model-j2-pairs",
+    // Written raw: the writers refuse the pinned J2 name, and src reads J2 by that name.
+    let j2_row = json!({"kind": "job-model-j2-pairs",
             "report_sha256": sha(&build.join("pairs").join("report.json")),
             "held_report_sha256": sha(&held.join("report.json")),
             "files_heldout": {
                 "test_time.jsonl": {"sha256": sha(&held.join("test_time.jsonl"))},
-                "test_employer.jsonl": {"sha256": sha(&held.join("test_employer.jsonl"))}}}),
-    )
-    .unwrap();
+                "test_employer.jsonl": {"sha256": sha(&held.join("test_employer.jsonl"))}}});
+    write(&j2, format!("{j2_row}\n").as_bytes());
     // The quick2 ledger: three completed train seeds, three epochs each.
-    let q2l = ledger_dir.join("job-model-lora-quick2-2026-11-19.jsonl");
+    let q2l = ledger_dir.join("job-model-lora-quick2-fixture.jsonl");
     write(&q2l, b"");
     let adapters = root.join("adapters");
     for seed in q2::SEEDS {

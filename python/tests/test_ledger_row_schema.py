@@ -267,8 +267,37 @@ def test_an_edited_legacy_file_is_broken(tmp_path: Path) -> None:
 def test_a_legacy_file_with_an_appended_row_is_broken(tmp_path: Path) -> None:
     path = _legacy_copy(tmp_path)
     assert classify_ledger(path).kind == "legacy"
-    Ledger(path).append_flat({"kind": "job-model-appended", "family": "career.jd_role_fit"})
+    # The writers refuse a listed name (test below), so the appended row is written by hand: the
+    # chained line a writer would have produced, onto the pinned bytes.
+    data = path.read_bytes()
+    last = [ln for ln in data.split(b"\n") if ln.strip()][-1]
+    row = {"kind": "job-model-appended", "family": "career.jd_role_fit",
+           "prev_row_hash": hashlib.sha256(last).hexdigest()}
+    path.write_bytes(data + json.dumps(row, sort_keys=True).encode("utf-8") + b"\n")
     assert classify_ledger(path).kind == "broken"
+
+
+@pytest.mark.parametrize("name", sorted(LEGACY_PINS))
+def test_both_writers_refuse_a_legacy_name_and_write_nothing(tmp_path: Path, name: str) -> None:
+    absent = tmp_path / "absent" / name
+    with pytest.raises(LedgerChainError, match="LEGACY_UNCHAINED_LEDGERS"):
+        Ledger(absent).append_flat({"kind": "job-model-x"})
+    with pytest.raises(LedgerChainError, match="LEGACY_UNCHAINED_LEDGERS"):
+        Ledger(absent).append(_row())
+    assert not absent.exists()
+    pinned = _legacy_copy(tmp_path)
+    before = pinned.read_bytes()
+    with pytest.raises(LedgerChainError, match="LEGACY_UNCHAINED_LEDGERS"):
+        Ledger(pinned).append_flat({"kind": "job-model-x", "family": "career.jd_role_fit"})
+    with pytest.raises(LedgerChainError, match="LEGACY_UNCHAINED_LEDGERS"):
+        Ledger(pinned).append(_row())
+    assert pinned.read_bytes() == before and classify_ledger(pinned).kind == "legacy"
+
+
+def test_a_copy_under_another_name_is_an_ordinary_ledger_the_writer_extends(tmp_path: Path) -> None:
+    path = tmp_path / "fresh.jsonl"
+    Ledger(path).append_flat({"kind": "job-model-x"})
+    assert classify_ledger(path).kind == "verified"
 
 
 def test_a_one_line_flat_file_that_states_no_prev_row_hash_is_broken(tmp_path: Path) -> None:

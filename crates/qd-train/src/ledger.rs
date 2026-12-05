@@ -979,13 +979,43 @@ pub fn append_flat(path: &Path, row: &Value) -> Result<Value, LedgerError> {
     })
 }
 
-/// The chained append [`append_line`] and [`append_flat`] share: take the exclusive lock, read
-/// every line, let `build` make the new line from them (it may refuse, and then nothing is
-/// written), append it with `O_APPEND`, fsync, unlock.
+/// The six pinned, unchained J-track ledgers of `LEGACY_UNCHAINED_LEDGERS`
+/// (`python/qd_train/ledger.py`), by file name. Their bytes are pinned there; a chained line
+/// appended to one makes it BROKEN at the gate, so no writer here appends to a file of one of
+/// these names ([`append_chained`] refuses it before the file is opened).
+pub const LEGACY_UNCHAINED_LEDGERS: [&str; 6] = [
+    "cuda-fla-attribution-quick-2026-11-19.jsonl",
+    "job-model-j2-2026-11-11.jsonl",
+    "job-model-j3-2026-11-12.jsonl",
+    "job-model-j4-2026-11-13.jsonl",
+    "job-model-j5-quick-2026-11-19.jsonl",
+    "job-model-lora-quick2-2026-11-19.jsonl",
+];
+
+/// Refuse a write to a file [`LEGACY_UNCHAINED_LEDGERS`] names.
+pub fn refuse_legacy_write(path: &Path) -> Result<(), LedgerError> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if LEGACY_UNCHAINED_LEDGERS.contains(&name) {
+        return refuse(format!(
+            "{}: refusing to append: {name} is in LEGACY_UNCHAINED_LEDGERS, the closed table of \
+             pinned, unchained legacy ledgers (python/qd_train/ledger.py, \
+             crates/qd-train/src/ledger.rs). A row appended here would make the file BROKEN at \
+             the gate; write it to a new ledger file",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The chained append [`append_line`] and [`append_flat`] share: refuse a legacy file
+/// ([`refuse_legacy_write`]), take the exclusive lock, read every line, let `build` make the new
+/// line from them (it may refuse, and then nothing is written), append it with `O_APPEND`, fsync,
+/// unlock.
 fn append_chained<T>(
     path: &Path,
     build: impl FnOnce(&[&[u8]]) -> Result<(String, T), LedgerError>,
 ) -> Result<T, LedgerError> {
+    refuse_legacy_write(path)?;
     let ioe = |e: std::io::Error| LedgerError::Io(format!("{}: {e}", path.display()));
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(ioe)?;

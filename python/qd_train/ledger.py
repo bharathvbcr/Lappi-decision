@@ -1702,6 +1702,22 @@ def _first_bad_row(led: Ledger) -> int | str:
     return "?"
 
 
+def refuse_legacy_write(path: Path) -> None:
+    """Refuse a write to a file the closed legacy table names, before anything is opened.
+
+    A chained line appended to one of the six pinned files changes its bytes, so the gate then
+    reads it as BROKEN, not legacy: the table pins the files as they are, and no writer may extend
+    them. The check is by file name, as the table is (a copy of the bytes under another name is
+    an ordinary ledger); ``crates/qd-train/src/ledger.rs`` refuses the same six names.
+    """
+    if path.name in LEGACY_UNCHAINED_LEDGERS:
+        raise LedgerChainError(
+            f"{path}: refusing to append: {path.name} is in LEGACY_UNCHAINED_LEDGERS, the closed "
+            "table of pinned, unchained legacy ledgers (python/qd_train/ledger.py). A row "
+            "appended here would make the file BROKEN at the gate; write it to a new ledger file."
+        )
+
+
 class Ledger:
     """Append-only JSONL, with a hash chain over the exact bytes of each line."""
 
@@ -1799,6 +1815,7 @@ class Ledger:
     def append(self, row: LedgerRow, *, lock_timeout_s: float = 60.0) -> LedgerRow:
         if lock_timeout_s <= 0:
             raise ValueError(f"lock_timeout_s must be positive, got {lock_timeout_s!r}")
+        refuse_legacy_write(self.path)
         row.check_optimizer_label()
         row.check_span_refit_span_null()
         # O_APPEND so concurrent writers cannot interleave a partial line, and
@@ -1838,6 +1855,7 @@ class Ledger:
         """
         if lock_timeout_s <= 0:
             raise ValueError(f"lock_timeout_s must be positive, got {lock_timeout_s!r}")
+        refuse_legacy_write(self.path)
         if "prev_row_hash" in row:
             raise ValueError("a flat row does not state prev_row_hash: the writer sets it")
         if not is_flat_job_row(row):
