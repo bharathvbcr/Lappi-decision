@@ -25,6 +25,7 @@ from promotion_fixtures import as_built_record, record_decode_coverage
 
 import qd_train.ledger as ledger_module
 from qd_train.ledger import (
+    LEGACY_UNCHAINED_LEDGERS,
     NOT_APPLICABLE,
     Environment,
     Ledger,
@@ -33,6 +34,7 @@ from qd_train.ledger import (
     LedgerRow,
     Protocol,
     RunRecorder,
+    classify_ledger,
     find_forks,
     verify_no_fork,
 )
@@ -1587,6 +1589,12 @@ def test_the_repositorys_own_ledgers_are_checked_not_assumed() -> None:
     paths = sorted(ledger_dir.glob("*.jsonl"))
     assert len(paths) >= 2, f"expected at least two ledger files in {ledger_dir}, got {paths}"
     for path in paths:
+        # The six pinned legacy ledgers (LEGACY_UNCHAINED_LEDGERS, the lead's ruling of
+        # 2026-12-04) never had a chain; they are legacy by name and bytes, never verified.
+        # Every other file must verify as a chain.
+        if classify_ledger(path).kind == "legacy":
+            assert path.name in LEGACY_UNCHAINED_LEDGERS
+            continue
         Ledger(path).verify_chain()
 
     forks = find_forks(paths)

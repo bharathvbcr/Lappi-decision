@@ -435,7 +435,7 @@ pub fn head_freeze(
     if prove_only {
         return Ok(None);
     }
-    append_row(ledger, &row)?;
+    let row = append_row(ledger, &row)?;
     Ok(Some(row))
 }
 
@@ -683,7 +683,7 @@ pub fn extract(
             "tokenizer_sha256": identity["tokenizer_sha256"], "tower_prefix": prefix,
             "ojas_head": ojas_head, "tessl_head": tessl_head},
         "note": "counts only; mode 0444 under heldout/, which gate::admit and fit refuse (rule 3)"});
-    append_row(inp.ledger, &row)?;
+    let row = append_row(inp.ledger, &row)?;
     Ok(row)
 }
 

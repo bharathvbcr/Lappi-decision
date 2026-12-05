@@ -54,6 +54,12 @@ VENV      ?= $(REPO)/.venv
 PY        := $(VENV)/bin/python
 RUFF      := $(VENV)/bin/ruff
 LEDGER    := $(REPO)/ledger/runs.jsonl
+# `ledger-verify` sweeps every *.jsonl here (the lead's ruling of 2026-12-04), not only $(LEDGER):
+# it prints three counts (verified, legacy-unchained, broken) and names each legacy file.
+LEDGER_DIR := $(REPO)/ledger
+# Exit status of `qd_train.ledger verify-all` when nothing is broken or unrun but a pinned legacy
+# ledger (LEGACY_UNCHAINED_LEDGERS) is present: not a pass, not a failure.
+LEGACY    := 4
 
 # The torch environment, and the launcher that borrows it without modifying it.
 #
@@ -203,7 +209,7 @@ TORCH_PYTEST_CMD = if [ ! -x "$(UV)" ]; then printf 'NotRun: torch-pytest - no u
 # other test.
 LEDGER_RECORD_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-record - no interpreter at %s; no row was written.\n' "$(PY)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger record --ledger "$(LEDGER)" --repo "$(REPO)" --toolchain "$(TOOLCHAIN)" --suite "cargo_test_workspace=$(CARGO_TEST_RUN)" --suite "pytest_python_tests=$(PYTEST_RUN)" --suite "pytest_torch_python_tests=$(TORCH_PYTEST_RUN)"
 
-LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -f "$(LEDGER)" ]; then printf 'NotRun: ledger-verify - no ledger at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify --ledger "$(LEDGER)"
+LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -d "$(LEDGER_DIR)" ]; then printf 'NotRun: ledger-verify - no ledger directory at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER_DIR)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify-all --dir "$(LEDGER_DIR)"
 
 # --------------------------------------------------------------------------------
 # Preflight entry points: `make preflight-train` and `make preflight-release`.
@@ -419,6 +425,8 @@ gates:
 	  esac; \
 	  if [ $$rc -eq 0 ]; then \
 	    printf '  %-15s PASS\n' "$$t" >> "$$tally"; \
+	  elif [ "$$t" = ledger-verify ] && [ $$rc -eq $(LEGACY) ]; then \
+	    notrun=1; printf '  %-15s LEGACY-UNCHAINED (listed above; not chain-verified, not a pass)\n' "$$t" >> "$$tally"; \
 	  elif [ $$rc -eq $(NOT_RUN) ]; then \
 	    notrun=1; printf '  %-15s NotRun\n' "$$t" >> "$$tally"; \
 	  else \
@@ -429,7 +437,7 @@ gates:
 	if [ $$fail -ne 0 ]; then \
 	  printf '\nRESULT: FAILED - at least one gate ran and failed.\n'; exit 1; \
 	elif [ $$notrun -ne 0 ]; then \
-	  printf '\nRESULT: NotRun - nothing failed, but a gate could not run.\n'; \
+	  printf '\nRESULT: NotRun - nothing failed, but a gate could not run or a ledger is legacy (not chain-verified).\n'; \
 	  printf 'This is not a pass. An unexamined gate is not a clean one.\n'; \
 	  exit $(NOT_RUN); \
 	fi; \

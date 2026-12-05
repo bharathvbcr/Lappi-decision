@@ -488,6 +488,27 @@ recomputes the chain and reports the first break, exit 1 if broken. (This sectio
 `qd-ledger verify` binary from S6 until 2026-09-19. No such binary ever existed and nothing outside
 the tests had ever called `verify_chain`; the command above is the one that does.)
 
+`verify-all --dir ledger` (the `ledger-verify` gate since 2026-12-04) runs that on every
+`ledger/*.jsonl` and prints three counts: verified, legacy-unchained, broken. Broken fails (exit 1).
+
+**Legacy, unchained (the lead's ruling of 2026-12-04).** Six J-track ledgers
+(`cuda-fla-attribution-quick-2026-11-19`, `job-model-j2-2026-11-11`, `job-model-j3-2026-11-12`,
+`job-model-j4-2026-11-13`, `job-model-j5-quick-2026-11-19`, `job-model-lora-quick2-2026-11-19`;
+361 rows) were written by raw O_APPEND writers that set no `prev_row_hash`, so they never had a
+chain and cannot be given one without rewriting lines. `LEGACY_UNCHAINED_LEDGERS` in
+`qd_train/ledger.py` names exactly these six, each pinned by the sha256 of its bytes at main
+4476168c and its line count. A listed file whose bytes match reports "legacy, unchained: N rows,
+not chain-verified" with exit 4: not a pass (0), not a break (1). It is never counted as verified,
+and `make gates` reports it as LEGACY-UNCHAINED and ends NotRun, not PASS. One edited or appended
+byte makes the file verify, and fail, as a normal ledger. The table is closed: no date or shape
+rule, and any other file must verify as a chain.
+
+**Flat J-track rows.** Rows from `tools/job_lora_run.py` and `crates/qd-heads` are flat objects
+with a string `kind` (and `family` absent or a string), no `protocol`. They are not
+`LedgerRow`s, so the row-schema checks skip them, but they are chained: they are written by
+`Ledger.append_flat` (Python) or `qd_train::ledger::append_flat` (Rust), and a flat row that
+states no `prev_row_hash` is a break.
+
 An edited or reordered history is detectable; it is not cryptographically prevented (a local
 append-only research log, not a tamper-proof audit log — stated here so nobody claims more).
 
