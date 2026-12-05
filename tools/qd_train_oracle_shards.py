@@ -93,6 +93,7 @@ from qd_train.artifacts import (  # noqa: E402
 )
 from qd_train.data_access import open_training_data  # noqa: E402
 from qd_train.heads import RESERVED_NOUL_ROWS, plan_span_batch  # noqa: E402
+from qd_train.pool_rule import this_host  # noqa: E402
 from qd_train.run_control import ConsumedPrefix  # noqa: E402
 from qd_train.shards import ShardReader, write_shards  # noqa: E402
 from qd_train.trainer import _fold, ft_supervision  # noqa: E402
@@ -288,14 +289,20 @@ def door_fixtures(out: Path, built: dict[str, Any]) -> dict[str, Any]:
     verdicts: dict[str, Any] = {}
     for name in ("train", "val"):
         verdicts[f"pool/{name}"] = _verdict(
-            lambda p=built["paths"][name]: open_training_data(p, config=config, repo_root=out)
+            lambda p=built["paths"][name]: open_training_data(
+                p, config=config, repo_root=out, run_target=this_host()
+            )
         )
     verdicts["heldout/heldout"] = _verdict(
-        lambda: open_training_data(built["paths"][HELD_OUT], config=config, repo_root=out)
+        lambda: open_training_data(
+            built["paths"][HELD_OUT], config=config, repo_root=out, run_target=this_host()
+        )
     )
     for name, path in cases.items():
         verdicts[f"door/{name}"] = _verdict(
-            lambda p=path: open_training_data(p, config=config, repo_root=out)
+            lambda p=path: open_training_data(
+                p, config=config, repo_root=out, run_target=this_host()
+            )
         )
 
     # Rule 3 at the shard boundary: the train header, declaring split=heldout.

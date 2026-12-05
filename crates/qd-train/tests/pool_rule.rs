@@ -60,7 +60,7 @@ fn this_host_is_the_build_os_and_matches_the_shared_table() {
     };
     assert_eq!(RunTarget::this_host(), want);
     let table = cases();
-    let row = table["this_host"]
+    let row = table["this_host"]["rust_os"]
         .as_array()
         .expect("rows")
         .iter()

@@ -139,22 +139,38 @@
   ]
  ],
  "parse_visibility_absent": "public",
- "this_host": [
-  [
-   "darwin",
-   "mac"
+ "this_host": {
+  "rust_os": [
+   [
+    "macos",
+    "mac"
+   ],
+   [
+    "linux",
+    "cloud"
+   ],
+   [
+    "windows",
+    "cloud"
+   ]
   ],
-  [
-   "macos",
-   "mac"
-  ],
-  [
-   "linux",
-   "cloud"
-  ],
-  [
-   "windows",
-   "cloud"
+  "python_platform": [
+   [
+    "darwin",
+    "mac"
+   ],
+   [
+    "linux",
+    "cloud"
+   ],
+   [
+    "win32",
+    "cloud"
+   ],
+   [
+    "cygwin",
+    "cloud"
+   ]
   ]
- ]
+ }
 }

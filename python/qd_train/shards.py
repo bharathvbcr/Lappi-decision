@@ -133,6 +133,7 @@ from .artifacts import (
     padding_waste,
 )
 from .data_access import HeldOutLinkScan, assert_path_not_held_out, open_training_data
+from .pool_rule import this_host
 from .tristate import NotRun, Ran, TriState, parse_tristate
 
 __all__ = [
@@ -1642,7 +1643,7 @@ def write_shards(
 
     handle = open_training_data(
         manifest_path,
-        config=config,
+        run_target=this_host(), config=config,
         repo_root=repo_root,
         allow_not_run_snapshot=allow_not_run_snapshot,
     )

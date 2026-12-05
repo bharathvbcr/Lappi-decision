@@ -29,6 +29,7 @@ from qd_train.data_access import (
     held_out_check_report,
     open_training_data,
 )
+from qd_train.pool_rule import this_host
 from qd_train.shards import TOKENS_NAME, ShardReader, assert_shard_files_trainable
 from qd_train.tristate import Ran
 
@@ -115,7 +116,9 @@ def test_a_manifest_that_is_one_of_a_twin_pair_is_admitted_and_the_check_says_so
     snap, _out, _ = train_shards
     manifest = snap.paths["train"]
     os.link(manifest, snap.root / "data" / "pool" / "train-twin.json")
-    data = open_training_data(manifest, config=snap.config, repo_root=snap.root)
+    data = open_training_data(
+        manifest, config=snap.config, repo_root=snap.root, run_target=this_host()
+    )
     detail = data.checks["path_not_held_out"].detail
     assert "st_nlink = 2" in detail and "admitted, counted" in detail
 
