@@ -275,8 +275,9 @@ def test_a_field_attribute_the_derivation_cannot_judge_is_a_loud_failure_naming_
 def test_the_real_slot_answer_is_its_five_wire_fields(derived):
     """Lane H's in-process `option_probabilities` (`#[serde(skip)]`) is not on the wire.
 
-    The Rust side pins the same five keys on a serialized answer that carries probabilities
-    (crates/qd-runtime/tests/answer_envelope_contract.rs).
+    The Rust side pins the same five keys on a serialized answer that carries probabilities:
+    crates/qd-runtime/tests/jev_http.rs,
+    `the_probability_sidecar_is_not_serialized_and_not_read_back`.
     """
     assert derived["structs"]["SlotAnswer"] == contract.STRUCT_FIELDS["SlotAnswer"]
     assert set(derived["structs"]["SlotAnswer"]) == {
