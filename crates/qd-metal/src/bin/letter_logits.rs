@@ -8,6 +8,17 @@
 //!     --window-registration <registration.json>   (its eval/serve window: ruling R8)
 //! ```
 //!
+//! **Registration 1's rows (lane INT3, 2026-12-05).** In place of `--rows`/`--rows-sha256`,
+//! `--prepass <dir> --prepass-sha256 <summary.json sha256> --eval-export <dir>` scores an eval
+//! pre-pass (`qd-window-rows --path eval` over a `qd-heads r1-eval-export`) through
+//! [`letter_rows::read_prepass_rows`]: the ids are the pre-pass's `window.jsonl` ids, checked
+//! against their `ids_sha256`, the letters the first k of `qd_train::answer_ids` over the
+//! snapshot's `tokenizer.json` (which must be the one the pre-pass encoded with), and only the
+//! four `career.jd_*` families are admitted (ruling R8: the ids scored are the ids served). The
+//! index then records the pre-pass directory as `rows_file` and the summary's sha256 as
+//! `rows_sha256`, and `<arm>.row_ids.jsonl` maps each ordinal to its export `row_id`, the key the
+//! references are joined on after scoring.
+//!
 //! Per row, batch 1 with seq equal to the row's own length (no padding; `Model::run` has no mask):
 //! one forward from nothing, then at the last position
 //!
@@ -48,6 +59,7 @@ use qd_metal::letter_rows::{self, LetterRow};
 use qd_metal::model::{Model, weights_file};
 use qd_metal::tokenizer::QwenTokenizer;
 use qd_metal::{MetalError, Result};
+use qd_runtime::window::Window;
 use serde_json::{Value, json};
 
 /// Rows between progress lines on stderr.
@@ -58,8 +70,7 @@ const MAX_CAP_S: f64 = 86_400.0;
 struct Args {
     snapshot: PathBuf,
     model_sha256: String,
-    rows: PathBuf,
-    rows_sha256: String,
+    rows: RowsSource,
     set: String,
     arm: String,
     out: PathBuf,
@@ -68,8 +79,40 @@ struct Args {
     /// `Some` with the release's expected pins for `--readout d17`; `None` for the letter readout.
     d17: Option<AdapterPins>,
     /// The longest row scored, in tokens: the eval/serve window of `--window-registration`
-    /// ([`qd_metal::window::scoring_window_file`], ruling R8); recorded in every index as `window`.
-    window: usize,
+    /// ([`qd_metal::window::scoring_window_file`], ruling R8); its tokens are recorded in every
+    /// index as `window`, and no row longer than its prompt budget is scored.
+    window: Window,
+}
+
+/// Where the rows come from: a pinned rows file, or registration 1's eval pre-pass.
+enum RowsSource {
+    File {
+        path: PathBuf,
+        sha256: String,
+    },
+    Prepass {
+        dir: PathBuf,
+        summary_sha256: String,
+        export: PathBuf,
+    },
+}
+
+impl RowsSource {
+    /// The path an index records as `rows_file`.
+    fn path(&self) -> &std::path::Path {
+        match self {
+            RowsSource::File { path, .. } => path,
+            RowsSource::Prepass { dir, .. } => dir,
+        }
+    }
+
+    /// The pin an index records as `rows_sha256`.
+    fn sha256(&self) -> &str {
+        match self {
+            RowsSource::File { sha256, .. } => sha256,
+            RowsSource::Prepass { summary_sha256, .. } => summary_sha256,
+        }
+    }
 }
 
 const EXPECT_FLAGS: [&str; 4] = [
@@ -88,6 +131,9 @@ fn parse_args() -> std::result::Result<Args, String> {
             "--model-sha256",
             "--rows",
             "--rows-sha256",
+            "--prepass",
+            "--prepass-sha256",
+            "--eval-export",
             "--set",
             "--arm",
             "--out",
@@ -115,14 +161,38 @@ fn parse_args() -> std::result::Result<Args, String> {
         .remove("--window-registration")
         .ok_or("--window-registration is required: the scoring window is the registration's")?;
     let window = qd_metal::window::scoring_window_file(std::path::Path::new(&registration))
-        .map_err(|e| format!("--window-registration: {e}"))?
-        .tokens();
-    if !(1..=letter_rows::MAX_ROW_TOKENS).contains(&window) {
+        .map_err(|e| format!("--window-registration: {e}"))?;
+    if !(1..=letter_rows::MAX_ROW_TOKENS).contains(&window.tokens()) {
         return Err(format!(
-            "--window-registration: the registered window {window} is outside 1..={}",
+            "--window-registration: the registered window {} is outside 1..={}",
+            window.tokens(),
             letter_rows::MAX_ROW_TOKENS
         ));
     }
+    let rows = match (
+        m.remove("--rows"),
+        m.remove("--rows-sha256"),
+        m.remove("--prepass"),
+        m.remove("--prepass-sha256"),
+        m.remove("--eval-export"),
+    ) {
+        (Some(path), Some(sha256), None, None, None) => RowsSource::File {
+            path: PathBuf::from(path),
+            sha256,
+        },
+        (None, None, Some(dir), Some(summary_sha256), Some(export)) => RowsSource::Prepass {
+            dir: PathBuf::from(dir),
+            summary_sha256,
+            export: PathBuf::from(export),
+        },
+        _ => {
+            return Err(
+                "the rows are --rows with --rows-sha256, or --prepass with --prepass-sha256 and \
+                 --eval-export (registration 1's eval pre-pass), and never both"
+                    .into(),
+            );
+        }
+    };
     let given: Vec<&str> = EXPECT_FLAGS
         .into_iter()
         .filter(|f| m.contains_key(*f))
@@ -170,8 +240,7 @@ fn parse_args() -> std::result::Result<Args, String> {
     Ok(Args {
         snapshot: PathBuf::from(take("--snapshot")?),
         model_sha256: take("--model-sha256")?,
-        rows: PathBuf::from(take("--rows")?),
-        rows_sha256: take("--rows-sha256")?,
+        rows,
         set: take("--set")?,
         arm: take("--arm")?,
         out: PathBuf::from(take("--out")?),
@@ -185,6 +254,8 @@ fn parse_args() -> std::result::Result<Args, String> {
 /// What is checked before the GPU opens.
 struct Admitted {
     rows: Vec<LetterRow>,
+    /// For a pre-pass, each ordinal's export row id, written beside the arm.
+    refs: Option<Vec<letter_rows::PrepassRowRef>>,
     model_sha256: String,
     served: String,
     bf16state: String,
@@ -193,9 +264,37 @@ struct Admitted {
 }
 
 fn admit(a: &Args) -> std::result::Result<Admitted, String> {
-    let rows = letter_rows::read_rows(&a.rows, &a.rows_sha256)?;
-    letter_rows::check_window(&rows, a.window)?;
-    letter_rows::check_out_dir(&a.rows, &a.out)?;
+    let (rows, refs) = match &a.rows {
+        RowsSource::File { path, sha256 } => {
+            let rows = letter_rows::read_rows(path, sha256)?;
+            letter_rows::check_window(&rows, &a.window)?;
+            letter_rows::check_out_dir(path, &a.out)?;
+            (rows, None)
+        }
+        RowsSource::Prepass {
+            dir,
+            summary_sha256,
+            export,
+        } => {
+            letter_rows::check_out_dir(dir, &a.out)?;
+            letter_rows::check_out_dir(export, &a.out)?;
+            let p = letter_rows::read_prepass_rows(
+                dir,
+                summary_sha256,
+                export,
+                &a.snapshot.join("tokenizer.json"),
+                &a.window,
+            )?;
+            let map = a.out.join(format!("{}.row_ids.jsonl", a.arm));
+            if map.exists() {
+                return Err(format!(
+                    "{} exists; an output is never overwritten",
+                    map.display()
+                ));
+            }
+            (p.rows, Some(p.refs))
+        }
+    };
     let served = a.arm.clone();
     let bf16state = format!("{}-bf16state", a.arm);
     let arms: Vec<&String> = if a.d17.is_some() {
@@ -230,6 +329,7 @@ fn admit(a: &Args) -> std::result::Result<Admitted, String> {
     };
     Ok(Admitted {
         rows,
+        refs,
         model_sha256: got,
         served,
         bf16state,
@@ -325,10 +425,10 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         "dtype": "bf16",
         "snapshot": a.snapshot.display().to_string(),
         "model_sha256": adm.model_sha256,
-        "rows_file": a.rows.display().to_string(),
-        "rows_sha256": a.rows_sha256,
+        "rows_file": a.rows.path().display().to_string(),
+        "rows_sha256": a.rows.sha256(),
         "batch": "1 row per forward, seq = the row's length, no padding",
-        "window": a.window,
+        "window": a.window.tokens(),
     });
     let w = |e: String| MetalError::Ledger(e);
     let with =
@@ -359,6 +459,10 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         .map_err(w)?,
     )
     .map_err(w)?;
+    let row_ids_sha256 = match &adm.refs {
+        Some(refs) => Some(letter_rows::write_row_ids(&a.out, &adm.served, refs).map_err(w)?),
+        None => None,
+    };
     Ok(json!({
         "set": a.set,
         "n": adm.rows.len(),
@@ -375,6 +479,7 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
             adm.bf16state.clone(): bf16_sha,
         },
         "out": a.out.display().to_string(),
+        "row_ids_sha256": row_ids_sha256,
     }))
 }
 
@@ -439,16 +544,21 @@ fn forward_d17(
         "dtype": "bf16",
         "snapshot": a.snapshot.display().to_string(),
         "model_sha256": adm.model_sha256,
-        "rows_file": a.rows.display().to_string(),
-        "rows_sha256": a.rows_sha256,
+        "rows_file": a.rows.path().display().to_string(),
+        "rows_sha256": a.rows.sha256(),
         "batch": "1 row per forward, seq = the row's length, no padding",
-        "window": a.window,
+        "window": a.window.tokens(),
         "readout": "served: Model::score over A..P then noul at the last position, the answer rows embed[id] + the release's D17 (f32)",
         "release_pins": pins,
         "d17_file_sha256": model.answer_delta_digest().map(|d| qd_runtime::hex(&d)),
     });
     let sha = letter_rows::write_d17_arm(&a.out, &adm.served, &a.set, &adm.rows, &served, &meta)
         .map_err(MetalError::Ledger)?;
+    let w = |e: String| MetalError::Ledger(e);
+    let row_ids_sha256 = match &adm.refs {
+        Some(refs) => Some(letter_rows::write_row_ids(&a.out, &adm.served, refs).map_err(w)?),
+        None => None,
+    };
     Ok(json!({
         "set": a.set,
         "n": adm.rows.len(),
@@ -463,6 +573,7 @@ fn forward_d17(
         },
         "arms": { adm.served.clone(): sha },
         "out": a.out.display().to_string(),
+        "row_ids_sha256": row_ids_sha256,
     }))
 }
 

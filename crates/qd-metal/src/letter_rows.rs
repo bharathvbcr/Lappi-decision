@@ -28,6 +28,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Component, Path};
 
+use qd_runtime::window::{Window, WindowPath};
 use serde_json::{Map, Value, json};
 
 /// The format of `<arm>.index.json`.
@@ -310,22 +311,262 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Refuse a row longer than `window` tokens (by ordinal and length): rows are cut to the window by
-/// the registration's truncation function before they reach a scorer, never here. `window` must
-/// be in `1..=MAX_ROW_TOKENS`.
-pub fn check_window(rows: &[LetterRow], window: usize) -> Result<(), String> {
-    if !(1..=MAX_ROW_TOKENS).contains(&window) {
-        return Err(format!("window {window} is outside 1..={MAX_ROW_TOKENS}"));
+/// Refuse a row the registration's cut could not have produced (ruling R8): lane T's
+/// [`qd_runtime::window::fit_request`] keeps at most [`Window::prompt_budget`] prompt tokens, the
+/// window less the answer token, so a row longer than that was not fitted to this window by the
+/// registered cut. Rows are cut before they reach a scorer, never here. `window` must be the
+/// registration's eval (or serve) window, at most [`MAX_ROW_TOKENS`].
+pub fn check_window(rows: &[LetterRow], window: &Window) -> Result<(), String> {
+    window
+        .require(&[WindowPath::Eval, WindowPath::Serve])
+        .map_err(|e| e.to_string())?;
+    let tokens = window.tokens();
+    if tokens > MAX_ROW_TOKENS {
+        return Err(format!("window {tokens} is outside 1..={MAX_ROW_TOKENS}"));
     }
-    match rows.iter().find(|r| r.ids.len() > window) {
+    let budget = window.prompt_budget();
+    match rows.iter().find(|r| r.ids.len() > budget) {
         Some(r) => Err(format!(
-            "row {} holds {} ids, over the window of {window} tokens: rows are cut to the window \
-             before they reach a scorer, never here",
+            "row {} holds {} ids, over the window of {tokens} tokens less the answer token \
+             ({budget} prompt tokens, Window::prompt_budget): the registration's cut could not \
+             have produced it; rows are cut to the window before they reach a scorer, never here",
             r.i,
             r.ids.len()
         )),
         None => Ok(()),
     }
+}
+
+/// One scored row's place in the eval export: its ordinal, the export's `row_id` and its family.
+/// The references are joined to the logits through this after scoring, never before.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepassRowRef {
+    pub i: usize,
+    pub row_id: String,
+    pub slot: String,
+}
+
+/// The rows an eval pre-pass serves the harness, and where each came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrepassRows {
+    pub rows: Vec<LetterRow>,
+    pub refs: Vec<PrepassRowRef>,
+    /// sha256 of the pre-pass's `summary.json`, which pins its `rows.jsonl` and `window.jsonl`.
+    pub summary_sha256: String,
+}
+
+const MAX_SUMMARY_BYTES: u64 = 1 << 20;
+
+/// Registration 1's scorer input (ruling R8: the ids scored are the ids served), read from an eval
+/// pre-pass (`qd-window-rows --path eval` over a `qd-heads r1-eval-export`) and nothing else:
+///
+/// * `summary.json` must hash to `summary_sha256`; the pre-pass is then cross-checked by
+///   `qd_prep::window_shards::check_eval_prepass` (lane S's reader, through its family list
+///   `REGISTRATION_1_FAMILIES`): `rows.jsonl` and `window.jsonl` list the same rows in the same
+///   order, every slot's ids hash to their recorded `ids_sha256`, k is the request's option
+///   count in 2..=16, the family is one of the four, no row carries a label or a loss weight;
+/// * the pre-pass was fitted to `window` (the registration's eval window) and read exactly the
+///   export's `rows.jsonl` (its manifest's pin and the summary's `rows_in_sha256`), and the
+///   export lists the same row ids in the same order;
+/// * the letters are the first k of the 17 answer ids `qd_train::answer_ids` reads from
+///   `tokenizer`, which must be the tokenizer the pre-pass encoded with (its sha256);
+/// * every row is within [`check_window`].
+///
+/// The ids are window.jsonl's, unchanged: nothing is re-tokenised or re-cut here.
+pub fn read_prepass_rows(
+    prepass: &Path,
+    summary_sha256: &str,
+    export: &Path,
+    tokenizer: &Path,
+    window: &Window,
+) -> Result<PrepassRows, String> {
+    if !is_sha256(summary_sha256) {
+        return Err(format!(
+            "the pre-pass pin {summary_sha256:?} is not a lowercase sha256"
+        ));
+    }
+    let summary_path = prepass.join("summary.json");
+    let summary = qd_prep::files::read_bounded(&summary_path, MAX_SUMMARY_BYTES, "summary.json")?;
+    let got = qd_runtime::hex(&qd_runtime::sha256(&summary));
+    if got != summary_sha256 {
+        return Err(format!(
+            "{}: sha256 is {got}, not the pinned {summary_sha256}",
+            summary_path.display()
+        ));
+    }
+    let checked = qd_prep::window_shards::check_eval_prepass(
+        prepass,
+        &qd_prep::window_shards::REGISTRATION_1_FAMILIES,
+    )?;
+    window
+        .require(&[WindowPath::Eval, WindowPath::Serve])
+        .map_err(|e| e.to_string())?;
+    if checked.window.tokens != window.tokens() as u64 {
+        return Err(format!(
+            "the pre-pass was fitted to a window of {} tokens, the registration's eval window is {}",
+            checked.window.tokens,
+            window.tokens()
+        ));
+    }
+    check_export(export, &checked)?;
+    let tok_bytes = qd_prep::files::read_bounded(
+        tokenizer,
+        qd_train::answer_ids::MAX_TOKENIZER_BYTES,
+        "the tokenizer",
+    )?;
+    let tok_sha = qd_runtime::hex(&qd_runtime::sha256(&tok_bytes));
+    if tok_sha != checked.tokenizer_sha256 {
+        return Err(format!(
+            "{}: sha256 is {tok_sha}, but the pre-pass encoded with tokenizer {}",
+            tokenizer.display(),
+            checked.tokenizer_sha256
+        ));
+    }
+    let text = std::str::from_utf8(&tok_bytes)
+        .map_err(|e| format!("{}: not UTF-8: {e}", tokenizer.display()))?;
+    let answer_ids = qd_train::answer_ids::answer_ids_from_tokenizer_json(text)
+        .map_err(|e| format!("{}: {e}", tokenizer.display()))?;
+    let mut rows = Vec::with_capacity(checked.rows.len());
+    let mut refs = Vec::with_capacity(checked.rows.len());
+    for (i, r) in checked.rows.into_iter().enumerate() {
+        let k = usize::try_from(r.k).map_err(|e| e.to_string())?;
+        if !(2..=MAX_OPTIONS).contains(&k) {
+            return Err(format!(
+                "row {i} ({}): k {k} is outside 2..={MAX_OPTIONS}",
+                r.row_id
+            ));
+        }
+        if r.prompt_ids.is_empty() {
+            return Err(format!("row {i} ({}): no prompt ids", r.row_id));
+        }
+        rows.push(LetterRow {
+            i,
+            slot: r.family.clone(),
+            ids: r.prompt_ids,
+            k,
+            letters: answer_ids[..k].to_vec(),
+        });
+        refs.push(PrepassRowRef {
+            i,
+            row_id: r.row_id,
+            slot: r.family,
+        });
+    }
+    check_window(&rows, window)?;
+    Ok(PrepassRows {
+        rows,
+        refs,
+        summary_sha256: got,
+    })
+}
+
+/// The eval export the pre-pass read: its manifest pins one `rows.jsonl`, which hashes to that pin
+/// and to the summary's `rows_in_sha256`, and lists the pre-pass's row ids in the same order,
+/// each with the manifest's split.
+fn check_export(
+    export: &Path,
+    checked: &qd_prep::window_shards::CheckedEvalPrepass,
+) -> Result<(), String> {
+    let manifest_path = export.join("manifest.json");
+    let manifest: Value = serde_json::from_slice(&qd_prep::files::read_bounded(
+        &manifest_path,
+        MAX_SUMMARY_BYTES,
+        "the eval export's manifest.json",
+    )?)
+    .map_err(|e| format!("{}: not JSON: {e}", manifest_path.display()))?;
+    let m = manifest_path.display();
+    let pin = match manifest
+        .get("files")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        Some([f]) if f.get("name").and_then(Value::as_str) == Some("rows.jsonl") => f
+            .get("sha256")
+            .and_then(Value::as_str)
+            .filter(|s| is_sha256(s))
+            .ok_or_else(|| format!("{m}: rows.jsonl's sha256 is not a lowercase sha256"))?,
+        _ => return Err(format!("{m}: files is not exactly one rows.jsonl entry")),
+    };
+    let split = manifest
+        .get("split")
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("{m}: no split"))?;
+    let rows_path = export.join("rows.jsonl");
+    let bytes = qd_prep::files::read_bounded(&rows_path, MAX_ROWS_BYTES, "the eval export's rows")?;
+    let got = qd_runtime::hex(&qd_runtime::sha256(&bytes));
+    if got != pin {
+        return Err(format!(
+            "{}: sha256 is {got}, not the manifest's {pin}",
+            rows_path.display()
+        ));
+    }
+    if got != checked.rows_in_sha256 {
+        return Err(format!(
+            "the pre-pass read rows {}, not this eval export's {got}",
+            checked.rows_in_sha256
+        ));
+    }
+    let text = std::str::from_utf8(&bytes)
+        .map_err(|e| format!("{}: not UTF-8: {e}", rows_path.display()))?;
+    let ids: Vec<String> = text
+        .lines()
+        .enumerate()
+        .map(|(n, l)| {
+            let v: Value = serde_json::from_str(l)
+                .map_err(|e| format!("eval export line {}: not JSON: {e}", n + 1))?;
+            if v.get("split").and_then(Value::as_str) != Some(split) {
+                return Err(format!(
+                    "eval export line {}: split is not the manifest's {split:?}",
+                    n + 1
+                ));
+            }
+            v.get("row_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("eval export line {}: no row_id", n + 1))
+        })
+        .collect::<Result<_, _>>()?;
+    if ids.len() != checked.rows.len() {
+        return Err(format!(
+            "the eval export holds {} rows and the pre-pass {}: a row is missing from one of them",
+            ids.len(),
+            checked.rows.len()
+        ));
+    }
+    if let Some((n, (a, b))) = ids
+        .iter()
+        .zip(&checked.rows)
+        .enumerate()
+        .find(|(_, (a, b))| **a != b.row_id)
+    {
+        return Err(format!(
+            "eval export line {} is row {a:?} but the pre-pass's row {n} is {:?}: the two must list \
+             the same rows in the same order",
+            n + 1,
+            b.row_id
+        ));
+    }
+    if let Some(r) = checked.rows.iter().find(|r| r.split != split) {
+        return Err(format!(
+            "pre-pass row {:?} names split {:?}, the export's is {split:?}",
+            r.row_id, r.split
+        ));
+    }
+    Ok(())
+}
+
+/// Write `<out>/<arm>.row_ids.jsonl`: one `{i, row_id, slot}` line per scored row, so the logits
+/// are joined to the references by `row_id` after scoring. Never overwritten.
+pub fn write_row_ids(out: &Path, arm: &str, refs: &[PrepassRowRef]) -> Result<String, String> {
+    check_name("arm", arm)?;
+    let mut body = String::new();
+    for r in refs {
+        body.push_str(&json!({"i": r.i, "row_id": r.row_id, "slot": r.slot}).to_string());
+        body.push('\n');
+    }
+    std::fs::create_dir_all(out).map_err(|e| format!("{}: {e}", out.display()))?;
+    write_new(&out.join(format!("{arm}.row_ids.jsonl")), body.as_bytes())?;
+    Ok(qd_runtime::hex(&qd_runtime::sha256(body.as_bytes())))
 }
 
 /// The index metadata of one harness arm: `common` (an object carrying the run's

@@ -469,3 +469,40 @@ fn gpu_the_d17_harness_scores_all_17_rows_with_the_releases_d17() {
         with.logprobs[16].exp()
     );
 }
+
+/// The rows come from one source: a pinned rows file, or (registration 1) an eval pre-pass pinned
+/// by its summary's sha256 with the export it read. Mixing the two is refused, and so is a
+/// pre-pass whose summary is not the pinned one, both before the GPU opens.
+#[test]
+fn the_rows_are_a_pinned_file_or_a_pinned_eval_pre_pass_never_both() {
+    let m = merged("harness-prepass", true);
+    let out = Temp::new("harness-out");
+    let dir = m.release.parent().unwrap().to_path_buf();
+    let prepass = dir.join("prepass");
+    let export = dir.join("export");
+    std::fs::create_dir_all(&prepass).unwrap();
+    std::fs::create_dir_all(&export).unwrap();
+    std::fs::write(prepass.join("summary.json"), "{}\n").unwrap();
+    let pre = |a: &mut Vec<(String, String)>| {
+        a.push(("--prepass".into(), prepass.display().to_string()));
+        a.push(("--prepass-sha256".into(), "0".repeat(64)));
+        a.push(("--eval-export".into(), export.display().to_string()));
+    };
+    let (code, err) = harness(&m, &out.0.join("o"), "d17", pre);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("never both"), "{err}");
+    let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
+        a.retain(|(k, _)| k != "--rows" && k != "--rows-sha256");
+        pre(a);
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("not the pinned"), "{err}");
+    let (code, err) = harness(&m, &out.0.join("o"), "d17", |a| {
+        a.retain(|(k, _)| k != "--rows" && k != "--rows-sha256");
+        pre(a);
+        a.retain(|(k, _)| k != "--eval-export");
+    });
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("never both"), "{err}");
+    assert!(!out.0.join("o").exists(), "nothing written");
+}

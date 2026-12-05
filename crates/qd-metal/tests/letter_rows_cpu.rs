@@ -516,7 +516,19 @@ fn the_harness_index_metadata_reads_back_as_the_arms_pins() {
     }
 }
 
-/// A row longer than the window is refused by ordinal, never cut; a row at the window is scored.
+/// The registration's eval window, as `qd_metal::window::scoring_window` reads it.
+fn eval_window(tokens: u64) -> qd_runtime::window::Window {
+    qd_metal::window::scoring_window(
+        &json!({"window": {"eval": {"tokens": tokens}, "serve": {"tokens": tokens}}}),
+    )
+    .unwrap()
+}
+
+/// A row the registered cut could not have produced is refused by ordinal, never cut. Lane T's
+/// cut keeps at most the window less the answer token (`Window::prompt_budget`,
+/// qd-runtime window.rs), so at a window of 11 a 10-id row is scored and at a window of 10 the
+/// same row is refused: the boundary on both sides. (Until lane INT3 this test admitted a row of
+/// exactly `window` ids, which no row fitted by the registered cut can hold.)
 #[test]
 fn a_row_over_the_window_is_refused_not_cut() {
     let mut rows = vec![
@@ -524,9 +536,18 @@ fn a_row_over_the_window_is_refused_not_cut() {
         row(9, "career.jd_work_mode", 3),
     ];
     rows[1].ids = vec![7; 10];
-    assert!(check_window(&rows, 10).is_ok());
-    let err = check_window(&rows, 9).expect_err("a row over the window was scored");
+    assert!(check_window(&rows, &eval_window(11)).is_ok());
+    let err = check_window(&rows, &eval_window(10)).expect_err("a row at the window was scored");
     assert!(err.contains("row 9") && err.contains("10 ids"), "{err}");
-    assert!(check_window(&rows, 0).is_err());
-    assert!(check_window(&rows, MAX_ROW_TOKENS + 1).is_err());
+    assert!(err.contains("9 prompt tokens"), "{err}");
+    let err = check_window(&rows, &eval_window(9)).expect_err("a row over the window was scored");
+    assert!(err.contains("row 9"), "{err}");
+    assert!(check_window(&rows, &eval_window(MAX_ROW_TOKENS as u64 + 1)).is_err());
+    // A train window is not a scoring window.
+    let train = qd_runtime::window::Window::from_registration(
+        &json!({"window": {"train": {"tokens": 64}}}),
+        qd_runtime::window::WindowPath::Train,
+    )
+    .unwrap();
+    assert!(check_window(&rows, &train).is_err());
 }
