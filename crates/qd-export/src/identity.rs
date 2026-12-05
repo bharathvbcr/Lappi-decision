@@ -928,4 +928,30 @@ mod tests {
             Err(IdentityError::NotAvailableAtPin { .. })
         ));
     }
+
+    /// The lane's committed arms draft binds nothing: refused as a draft, and with the draft marks
+    /// removed it is still refused on its PENDING twin sha.
+    #[test]
+    fn the_committed_qbase_arms_draft_is_refused() {
+        let committed = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../AUDIT/lappi-v2-2026-12-04/qb/lappi-d-qbase-arms.DRAFT.json");
+        assert!(matches!(
+            ArmRegistration::read(&committed),
+            Err(IdentityError::Draft { .. })
+        ));
+        let mut v: Value = serde_json::from_slice(&std::fs::read(&committed).unwrap()).unwrap();
+        v["status"] = Value::String("in force".into());
+        v["draft"] = Value::Bool(false);
+        let dir = std::env::temp_dir().join(format!("qb-arms-draft-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let undrafted = dir.join("arms.json");
+        std::fs::write(&undrafted, v.to_string()).unwrap();
+        match ArmRegistration::read(&undrafted) {
+            Err(IdentityError::BadArm { field, .. }) => {
+                assert_eq!(field, "train_base.safetensors_sha256")
+            }
+            other => panic!("a PENDING twin sha must be refused, got {other:?}"),
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

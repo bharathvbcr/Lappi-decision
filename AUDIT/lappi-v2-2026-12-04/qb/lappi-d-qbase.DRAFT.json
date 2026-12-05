@@ -1,0 +1,211 @@
+{
+  "format": "lappi-job-preregistration.v1",
+  "name": "lappi-d-qbase-DRAFT-2026-12-05",
+  "status": "DRAFT. NOT IN FORCE. NOT BINDING. Written by lane QB under ruling R9 (public extract: rulings-R9-extract.md beside this file) for the lead's ruling. Nothing in it is a result; the C1 values, selection metric, tie rule, grid schedule and rerun source are RULED R9a 2026-12-05 16:56Z (lead); the label-free exclusion rule is RULED R9c 2026-12-05 (lead); every value marked PENDING waits for the pins amendment (shas, counts, step times). It binds only after: the lead rules on C1; every pending pin is filled; the .draft suffix is dropped; it is committed alone on a lane branch before any twin build, twin training step, quantised forward or export of these arms.",
+  "relation_to_registration_1": "A sibling of lappi-d-r1 (lane J draft, 01dba827). Registration 1 is not amended, stays first and is the critical path. This file's 2b.bf16 arm is the control for THIS comparison, trained in THIS file's ledger over the same learning-rate grid as the quantised arms (ruling D-D); its rows never pool with r1's and r1's rows are never used as this control.",
+  "ruled_by": "Lead ruling R9, 2026-12-05 16:49Z: D-A, D-B, D-C, D-D, D-E, D-F, D-J, D-K, D-I and the identity section.",
+  "served_size_note": "Route (c): every arm is served by merging its adapter into the arm's own training base and serving the result as a dense bf16 tower. For the quantised arms that base is the dequantised twin, so route (c) gives NO smaller served model. A smaller served model needs route (b) (measured later against (c)) or an amendment to ruling D2 (route (a)). This sentence is repeated wherever the arms are described.",
+  "scope": {
+    "slots": [
+      "career.jd_role_fit",
+      "career.jd_sponsorship",
+      "career.jd_work_mode",
+      "career.jd_seniority"
+    ],
+    "contract": "as lappi-d-r1 scope.contract, unchanged"
+  },
+  "arms": {
+    "2b.bf16": {
+      "role": "control",
+      "base": {
+        "source": {
+          "repo": "Qwen/Qwen3.5-2B-Base",
+          "snapshot": "b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+          "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
+          "tokenizer_json_sha256": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927"
+        },
+        "train_base_sha256": "= source.safetensors_sha256",
+        "storage": "dense bf16 (linears and table), f32 LoRA, D17 and optimizer state"
+      },
+      "serve_route": "(c): merge into the source base, serve bf16"
+    },
+    "2b.q8.affine-g64": {
+      "role": "quantised arm",
+      "base": {
+        "source": "as 2b.bf16 base.source",
+        "recipe": {
+          "scheme": "affine",
+          "bits": 8,
+          "group_size": 64,
+          "semantics": "mlx-gpu (mx.dequantize/quantize with stream=mx.gpu; FINDINGS 2026-11-10 §1: cpu and gpu codes differ)",
+          "dequant_formula": "bf16_rne(fma(f32(scale), f32(q), f32(bias)))",
+          "wrapped": "the ten adapted linear kinds (q,k,v,o, in_proj_qkv, in_proj_z, out_proj, gate, up, down) of every layer; in_proj_a, in_proj_b, the tied embedding table (R9 D-5), norms, conv1d, A_log, dt_bias stay dense bf16 as stored",
+          "writer": "the ojas public-tree library function and binary (R9 D-1); name and commit filled from QA-QB-interface.md",
+          "quantiser_id": "PENDING (QA constant)",
+          "oracle": {
+            "mlx_version": "0.31.2",
+            "stream": "gpu",
+            "golden_set_sha256": "PENDING"
+          }
+        },
+        "packed_file": {
+          "file_name": "PENDING",
+          "safetensors_sha256": "PENDING",
+          "packed_content_digest": "PENDING (QA digest function)",
+          "dtype_map_sha256": "PENDING"
+        },
+        "twin_file": {
+          "what": "dequant(Q(W)) of every wrapped linear, every other tensor byte-identical to the source; dense bf16; the same dtype map as the source, so ONLY its sha256 separates it from the source",
+          "safetensors_sha256": "PENDING",
+          "dtype_map_sha256": "PENDING (expected equal to the source's)"
+        },
+        "train_base_sha256": "= twin_file.safetensors_sha256 for the quality runs (D-K); = packed_file.safetensors_sha256 for the resident reproduction runs",
+        "lineage": "a quant-base manifest (source sha, recipe, packed sha, packed content digest, twin sha, writer commit) and a verify ledger row (re-quantise the source and compare the content digest; dequantise the packed file and compare with the twin byte for byte) BEFORE any step over either file"
+      },
+      "serve_route": "(c): merge into the TWIN, serve bf16. No smaller served model (see served_size_note)."
+    },
+    "2b.q4.affine-g64": {
+      "role": "quantised arm",
+      "base": "as 2b.q8.affine-g64 with bits 4 and its own packed, twin and manifest pins. Resident q4 training is unproven until QA's q4 parity is green (R9 D-4); the twin route needs no resident q4.",
+      "serve_route": "(c): merge into the q4 TWIN, serve bf16. No smaller served model."
+    }
+  },
+  "identity_rules": {
+    "pool_key": "(registration name, arm id, train_base_sha256, gemm_engine). A row lacking any part is never pooled.",
+    "why_sha_not_dtype": "The twin and the source share a dtype map and a precision label; only the file sha256 separates them (R9 identity section).",
+    "refusals": "trainer: loaded base file sha != the arm's train_base_sha256 -> refused before the device opens. export: checkpoint base sha != the arm's train_base_sha256 -> refused. merge: the adapter's recorded base sha != the sha of the tower it is merged into -> refused, whatever the pins' source. Tests: crates/qd-train-metal/tests/identity_refusal.rs, the lane QB cases in crates/qd-train-metal/tests/merged_release_d17_cpu.rs and the unit tests in crates/qd-export/src/identity.rs."
+  },
+  "window": {
+    "train": {
+      "tokens": 2048
+    },
+    "eval": {
+      "tokens": 2048
+    },
+    "serve": {
+      "tokens": 2048
+    },
+    "note": "per-path keys as qd_runtime::window::Window::from_registration reads them (window.rs:118-155@03ac6c59); the same cut rule as lappi-d-r1 window.cut_rule. Any 4,096 quantised arm is separate and exploratory (R9 D-E, D-7)."
+  },
+  "rows": {
+    "train": "the lappi-d-r1 train population, the same shard set and shard_hash for every arm (PENDING the r1 pins amendment). On forge: synthetic rows only until the owner's forge data line; real-row quantised matrix on the Mac: not now (R9 D-H).",
+    "val_labelled": "the frozen split's val, at most 91 labelled lines per slot (lappi-d-r1 selection_and_heldout): learning-rate and epoch selection, temperature, labelled metrics for C1.",
+    "label_free_flip_set": {
+      "purpose": "flips for C1 (and C2 when route (b) exists): no gold label is read",
+      "source": "postings of the frozen 2026-11-09 split's TRAIN partition from the d1_single and sonnet_single pools (pool-v2 rows, every line split=train), minus every posting whose exact posting_key is the key of ANY trained row in ANY slot; never a val, test_time, test_employer or heldout_owner posting",
+      "render": "the lappi-d-r1 D17 render, the same window and cut rule",
+      "size": "at least 2,000 rows per slot (R9 D-J). RULED R9a: below 2,000 a slot is handled only by m(n) and the 1,000-row floor; no val, test or held-out row fills a gap. The counts below are all above 2,000.",
+      "build": "Rust: qd-prep label-free-set (crates/qd-prep/src/label_free.rs, lane QB branch lappi-v2/qbase-identity). macOS-only build; inputs sha-pinned; every line must be split=train with a posting_key and slot; inputs or output under a held-out marker refused; rows.jsonl carries posting_key, slot, context and pool index only (no label, reading or teacher field); manifest format qd-label-free-flip-set.v1 pins the input shas, the rule, its two consequences, rows sha256 and counts per slot; both files mode 0444; stdout is counts only",
+      "mac_only": "the door refuses it as cloud or forge train rows (a test like RULING-DC-data's Mac-local r1 export test); it is read only by the qd-metal scorer on the Mac; logits and indexes stay on the Mac; only counts and rates leave the scorer (lane I gate prints no row text). No real row leaves the Mac.",
+      "count_only_pass_2026_12_05": {
+        "what": "throwaway count-only jq pass over the pool-v2 files (all rows split=train; no row text printed); posting keys compared in memory only",
+        "inputs": {
+          "pool-v2/report.json sha256": "c146051022d5b05305ffb673cc1e4f5cb6ba15aa5aabc2316f4839d39f81988d",
+          "agreed/rows.jsonl sha256 (= lappi-d-r1 train_real rows_sha256)": "4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148",
+          "d1_single/rows.jsonl sha256": "d34f82baa01646d7e0b5b4eaaa41b930a6105c11a0a3be7817056be619e19f14",
+          "sonnet_single/rows.jsonl sha256": "89311735e419977653eee833bb5117e025e10f10294075c6170516ed46b9c34f"
+        },
+        "distinct_postings": {
+          "single_pools_any_slot": 4580,
+          "agreed_any_slot": 2331
+        },
+        "per_slot_after_excluding_postings_trained_in_ANY_slot": {
+          "career.jd_role_fit": 2249,
+          "career.jd_seniority": 2249,
+          "career.jd_sponsorship": 2249,
+          "career.jd_work_mode": 2249
+        },
+        "per_slot_after_excluding_same_slot_only_for_reference": {
+          "career.jd_role_fit": 2710,
+          "career.jd_seniority": 2574,
+          "career.jd_sponsorship": 2264,
+          "career.jd_work_mode": 2736
+        },
+        "caveats": "exclusion uses the whole agreed pool (a superset of r1's trained real rows, which drop 42 DC rows), so counts are conservative; exact posting-key exclusion only, no MinHash near-duplicate exclusion against trained postings [U]; the count is postings, i.e. rows per slot, before rendering (rows over the window are cut, not dropped)"
+      },
+      "exclusion_rule": {
+        "status": "RULED R9c 2026-12-05 (lead): option (b). The WEAKER rule.",
+        "rule": "exclude a pool posting whose exact posting_key is the key of any trained row (the agreed pool's rows, any slot); per slot keep ONE row per posting (the first line for that slot and posting, d1_single before sonnet_single, earliest line first); n for m(n) = rows per slot = postings per slot",
+        "refused_alternative": "option (a), re-running the repost closure to get train-side cluster ids, is REFUSED: the closure reads the held-out owner-label door. The persisted repost clusters cover non-train postings only and are not read.",
+        "consequences": [
+          "near-duplicates (reposts) of trained postings can remain in the set: the exclusion is by exact posting key, not by repost cluster",
+          "near-duplicates inside the set make the true n smaller than the row count, so m(n) is tighter than it should be; that works against the quantised arm, the safe direction for an 'as good as bf16' claim"
+        ]
+      }
+    },
+    "heldout": "read ONCE, for the single frozen candidate chosen on val, plus the label-free set, at the registered scoring step; never per arm or per seed (R9 D-J)."
+  },
+  "recipe": "lappi-d-r1 objective_and_readout (D17 choice-only, LoRA r=16 alpha=16 on the ten kinds, AdamW, warmup max(1, steps//20) then cosine to 0, 16,384-token steps from micro-batches of at most 2,048 tokens, 3 epochs, operands \"bf16\" (bf16 operands, f32 accumulation), fallback operands \"exact_f32\", as lappi-d-r1 states them) for every arm, except lr (below)",
+  "learning_rate_grid": {
+    "grid": [
+      0.0001,
+      0.0002,
+      0.0004
+    ],
+    "d17": "lr_scale 0.5 of each value, as lappi-d-r1",
+    "today": "no grid exists: lappi-d-r1 and lora-2b fix 2e-4 (campaign/lora-2b-preregistered.json:110; r1 draft :50); no lr_probe row in ledger/ (rg -uu)",
+    "every_arm": "the same grid, data, seeds and steps for 2b.bf16, 2b.q8.affine-g64 and 2b.q4.affine-g64; each arm reported at its own best",
+    "selection": "RULED R9a 2026-12-05 16:56Z (lead): the lowest mean (over the four slots) D17 val cross-entropy at the epoch lappi-d-r1's epoch rule picks; macro-F1 is reported beside it and never selects",
+    "tie_rule": "RULED R9a 2026-12-05 16:56Z (lead): 2e-4 is kept unless another value's val cross-entropy is lower by more than the bf16 three-seed range of that metric at 2e-4, READ from registration 1's three bf16 runs as a reference number (r1 runs first; its rows are not pooled into this file); the same yardstick for every arm",
+    "edge_rule": "RULED R9a 2026-12-05 16:56Z (lead): if the best value is 1e-4 or 4e-4, the grid is extended by one point (5e-5 or 8e-4) at the same seeds before any claim; a best still at an edge is reported edge-best",
+    "schedule": "RULED R9a 2026-12-05 16:56Z (lead): every grid point runs the full 3-epoch schedule; no one-epoch grid (a one-epoch optimum does not transfer to a three-epoch cosine schedule)"
+  },
+  "seeds": {
+    "seeds": [
+      6,
+      7,
+      8
+    ],
+    "shared": "the same seeds across arms, so a quantised arm and the control share LoRA-A init and batch order (R9 D-C)",
+    "rerun": "RULED R9a 2026-12-05 16:56Z (lead): bf16 rerun as comparisons.C1_training_precision.floors.R_rerun (taken from registration 1 when hashes match); q8 and q4 each get one same-seed rerun (seed 6 at that arm's selected lr)"
+  },
+  "comparisons": {
+    "C1_training_precision": {
+      "what": "each quantised arm (trained over its twin, D-K) against 2b.bf16 at the same seed and that arm's own best lr; both served by route (c) on qd-metal; same label-free set, same val rows, same window, same readout, same scorer binary",
+      "floors": {
+        "F_seed": "per slot, the largest flip rate among the three bf16 seed pairs (6-7, 6-8, 7-8) on the label-free set",
+        "R_rerun": "per slot, the flip rate between bf16 seed 6 and a same-seed rerun. RULED R9a 2026-12-05 16:56Z (lead): it may be taken from registration 1's bf16 seed-6 run against this file's 2b.bf16 lr 2e-4 seed-6 run WHEN the two rows' config, shard and base hashes are identical (a comparison of two runs, not pooling); then no separate bf16 rerun is run.",
+        "ece": "the max-min range of POOLED val ECE (the four slots' val rows together, n stated) over the three bf16 seeds"
+      },
+      "reasoning": "same seed means same init and batch order, so q_s vs bf16_s isolates the base. F_seed is how much retraining alone moves decisions; a base change that moves no more decisions than a reseed is indistinguishable at this resolution. floor_multiple 1.0 (not 2.0) because the claim is equivalence, not difference. The +0.005 (half a point) stops a zero floor making the bar impossible. If R_rerun > F_seed / 2 the comparison is reported underpowered (nondeterminism dominates). m(n) (R9a): at n >= 2,000 and small F_seed it equals +0.005; at smaller n it widens by the sampling error the slot actually has, by a formula fixed before any result.",
+      "refutes_as_good_as_bf16": "any slot (not UNDERPOWERED) where the worst seed's flip rate exceeds 1.0 x F_seed + m(n); or the pooled-val ECE difference exceeds its bound; or val macro-F1 lower for the quantised arm in all three seed pairs by more than the bf16 three-seed range. Within the bound means 'indistinguishable at this resolution', never 'better', never promotion. (RULED R9a 2026-12-05 16:56Z (lead))",
+      "bound": {
+        "status": "RULED R9a 2026-12-05 16:56Z (lead)",
+        "flips_per_slot": "worst seed's flips(q_s, bf16_s) <= 1.0 x F_seed + m(n), m(n) = max(0.005, sqrt(F_seed x (1 - F_seed) / n)), n = label-free rows in that slot",
+        "underpowered": "a slot with fewer than 1,000 label-free rows is reported UNDERPOWERED and cannot support 'indistinguishable'; R_rerun > F_seed / 2 also marks the slot underpowered",
+        "calibration": "|ECE(q_s) - ECE(bf16_s)| worst seed <= 1.0 x ECE floor + 0.02 on POOLED val (n stated); per-slot ECE (<= 91 rows) is reported, never gating",
+        "macro_f1": "reported with sign consistency; refutes when lower in all three seed pairs by more than the bf16 three-seed range"
+      }
+    },
+    "C2_serve_path": {
+      "what": "a quantised forward (route (b), or the forward-only gate of R9 sequencing step 5) against the dense forward of the same weights",
+      "bars": "the owner's 2026-10 bars, unchanged: argmax agreement >= 0.99, mean |delta log p| of the gold letter <= 0.02 nats, >= 500 val prompts, never held-out (AUDIT/lora-2b-quantised-2026-10-17/owner-decision.md §5, blob e2bbc86b; campaign/lora-2b-q8-preregistered.json d3_gate). No threshold moves (rule 2; R9 D-F)."
+    }
+  },
+  "run_matrix": {
+    "order": [
+      "quant-base verify rows (q8, q4)",
+      "oracle rows",
+      "forward-only C2 gate on the Mac (lead's go) before any q4 training",
+      "RULED R9a 2026-12-05 16:56Z (lead): FIRST the three lr 2e-4 seed-6 runs (bf16, q8 twin, then q4 twin only after the forward-only gate); any statement at that stage is labelled 'shared default rate, one seed, not each arm's best' and is not a C1 verdict",
+      "rest of the lr grid at seed 6, full schedule",
+      "seeds 7 and 8 at each arm's selected lr",
+      "same-seed reruns: q8 and q4 (bf16 from registration 1 when hashes match)",
+      "resident reproduction vs twin at seed 6, short",
+      "Mac scoring by route (c)",
+      "C1"
+    ],
+    "runs": "RULED R9a 2026-12-05 16:56Z (lead): 9 (grid) + 6 (seeds 7, 8) + 2 (q8, q4 reruns) = 17 full-schedule runs when the bf16 rerun comes from registration 1 (18 otherwise), plus up to 3 edge extensions and 2 short resident reproductions",
+    "measured": "registered metrics; flips; VRAM peak (nvidia-smi and device-reported); resident bytes after open; s/step median and p95 after warmup; tokens/s; dequant count per linear per step (resident runs); adapter sha",
+    "stop_rules": "lappi-d-r1 kill_and_stop and caps unchanged, plus: a quant-base verify mismatch; an oracle-row fail; a pre-flight VRAM refusal; a base identity refusal; a non-finite loss, gradient or logit",
+    "wall_clock": "17 x 8.97 h = 152 h; x1.18 = 180 h (as owner_machine_time); every input is unmeasured for this trainer; the sources of the inputs are kept outside this repository",
+    "owner_time": "the matrix's forge time (about 6.3-7.6 days at 17 runs on the bf16 engine by the wall_clock arithmetic, every input unmeasured for this trainer) goes to the owner as a number before this file is put in force (R9a)"
+  },
+  "ledger": "ledger/lappi-d-qbase-<date>.jsonl, its own prev_row_hash chain; forge rows chained on the Mac (as lappi-d-r1)",
+  "kill_and_stop": {
+    "rule_2": "no bound, grid, seed, window or row set moves after this file is in force",
+    "amendments": "a new dated key committed alone"
+  },
+  "machine_arm_registration": "lappi-d-qbase-arms.DRAFT.json beside this file: the lappi-arm-registration.v1 table the trainer, qd-export-checkpoint and qd-merge-lora read (--registration/--arm). It is refused while it is a draft and while any twin sha is PENDING (qd_export::identity).",
+  "owner_machine_time": "The matrix needs about 6.3-7.6 days of owner machine time at 17 full-schedule runs (17 x 8.97 h = 152 h; x1.18 = 180 h), every input unmeasured for this trainer. This number goes to the owner before the file is put in force."
+}
