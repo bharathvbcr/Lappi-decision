@@ -355,8 +355,154 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     })
 }
 
+/// The eval splits the scorer reads today ([`crate::quick2_score::val_lines`] and
+/// [`crate::quick2_score::test_lines`], both through [`zero_shot::eval_lines`]).
+/// heldout_owner is not one: arm d and the quick2 door never score it (arm_d.rs, `TEST_FILES`).
+pub const EVAL_SPLITS: [&str; 3] = ["val", "test_employer", "test_time"];
+/// The keys of one eval rows.jsonl line, exactly. No label and no loss weight: the references stay
+/// in the eval files and are joined by `row_id`, as quick2's val rows are label-free.
+pub const EVAL_ROW_KEYS: [&str; 6] = ["k", "request", "row_id", "slot", "source", "split"];
+
+/// What one eval export reads and writes.
+pub struct EvalInputs<'a> {
+    /// The registration the scoring step runs under; hashed into the manifest, nothing in it read.
+    pub registration: &'a Path,
+    pub tokenizer: &'a Path,
+    /// The job-model build root (`pairs/` for val, `heldout/pairs/` for the test sets).
+    pub build_root: &'a Path,
+    /// The J2 ledger whose `job-model-j2-pairs` row pins the eval files.
+    pub j2_ledger: &'a Path,
+    pub split: &'a str,
+    /// Must be `None`: no exclusion list applies to an eval split.
+    pub exclusions: Option<&'a Path>,
+    /// A new directory under a held-out path segment.
+    pub out: &'a Path,
+    pub code_commit: &'a str,
+}
+
+/// What an eval export wrote, as counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalSummary {
+    pub rows: u64,
+    pub by_slot: BTreeMap<String, u64>,
+    pub rows_sha256: String,
+}
+
+/// Export one eval split as text rows: per fixture slot, per eval line with a reading for it (the
+/// order quick2's val render writes), the bare render (empty target summary) as the same wire
+/// request the train export writes. Mac-local and never off the Mac; written whole or not at all.
+pub fn run_eval(io: &EvalInputs<'_>) -> Result<EvalSummary, String> {
+    if io.exclusions.is_some() {
+        return Err("no exclusion list applies to an eval split; refusing one".into());
+    }
+    if !EVAL_SPLITS.contains(&io.split) {
+        return Err(format!(
+            "split {:?} is not an eval split the scorer reads ({EVAL_SPLITS:?}; heldout_owner \
+             is never scored)",
+            io.split
+        ));
+    }
+    if check_held_out_path(io.out).is_err() {
+        return Err(format!(
+            "{} carries no held-out path segment; eval rows are written only where every \
+             training producer refuses to read",
+            io.out.display()
+        ));
+    }
+    if io.out.exists() {
+        return Err(format!(
+            "{} exists; refusing to overwrite it",
+            io.out.display()
+        ));
+    }
+    let reg_bytes = read(io.registration, MAX_LIST_BYTES, "the registration")?;
+    let registration = io
+        .registration
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("the registration path has no file name")?;
+    let tok_bytes = read(io.tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
+    let tok = tokenizers::Tokenizer::from_bytes(&tok_bytes)
+        .map_err(|_| "the tokenizer.json cannot be parsed".to_owned())?;
+    let letters = zero_shot::letter_ids(&tok)?;
+    let added = zero_shot::added_ids(&tok);
+    let specs = synth_career::fixture()?;
+    let (lines, source_sha256) = if io.split == "val" {
+        crate::quick2_score::val_lines(io.build_root, io.j2_ledger, &specs)?
+    } else {
+        crate::quick2_score::test_lines(io.build_root, io.j2_ledger, io.split, &specs)?
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut by_slot: BTreeMap<String, u64> = BTreeMap::new();
+    for spec in &specs {
+        let k = spec.options.len();
+        if letters.len() < k {
+            return Err(format!("slot {} has more options than letters", spec.slot));
+        }
+        for l in &lines {
+            if !l.refs.contains_key(&spec.slot) {
+                continue;
+            }
+            let at = format!("{} line {} slot {}", l.source, l.line, spec.slot);
+            let (context, byte_cut) =
+                synth_career::render(&l.title, &l.location, &l.description, "");
+            // The scorer's own render refuses what this refuses; a refused prompt refuses the run.
+            zero_shot::build_prompt_from_context(&tok, &added, spec, &context, byte_cut)
+                .map_err(|e| format!("{at}: {e}"))?;
+            *by_slot.entry(spec.task.clone()).or_default() += 1;
+            out.push(
+                json!({"row_id": format!("{}:{}:{}", l.source, l.line, spec.slot),
+                       "request": zero_shot::wire_request(spec, &context), "slot": spec.task,
+                       "k": k, "source": "real", "split": io.split})
+                .to_string(),
+            );
+        }
+    }
+    if out.is_empty() {
+        return Err(format!("the {} split holds no eval row", io.split));
+    }
+    let mut body = out.join("\n");
+    body.push('\n');
+    let rows_sha256 = sha256_hex(body.as_bytes());
+    let manifest = json!({
+        "format": FORMAT,
+        "run_target": RUN_TARGET,
+        "off_mac": "never",
+        "split": io.split,
+        "labels": "none: the references stay in the eval files, joined by row_id",
+        "registration": registration,
+        "registration_sha256": sha256_hex(&reg_bytes),
+        "pins": {"tokenizer_json_sha256": sha256_hex(&tok_bytes)},
+        "source_sha256": source_sha256,
+        "counts": {"rows": out.len(), "by_slot": by_slot},
+        "files": [{"name": "rows.jsonl", "sha256": rows_sha256, "bytes": body.len()}],
+        "code_commit": io.code_commit,
+    });
+    if let Some(parent) = io.out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    files::write_new_dir(io.out, |dir| {
+        for (name, bytes) in [
+            ("rows.jsonl", body.as_bytes().to_vec()),
+            ("manifest.json", manifest.to_string().into_bytes()),
+        ] {
+            let path = dir.join(name);
+            files::write_synced_new(&path, &bytes)?;
+            set_read_only(&path)?;
+        }
+        Ok(())
+    })?;
+    Ok(EvalSummary {
+        rows: out.len() as u64,
+        by_slot,
+        rows_sha256,
+    })
+}
+
+/// A rows file for the counts-only checks. Unlike the export's reader it opens a held-out path:
+/// an eval export and quick2's val rows live under one, and these checks write nothing.
 fn jsonl(path: &Path, what: &str) -> Result<Vec<Value>, String> {
-    let bytes = read(path, MAX_RQ_BYTES, what)?;
+    let bytes = files::read_bounded(path, MAX_RQ_BYTES, what)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| format!("{what} is not UTF-8"))?;
     text.lines()
         .enumerate()
@@ -389,9 +535,10 @@ fn ids_of(v: &Value) -> Option<Vec<u32>> {
         .collect()
 }
 
-/// Row-for-row parity of an r1 export with a `qd-j5-colab-rows.v1` rows.jsonl: same count and
-/// order, same slot, source, label, k and letters, and the segment-wise ids of each r1 request
-/// equal to the stored ids. Counts only.
+/// Row-for-row parity of an r1 export with a `qd-j5-colab-rows.v1` rows.jsonl (or, for an eval
+/// export, quick2's `qd-quick2-eval-rows.v1` val rows): same count and order, same slot, k and
+/// letters (and source and label for train rows), and the segment-wise ids of each r1 request equal
+/// to the stored ids. Counts only.
 pub fn parity(r1_rows: &Path, j5_rows: &Path, tokenizer: &Path) -> Result<Value, String> {
     let tok_bytes = read(tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
     let tok = tokenizers::Tokenizer::from_bytes(&tok_bytes)
@@ -405,7 +552,14 @@ pub fn parity(r1_rows: &Path, j5_rows: &Path, tokenizer: &Path) -> Result<Value,
     for (i, (r, q)) in a.iter().zip(&b).enumerate() {
         let at = format!("row {i}");
         let mut bad = false;
-        for key in ["slot", "source", "label", "k"] {
+        // An eval row (it states its split) is compared with quick2's label-free val rows, which
+        // carry no source or label.
+        let keys: &[&str] = if r.get("split").is_some() {
+            &["slot", "k"]
+        } else {
+            &["slot", "source", "label", "k"]
+        };
+        for &key in keys {
             if r[key] != q[key] {
                 *differ.entry(key).or_default() += 1;
                 bad = true;

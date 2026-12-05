@@ -211,17 +211,37 @@ fn the_manifest_is_mac_local_and_names_no_exception() {
 }
 
 #[test]
-fn the_cloud_train_rows_door_refuses_an_r1_manifest() {
+fn the_cloud_train_rows_door_refuses_an_r1_manifest_and_admits_j5s_from_the_same_world() {
     let w = world("door");
     export(&w, "out", &empty(&w)).unwrap();
     let m = manifest(&w.root.join("out"));
     let pin = m["pins"]["agreed_rows_sha256"].as_str().unwrap().to_owned();
+    // The positive control: j5-export over the same pool, floor and registration writes a
+    // manifest the door admits with the same arguments, so a refusal below is the r1 manifest's.
+    j5_export::run(&j5_export::Inputs {
+        registration: &w.registration,
+        tokenizer: &w.tokenizer,
+        floor_rows: &w.floor,
+        rows: Rows::Train(PoolPaths {
+            report: &w.report,
+            agreed_rows: &w.agreed,
+        }),
+        out: &w.root.join("j5"),
+        code_commit: COMMIT,
+        door_pool_pin: &pin,
+        door_stopped: &[],
+    })
+    .unwrap();
+    let j5m = manifest(&w.root.join("j5"));
+    check_cloud_train_rows(J5_EXCEPTION_ID, &[], Some(&j5m), &pin, &[])
+        .expect("the door admits j5-export's manifest");
     for exception in [QUICK2_EXCEPTION_ID, J5_EXCEPTION_ID] {
         for stopped in [&[][..], STOPPED_EXCEPTIONS] {
-            let r = check_cloud_train_rows(exception, &[], Some(&m), &pin, stopped);
+            let e = check_cloud_train_rows(exception, &[], Some(&m), &pin, stopped)
+                .expect_err("the door admitted an r1 manifest");
             assert!(
-                r.is_err(),
-                "the door admitted an r1 manifest under {exception}"
+                e.contains("format") && e.contains(FORMAT),
+                "{exception}: {e}"
             );
         }
     }

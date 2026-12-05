@@ -292,6 +292,29 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// One eval split (val, test_employer, test_time) as label-free text rows for
+    /// `qd-window-rows --path eval`: the same wire request as r1-export, Mac-local, never off the
+    /// Mac, written under a held-out path segment. No exclusion list applies. Prints counts only.
+    R1EvalExport {
+        /// The registration the scoring step runs under, inside the repo whose clean HEAD the
+        /// manifest names.
+        #[arg(long)]
+        registration: PathBuf,
+        #[arg(long)]
+        tokenizer: PathBuf,
+        #[arg(long)]
+        build_root: PathBuf,
+        #[arg(long)]
+        j2_ledger: PathBuf,
+        #[arg(long)]
+        split: String,
+        /// Refused when given: no exclusion list applies to an eval split.
+        #[arg(long)]
+        exclusions: Option<PathBuf>,
+        /// A new directory under a held-out path segment.
+        #[arg(long)]
+        out: PathBuf,
+    },
     /// Row-for-row parity of an r1 export with a j5 rows.jsonl (counts only), or, with --window,
     /// how many window ids differ from the segment-wise ids of the pre-pass rows.
     R1Check {
@@ -1539,6 +1562,32 @@ fn main() -> ExitCode {
             Ok(())
         }),
         #[cfg(target_os = "macos")]
+        Cmd::R1EvalExport {
+            registration,
+            tokenizer,
+            build_root,
+            j2_ledger,
+            split,
+            exclusions,
+            out,
+        } => repo_commit(&registration).and_then(|code_commit| {
+            let s = qd_heads::r1_export::run_eval(&qd_heads::r1_export::EvalInputs {
+                registration: &registration,
+                tokenizer: &tokenizer,
+                build_root: &build_root,
+                j2_ledger: &j2_ledger,
+                split: &split,
+                exclusions: exclusions.as_deref(),
+                out: &out,
+                code_commit: &code_commit,
+            })?;
+            println!(
+                "r1-eval-export: {split}: {} rows {:?}; rows.jsonl sha256 {}",
+                s.rows, s.by_slot, s.rows_sha256
+            );
+            Ok(())
+        }),
+        #[cfg(target_os = "macos")]
         Cmd::R1Check {
             rows,
             j5_rows,
@@ -1722,6 +1771,7 @@ fn main() -> ExitCode {
         Cmd::ZeroShot { .. }
         | Cmd::J5Export { .. }
         | Cmd::R1Export { .. }
+        | Cmd::R1EvalExport { .. }
         | Cmd::R1Check { .. }
         | Cmd::ZeroShotFreeze { .. }
         | Cmd::BridgeFeatures { .. }
