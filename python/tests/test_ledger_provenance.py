@@ -44,7 +44,7 @@ from typing import get_args
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "python"))
 
-from qd_train.ledger import Status  # noqa: E402
+from qd_train.ledger import Status, is_flat_job_row  # noqa: E402
 
 #: The ledger's own terminal statuses: every status but the ``started`` marker.
 TERMINAL_STATUSES = frozenset(get_args(Status)) - {"started"}
@@ -120,6 +120,38 @@ def _has_digest(row: dict) -> bool:
     return isinstance(state, dict) and bool(state.get("value"))
 
 
+#: Flat J-track job rows (`qd_train.ledger.is_flat_job_row`) that state no code commit, per
+#: ledger file, as of 2026-12-05 (lappi-v2/integration at ecf1dc2c).
+#:
+#: A flat row is not a `LedgerRow`: it has no `run_kind` and no `metrics.code_that_ran`, so the
+#: closure digest above cannot apply to it. What the flat format does carry is the commit its
+#: writer ran from, either as a top-level `code_commit` (crates/qd-heads, the qd-metal and probe
+#: tools) or as `code.commit` (tools/job_lora_run.py and the CUDA attribution driver). The rows
+#: counted here state neither: summaries that cite other rows (head-extension and selection
+#: tables, verdicts, a projection, a death record, a not-run record). The same inventory rule as
+#: KNOWN_WITHOUT_DIGEST: matched or exceeded, never relaxed; a file absent here may add NONE.
+KNOWN_FLAT_WITHOUT_COMMIT = {
+    "cuda-fla-attribution-quick-2026-11-19.jsonl": 1,
+    "job-model-j4-2026-11-13.jsonl": 89,
+    "job-model-lora-quick2-2026-11-19.jsonl": 4,
+}
+
+
+def _flat_commit(row: dict) -> str | None:
+    """The commit a flat job row says it was written from: `code_commit`, else `code.commit`."""
+    top = row.get("code_commit")
+    if isinstance(top, str) and top:
+        return top
+    code = row.get("code")
+    nested = code.get("commit") if isinstance(code, dict) else None
+    return nested if isinstance(nested, str) and nested else None
+
+
+def _flat_without_commit(rows: list[dict]) -> Counter:
+    """Per ledger file, the flat job rows that state no commit."""
+    return Counter(r.get("_file") for r in rows if is_flat_job_row(r) and _flat_commit(r) is None)
+
+
 def _training_rows() -> list[dict]:
     """Rows a closure digest applies to.
 
@@ -161,7 +193,8 @@ def _training_rows_of(rows: list[dict]) -> list[dict]:
     ended = _ended_started_keys(rows)
     return [
         r for r in rows
-        if r["run_kind"] != "build"
+        if not is_flat_job_row(r)
+        and r["run_kind"] != "build"
         and not (r.get("status") == "started"
                  and (r.get("_file"), r.get("run_kind"), r.get("row_id")) in ended)
     ]
@@ -226,10 +259,15 @@ def test_the_coverage_is_reported_as_two_numbers() -> None:
         "down from 28. Rows are append-only, so this number cannot fall unless a file was "
         "rewritten"
     )
+    rows = _rows()
+    flat = sum(1 for r in rows if is_flat_job_row(r))
+    build = sum(1 for r in rows if not is_flat_job_row(r) and r["run_kind"] == "build")
+    ended = len(rows) - len(training) - flat - build
     print(
         f"ledger provenance: {len(with_digest)} of {len(training)} training row(s) carry a "
-        f"closure digest ({100 * len(with_digest) / len(training):.1f}%); "
-        f"{len(_rows()) - len(training)} build row(s) excluded by design"
+        f"closure digest ({100 * len(with_digest) / len(training):.1f}%); excluded by design: "
+        f"{build} build row(s), {ended} started marker(s) a terminal row ended, and {flat} flat "
+        "job row(s), which test_no_new_flat_job_row_arrives_without_a_code_commit checks"
     )
 
 
@@ -284,3 +322,46 @@ def test_an_unended_started_row_and_a_terminal_row_without_a_digest_still_count(
     kept = _training_rows_of(rows)
     assert [r["row_id"] for r in kept] == ["s2", "t3"]
     assert not any(_has_digest(r) for r in kept)
+
+
+def test_no_new_flat_job_row_arrives_without_a_code_commit() -> None:
+    """The flat half of this file's check. A flat J-track row is left out of the training rows
+    above (it has no `run_kind` and no closure digest to read), and is checked here instead
+    against what its format carries: the commit it was written from. Fails on arrival, as the
+    digest check does."""
+    rows = _rows()
+    flat = [r for r in rows if is_flat_job_row(r)]
+    assert flat, "no flat job rows found; this test would pass vacuously"
+    missing = _flat_without_commit(rows)
+    grown = {
+        name: (count, KNOWN_FLAT_WITHOUT_COMMIT.get(name, 0))
+        for name, count in missing.items()
+        if count > KNOWN_FLAT_WITHOUT_COMMIT.get(name, 0)
+    }
+    assert not grown, (
+        "flat job rows arrived without a code commit (code_commit or code.commit):\n  "
+        + "\n  ".join(
+            f"{name}: {now} without, {then} known" for name, (now, then) in sorted(grown.items())
+        )
+    )
+    with_commit = len(flat) - sum(missing.values())
+    print(
+        f"flat job rows: {with_commit} of {len(flat)} state a code commit; "
+        f"{sum(missing.values())} known without"
+    )
+
+
+def test_a_flat_row_is_left_out_of_the_training_rows_and_read_for_its_commit() -> None:
+    """Synthetic rows. A flat row has no run_kind, so it is not a training row; it counts as
+    stating a commit through either spelling, and as missing one through neither."""
+    flat_top = {"_file": "f", "kind": "k", "code_commit": "a" * 40}
+    flat_nested = {"_file": "f", "kind": "k", "code": {"commit": "b" * 40, "tool": "t"}}
+    flat_none = {"_file": "f", "kind": "k", "verdict": "pass"}
+    flat_empty = {"_file": "f", "kind": "k", "code_commit": "", "code": {"commit": ""}}
+    ledger_row = _row("t1", status="completed", digest=True)
+    rows = [flat_top, flat_nested, flat_none, flat_empty, ledger_row]
+    assert [r.get("row_id") for r in _training_rows_of(rows)] == ["t1"]
+    assert _flat_commit(flat_top) == "a" * 40
+    assert _flat_commit(flat_nested) == "b" * 40
+    assert _flat_commit(flat_none) is None and _flat_commit(flat_empty) is None
+    assert _flat_without_commit(rows) == Counter({"f": 2})
