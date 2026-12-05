@@ -103,6 +103,8 @@ pub enum IdentityError {   // Display names the arm, both shas, and the file whe
    - an empty arms table: Format;
    - per arm: role not one of the three; base sha not 64 lowercase hex (so "PENDING" is refused); source with
      quant not null; twin or resident with quant null; quant not affine / bits 4|8 / group_size 64. Each is BadArm.
+   - two arms with the same train_base sha256: BadArm naming both arm ids (ruling R9e; checked after every
+     arm parses, so a PENDING sha is refused as BadArm first and never takes part in the comparison).
 2. **`arm(id)`** refuses an id not in the table (UnknownArm, listing the known ids).
 3. **Trainer.** It calls these AFTER hashing the base file and BEFORE any device opens:
    - `require_train_base` refuses a base file sha that differs from the arm's (TrainBaseMismatch).
@@ -159,3 +161,15 @@ pub enum IdentityError {   // Display names the arm, both shas, and the file whe
   - export-manifest.json gains `arm`.
   - A tower merged from it carries a different `lora_merge_adapter_sha256` and model sha.
   - No registration-1 export existed before this change to break.
+
+## The pool key (ruling R9e)
+
+- A ROW's pool key is (recipe digest, base_safetensors_sha256, operands): fields the row already records. No row
+  format change; T5's bf16 byte identity stays.
+- Registration name and arm id are derived, not recorded: the row resolves to the one arm of a registration whose
+  train_base sha256 equals the row's base sha (and whose recipe admits the row's digest). Zero or several matches:
+  not pooled. `ArmRegistration::read` refusing a duplicate sha is what makes "several" impossible inside one table.
+- The export manifest's `arm` object and the four adapter header keys are a second, independent record, not the
+  pool key.
+- Not built yet: the row-to-arm resolver itself, and a recipe digest in the arms table. The registration v1 table
+  carries no recipe digest, so "whose recipe admits the row's digest" is a rule for the resolver to come.

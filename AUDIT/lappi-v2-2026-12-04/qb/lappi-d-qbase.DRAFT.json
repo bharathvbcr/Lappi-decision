@@ -1,7 +1,7 @@
 {
   "format": "lappi-job-preregistration.v1",
   "name": "lappi-d-qbase-DRAFT-2026-12-05",
-  "status": "DRAFT. NOT IN FORCE. NOT BINDING. Written by lane QB under ruling R9 (public extract: rulings-R9-extract.md beside this file) for the lead's ruling. Nothing in it is a result; the C1 values, selection metric, tie rule, grid schedule and rerun source are RULED R9a 2026-12-05 16:56Z (lead); the label-free exclusion rule is RULED R9c 2026-12-05 (lead); every value marked PENDING waits for the pins amendment (shas, counts, step times). It binds only after: the lead rules on C1; every pending pin is filled; the .draft suffix is dropped; it is committed alone on a lane branch before any twin build, twin training step, quantised forward or export of these arms.",
+  "status": "DRAFT. NOT IN FORCE. NOT BINDING. Written by lane QB under ruling R9 (public extract: rulings-R9-extract.md beside this file) for the lead's ruling. Nothing in it is a result; the C1 values, selection metric, tie rule, grid schedule and rerun source are RULED R9a 2026-12-05 16:56Z (lead); the label-free exclusion rule is RULED R9c 2026-12-05 (lead); the pool key is RULED R9e 2026-12-05 (lead); every value marked PENDING waits for the pins amendment (shas, counts, step times). It binds only after: the lead rules on C1; every pending pin is filled; the .draft suffix is dropped; it is committed alone on a lane branch before any twin build, twin training step, quantised forward or export of these arms.",
   "relation_to_registration_1": "A sibling of lappi-d-r1 (lane J draft, 01dba827). Registration 1 is not amended, stays first and is the critical path. This file's 2b.bf16 arm is the control for THIS comparison, trained in THIS file's ledger over the same learning-rate grid as the quantised arms (ruling D-D); its rows never pool with r1's and r1's rows are never used as this control.",
   "ruled_by": "Lead ruling R9, 2026-12-05 16:49Z: D-A, D-B, D-C, D-D, D-E, D-F, D-J, D-K, D-I and the identity section.",
   "served_size_note": "Route (c): every arm is served by merging its adapter into the arm's own training base and serving the result as a dense bf16 tower. For the quantised arms that base is the dequantised twin, so route (c) gives NO smaller served model. A smaller served model needs route (b) (measured later against (c)) or an amendment to ruling D2 (route (a)). This sentence is repeated wherever the arms are described.",
@@ -71,9 +71,10 @@
     }
   },
   "identity_rules": {
-    "pool_key": "(registration name, arm id, train_base_sha256, operands). A row lacking any part is never pooled.",
+    "pool_key": "(recipe digest, base_safetensors_sha256, operands): fields the row already records. RULED R9e 2026-12-05 22:05Z (lead). No row format change; T5's bf16 byte identity stays. A row lacking any part is never pooled.",
     "why_sha_not_dtype": "The twin and the source share a dtype map and a precision label; only the file sha256 separates them (R9 identity section).",
-    "refusals": "trainer: loaded base file sha != the arm's train_base_sha256 -> refused before the device opens. export: checkpoint base sha != the arm's train_base_sha256 -> refused. merge: the adapter's recorded base sha != the sha of the tower it is merged into -> refused, whatever the pins' source. Tests: crates/qd-train-metal/tests/identity_refusal.rs, the lane QB cases in crates/qd-train-metal/tests/merged_release_d17_cpu.rs and the unit tests in crates/qd-export/src/identity.rs."
+    "refusals": "trainer: loaded base file sha != the arm's train_base_sha256 -> refused before the device opens. export: checkpoint base sha != the arm's train_base_sha256 -> refused. merge: the adapter's recorded base sha != the sha of the tower it is merged into -> refused, whatever the pins' source. Tests: crates/qd-train-metal/tests/identity_refusal.rs, the lane QB cases in crates/qd-train-metal/tests/merged_release_d17_cpu.rs and the unit tests in crates/qd-export/src/identity.rs.",
+    "pool_key_source": "RULED R9e 2026-12-05 22:05Z (lead). Registration name and arm id are not row fields: they are DERIVED by resolving a row against a registration's arms table, as the one arm whose train_base sha256 equals the row's base_safetensors_sha256 (and whose recipe admits the row's recipe digest). Zero matches or more than one match: the row is not pooled (fail closed). qd_export::identity refuses a table naming one train_base sha256 under two arms, and refuses a PENDING sha before that comparison, so a PENDING sha matches nothing. The export manifest's arm object and the adapter header keys are a second, independent record, not the pool key. Not built yet: the row-to-arm resolver, and a recipe digest in the arms table (lappi-arm-registration.v1 carries none), so the recipe clause is a rule for the resolver to come."
   },
   "window": {
     "train": {
@@ -133,7 +134,7 @@
         ]
       },
       "builder_count_2026_12_05": {
-        "what": "qd-prep label-free-set run on the Mac in the qb-green hold (branch commit f1858fc2), the R9c rule; stdout is counts only; the rows stay on the Mac under the Lappi checkout's ignored build/ directory",
+        "what": "qd-prep label-free-set run on the Mac in the qb-green hold (commit f1858fc2, before this branch's history was rewritten; its rewrite 115a6ea8 has the same qd-prep sources), the R9c rule; stdout is counts only; the rows stay on the Mac under the Lappi checkout's ignored build/ directory",
         "inputs": "the agreed, d1_single and sonnet_single rows.jsonl at the pins above (agreed = --trained; d1_single then sonnet_single = --pool)",
         "rows_sha256": "f63b31ae7e78f718361ba40c1339102a8ed07b29e12728a231106d8cb675d6af",
         "rows_total": 8996,
@@ -245,6 +246,6 @@
     "rule_2": "no bound, grid, seed, window or row set moves after this file is in force",
     "amendments": "a new dated key committed alone"
   },
-  "machine_arm_registration": "lappi-d-qbase-arms.DRAFT.json beside this file: the lappi-arm-registration.v1 table the trainer, qd-export-checkpoint and qd-merge-lora read (--registration/--arm). It is refused while it is a draft and while any twin sha is PENDING (qd_export::identity).",
+  "machine_arm_registration": "lappi-d-qbase-arms.DRAFT.json beside this file: the lappi-arm-registration.v1 table the trainer, qd-export-checkpoint and qd-merge-lora read (--registration/--arm). It is refused while it is a draft, while any twin sha is PENDING, and while two arms name one train_base sha256 (qd_export::identity; R9e).",
   "owner_machine_time": "The matrix needs about 6.3-7.6 days of owner machine time at 17 full-schedule runs (17 x 8.97 h = 152 h; x1.18 = 180 h), every input unmeasured for this trainer. This number goes to the owner before the file is put in force."
 }
