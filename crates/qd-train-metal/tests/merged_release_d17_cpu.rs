@@ -42,7 +42,7 @@ use ojas_core::{Budget, DType, Numerics, Tensor};
 use ojas_cpu::CpuBackend;
 use ojas_io::SafeTensors;
 use ojas_model::lora::{LoraConfig, LoraSite};
-use ojas_model::qwen35::adapters::BaseIdentity;
+use ojas_model::qwen35::adapters::{BaseIdentity, QuantizerRecord};
 use ojas_model::qwen35::{
     DeviceHooks, LORA_KINDS, LoraInit, LoraTarget, OpenConfig, Qwen35Lora, TapeStepProvider,
     lora_targets,
@@ -254,6 +254,19 @@ impl Tape {
         alpha: u32,
         factors: Option<&[Factors]>,
     ) -> TapeStepProvider<CpuBackend> {
+        self.open_with(dir, widest, alpha, factors, None)
+    }
+
+    /// [`Tape::open`], with `quantizer` recorded in the base identity (and so in every adapter
+    /// checkpoint's `ojas.adapter.quant.*` metadata).
+    fn open_with(
+        &self,
+        dir: &Path,
+        widest: usize,
+        alpha: u32,
+        factors: Option<&[Factors]>,
+        quantizer: Option<QuantizerRecord>,
+    ) -> TapeStepProvider<CpuBackend> {
         let spec = self.snapshot.config.tape_spec();
         let budget = Budget::new(4 << 30);
         let mut lora = Qwen35Lora::empty(&spec);
@@ -280,7 +293,7 @@ impl Tape {
             base_id: BaseIdentity {
                 file_name: "model.safetensors".to_string(),
                 sha256: hex(sha256_file(&path).unwrap()),
-                quantizer: None,
+                quantizer,
             },
             linears: DType::F32,
             table: DType::F32,
@@ -398,6 +411,7 @@ fn a_merged_release_scores_the_d17_distribution_of_the_lora_composed_forward() {
             rank: RANK,
             alpha,
             pins_from: None,
+            arm: None,
             out: root.0.join(out),
         };
         let s = merge_lora(&req).expect("the merge with D17");
@@ -507,6 +521,7 @@ use qd_export::checkpoint_export::{
     CheckpointExportRequest, CheckpointLayout, EXPORT_ADAPTER_FILE, EXPORT_MANIFEST_FILE,
     ExportManifestRef, export_checkpoint,
 };
+use qd_export::identity::ArmSelection;
 use qd_export::lora_merge::{PinSource, verify_merged_release};
 use qd_train::ft_data::HostSpanHead;
 use qd_train::recipe::{LoraHostNames, OptimizerRecipe};
@@ -677,10 +692,20 @@ impl Objective for CkptObjective {
 /// A trainer-written checkpoint of two optimizer steps over the tiny tower, under `root`, its
 /// host holding D17 and the span head's entries spelled as `span` says.
 fn trained_checkpoint(root: &Path, base: &Path, span: SpanEntries) -> PathBuf {
+    trained_checkpoint_with(root, base, span, None)
+}
+
+/// [`trained_checkpoint`], with `quantizer` in the provider's base identity.
+fn trained_checkpoint_with(
+    root: &Path,
+    base: &Path,
+    span: SpanEntries,
+    quantizer: Option<QuantizerRecord>,
+) -> PathBuf {
     let tape = Tape::new(base);
     let hidden = tape.snapshot.config.tape_spec().hidden;
     let factors = synthetic_factors(base, &tape.targets, ALPHA);
-    let mut provider = tape.open(base, 12, ALPHA, Some(&factors));
+    let mut provider = tape.open_with(base, 12, ALPHA, Some(&factors), quantizer);
     let specs = span.specs(hidden);
     let span_names: Vec<String> = specs.iter().map(|s| s.name.clone()).collect();
     let span_refs: Vec<&str> = span_names.iter().map(String::as_str).collect();
@@ -723,6 +748,24 @@ fn trained_checkpoint(root: &Path, base: &Path, span: SpanEntries) -> PathBuf {
     )
     .expect("two LoRA steps with checkpoints");
     r.final_checkpoint.expect("the final checkpoint")
+}
+
+/// A synthetic `lappi-arm-registration.v1` in `dir` whose one arm, `test.source`, trains over the
+/// file whose sha256 is `base_sha` (lane QB): the arm every export here is made for.
+fn source_arm(dir: &Path, base_sha: &str) -> ArmSelection {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("registration.json");
+    let reg = serde_json::json!({
+        "format": "lappi-arm-registration.v1",
+        "name": "merged-release-synthetic",
+        "status": "synthetic test fixture",
+        "arms": {"test.source": {"train_base": {"role": "source", "safetensors_sha256": base_sha}, "quant": null}},
+    });
+    std::fs::write(&path, serde_json::to_vec_pretty(&reg).unwrap()).unwrap();
+    ArmSelection {
+        registration: path,
+        arm: "test.source".to_owned(),
+    }
 }
 
 /// The run's ft row as a ledger line: the fields the export binds.
@@ -814,6 +857,7 @@ impl Exported {
             checkpoint: ckpt.to_path_buf(),
             ledger: self.ledger.clone(),
             row_id: "row-1".into(),
+            arm: source_arm(&self._root.0, &self.base_sha),
             out: self._root.0.join(out),
         })
     }
@@ -852,6 +896,7 @@ fn a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17() {
         rank: RANK,
         alpha: ALPHA,
         pins_from: None,
+        arm: None,
         out: w._root.0.join("raw-merge"),
     });
     assert!(
@@ -932,6 +977,7 @@ fn a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17() {
             path: mref.path.clone(),
             sha256: sha.to_string(),
         })),
+        arm: None,
         out: w._root.0.join(out_name),
     };
     let bad = merge_lora(&req(&"0".repeat(64), "release-bad")).expect_err("a wrong manifest pin");
@@ -1231,6 +1277,7 @@ fn an_eval_pre_pass_is_scored_on_the_cpu_with_logits_for_every_row() {
         rank: RANK,
         alpha: ALPHA,
         pins_from: None,
+        arm: None,
         out: release.clone(),
     })
     .expect("the merge");
@@ -1361,6 +1408,7 @@ fn a_checkpoint_with_the_real_span_head_host_entries_exports_merges_and_verifies
                 sha256: s.manifest_sha256.clone(),
             })),
             out: merged.clone(),
+            arm: None,
         })
         .expect("the merge through the export manifest");
         verify_merged_release(&merged, None).expect("the merged release verifies");
@@ -1421,7 +1469,7 @@ impl TwinWorld {
     fn checkpoint(&self, tag: &str, base: &Path, row_base: &str) -> (PathBuf, PathBuf) {
         let dir = self.root.0.join(tag);
         std::fs::create_dir_all(&dir).unwrap();
-        let ckpt = trained_checkpoint(&dir, base);
+        let ckpt = trained_checkpoint(&dir, base, SpanEntries::RealHead);
         let ledger = dir.join("mac-ojas-qb.jsonl");
         std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, row_base))).unwrap();
         (ckpt, ledger)
@@ -1438,6 +1486,8 @@ fn e4_a_checkpoint_whose_base_is_not_its_rows_is_refused() {
         checkpoint: ckpt,
         ledger,
         row_id: "row-1".into(),
+        // The arm names the file the checkpoint trained over, so only the row disagrees.
+        arm: source_arm(&w.root.0.join("e4"), &w.twin_sha),
         out: w.root.0.join("e4-out"),
     })
     .expect_err("the row states another base");
@@ -1452,6 +1502,7 @@ fn export_over(w: &TwinWorld, tag: &str, base: &Path, base_sha: &str) -> (PathBu
         checkpoint: ckpt,
         ledger,
         row_id: "row-1".into(),
+        arm: source_arm(&w.root.0.join(tag), base_sha),
         out: out.clone(),
     })
     .expect("the export");
@@ -1470,6 +1521,7 @@ fn exported_into_other_base(w: &TwinWorld, out: &Path, s: &qd_export::checkpoint
         rank: s.rank,
         alpha: s.alpha,
         pins_from: None,
+        arm: None,
         out: w.root.0.join(format!("{tag}-hand")),
     })
     .expect_err("an exported adapter with hand pins");
@@ -1485,6 +1537,7 @@ fn exported_into_other_base(w: &TwinWorld, out: &Path, s: &qd_export::checkpoint
             path: out.join(EXPORT_MANIFEST_FILE),
             sha256: s.manifest_sha256.clone(),
         })),
+        arm: None,
         out: w.root.0.join(format!("{tag}-manifest")),
     })
     .expect_err("the manifest names the other base");
@@ -1536,6 +1589,7 @@ fn m5_a_release_merged_on_the_twin_fails_verification_against_the_source() {
         rank: RANK,
         alpha: ALPHA,
         pins_from: None,
+        arm: None,
         out: release.clone(),
     })
     .expect("the legacy hand-pinned merge into the twin");
@@ -1547,4 +1601,197 @@ fn m5_a_release_merged_on_the_twin_fails_verification_against_the_source() {
     };
     let e = verify_merged_release(&release, Some(&expected)).expect_err("expected the source");
     assert!(e.detail.contains(&w.source_sha) || e.detail.contains(&w.twin_sha), "{e}");
+}
+
+
+// ---- Lane QB: the refusals the identity work adds (fail-first against the unchecked inputs). ------
+
+/// A synthetic registration with a source arm, a second source arm over the same file, and a q8
+/// twin arm.
+fn arms_registration(dir: &Path, source_sha: &str, twin_sha: &str) -> PathBuf {
+    std::fs::create_dir_all(dir).unwrap();
+    let path = dir.join("arms.json");
+    let reg = serde_json::json!({
+        "format": "lappi-arm-registration.v1",
+        "name": "qb-arms-synthetic",
+        "status": "synthetic test fixture",
+        "arms": {
+            "2b.bf16": {"train_base": {"role": "source", "safetensors_sha256": source_sha}, "quant": null},
+            "2b.bf16.other": {"train_base": {"role": "source", "safetensors_sha256": source_sha}, "quant": null},
+            "2b.q8.affine-g64": {"train_base": {"role": "twin", "safetensors_sha256": twin_sha},
+                                 "quant": {"scheme": "affine", "bits": 8, "group_size": 64}},
+        }
+    });
+    std::fs::write(&path, serde_json::to_vec_pretty(&reg).unwrap()).unwrap();
+    path
+}
+
+fn arm(reg: &Path, id: &str) -> ArmSelection {
+    ArmSelection {
+        registration: reg.to_path_buf(),
+        arm: id.to_owned(),
+    }
+}
+
+/// The QuantizerRecord a fake-quant run records at this pin.
+fn q8_record() -> QuantizerRecord {
+    QuantizerRecord {
+        format: "mlx-affine".into(),
+        group_size: "64".into(),
+        mlx_version: "0.31.2".into(),
+    }
+}
+
+impl TwinWorld {
+    fn reg(&self) -> PathBuf {
+        arms_registration(&self.root.0.join("arms"), &self.source_sha, &self.twin_sha)
+    }
+
+    fn export_for(&self, ckpt: PathBuf, ledger: PathBuf, sel: ArmSelection, out: &str) -> Result<qd_export::checkpoint_export::CheckpointExportSummary, qd_export::Refusal> {
+        export_checkpoint(&CheckpointExportRequest {
+            checkpoint: ckpt,
+            ledger,
+            row_id: "row-1".into(),
+            arm: sel,
+            out: self.root.0.join(out),
+        })
+    }
+}
+
+fn names_both(detail: &str, a: &str, b: &str) {
+    assert!(detail.contains("train base mismatch"), "not the identity refusal: {detail}");
+    assert!(detail.contains(a) && detail.contains(b), "both shas: {detail}");
+}
+
+/// E1: a checkpoint trained over the TWIN is not exported for the bf16 arm.
+#[test]
+fn e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm() {
+    let w = twin_world("qb-e1");
+    let (ckpt, ledger) = w.checkpoint("e1", &w.twin, &w.twin_sha);
+    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e1-out").expect_err("the bf16 arm trains over the source");
+    names_both(&e.detail, &w.source_sha, &w.twin_sha);
+    assert!(e.detail.contains("2b.bf16"), "{e}");
+    assert!(!w.root.0.join("e1-out").exists(), "nothing is written");
+}
+
+/// E2: a checkpoint trained over the SOURCE is not exported for the q8 arm.
+#[test]
+fn e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm() {
+    let w = twin_world("qb-e2");
+    let (ckpt, ledger) = w.checkpoint("e2", &w.source, &w.source_sha);
+    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e2-out").expect_err("the q8 arm trains over the twin");
+    names_both(&e.detail, &w.twin_sha, &w.source_sha);
+}
+
+/// E3: the exported adapter's header carries the base sha256, the arm, the rank and the alpha, and
+/// the manifest names the arm and the registration's sha256.
+#[test]
+fn e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha() {
+    let w = twin_world("qb-e3");
+    let reg = w.reg();
+    let (ckpt, ledger) = w.checkpoint("e3", &w.source, &w.source_sha);
+    let s = w.export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "e3-out").expect("the export");
+    let out = w.root.0.join("e3-out");
+    let adapter = SafeTensorsFile::open(&out.join(EXPORT_ADAPTER_FILE)).unwrap();
+    let meta = adapter.metadata();
+    let got = |k: &str| meta.get(k).map(String::as_str);
+    assert_eq!(got("qd_export_base_sha256"), Some(w.source_sha.as_str()));
+    assert_eq!(got("qd_export_arm"), Some("2b.bf16"));
+    assert_eq!(got("qd_export_lora_rank"), Some(RANK.to_string().as_str()));
+    assert_eq!(got("qd_export_lora_alpha"), Some(ALPHA.to_string().as_str()));
+    assert_eq!(got("qd_export_checkpoint_layout"), Some("nested"));
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join(EXPORT_MANIFEST_FILE)).unwrap()).unwrap();
+    assert_eq!(manifest["arm"]["id"], "2b.bf16");
+    assert_eq!(
+        manifest["arm"]["registration_sha256"].as_str(),
+        Some(hex(sha256_file(&reg).unwrap()).as_str())
+    );
+    assert_eq!(manifest["adapter"]["sha256"].as_str(), Some(s.adapter_sha256.as_str()));
+}
+
+/// E5 (a): a checkpoint carrying a quantizer record is not exported for the bf16 arm, even over
+/// the file the arm names; the refusal names the arm.
+#[test]
+fn e5a_a_quant_record_checkpoint_is_not_exported_for_the_bf16_arm() {
+    let w = twin_world("qb-e5a");
+    let dir = w.root.0.join("e5a");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ckpt = trained_checkpoint_with(&dir, &w.source, SpanEntries::RealHead, Some(q8_record()));
+    let ledger = dir.join("mac-ojas-qb.jsonl");
+    std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, &w.source_sha))).unwrap();
+    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e5a-out").expect_err("a quant record on a source arm");
+    assert!(e.detail.contains("ojas.adapter.quant.* record") && e.detail.contains("2b.bf16"), "{e}");
+}
+
+/// E5 (b): a twin-trained checkpoint with its record, for the twin arm, is refused at this pin:
+/// ojas 83c1b003's record cannot tell FakeQuantBf16 from ResidentPacked.
+#[test]
+fn e5b_a_twin_arm_export_is_refused_at_this_pin() {
+    let w = twin_world("qb-e5b");
+    let dir = w.root.0.join("e5b");
+    std::fs::create_dir_all(&dir).unwrap();
+    let ckpt = trained_checkpoint_with(&dir, &w.twin, SpanEntries::RealHead, Some(q8_record()));
+    let ledger = dir.join("mac-ojas-qb.jsonl");
+    std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, &w.twin_sha))).unwrap();
+    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e5b-out").expect_err("not at this pin");
+    assert!(e.detail.contains("not available at this ojas pin"), "{e}");
+}
+
+/// M4: an adapter with no identity header (the J-track's) merged by hand pins into the TWIN under
+/// the twin arm: provenance unknown. Without an arm the legacy path still merges (M5 above).
+#[test]
+fn m4_a_header_less_adapter_into_a_twin_arm_is_refused() {
+    let w = twin_world("qb-m4");
+    let tape = Tape::new(&w.twin);
+    let hidden = tape.snapshot.config.tape_spec().hidden;
+    let factors = synthetic_factors(&w.twin, &tape.targets, ALPHA);
+    let out_in: Vec<(usize, usize)> = tape
+        .targets
+        .iter()
+        .map(|t| (t.out_parts.iter().sum(), t.in_features))
+        .collect();
+    let adapter = w.root.0.join("legacy-adapter.safetensors");
+    write_adapter(&adapter, &factors, hidden, None, &out_in);
+    let e = merge_lora(&MergeRequest {
+        base_snapshot: w.twin.clone(),
+        base_sha256: w.twin_sha.clone(),
+        adapter: adapter.clone(),
+        adapter_sha256: hex(sha256_file(&adapter).unwrap()),
+        rank: RANK,
+        alpha: ALPHA,
+        pins_from: None,
+        arm: Some(arm(&w.reg(), "2b.q8.affine-g64")),
+        out: w.root.0.join("m4-out"),
+    })
+    .expect_err("nothing ties a header-less adapter to the twin");
+    assert!(e.detail.contains("provenance unknown"), "{e}");
+    assert!(!w.root.0.join("m4-out").exists(), "nothing is written");
+}
+
+/// M6: an exported adapter merged by its manifest under another arm (same file, another id): the
+/// header's arm is not the merge's.
+#[test]
+fn m6_an_exported_adapter_merged_under_another_arm_is_refused() {
+    let w = twin_world("qb-m6");
+    let reg = w.reg();
+    let (ckpt, ledger) = w.checkpoint("m6", &w.source, &w.source_sha);
+    let s = w.export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "m6-export").expect("the export");
+    let out = w.root.0.join("m6-export");
+    let e = merge_lora(&MergeRequest {
+        base_snapshot: w.source.clone(),
+        base_sha256: w.source_sha.clone(),
+        adapter: out.join(EXPORT_ADAPTER_FILE),
+        adapter_sha256: s.adapter_sha256.clone(),
+        rank: s.rank,
+        alpha: s.alpha,
+        pins_from: Some(PinSource::ExportManifest(ExportManifestRef {
+            path: out.join(EXPORT_MANIFEST_FILE),
+            sha256: s.manifest_sha256.clone(),
+        })),
+        arm: Some(arm(&reg, "2b.bf16.other")),
+        out: w.root.0.join("m6-out"),
+    })
+    .expect_err("the header names 2b.bf16");
+    assert!(e.detail.contains("2b.bf16.other") && e.detail.contains("qd_export_arm"), "{e}");
 }

@@ -6,6 +6,9 @@
 //!               --train-ledger ledger/<train>.jsonl --train-run-id RUN --epoch 3 --out MERGED
 //! qd-merge-lora --base-snapshot SNAPSHOT --adapter adapter-epoch3.safetensors \
 //!               --base-sha256 HEX --adapter-sha256 HEX --rank 16 --alpha 16 --out MERGED
+//! qd-merge-lora --base-snapshot SNAPSHOT --adapter EXPORT/adapter.safetensors \
+//!               --export-manifest EXPORT/export-manifest.json --export-manifest-sha256 HEX \
+//!               --registration REGISTRATION.json --arm ARM --out MERGED
 //! ```
 //!
 //! The pins (base shard sha256, adapter sha256, rank, alpha) come from the adapter's train ledger
@@ -83,6 +86,15 @@ struct Cli {
     #[arg(long, value_name = "N")]
     alpha: Option<u32>,
 
+    /// An arm registration (`lappi-arm-registration.v1`): the base must be the arm's, and an
+    /// adapter without the export's identity header is refused for a non-source arm.
+    #[arg(long, value_name = "JSON", requires = "arm")]
+    registration: Option<PathBuf>,
+
+    /// The registered arm the merge is bound to.
+    #[arg(long, value_name = "ID", requires = "registration")]
+    arm: Option<String>,
+
     /// The merged snapshot directory to create. It must not exist.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
@@ -141,6 +153,10 @@ fn request(cli: Cli) -> Result<MergeRequest, Refusal> {
         rank: pins.rank,
         alpha: pins.alpha,
         pins_from,
+        arm: match (cli.registration, cli.arm) {
+            (Some(registration), Some(arm)) => Some(qd_export::identity::ArmSelection { registration, arm }),
+            _ => None,
+        },
         out: cli.out,
     })
 }

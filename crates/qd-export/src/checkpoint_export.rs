@@ -44,6 +44,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::export::{read_bounded, refuse};
+use crate::identity::ArmSelection;
 use crate::lora_merge::{D17_KEY, MAX_RANK, MAX_TRAIN_LEDGER_BYTES, TEXT_PREFIX};
 use crate::refusal::{Refusal, RefusalKind, Result};
 use crate::safetensors::{Dtype, PlannedTensor, SafeTensorsFile, Writer, sha256_file};
@@ -243,6 +244,8 @@ pub struct CheckpointExportRequest {
     pub ledger: PathBuf,
     /// That row's `row_id`.
     pub row_id: String,
+    /// The registered arm the checkpoint is exported for (`--registration FILE --arm ID`).
+    pub arm: ArmSelection,
     /// The directory to create (it must not exist): [`EXPORT_ADAPTER_FILE`] and
     /// [`EXPORT_MANIFEST_FILE`].
     pub out: PathBuf,

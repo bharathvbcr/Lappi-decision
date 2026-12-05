@@ -228,6 +228,7 @@ fn merged(tag: &str, with_d17: bool) -> Merged {
         rank: RANK,
         alpha: ALPHA,
         pins_from: None,
+        arm: None,
         out: release.clone(),
     })
     .expect("merge");

@@ -163,6 +163,10 @@ pub struct MergeRequest {
     /// manifest ([`PinSource`]); `None` when all four were given by hand (still every one pinned
     /// and checked against the files).
     pub pins_from: Option<PinSource>,
+    /// The registered arm the merge is bound to, when one is given: the base must be the arm's,
+    /// and an adapter without an identity header is refused for a non-source arm
+    /// ([`crate::identity::require_merge_identity`]).
+    pub arm: Option<crate::identity::ArmSelection>,
     /// The snapshot directory to create. It must not exist.
     pub out: PathBuf,
 }
