@@ -15,7 +15,9 @@
 //! objective's traits. [`pyjson`] (the bytes Python hashes) and [`tristate`] are shared by both
 //! halves. None of it depends on tessl, so the crate builds and tests on Linux too.
 
+pub mod answer_ids;
 pub mod d17;
+pub mod dtype_map;
 pub mod export;
 pub mod files;
 pub mod ft_data;
@@ -29,6 +31,7 @@ pub mod objective;
 pub mod posting_head;
 pub mod pyjson;
 pub mod remap;
+pub mod run_files;
 pub mod shards;
 pub mod span_head;
 pub mod supervision;
