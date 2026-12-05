@@ -298,14 +298,10 @@ impl ArmRegistration {
             path: shown.clone(),
             msg,
         };
-        let meta = std::fs::metadata(path).map_err(|e| read_err(e.to_string()))?;
-        if meta.len() > MAX_REGISTRATION_BYTES {
-            return Err(read_err(format!(
-                "{} bytes, over the {MAX_REGISTRATION_BYTES} bound",
-                meta.len()
-            )));
-        }
-        let bytes = std::fs::read(path).map_err(|e| read_err(e.to_string()))?;
+        // The crate's one bounded reader: a regular file only, at most the bound plus one byte.
+        let bytes =
+            crate::export::read_bounded(path, crate::RefusalKind::Io, MAX_REGISTRATION_BYTES)
+                .map_err(|e| read_err(e.detail))?;
         let format_err = |msg: String| IdentityError::Format {
             path: shown.clone(),
             msg,
@@ -320,7 +316,13 @@ impl ArmRegistration {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_default();
-        let status = v.get("status").and_then(Value::as_str).unwrap_or("");
+        let status = v.get("status").and_then(Value::as_str).ok_or_else(|| {
+            format_err(
+                "status is missing or not a string: a registration states its status, so a \
+                 draft cannot pass by leaving it out"
+                    .into(),
+            )
+        })?;
         let draft_why = if file_name.contains(".DRAFT.") {
             Some(format!("its file name {file_name:?} contains .DRAFT."))
         } else if status.contains("DRAFT") {
