@@ -150,7 +150,7 @@ fn build(tag: &str, d17: bool, alpha: u32) -> Built {
         adapter_sha256: pins.adapter_sha256.clone(),
         rank: R,
         alpha,
-        train_row: None,
+        pins_from: None,
         out: release.clone(),
     })
     .expect("merge");

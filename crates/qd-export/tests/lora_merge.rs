@@ -10,7 +10,7 @@ use qd_export::RefusalKind;
 use qd_export::bf16::{bf16_bits_to_f32, f32_to_bf16_rne};
 use qd_export::lora_merge::{
     AdapterPins, GivenPins, LORA_TARGET_SUFFIXES, MANIFEST_FILE, MODEL_FILE, MergeRequest,
-    TrainRowRef, merge_lora, pins_from_train_row, read_train_row,
+    PinSource, TrainRowRef, merge_lora, pins_from_train_row, read_train_row,
 };
 use qd_export::safetensors::{Dtype, PlannedTensor, SafeTensorsFile, Writer, sha256_file};
 use serde_json::{Value, json};
@@ -193,7 +193,7 @@ fn req(c: &Case, alpha: u32) -> MergeRequest {
         adapter_sha256: hex(sha256_file(&c.adapter).unwrap()),
         rank: R,
         alpha,
-        train_row: None,
+        pins_from: None,
         out: c.out.clone(),
     }
 }
@@ -662,7 +662,7 @@ fn the_manifest_records_both_hashes_the_pins_and_the_train_row() {
         run_id: "run-1".into(),
         epoch: 3,
     };
-    r.train_row = Some(row);
+    r.pins_from = Some(PinSource::TrainRow(row));
     merge_lora(&r).expect("merge");
     let m: Value =
         serde_json::from_slice(&std::fs::read(c.out.join(MANIFEST_FILE)).unwrap()).unwrap();

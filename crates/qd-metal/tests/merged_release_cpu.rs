@@ -227,7 +227,7 @@ fn merged(tag: &str, with_d17: bool) -> Merged {
         adapter_sha256: adapter_sha256.clone(),
         rank: RANK,
         alpha: ALPHA,
-        train_row: None,
+        pins_from: None,
         out: release.clone(),
     })
     .expect("merge");

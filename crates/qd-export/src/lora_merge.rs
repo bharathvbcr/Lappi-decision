@@ -71,6 +71,8 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::bf16::{bf16_bits_to_f32, f32_to_bf16_rne};
+pub use crate::checkpoint_export::ExportManifestRef;
+use crate::checkpoint_export::read_export_pins;
 use crate::export::{D17_FILE, d17_block, d17_row_letters, read_small, refuse};
 use crate::layout::{D17_ROWS, D17_TENSOR};
 use crate::refusal::{Refusal, RefusalKind, Result};
@@ -147,11 +149,40 @@ pub struct MergeRequest {
     /// LoRA alpha (the scaling is alpha / r). Not in the adapter file, so it is pinned and
     /// recorded.
     pub alpha: u32,
-    /// The train ledger row the pins were read from, recorded in the manifest; `None` when they
-    /// were given by hand.
-    pub train_row: Option<TrainRowRef>,
+    /// Where the pins were read from, recorded in the manifest: a train ledger row or an export
+    /// manifest ([`PinSource`]); `None` when all four were given by hand (still every one pinned
+    /// and checked against the files).
+    pub pins_from: Option<PinSource>,
     /// The snapshot directory to create. It must not exist.
     pub out: PathBuf,
+}
+
+/// The named source a merge's pins came from: exactly one of the two.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinSource {
+    /// A train ledger row ([`pins_from_train_row`]); its pins are resolved before the request is
+    /// built, and the row is recorded.
+    TrainRow(TrainRowRef),
+    /// A checkpoint export's manifest (`qd_export::checkpoint_export`): the merge reads it (pinned
+    /// by its sha256) and refuses unless the request's base sha256, adapter sha256, rank and alpha
+    /// and the adapter's D17 data hash are the manifest's.
+    ExportManifest(ExportManifestRef),
+}
+
+impl PinSource {
+    fn train_row(&self) -> Option<&TrainRowRef> {
+        match self {
+            Self::TrainRow(t) => Some(t),
+            Self::ExportManifest(_) => None,
+        }
+    }
+
+    fn export_manifest(&self) -> Option<&ExportManifestRef> {
+        match self {
+            Self::TrainRow(_) => None,
+            Self::ExportManifest(m) => Some(m),
+        }
+    }
 }
 
 /// Where a merge's pins came from: one train ledger row and the epoch whose adapter is merged.
@@ -466,6 +497,9 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
             "{}: sha256 is {adapter_sha256}, not the pinned {pin}",
             req.adapter.display()
         )));
+    }
+    if let Some(m) = req.pins_from.as_ref().and_then(PinSource::export_manifest) {
+        check_export_pins(req, m)?;
     }
 
     let (shard, index_names) = locate_base(&req.base_snapshot)?;
@@ -1108,7 +1142,7 @@ fn write_snapshot(
         "rank": rank,
         "alpha": req.alpha,
         "scaling": scaling,
-        "train_row": req.train_row.as_ref().map(|t| json!({
+        "train_row": req.pins_from.as_ref().and_then(PinSource::train_row).map(|t| json!({
             "ledger": t.ledger.display().to_string(), "run_id": t.run_id, "epoch": t.epoch,
         })),
         "merged": merged.iter().map(|m| json!({
@@ -1118,6 +1152,10 @@ fn write_snapshot(
         "output": {"model": MODEL_FILE, "model_sha256": model_sha256, "bytes": written.bytes},
         "files": files.iter().map(|(n, s)| (n.clone(), Value::from(s.clone()))).collect::<serde_json::Map<_, _>>(),
     });
+    if let Some(m) = req.pins_from.as_ref().and_then(PinSource::export_manifest) {
+        manifest["export_manifest"] =
+            json!({"path": m.path.display().to_string(), "sha256": m.sha256});
+    }
     if let Some((sha, bytes, content, shape)) = &d17_written {
         manifest["d17"] = json!({
             "file": D17_FILE, "sha256": sha, "bytes": bytes, "content_sha256": content,
@@ -1172,12 +1210,17 @@ fn write_snapshot(
             "scaling": scaling,
         },
         "merge_record": MANIFEST_FILE,
-        "train_row": req.train_row.as_ref().map(|t| json!({
+        "train_row": req.pins_from.as_ref().and_then(PinSource::train_row).map(|t| json!({
             "ledger": t.ledger.display().to_string(), "run_id": t.run_id, "epoch": t.epoch,
         })),
         "d17": d17_json,
         "files": listed,
     });
+    let mut release = release;
+    if let Some(m) = req.pins_from.as_ref().and_then(PinSource::export_manifest) {
+        release["export_manifest"] =
+            json!({"path": m.path.display().to_string(), "sha256": m.sha256});
+    }
     write_json_new(&staging.join(RELEASE_MANIFEST_FILE), &release)?;
     // The merge admits what it wrote by the same check a reader runs.
     let pins = AdapterPins {
@@ -1201,6 +1244,51 @@ fn write_snapshot(
         files,
         d17: verified.d17,
     })
+}
+
+/// The export manifest's pins must be the request's, and the adapter's D17 data the manifest's.
+fn check_export_pins(req: &MergeRequest, m: &ExportManifestRef) -> Result<()> {
+    let p = read_export_pins(m)?;
+    for (what, given, pinned) in [
+        (
+            "adapter sha256",
+            req.adapter_sha256.clone(),
+            p.adapter_sha256.clone(),
+        ),
+        (
+            "base sha256",
+            req.base_sha256.clone(),
+            p.base_sha256.clone(),
+        ),
+        ("rank", req.rank.to_string(), p.rank.to_string()),
+        ("alpha", req.alpha.to_string(), p.alpha.to_string()),
+    ] {
+        if given != pinned {
+            return Err(adapter_err(format!(
+                "the {what} given ({given}) is not the export manifest's ({pinned}, {})",
+                m.path.display()
+            )));
+        }
+    }
+    let adapter = SafeTensorsFile::open(&req.adapter)?;
+    let info = adapter.tensors().get(D17_KEY).ok_or_else(|| {
+        adapter_err(format!(
+            "{}: no {D17_KEY}, but the export manifest pins D17 data {}",
+            req.adapter.display(),
+            p.d17_content_sha256
+        ))
+    })?;
+    let mut raw =
+        vec![0u8; usize::try_from(info.nbytes()).map_err(|e| adapter_err(e.to_string()))?];
+    adapter.read_tensor_range(info, 0, &mut raw)?;
+    let got = sha256_hex(&raw);
+    if got != p.d17_content_sha256 {
+        return Err(adapter_err(format!(
+            "{D17_KEY}'s data hashes to {got}, not the export manifest's {}",
+            p.d17_content_sha256
+        )));
+    }
+    Ok(())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

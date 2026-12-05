@@ -9,7 +9,8 @@
 //! ```
 //!
 //! The pins (base shard sha256, adapter sha256, rank, alpha) come from the adapter's train ledger
-//! row; a pin also given by hand must equal the row's. With no train row, all four are given.
+//! row, or from a checkpoint export's manifest (`--export-manifest`, `qd-export-checkpoint`); a
+//! pin also given by hand must equal the source's. With neither, all four are given.
 //!
 //! Exit codes: 0 written; 2 refused (nothing is left behind); 1 the filesystem failed.
 
@@ -18,8 +19,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+use qd_export::checkpoint_export::read_export_pins;
 use qd_export::lora_merge::{
-    GivenPins, MergeRequest, TrainRowRef, merge_lora, pins_from_train_row, read_train_row,
+    AdapterPins, ExportManifestRef, GivenPins, MergeRequest, PinSource, TrainRowRef, merge_lora,
+    pins_from_train_row, read_train_row,
 };
 use qd_export::{Refusal, RefusalKind};
 
@@ -50,6 +53,20 @@ struct Cli {
     #[arg(long, value_name = "N", requires = "train_ledger")]
     epoch: Option<u32>,
 
+    /// A checkpoint export's manifest (`qd-export-checkpoint`): the pins are its, and the merge
+    /// re-checks them and the adapter's D17 data against it. Not with a train row.
+    #[arg(
+        long,
+        value_name = "JSON",
+        requires = "export_manifest_sha256",
+        conflicts_with = "train_ledger"
+    )]
+    export_manifest: Option<PathBuf>,
+
+    /// The export manifest's sha256 (64 hex, lower case).
+    #[arg(long, value_name = "HEX", requires = "export_manifest")]
+    export_manifest_sha256: Option<String>,
+
     /// The base shard's sha256 (64 hex, lower case).
     #[arg(long, value_name = "HEX")]
     base_sha256: Option<String>,
@@ -78,20 +95,43 @@ fn request(cli: Cli) -> Result<MergeRequest, Refusal> {
         rank: cli.rank,
         alpha: cli.alpha,
     };
-    let (pins, train_row) = match (cli.train_ledger, cli.train_run_id, cli.epoch) {
-        (Some(ledger), Some(run_id), Some(epoch)) => {
+    let export = match (cli.export_manifest, cli.export_manifest_sha256) {
+        (Some(path), Some(sha256)) => Some(ExportManifestRef { path, sha256 }),
+        _ => None,
+    };
+    let (pins, pins_from) = match (cli.train_ledger, cli.train_run_id, cli.epoch, export) {
+        (Some(ledger), Some(run_id), Some(epoch), None) => {
             let row = read_train_row(&ledger, &run_id)?;
             let from_row = pins_from_train_row(&row, epoch)?;
             (
                 given.resolve(Some(&from_row))?,
-                Some(TrainRowRef {
+                Some(PinSource::TrainRow(TrainRowRef {
                     ledger,
                     run_id,
                     epoch,
-                }),
+                })),
             )
         }
-        _ => (given.resolve(None)?, None),
+        (None, None, None, Some(m)) => {
+            let p = read_export_pins(&m)?;
+            let from_export = AdapterPins {
+                base_sha256: p.base_sha256,
+                adapter_sha256: p.adapter_sha256,
+                rank: p.rank,
+                alpha: p.alpha,
+            };
+            (
+                given.resolve(Some(&from_export))?,
+                Some(PinSource::ExportManifest(m)),
+            )
+        }
+        (None, None, None, None) => (given.resolve(None)?, None),
+        _ => {
+            return Err(Refusal::new(
+                RefusalKind::Adapter,
+                "the pins come from a train row or an export manifest, never both",
+            ));
+        }
     };
     Ok(MergeRequest {
         base_snapshot: cli.base_snapshot,
@@ -100,7 +140,7 @@ fn request(cli: Cli) -> Result<MergeRequest, Refusal> {
         adapter_sha256: pins.adapter_sha256,
         rank: pins.rank,
         alpha: pins.alpha,
-        train_row,
+        pins_from,
         out: cli.out,
     })
 }

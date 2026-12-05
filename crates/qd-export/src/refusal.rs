@@ -45,6 +45,9 @@ pub enum RefusalKind {
     /// records: a file was changed, added or removed, a pin disagrees with the tower's own header
     /// or with the caller's, or the `d17` block does not bind its file.
     Release,
+    /// A trainer checkpoint (`checkpoint_export`) is not one layout the export reads, or is not
+    /// the run its ledger row records.
+    Checkpoint,
     /// The filesystem failed.
     Io,
 }
