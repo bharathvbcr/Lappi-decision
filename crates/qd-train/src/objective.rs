@@ -29,6 +29,14 @@
 //! once. Today's batches put a row in exactly one channel, so that merge sees one part per
 //! sequence; it is the path a row in both would take.
 //!
+//! **Per-row loss weights** ([`FtBatch::loss_weight`], ruling D4). A row's weight multiplies its
+//! loss and its gradient; the batch means still divide by the row count (`1/N`, `1/2K`), never by
+//! the sum of weights, so a row at 0.5 gives exactly half of the same row at 1.0 and a unit
+//! weight reproduces the unweighted objective bit for bit. The provider's full-vocabulary CE has
+//! one `row_scale` for the whole micro-batch, so only the D17 letter channel and the span channel
+//! can weight a row; a non-unit weight on a letter row without D17 is refused, not ignored. A
+//! weight is finite, above zero and at most [`MAX_LOSS_WEIGHT`].
+//!
 //! The batch and the head are reached through two small traits of this crate's own,
 //! [`FtBatch`] and [`SpanHead`], so this file does not depend on the shard reader's or the
 //! span head's types (L-data's `batching.rs`/`supervision.rs` and L-head's `span_head.rs`
@@ -42,6 +50,10 @@ use crate::trainer::{
     BatchCounts, ConsumedBatch, HostParams, MicroBatchPlan, MicroLoss, Objective, SequenceWork,
     TrainError,
 };
+
+/// The largest loss weight a row may carry. A bound, so a corrupt weight cannot make one row
+/// dominate a batch; the job pool's weight is 1.0 (`qd-prep` `job_pool::LOSS_WEIGHT`).
+pub const MAX_LOSS_WEIGHT: f64 = 64.0;
 
 /// One row's letter answer: the hidden state at `position` predicts `target`
 /// (`target_index` and the token after it).
@@ -64,6 +76,12 @@ pub trait FtBatch: ConsumedBatch {
     fn letter(&self, row: usize) -> Option<LetterTarget>;
     /// Row `row`'s span supervision, `None` for a letter row.
     fn span(&self, row: usize) -> Option<&Self::Span>;
+    /// Row `row`'s loss weight (ruling D4): the factor on that row's loss and gradient. The
+    /// batch mean still divides by the row count, not by the sum of weights, so a row at 0.5
+    /// contributes exactly half of the same row at 1.0. 1.0 for a batch that carries none.
+    fn loss_weight(&self, _row: usize) -> f64 {
+        1.0
+    }
 }
 
 /// The pointer head, as the objective drives it.
@@ -95,6 +113,8 @@ struct Planned<S> {
     spans: Vec<Option<(S, Vec<u32>)>>,
     /// Per planned sequence: its letter position and target when D17 trains it, else `None`.
     d17_rows: Vec<Option<(u32, u32)>>,
+    /// Per planned sequence: its loss weight (1.0 when the batch carries none).
+    weights: Vec<f64>,
     n_letter: usize,
     n_span: usize,
     span_sum: f64,
@@ -236,6 +256,7 @@ where
         let mut sequences = Vec::with_capacity(rows);
         let mut spans = Vec::with_capacity(rows);
         let mut d17_rows = Vec::with_capacity(rows);
+        let mut weights = Vec::with_capacity(rows);
         let (mut n_letter, mut n_span, mut real) = (0usize, 0usize, 0u64);
         for r in 0..rows {
             let tokens = batch.row_tokens(r);
@@ -246,6 +267,14 @@ where
                 )));
             }
             real += tokens.len() as u64;
+            let weight = batch.loss_weight(r);
+            if !(weight.is_finite() && weight > 0.0 && weight <= MAX_LOSS_WEIGHT) {
+                return Err(TrainError::Refused(format!(
+                    "batch {index} row {r}: loss weight {weight} is not in (0, {MAX_LOSS_WEIGHT}]; \
+                     a zero weight pays for a row that contributes nothing"
+                )));
+            }
+            weights.push(weight);
             match (batch.letter(r), batch.span(r)) {
                 (Some(_), Some(_)) => {
                     return Err(TrainError::Refused(format!(
@@ -285,6 +314,13 @@ where
                                 index: r,
                             },
                         ));
+                    }
+                    if weight != 1.0 && self.host.d17.is_none() {
+                        return Err(TrainError::Refused(format!(
+                            "batch {index} row {r}: loss weight {weight} on a letter row without D17; \
+                             the provider's full-vocabulary cross-entropy has one row_scale for the \
+                             whole micro-batch, so only the D17 readout can weight a row"
+                        )));
                     }
                     n_letter += 1;
                     // With D17 the full-vocabulary CE stays in the plan (report-only, scale 0)
@@ -343,6 +379,7 @@ where
         self.planned = Some(Planned {
             spans,
             d17_rows,
+            weights,
             n_letter,
             n_span,
             span_sum: 0.0,
@@ -381,6 +418,9 @@ where
                 "sequence {seq} has no span row to score"
             )));
         }
+        let weight = planned.weights.get(seq).copied().ok_or_else(|| {
+            TrainError::Refused(format!("sequence {seq} has no planned loss weight"))
+        })?;
         // The positions the provider was asked for: the span head's, then D17's when it is not
         // already one of them.
         let mut union: Vec<u32> = span_row.map(|(_, w)| w.clone()).unwrap_or_default();
@@ -412,7 +452,7 @@ where
                     want,
                     &hidden[..want.len() * width],
                     width,
-                    planned.span_scale,
+                    (f64::from(planned.span_scale) * weight) as f32,
                 )
                 .map_err(|e| TrainError::Refused(format!("sequence {seq}: span head: {e}")))?;
             if dh.len() != want.len() * width {
@@ -422,7 +462,7 @@ where
                     want.len() * width
                 )));
             }
-            planned.span_sum += loss;
+            planned.span_sum += weight * loss;
             span_part = Some((want.as_slice(), dh));
         }
         let mut d17_part: Option<([u32; 1], Vec<f32>)> = None;
@@ -442,10 +482,10 @@ where
                 .loss_and_grad(
                     &hidden[at * width..(at + 1) * width],
                     &[target],
-                    planned.d17_scale,
+                    (f64::from(planned.d17_scale) * weight) as f32,
                 )
                 .map_err(|e| d17_refusal(format!("sequence {seq}"), &e))?;
-            planned.d17_sum += loss;
+            planned.d17_sum += weight * loss;
             planned.d17_seen += 1;
             d17_part = Some(([pos], dh));
         }

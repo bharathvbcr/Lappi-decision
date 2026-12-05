@@ -608,6 +608,7 @@ fn small_batch(
         target_index: vec![2; rows],
         span_target: spans,
         line_starts,
+        loss_weight_milli: None,
     }
 }
 
