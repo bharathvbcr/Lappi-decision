@@ -41,7 +41,8 @@
 //! **Pins from a checkpoint export** ([`PinSource::ExportManifest`], `qd-merge-lora
 //! --export-manifest`). An adapter `qd-export-checkpoint` wrote takes its four pins from that
 //! export's manifest, which read rank and alpha from the trainer checkpoint's own metadata; the
-//! merge re-checks them and the adapter's D17 data against it. Only this kind of merge records the
+//! merge re-checks them and the adapter's D17 data against it, and refuses such an adapter with
+//! pins from anywhere else (its file states no alpha). Only this kind of merge records the
 //! manifest it read, as an optional `export_manifest` object (`path`, `sha256`) in both
 //! `lora-merge.json` and `release_manifest.json`. The key is additive: a merge whose pins are
 //! given by hand or come from a train row writes neither file differently from before it existed
@@ -507,8 +508,9 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
             req.adapter.display()
         )));
     }
-    if let Some(m) = req.pins_from.as_ref().and_then(PinSource::export_manifest) {
-        check_export_pins(req, m)?;
+    match req.pins_from.as_ref().and_then(PinSource::export_manifest) {
+        Some(m) => check_export_pins(req, m)?,
+        None => refuse_an_exported_adapter(&req.adapter)?,
     }
 
     let (shard, index_names) = locate_base(&req.base_snapshot)?;
@@ -1253,6 +1255,24 @@ fn write_snapshot(
         files,
         d17: verified.d17,
     })
+}
+
+/// An adapter `qd-export-checkpoint` wrote carries no rank or alpha of its own: its scale is the
+/// checkpoint's, which only the export manifest pins. Merged with pins given by hand or read from a
+/// train row (which states none for these runs), its alpha would come from a value nothing checks
+/// against the file, and a wrong one folds the update in at the wrong scale without a refusal.
+fn refuse_an_exported_adapter(adapter: &Path) -> Result<()> {
+    let file = SafeTensorsFile::open(adapter)?;
+    if let Some(layout) = file.metadata().get(crate::checkpoint_export::META_LAYOUT) {
+        return Err(adapter_err(format!(
+            "{}: written by qd-export-checkpoint ({} {layout:?}), so its rank and alpha are the \
+             checkpoint's; merge it with its export manifest (--export-manifest), not with pins \
+             given by hand or a train row",
+            adapter.display(),
+            crate::checkpoint_export::META_LAYOUT
+        )));
+    }
+    Ok(())
 }
 
 /// The export manifest's pins must be the request's, and the adapter's D17 data the manifest's.

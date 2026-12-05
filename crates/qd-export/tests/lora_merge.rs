@@ -1171,3 +1171,56 @@ fn a_merge_without_an_export_manifest_writes_the_bytes_it_wrote_before_the_key_e
     }
     assert_eq!(got, want);
 }
+
+// ---- 2026-12-05: an exported adapter's scale is the checkpoint's, so only its manifest pins it.
+
+/// An adapter as `qd-export-checkpoint` writes it: the same factors, with the export's layout key
+/// in the header (its only metadata; no rank or alpha of its own).
+fn exported_like_adapter(c: &Case) -> PathBuf {
+    let path = c.adapter.with_file_name("adapter.safetensors");
+    let tensors = adapter_tensors();
+    let plan = tensors
+        .iter()
+        .map(|x| PlannedTensor {
+            name: x.name.clone(),
+            dtype: x.dtype,
+            shape: x.shape.clone(),
+        })
+        .collect();
+    let meta: BTreeMap<String, String> = [(
+        qd_export::checkpoint_export::META_LAYOUT.to_owned(),
+        "nested".to_owned(),
+    )]
+    .into();
+    let mut w = Writer::create_with_metadata(&path, plan, &meta).unwrap();
+    let by: BTreeMap<&str, &T> = tensors.iter().map(|x| (x.name.as_str(), x)).collect();
+    for p in w.order() {
+        w.begin(&p.name).unwrap();
+        w.write(&by[p.name.as_str()].bytes).unwrap();
+        w.end().unwrap();
+    }
+    w.finish().unwrap();
+    path
+}
+
+/// The adapter file carries no alpha, so a merge of an exported adapter whose pins are given by
+/// hand (`--rank`/`--alpha`) or read from a train row (which states none for these runs) would
+/// fold it in at a scale nothing checks. Only the export manifest, which read rank and alpha from
+/// the checkpoint, may pin it; the same factors without the export's header still merge by hand.
+#[test]
+fn an_exported_adapter_merges_only_with_its_export_manifest() {
+    let c = case("exported-hand", base_tensors(), adapter_tensors());
+    let exported = exported_like_adapter(&c);
+    let mut r = req(&c, 2);
+    r.adapter = exported.clone();
+    r.adapter_sha256 = hex(sha256_file(&exported).unwrap());
+    refused(&c, &r, RefusalKind::Adapter, "export manifest");
+    r.pins_from = Some(PinSource::TrainRow(TrainRowRef {
+        ledger: PathBuf::from("ledger/x.jsonl"),
+        run_id: "run-1".into(),
+        epoch: 1,
+    }));
+    refused(&c, &r, RefusalKind::Adapter, "export manifest");
+    // Control: the plain adapter of the same case merges by hand.
+    merge_lora(&req(&c, 2)).expect("a plain adapter merges with hand pins");
+}
