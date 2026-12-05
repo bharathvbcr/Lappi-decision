@@ -516,7 +516,8 @@ fn a_write_binding_some_rows_by_content_and_others_by_id_is_refused() {
 #[test]
 fn a_registration_1_set_without_any_one_of_its_three_pins_is_refused_and_nothing_is_written() {
     let (dir, manifest) = produced("r1-pins");
-    let cases: [(&str, fn(&mut R1Pins)); 4] = [
+    type Blank = fn(&mut R1Pins);
+    let cases: [(&str, Blank); 4] = [
         ("corpus_rev", |p| p.corpus_rev.clear()),
         ("exclusions_sha256", |p| p.exclusions_sha256.clear()),
         ("exclusions_sha256", |p| {

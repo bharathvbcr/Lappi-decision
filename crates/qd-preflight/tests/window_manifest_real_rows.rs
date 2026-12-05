@@ -277,10 +277,10 @@ fn write_mixed_set(dir: &Path, pre: &Path, manifest: &Path) -> PathBuf {
         .expect("17");
     let shards = dir.join("shards");
     let h = window_shards::write(&window_shards::Inputs {
-        prepass: &pre,
-        manifest: &manifest,
+        prepass: pre,
+        manifest,
         config: &DataConfig::default(),
-        repo_root: &dir,
+        repo_root: dir,
         allow_not_run_snapshot: false,
         answer_ids,
         vocab_size: o["vocab_size"].as_u64().expect("vocab"),
