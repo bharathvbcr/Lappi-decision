@@ -68,7 +68,7 @@ fn arm(
     logits: &[Vec<f32>],
 ) -> Arm {
     let extra = json!({"rows_sha256": rows_sha, "readout_id": readout, "model_sha256": model,
-                       "window_tokens": WINDOW});
+                       "window": WINDOW});
     let sha = write_arm(dir, name, "val", &letter_rows_of(gold), logits, &extra).unwrap();
     read_arm(
         &dir.join(format!("{name}.index.json")),
@@ -80,8 +80,8 @@ fn arm(
 
 fn spec(flip: Bound, ece: Bound) -> GateSpec {
     GateSpec {
-        readout: "letter".into(),
-        window_tokens: WINDOW,
+        readout: "letters".into(),
+        window: WINDOW,
         precisions: vec!["q8".into(), "q4".into()],
         flip_rate: flip,
         ece_difference: ece,
@@ -153,7 +153,7 @@ fn seeds(f: &Fixture, quant_flips: &[(&str, Vec<usize>)], with_measured: bool) -
                 &f.gold,
                 &f.rows_sha,
                 &format!("{seed:0>64}"),
-                "letter",
+                "letters",
                 &bl,
             );
             let mut quant = BTreeMap::new();
@@ -169,7 +169,7 @@ fn seeds(f: &Fixture, quant_flips: &[(&str, Vec<usize>)], with_measured: bool) -
                         &f.gold,
                         &f.rows_sha,
                         &model,
-                        "letter",
+                        "letters",
                         &ql,
                     ),
                 );
@@ -369,7 +369,7 @@ fn an_arm_scored_on_other_rows_is_refused() {
             &f.gold,
             &other,
             &"9".repeat(64),
-            "letter",
+            "letters",
             &bl,
         ),
     );
@@ -391,7 +391,7 @@ fn an_arm_with_another_row_count_is_refused() {
             short,
             &f.rows_sha,
             &"9".repeat(64),
-            "letter",
+            "letters",
             &bl[..39],
         ),
     );
@@ -434,7 +434,7 @@ fn a_quantised_arm_carrying_its_seeds_bf16_model_pin_is_refused() {
             &f.gold,
             &f.rows_sha,
             &pin,
-            "letter",
+            "letters",
             &bl,
         ),
     );
@@ -461,7 +461,7 @@ fn ece_matches_a_hand_worked_fixture() {
     let (path, sha) = gold_file(&dir, &[ROLE, ROLE, ROLE], &[0, 1, 0], 2);
     let gold = read_gold(&path, &sha).unwrap();
     let l = vec![vec![3f32.ln(), 0.0], vec![0.0, 0.0], vec![9f32.ln(), 0.0]];
-    let a = arm(&dir, "bf16", &gold, &sha, &"1".repeat(64), "letter", &l);
+    let a = arm(&dir, "bf16", &gold, &sha, &"1".repeat(64), "letters", &l);
     let raw = arm_ece(&a, &gold, None).unwrap();
     assert!((raw.per_slot[ROLE] - 0.85 / 3.0).abs() < 1e-6, "{raw:?}");
     assert!((raw.pooled - 0.85 / 3.0).abs() < 1e-6, "{raw:?}");
@@ -489,7 +489,7 @@ fn a_label_outside_the_arms_options_is_refused() {
         &gold,
         &sha,
         &"1".repeat(64),
-        "letter",
+        "letters",
         &[vec![1.0, 0.0], vec![0.0, 1.0]],
     );
     assert!(arm_ece(&a, &gold, None).unwrap_err().contains("label"));
@@ -514,8 +514,8 @@ fn eval_rows_without_labels_are_not_gold() {
 fn the_registration_block_is_read_strictly() {
     let good = json!({
         "format": "qd-d3-quant-gate.v1",
-        "readout": "letter",
-        "window_tokens": 4096,
+        "readout": "letters",
+        "window": 4096,
         "precisions": ["q8", "q4"],
         "flip_rate": {"floor_multiple": 1.0, "plus": 0.0},
         "ece_difference": {"floor_multiple": 1.0, "plus": 0.005},
@@ -567,14 +567,31 @@ fn the_gate_reuses_letter_rows_compare_for_its_flips() {
 // --- the binary, end to end -------------------------------------------------------------------
 
 fn manifest(f: &Fixture, s: &[SeedArms], measured_files: bool) -> PathBuf {
-    let summary = f.dir.join("summary.json");
+    manifest_with(f, s, measured_files, |_| {})
+}
+
+/// The arms manifest, each quantised arm with its own run summary (the harness's stdout: its
+/// `arms` map names the arm's logits pin) and `time -l` output; `tweak` edits it before it is
+/// written.
+fn manifest_with(
+    f: &Fixture,
+    s: &[SeedArms],
+    measured_files: bool,
+    tweak: impl Fn(&mut Value),
+) -> PathBuf {
     let time_l = f.dir.join("time-l.txt");
-    std::fs::write(
-        &summary,
-        json!({"served_latency": {"n": 40, "p50_ms": 210.0, "p99_ms": 400.0}}).to_string(),
-    )
-    .unwrap();
     std::fs::write(&time_l, "  1.0 real\n  2147483648  peak memory footprint\n").unwrap();
+    let summary_of = |name: &str, a: &Arm| {
+        let p = f.dir.join(format!("summary-{name}.json"));
+        std::fs::write(
+            &p,
+            json!({"served_latency": {"n": 40, "p50_ms": 210.0, "p99_ms": 400.0},
+                   "arms": {name: a.logits_sha256}})
+            .to_string(),
+        )
+        .unwrap();
+        p
+    };
     let seeds: Vec<Value> = s
         .iter()
         .map(|sa| {
@@ -586,7 +603,7 @@ fn manifest(f: &Fixture, s: &[SeedArms], measured_files: bool) -> PathBuf {
                     "logits_sha256": a.logits_sha256,
                 });
                 if q && measured_files {
-                    e["run_summary"] = json!(summary.display().to_string());
+                    e["run_summary"] = json!(summary_of(name, a).display().to_string());
                     e["time_l"] = json!(time_l.display().to_string());
                 }
                 e
@@ -601,12 +618,14 @@ fn manifest(f: &Fixture, s: &[SeedArms], measured_files: bool) -> PathBuf {
             json!({"seed": sa.seed, "temperature": null, "arms": arms})
         })
         .collect();
-    let m = json!({
+    let mut m = json!({
         "format": "qd-metal-quant-gate-arms.v1",
         "rows": {"path": f.dir.join("gate-rows.jsonl").display().to_string(), "sha256": f.rows_sha},
         "seeds": seeds,
     });
+    tweak(&mut m);
     let p = f.dir.join(format!("arms-{measured_files}.json"));
+    let _ = std::fs::remove_file(&p);
     std::fs::write(&p, m.to_string()).unwrap();
     p
 }
@@ -625,8 +644,8 @@ fn registration(f: &Fixture, block: Option<Value>) -> (PathBuf, String) {
 fn gate_block(flip_plus: f64, ece_plus: f64) -> Value {
     json!({
         "format": "qd-d3-quant-gate.v1",
-        "readout": "letter",
-        "window_tokens": 4096,
+        "readout": "letters",
+        "window": 4096,
         "precisions": ["q8", "q4"],
         "flip_rate": {"floor_multiple": 1.0, "plus": flip_plus},
         "ece_difference": {"floor_multiple": 1.0, "plus": ece_plus},
@@ -714,8 +733,8 @@ fn the_binary_refuses_with_exit_2_without_a_registered_bound_or_a_noise_floor() 
 
 /// An arm like the fixture's, scored at another window.
 fn arm_at_window(f: &Fixture, name: &str, model: &str, window: Value) -> Arm {
-    let extra = json!({"rows_sha256": f.rows_sha, "readout_id": "letter", "model_sha256": model,
-                       "window_tokens": window});
+    let extra = json!({"rows_sha256": f.rows_sha, "readout_id": "letters", "model_sha256": model,
+                       "window": window});
     let sha = write_arm(
         &f.dir,
         name,
@@ -757,12 +776,97 @@ fn an_arm_without_a_recorded_window_is_refused() {
 #[test]
 fn the_registration_block_must_carry_the_scoring_window() {
     let mut b = gate_block(0.0, 0.0);
-    assert_eq!(parse_spec(&b).unwrap().window_tokens, 4096);
-    b.as_object_mut().unwrap().remove("window_tokens");
+    assert_eq!(parse_spec(&b).unwrap().window, 4096);
+    b.as_object_mut().unwrap().remove("window");
     assert!(parse_spec(&b).is_err());
     for bad in [json!(0), json!(-1), json!(4096.5), json!("4096")] {
         let mut b = gate_block(0.0, 0.0);
-        b["window_tokens"] = bad.clone();
+        b["window"] = bad.clone();
         assert!(parse_spec(&b).is_err(), "{bad}");
+    }
+}
+
+/// A temperature is applied to every seed or to none: a mix would read some seeds' ECE after
+/// calibration and others raw, and the floor would mix the two.
+#[test]
+fn a_temperature_on_some_seeds_only_is_refused() {
+    let f = fixture("mixed-temperature");
+    let mut s = seeds(&f, &[("q8", vec![22]), ("q4", vec![5])], true);
+    s[0].temperature = Some(BTreeMap::from([
+        (ROLE.to_string(), 1.5),
+        (WORK.to_string(), 1.5),
+    ]));
+    let err = evaluate(&ok_spec(), &f.rows_sha, &f.gold, &s)
+        .expect_err("a temperature on one seed of three was read");
+    assert!(err.contains("temperature"), "{err}");
+    for sa in &mut s {
+        sa.temperature = Some(BTreeMap::from([
+            (ROLE.to_string(), 1.5),
+            (WORK.to_string(), 1.5),
+        ]));
+    }
+    assert!(evaluate(&ok_spec(), &f.rows_sha, &f.gold, &s).is_ok());
+}
+
+/// The nine towers (three seeds, each bf16, q8 and q4) are nine models: a model pin seen twice
+/// means one tower stands in for another, so the comparison would not be the one registered.
+#[test]
+fn every_one_of_the_nine_model_pins_must_be_distinct() {
+    let f = fixture("nine-pins");
+    let base = seeds(&f, &[("q8", vec![22]), ("q4", vec![5])], true);
+    assert!(evaluate(&ok_spec(), &f.rows_sha, &f.gold, &base).is_ok());
+    drop(base);
+    let pin = |s: &[SeedArms], seed: usize, p: &str| -> Option<String> {
+        if p == "bf16" {
+            s[seed].bf16.model_sha256.clone()
+        } else {
+            s[seed].quant[p].model_sha256.clone()
+        }
+    };
+    // (seed, precision) that takes the pin of (seed, precision).
+    let cases = [
+        ((1, "q4"), (0, "q4")),
+        ((0, "q8"), (0, "q4")),
+        ((2, "q8"), (1, "bf16")),
+    ];
+    for (n, ((ts, tp), (fs, fp))) in cases.into_iter().enumerate() {
+        // write_arm never overwrites: each case writes its arms into its own fixture.
+        let f = fixture(&format!("nine-pins-{n}"));
+        let mut s = seeds(&f, &[("q8", vec![22]), ("q4", vec![5])], true);
+        let from = pin(&s, fs, fp);
+        s[ts].quant.get_mut(tp).unwrap().model_sha256 = from;
+        let err = evaluate(&ok_spec(), &f.rows_sha, &f.gold, &s).expect_err(&format!(
+            "seed index {ts} {tp} carrying seed index {fs} {fp}'s model pin was read"
+        ));
+        assert!(err.contains("model pin"), "{err}");
+    }
+}
+
+/// A measured row belongs to its arm: the run summary's `arms` map must name the arm's logits
+/// pin, and a run summary without its `time -l` output (or the reverse) is refused, not read as
+/// unmeasured.
+#[test]
+fn a_measured_row_from_another_arm_or_half_a_measured_row_is_refused() {
+    let f = fixture("bin-measured-bind");
+    let s = seeds(&f, &[("q8", vec![22]), ("q4", vec![5])], true);
+    let (reg, sha) = registration(&f, Some(gate_block(0.0, 1.0)));
+    let (code, v, err) = run_gate(&reg, &sha, &manifest(&f, &s, true));
+    assert_eq!(code, 0, "{err} {v}");
+    let swapped = manifest_with(&f, &s, true, |m| {
+        let other = m["seeds"][0]["arms"]["q8"]["run_summary"].clone();
+        m["seeds"][0]["arms"]["q4"]["run_summary"] = other;
+    });
+    let (code, _, err) = run_gate(&reg, &sha, &swapped);
+    assert_eq!(code, 2, "a run summary of another arm was read: {err}");
+    assert!(err.contains("logits"), "{err}");
+    for half in ["run_summary", "time_l"] {
+        let m = manifest_with(&f, &s, true, |m| {
+            m["seeds"][1]["arms"]["q8"]
+                .as_object_mut()
+                .unwrap()
+                .remove(half);
+        });
+        let (code, _, err) = run_gate(&reg, &sha, &m);
+        assert_eq!(code, 2, "a measured row without {half} was read: {err}");
     }
 }

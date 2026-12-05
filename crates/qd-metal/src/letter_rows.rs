@@ -47,11 +47,14 @@ pub const D17_READOUT_ID: &str = "d17";
 pub const MAX_ROWS: usize = 1_000_000;
 /// `tools/job_lora_run.py` `MAX_ROW_TOKENS`.
 pub const MAX_ROW_TOKENS: usize = 4096;
-/// The eval and serve window in tokens: ruling R8 (2026-12-05) fixes registration 1's eval/serve
-/// window at 4,096 (train 2,048), the jd slots' window in `campaign/job-model-preregistered.json`.
-/// The harness's `--window` defaults to it. A row longer than the window is refused, never cut
-/// here: the cut is the registration's truncation function (lane T), not a scorer's.
+/// The eval and serve window in tokens: ruling R8 (2026-12-05) fixes it at 4,096 (train 2,048).
+/// The harness's `--window` defaults to it. A row longer than the window is refused
+/// ([`check_window`]), never cut here: the cut is the registration's truncation function.
 pub const EVAL_SERVE_WINDOW: usize = 4_096;
+/// The `readout_id` of the served letter readout (`Model::score` over the row's k letters).
+pub const READOUT_LETTERS: &str = "letters";
+/// The `readout_id` of the descriptive bf16-state readout (the torch scorer's rounding).
+pub const READOUT_LETTERS_BF16STATE: &str = "letters-bf16state";
 /// `tools/job_lora_run.py` `MAX_OPTIONS`.
 pub const MAX_OPTIONS: usize = 16;
 /// A rows file larger than this is refused before it is parsed.
@@ -311,6 +314,67 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+/// Refuse a row longer than `window` tokens (by ordinal and length): rows are cut to the window by
+/// the registration's truncation function before they reach a scorer, never here. `window` must
+/// be in `1..=MAX_ROW_TOKENS`.
+pub fn check_window(rows: &[LetterRow], window: usize) -> Result<(), String> {
+    if !(1..=MAX_ROW_TOKENS).contains(&window) {
+        return Err(format!("window {window} is outside 1..={MAX_ROW_TOKENS}"));
+    }
+    match rows.iter().find(|r| r.ids.len() > window) {
+        Some(r) => Err(format!(
+            "row {} holds {} ids, over the window of {window} tokens: rows are cut to the window \
+             before they reach a scorer, never here",
+            r.i,
+            r.ids.len()
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The index metadata of one harness arm: `common` (an object carrying the run's
+/// `model_sha256` and `rows_sha256`, non-empty strings, and its `window`, a count in
+/// `1..=MAX_ROW_TOKENS`) plus the arm's `readout` (prose) and `readout_id`. These are the keys
+/// [`read_arm`] reads into [`Arm`] and the D3 gate checks, so a block missing one is refused here,
+/// before an arm is written, rather than at the gate.
+pub fn arm_meta(common: &Value, readout: &str, readout_id: &str) -> Result<Value, String> {
+    let c = common
+        .as_object()
+        .ok_or("the common index metadata is not an object")?;
+    for key in ["readout", "readout_id"] {
+        if c.contains_key(key) {
+            return Err(format!(
+                "the common index metadata sets {key:?}, which is per arm"
+            ));
+        }
+    }
+    for key in ["model_sha256", "rows_sha256"] {
+        if !c
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty())
+        {
+            return Err(format!(
+                "the common index metadata carries no {key} (a non-empty string)"
+            ));
+        }
+    }
+    let window = c.get("window").and_then(Value::as_u64);
+    if !window.is_some_and(|w| (1..=MAX_ROW_TOKENS as u64).contains(&w)) {
+        return Err(format!(
+            "the common index metadata's window is {}, not a count in 1..={MAX_ROW_TOKENS}",
+            c.get("window").unwrap_or(&Value::Null)
+        ));
+    }
+    if readout_id.is_empty() {
+        return Err("an empty readout_id".into());
+    }
+    let mut m = c.clone();
+    m.insert("readout".into(), json!(readout));
+    m.insert("readout_id".into(), json!(readout_id));
+    Ok(Value::Object(m))
+}
+
 /// Write one arm's `[n, kmax]` letter logits and their index under `out`; returns the logits
 /// file's sha256. `extra` (an object) is merged into the index and may not set a layout key.
 pub fn write_arm(
@@ -480,14 +544,14 @@ pub struct Arm {
     /// The pinned rows file the arm was scored on (`rows_sha256` in the index; the letter-logits
     /// harness writes it, the torch scorer's index has none).
     pub rows_sha256: Option<String>,
-    /// The readout the logits come from (`readout_id` in the index: `letter` from the
-    /// letter-logits harness).
+    /// The readout the logits come from (`readout_id` in the index: [`READOUT_LETTERS`] or
+    /// [`READOUT_LETTERS_BF16STATE`] from the letter-logits harness).
     pub readout_id: Option<String>,
     /// The scored weights file's pin (`model_sha256` in the index).
     pub model_sha256: Option<String>,
-    /// The token window the rows were scored at (`window_tokens` in the index; ruling R8 registers
+    /// The token window the rows were scored at (`window` in the index; ruling R8 registers
     /// 4,096 for eval and serve). `None` for an index written before the window was recorded.
-    pub window_tokens: Option<u64>,
+    pub window: Option<u64>,
 }
 
 fn usize_list(index: &Value, key: &str) -> Result<Vec<usize>, String> {
@@ -643,13 +707,10 @@ pub fn read_arm(index: &Path, logits: &Path, expect_sha256: Option<&str>) -> Res
         rows_sha256: opt_str("rows_sha256")?,
         readout_id: opt_str("readout_id")?,
         model_sha256: opt_str("model_sha256")?,
-        window_tokens: match iv.get("window_tokens") {
+        window: match iv.get("window") {
             None | Some(Value::Null) => None,
             Some(v) => Some(v.as_u64().filter(|w| *w > 0).ok_or_else(|| {
-                format!(
-                    "{}: window_tokens is {v}, not a positive count",
-                    index.display()
-                )
+                format!("{}: window is {v}, not a positive count", index.display())
             })?),
         },
     })
@@ -782,7 +843,7 @@ pub fn compare_arms(a: &Arm, reference: &Arm) -> Result<ParityReport, String> {
             "the two arms were scored on different rows files ({x} and {y})"
         ));
     }
-    if let (Some(x), Some(y)) = (a.window_tokens, reference.window_tokens)
+    if let (Some(x), Some(y)) = (a.window, reference.window)
         && x != y
     {
         return Err(format!(

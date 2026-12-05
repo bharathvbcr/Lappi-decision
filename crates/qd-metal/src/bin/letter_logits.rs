@@ -5,7 +5,7 @@
 //! ```text
 //! qd-metal-letter-logits --snapshot <dir> --model-sha256 <hex> --rows <rows.jsonl> \
 //!     --rows-sha256 <hex> --set <name> --arm <name> --out <dir> --probe <name> --wall-clock-cap-s <s> \
-//!     [--window-tokens <n>]
+//!     [--window <n>]   (default letter_rows::EVAL_SERVE_WINDOW, 4,096: ruling R8)
 //! ```
 //!
 //! Per row, batch 1 with seq equal to the row's own length (no padding; `Model::run` has no mask):
@@ -67,8 +67,8 @@ struct Args {
     cap_s: f64,
     /// `Some` with the release's expected pins for `--readout d17`; `None` for the letter readout.
     d17: Option<AdapterPins>,
-    /// The longest row scored, in tokens (`--window`, default the registration's eval/serve
-    /// window, [`letter_rows::EVAL_SERVE_WINDOW`]).
+    /// The longest row scored, in tokens (`--window`, default ruling R8's eval/serve window,
+    /// [`letter_rows::EVAL_SERVE_WINDOW`]); recorded in every index as `window`.
     window: usize,
 }
 
@@ -194,15 +194,7 @@ struct Admitted {
 
 fn admit(a: &Args) -> std::result::Result<Admitted, String> {
     let rows = letter_rows::read_rows(&a.rows, &a.rows_sha256)?;
-    if let Some(r) = rows.iter().find(|r| r.ids.len() > a.window) {
-        return Err(format!(
-            "row {}: {} ids, over the window of {} tokens; rows are cut by the registration's \
-             truncation function before they reach a scorer, never here",
-            r.i,
-            r.ids.len(),
-            a.window
-        ));
-    }
+    letter_rows::check_window(&rows, a.window)?;
     letter_rows::check_out_dir(&a.rows, &a.out)?;
     let served = a.arm.clone();
     let bf16state = format!("{}-bf16state", a.arm);
@@ -338,13 +330,9 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         "batch": "1 row per forward, seq = the row's length, no padding",
         "window": a.window,
     });
-    let with = |readout: &str, readout_id: &str| {
-        let mut v = common.clone();
-        v["readout"] = json!(readout);
-        v["readout_id"] = json!(readout_id);
-        v
-    };
     let w = |e: String| MetalError::Ledger(e);
+    let with =
+        |readout: &str, readout_id: &str| letter_rows::arm_meta(&common, readout, readout_id);
     let served_sha = letter_rows::write_arm(
         &a.out,
         &adm.served,
@@ -353,8 +341,9 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         &served,
         &with(
             "served: Model::score at the last position (final norm and the tied bf16 embedding, f32)",
-            "letter",
-        ),
+            letter_rows::READOUT_LETTERS,
+        )
+        .map_err(w)?,
     )
     .map_err(w)?;
     let bf16_sha = letter_rows::write_arm(
@@ -365,8 +354,9 @@ fn forward(a: &Args, adm: &Admitted) -> Result<Value> {
         &bf16state,
         &with(
             "descriptive: Model::final_hidden (bf16-rounded final-norm state) . bf16 embedding rows, f32",
-            "letter-bf16state",
-        ),
+            letter_rows::READOUT_LETTERS_BF16STATE,
+        )
+        .map_err(w)?,
     )
     .map_err(w)?;
     Ok(json!({

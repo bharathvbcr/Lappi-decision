@@ -29,8 +29,9 @@
 //! with no window recorded (ruling R8: eval and serve score at 4,096), fewer or more than three seeds, a repeated seed id, bf16 arm or
 //! bf16 model pin (a repeated arm makes a zero floor), an arm without the rows pin, readout or
 //! model pin in its index, an arm scored on another rows file or another row count or readout,
-//! a quantised arm carrying its seed's bf16 model pin (a dense stand-in), and a precision set that
-//! is not the registered one.
+//! a quantised arm carrying its seed's bf16 model pin (a dense stand-in), a model pin repeated
+//! anywhere among the nine towers, a temperature on some seeds but not all, and a precision set
+//! that is not the registered one.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -67,7 +68,7 @@ impl Bound {
 pub struct GateSpec {
     pub readout: String,
     /// The token window every arm must have been scored at (ruling R8: 4,096 for eval and serve).
-    pub window_tokens: u64,
+    pub window: u64,
     pub precisions: Vec<String>,
     pub flip_rate: Bound,
     pub ece_difference: Bound,
@@ -109,7 +110,7 @@ pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
         &[
             "format",
             "readout",
-            "window_tokens",
+            "window",
             "precisions",
             "flip_rate",
             "ece_difference",
@@ -142,18 +143,15 @@ pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
     {
         return Err("the gate block's precisions are empty or repeated".into());
     }
-    let window_tokens = obj["window_tokens"]
-        .as_u64()
-        .filter(|w| *w > 0)
-        .ok_or_else(|| {
-            format!(
-                "the gate block's window_tokens is {}, not a positive count",
-                obj["window_tokens"]
-            )
-        })?;
+    let window = obj["window"].as_u64().filter(|w| *w > 0).ok_or_else(|| {
+        format!(
+            "the gate block's window is {}, not a positive count",
+            obj["window"]
+        )
+    })?;
     Ok(GateSpec {
         readout,
-        window_tokens,
+        window,
         precisions,
         flip_rate: parse_bound(&obj["flip_rate"], "flip_rate")?,
         ece_difference: parse_bound(&obj["ece_difference"], "ece_difference")?,
@@ -357,7 +355,7 @@ pub struct GateReport {
     pub reasons: Vec<String>,
     pub seeds: Vec<u64>,
     pub temperature_applied: bool,
-    pub window_tokens: u64,
+    pub window: u64,
     pub floor: NoiseFloor,
     pub floor_pairs: Vec<FlipCounts>,
     pub precisions: BTreeMap<String, PrecisionResult>,
@@ -388,12 +386,12 @@ fn check_arm(
             ));
         }
     }
-    match arm.window_tokens {
-        Some(w) if w == spec.window_tokens => {}
+    match arm.window {
+        Some(w) if w == spec.window => {}
         other => {
             return Err(format!(
                 "{what} was scored at window {other:?}, the registered window {}",
-                spec.window_tokens
+                spec.window
             ));
         }
     }
@@ -468,6 +466,28 @@ pub fn evaluate(
                 ));
             }
         }
+    }
+    // The nine towers (three seeds, each bf16 and every registered precision) are as many models;
+    // a pin seen twice means one tower stands in for another.
+    let towers = seeds.len() * (1 + spec.precisions.len());
+    let pins = seeds
+        .iter()
+        .flat_map(|s| std::iter::once(&s.bf16).chain(s.quant.values()))
+        .map(|a| a.model_sha256.as_deref());
+    if !distinct(pins, towers) {
+        return Err(format!(
+            "a model pin repeats across the {towers} towers (each seed's bf16 and quantised arms): \
+             one tower would stand in for another"
+        ));
+    }
+    // A temperature on some seeds only would read their ECE calibrated and the rest raw, and the
+    // floor would mix the two.
+    let with_t = seeds.iter().filter(|s| s.temperature.is_some()).count();
+    if with_t != 0 && with_t != seeds.len() {
+        return Err(format!(
+            "{with_t} of {} seeds carry a temperature: every seed is read after its temperature or none is",
+            seeds.len()
+        ));
     }
     let ece_of = |s: &SeedArms, a: &Arm| arm_ece(a, gold, s.temperature.as_ref());
     let bf16_ece: Vec<Metric> = seeds
@@ -609,7 +629,7 @@ pub fn evaluate(
         reasons,
         seeds: seeds.iter().map(|s| s.seed).collect(),
         temperature_applied: seeds.iter().all(|s| s.temperature.is_some()),
-        window_tokens: spec.window_tokens,
+        window: spec.window,
         floor,
         floor_pairs,
         precisions,
@@ -673,7 +693,7 @@ impl GateReport {
             "verdict": self.verdict.as_str(),
             "reasons": self.reasons,
             "seeds": self.seeds,
-            "window_tokens": self.window_tokens,
+            "window": self.window,
             "ece": {
                 "definition": "J1 metrics.ece: 15 equal-mass bins over the top-1 probability, ties by row index",
                 "temperature": if self.temperature_applied { "after the frozen per-slot temperature" } else { "raw (no temperature given)" },

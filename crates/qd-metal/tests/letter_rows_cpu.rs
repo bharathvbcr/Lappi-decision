@@ -4,8 +4,9 @@
 use std::path::{Path, PathBuf};
 
 use qd_metal::letter_rows::{
-    self, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS, TORCH_LOGITS_FORMAT,
-    check_out_dir, compare_arms, latency_summary, parse_rows, read_arm, read_rows, write_arm,
+    self, EVAL_SERVE_WINDOW, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS,
+    READOUT_LETTERS, TORCH_LOGITS_FORMAT, arm_meta, check_out_dir, check_window, compare_arms,
+    latency_summary, parse_rows, read_arm, read_rows, write_arm,
 };
 use serde_json::json;
 
@@ -424,18 +425,10 @@ fn arms_scored_at_different_windows_are_not_compared() {
         row(9, "career.jd_work_mode", 3),
     ];
     let l = vec![vec![1.0, 2.0], vec![3.0, 1.0, 0.0]];
-    write_arm(&dir, "A", "val", &rows, &l, &json!({"window_tokens": 4096})).unwrap();
-    write_arm(&dir, "B", "val", &rows, &l, &json!({"window_tokens": 2048})).unwrap();
-    write_arm(&dir, "C", "val", &rows, &l, &json!({"window_tokens": 4096})).unwrap();
-    write_arm(
-        &dir,
-        "D",
-        "val",
-        &rows,
-        &l,
-        &json!({"window_tokens": "4096"}),
-    )
-    .unwrap();
+    write_arm(&dir, "A", "val", &rows, &l, &json!({"window": 4096})).unwrap();
+    write_arm(&dir, "B", "val", &rows, &l, &json!({"window": 2048})).unwrap();
+    write_arm(&dir, "C", "val", &rows, &l, &json!({"window": 4096})).unwrap();
+    write_arm(&dir, "D", "val", &rows, &l, &json!({"window": "4096"})).unwrap();
     let read = |n: &str| {
         read_arm(
             &dir.join(format!("{n}.index.json")),
@@ -483,4 +476,57 @@ fn latency_percentiles_are_nearest_rank() {
     assert_eq!(s["max_ms"], json!(5.0));
     assert_eq!(s["mean_ms"], json!(3.0));
     assert_eq!(latency_summary(&[]), json!(null));
+}
+
+/// The index contract between the harness and the gate: the metadata the harness writes
+/// (`arm_meta` over its common block) reads back through `read_arm` as the arm's rows pin, model
+/// pin, readout and window, and a block missing one of them is refused before anything is written.
+#[test]
+fn the_harness_index_metadata_reads_back_as_the_arms_pins() {
+    let dir = scratch("arm-meta");
+    let rows = vec![row(4, "career.jd_role_fit", 2)];
+    let common = json!({"model_sha256": "m".repeat(64), "rows_sha256": "r".repeat(64),
+                        "window": EVAL_SERVE_WINDOW, "probe": "p"});
+    let meta = arm_meta(&common, "served: Model::score", READOUT_LETTERS).unwrap();
+    let sha = write_arm(&dir, "A", "val", &rows, &[vec![1.0, 2.0]], &meta).unwrap();
+    let a = read_arm(
+        &dir.join("A.index.json"),
+        &dir.join("A.logits.f32"),
+        Some(&sha),
+    )
+    .unwrap();
+    assert_eq!(a.readout_id.as_deref(), Some("letters"));
+    assert_eq!(a.window, Some(4096));
+    assert_eq!(a.model_sha256, Some("m".repeat(64)));
+    assert_eq!(a.rows_sha256, Some("r".repeat(64)));
+    for (key, bad) in [
+        ("window", json!(null)),
+        ("window", json!(0)),
+        ("window", json!(MAX_ROW_TOKENS + 1)),
+        ("model_sha256", json!(null)),
+        ("rows_sha256", json!("")),
+        ("readout_id", json!("letters")),
+    ] {
+        let mut c = common.clone();
+        c[key] = bad.clone();
+        assert!(
+            arm_meta(&c, "served", READOUT_LETTERS).is_err(),
+            "{key} = {bad} was written"
+        );
+    }
+}
+
+/// A row longer than the window is refused by ordinal, never cut; a row at the window is scored.
+#[test]
+fn a_row_over_the_window_is_refused_not_cut() {
+    let mut rows = vec![
+        row(4, "career.jd_role_fit", 2),
+        row(9, "career.jd_work_mode", 3),
+    ];
+    rows[1].ids = vec![7; 10];
+    assert!(check_window(&rows, 10).is_ok());
+    let err = check_window(&rows, 9).expect_err("a row over the window was scored");
+    assert!(err.contains("row 9") && err.contains("10 ids"), "{err}");
+    assert!(check_window(&rows, 0).is_err());
+    assert!(check_window(&rows, MAX_ROW_TOKENS + 1).is_err());
 }

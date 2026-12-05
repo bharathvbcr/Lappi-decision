@@ -19,8 +19,9 @@
 //! ```
 //!
 //! A quantised arm's measured row is its letter-logits run summary (`served_latency`) and the
-//! output of `/usr/bin/time -l` around that run (its "peak memory footprint" line). Without both
-//! the verdict is `not_run`.
+//! output of `/usr/bin/time -l` around that run (its "peak memory footprint" line); the summary's
+//! `arms` map must name the arm's logits pin. Neither given: the verdict is `not_run`. One given
+//! without the other, or a summary of another arm: refused.
 //!
 //! CPU only. Prints one JSON object (counts and rates only, no row text, label or ordinal).
 //! Exit 0 `within_bound`, 1 `outside_bound`, 3 `not_run`, 2 refused (no verdict).
@@ -113,14 +114,35 @@ fn peak_footprint(text: &str) -> Option<u64> {
         .find_map(|n| n.trim().parse().ok())
 }
 
-fn measured(arm: &Value, what: &str) -> Result<Option<Measured>, String> {
-    let (Some(summary), Some(time_l)) = (
+/// An arm's measured row: its run summary (the harness's stdout, whose `arms` map must name this
+/// arm's logits pin) and its `/usr/bin/time -l` output. Neither given: not measured. One without
+/// the other is refused, as is a summary that names another arm.
+fn measured(arm: &Value, logits_sha256: &str, what: &str) -> Result<Option<Measured>, String> {
+    let (summary, time_l) = match (
         opt_path(arm, "run_summary", what)?,
         opt_path(arm, "time_l", what)?,
-    ) else {
-        return Ok(None);
+    ) {
+        (None, None) => return Ok(None),
+        (Some(s), Some(t)) => (s, t),
+        (s, _) => {
+            return Err(format!(
+                "{what}: {} without {}: a measured row needs both",
+                if s.is_some() { "run_summary" } else { "time_l" },
+                if s.is_some() { "time_l" } else { "run_summary" },
+            ));
+        }
     };
     let (s, _) = read_json(&summary, "the run summary")?;
+    let names_arm = s
+        .get("arms")
+        .and_then(Value::as_object)
+        .is_some_and(|m| m.values().any(|v| v.as_str() == Some(logits_sha256)));
+    if !names_arm {
+        return Err(format!(
+            "{}: its arms map does not name {what}'s logits pin {logits_sha256}: the measured row is another run's",
+            summary.display()
+        ));
+    }
     let latency = s
         .get("served_latency")
         .filter(|l| l.get("p50_ms").and_then(Value::as_f64).is_some())
@@ -173,7 +195,7 @@ fn read_seed(s: &Value) -> Result<SeedArms, String> {
         if p == "bf16" {
             bf16 = Some(arm);
         } else {
-            meas.insert(p.clone(), measured(v, &what)?);
+            meas.insert(p.clone(), measured(v, sha, &what)?);
             quant.insert(p.clone(), arm);
         }
     }
