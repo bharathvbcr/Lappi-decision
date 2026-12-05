@@ -45,3 +45,12 @@ ojas-core = { path = "../../../ojas/ojas-core" }
 # The Tape step provider (ojas-model) and the Metal backend it runs on.
 ojas-model = { path = "../../../ojas/ojas-model" }
 ojas-metal = { path = "../../../ojas/ojas-metal" }
+
+# Lane W's merged-release parity test (tests/merged_release_d17_cpu.rs): the composed LoRA forward
+# and the merged tower both run on ojas-cpu (already in the lock through ojas-model), and the D17
+# block is opened through qd-metal's own loader, the one serving uses.
+[dev-dependencies]
+qd-metal = { path = "../qd-metal" }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+ojas-cpu = { path = "../../../ojas/ojas-cpu" }

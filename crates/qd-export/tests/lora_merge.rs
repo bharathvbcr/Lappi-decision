@@ -843,3 +843,180 @@ fn the_train_row_is_found_once_by_its_run_id() {
     let e = read_train_row(&path, "x").expect_err("bad line");
     assert!(e.detail.contains("line 1"), "{}", e.detail);
 }
+
+// ---- 2026-12-04 (Lappi v2, lane W): D17 carried through the merge as its own block, and the
+// merged snapshot written as a release qd-metal loads (release_manifest.json).
+
+const D17_KEY: &str = "d17.delta";
+/// base_tensors' embedding is [10, 4].
+const HIDDEN: usize = 4;
+
+fn d17_values() -> Vec<f32> {
+    (0..17 * HIDDEN).map(|i| (i as f32 - 30.0) / 64.0).collect()
+}
+
+fn sha_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+/// The `__metadata__` object of a safetensors file's header, read by hand.
+fn header_metadata(path: &Path) -> serde_json::Map<String, Value> {
+    let bytes = std::fs::read(path).unwrap();
+    let n = usize::try_from(u64::from_le_bytes(bytes[..8].try_into().unwrap())).unwrap();
+    let header: Value = serde_json::from_slice(&bytes[8..8 + n]).unwrap();
+    header["__metadata__"].as_object().cloned().unwrap_or_default()
+}
+
+fn read_json(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn an_adapter_with_d17_merges_and_the_release_carries_d17_as_its_own_block() {
+    let d = d17_values();
+    let mut a = adapter_tensors();
+    a.push(t(D17_KEY, Dtype::F32, &[17, HIDDEN], f32_bytes(&d)));
+    let c = case("d17", base_tensors(), a);
+    let r = req(&c, 2);
+    merge_lora(&r).expect("an adapter with d17.delta merges");
+
+    // The tower is the one the same adapter without D17 gives, tensor for tensor.
+    let c0 = case("d17-none", base_tensors(), adapter_tensors());
+    merge_lora(&req(&c0, 2)).expect("merge");
+    let (m1, m0) = (
+        SafeTensorsFile::open(&c.out.join(MODEL_FILE)).unwrap(),
+        SafeTensorsFile::open(&c0.out.join(MODEL_FILE)).unwrap(),
+    );
+    assert_eq!(
+        m1.tensors().keys().collect::<Vec<_>>(),
+        m0.tensors().keys().collect::<Vec<_>>()
+    );
+    for name in m0.tensors().keys() {
+        assert_eq!(read_all(&m1, name), read_all(&m0, name), "{name}");
+    }
+
+    // D17 is its own file, bit for bit.
+    let f = SafeTensorsFile::open(&c.out.join("d17.safetensors")).unwrap();
+    assert_eq!(f.tensors().keys().collect::<Vec<_>>(), vec!["delta"]);
+    assert_eq!(f.tensors()["delta"].dtype, Dtype::F32);
+    assert_eq!(f.tensors()["delta"].shape, vec![17, HIDDEN]);
+    assert_eq!(read_all(&f, "delta"), f32_bytes(&d));
+    let content = sha_hex(&f32_bytes(&d));
+
+    // The release manifest: the pins, every file's hash, and the d17 block qd-metal's loader reads.
+    let m = read_json(&c.out.join("release_manifest.json"));
+    assert_eq!(m["format"], "qd-lora-merged-release.v1");
+    assert_eq!(m["lora"]["base_safetensors_sha256"], json!(r.base_sha256));
+    assert_eq!(m["lora"]["adapter_sha256"], json!(r.adapter_sha256));
+    assert_eq!(m["lora"]["rank"], json!(R));
+    assert_eq!(m["lora"]["alpha"], json!(2));
+    let d17_sha = hex(sha256_file(&c.out.join("d17.safetensors")).unwrap());
+    assert_eq!(m["d17"]["sha256"], json!(d17_sha));
+    assert_eq!(m["files"]["d17.safetensors"]["sha256"], json!(d17_sha));
+    assert_eq!(m["d17"]["content_sha256"], json!(content));
+    assert_eq!(m["d17"]["hidden_size"], json!(HIDDEN));
+    assert_eq!(m["d17"]["rows"], json!(17));
+    assert_eq!(
+        m["d17"]["row_letters"],
+        json!(qd_export::export::d17_row_letters())
+    );
+    assert_eq!(
+        m["files"][MODEL_FILE]["sha256"],
+        json!(hex(sha256_file(&c.out.join(MODEL_FILE)).unwrap()))
+    );
+    // The tower's own header names the D17 it was released with.
+    assert_eq!(
+        header_metadata(&c.out.join(MODEL_FILE))["lora_merge_d17_sha256"],
+        json!(content)
+    );
+    // The merge record says the same.
+    let rec = read_json(&c.out.join(MANIFEST_FILE));
+    assert_eq!(rec["d17"]["content_sha256"], json!(content));
+}
+
+/// Lane B's merged file is unchanged by this lane when there is no D17: the header carries exactly
+/// the five keys it carried (so c7a3c4f5 re-merges to the same bytes), there is no D17 file, and the
+/// release's d17 block is null.
+#[test]
+fn a_merge_without_d17_keeps_lane_bs_header_and_writes_a_null_d17_block() {
+    let c = case("nod17", base_tensors(), adapter_tensors());
+    merge_lora(&req(&c, 2)).expect("merge");
+    let keys: Vec<String> = header_metadata(&c.out.join(MODEL_FILE))
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "lora_merge_adapter_sha256",
+            "lora_merge_alpha",
+            "lora_merge_base_sha256",
+            "lora_merge_format",
+            "lora_merge_rank"
+        ]
+    );
+    assert!(!c.out.join("d17.safetensors").exists());
+    let m = read_json(&c.out.join("release_manifest.json"));
+    assert_eq!(m["format"], "qd-lora-merged-release.v1");
+    assert_eq!(m["d17"], Value::Null);
+    assert!(m["files"]["d17.safetensors"].is_null());
+}
+
+#[test]
+fn a_d17_that_does_not_fit_the_tower_is_refused() {
+    let nan = {
+        let mut v = d17_values();
+        v[5] = f32::NAN;
+        v
+    };
+    let cases: Vec<(RefusalKind, T)> = vec![
+        (
+            RefusalKind::ShapeMismatch,
+            t(D17_KEY, Dtype::F32, &[16, HIDDEN], f32_bytes(&d17_values()[..16 * HIDDEN])),
+        ),
+        (
+            RefusalKind::ShapeMismatch,
+            t(D17_KEY, Dtype::F32, &[17, HIDDEN + 1], f32_bytes(&ramp(17 * (HIDDEN + 1), 0.1, 0.0))),
+        ),
+        (
+            RefusalKind::ShapeMismatch,
+            t(D17_KEY, Dtype::F32, &[17 * HIDDEN], f32_bytes(&d17_values())),
+        ),
+        (
+            RefusalKind::Dtype,
+            t(D17_KEY, Dtype::Bf16, &[17, HIDDEN], bf16_bytes(&d17_values())),
+        ),
+        (
+            RefusalKind::NonFinite,
+            t(D17_KEY, Dtype::F32, &[17, HIDDEN], f32_bytes(&nan)),
+        ),
+    ];
+    for (n, (kind, d17)) in cases.into_iter().enumerate() {
+        let mut a = adapter_tensors();
+        a.push(d17);
+        let c = case(&format!("d17bad{n}"), base_tensors(), a);
+        refused(&c, &req(&c, 2), kind, D17_KEY);
+    }
+    // Another non-LoRA key next to D17 is still refused.
+    let mut a = adapter_tensors();
+    a.push(t(D17_KEY, Dtype::F32, &[17, HIDDEN], f32_bytes(&d17_values())));
+    a.push(t("d17.other", Dtype::F32, &[2], f32_bytes(&[0.0, 1.0])));
+    let c = case("d17stray", base_tensors(), a);
+    refused(&c, &req(&c, 2), RefusalKind::Adapter, "not a LoRA factor");
+}
+
+#[test]
+fn a_base_that_is_itself_a_release_is_refused() {
+    let c = case("base-release", base_tensors(), adapter_tensors());
+    std::fs::write(c.base.join("release_manifest.json"), b"{}").unwrap();
+    refused(
+        &c,
+        &req(&c, 2),
+        RefusalKind::SourceFormat,
+        "release_manifest.json",
+    );
+}
