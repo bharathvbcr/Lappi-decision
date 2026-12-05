@@ -1,0 +1,284 @@
+//! A door-format manifest holding real rows, as `qd-prep shards-manifest` writes it from a
+//! `qd-r1-text-rows.v2` export (ruling DC-3), read by the policy that fences `vani-agreed` rows:
+//! `pool_policy::scan_manifest`, `check_visibility` and `check_run_target`.
+//!
+//! These live in qd-preflight because qd-preflight depends on qd-prep (`Cargo.toml`), so qd-prep
+//! cannot see `pool_policy` without a cycle. Synthetic fixtures only: the jd pre-pass of
+//! `crates/qd-prep/tests/fixtures/window-shards` with three rows marked real and renamed to the
+//! ruled id shape. No real row is read.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use qd_preflight::pool_policy::{
+    RunTarget, Visibility, check_run_target, check_visibility, parse_visibility, scan_manifest,
+};
+use qd_prep::window_manifest;
+use qd_prep::window_shards::{self, ANSWER_ROWS, ContentBinding};
+use qd_train::files::OsFiles;
+use qd_train::held_out::{DataConfig, open_training_manifest};
+use qd_train::shards::{ShardOpen, ShardReader};
+use serde_json::{Map, Value, json};
+
+/// The rows marked real.
+const REAL: [usize; 3] = [0, 7, 30];
+
+fn fixture() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../qd-prep/tests/fixtures/window-shards")
+}
+
+fn jd_prepass() -> PathBuf {
+    fixture().join("jd/prepass")
+}
+
+fn oracle() -> Value {
+    serde_json::from_str(&std::fs::read_to_string(fixture().join("oracle.json")).expect("oracle"))
+        .expect("oracle parses")
+}
+
+fn families() -> Vec<(String, String)> {
+    oracle()["sets"]["jd"]["families"]
+        .as_array()
+        .expect("families")
+        .iter()
+        .map(|p| {
+            (
+                p[0].as_str().expect("f").to_owned(),
+                p[1].as_str().expect("s").to_owned(),
+            )
+        })
+        .collect()
+}
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "qd-preflight-real-rows-{}-{tag}",
+        std::process::id()
+    ));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("clear scratch");
+    }
+    std::fs::create_dir_all(&dir).expect("scratch dir");
+    dir
+}
+
+fn lines(path: &Path) -> Vec<Map<String, Value>> {
+    std::fs::read_to_string(path)
+        .expect("jsonl")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("a line"))
+        .collect()
+}
+
+fn sha(b: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+/// The jd pre-pass with the REAL rows given source `real` and the id
+/// `vani-agreed:<NNNNNN>:<slot>` (`<slot>` the row's rows.jsonl slot value), kept self-consistent; returns (pre-pass dir, the real ids).
+fn mixed_prepass(dir: &Path) -> (PathBuf, Vec<String>) {
+    let pre = dir.join("prepass");
+    std::fs::create_dir_all(&pre).expect("dir");
+    let mut rows = lines(&jd_prepass().join("rows.jsonl"));
+    let mut wins = lines(&jd_prepass().join("window.jsonl"));
+    let mut ids = Vec::new();
+    for (n, &i) in REAL.iter().enumerate() {
+        let slot = rows[i]["slot"].as_str().expect("slot").to_owned();
+        let id = format!("vani-agreed:{:06}:{slot}", n + 1);
+        rows[i].insert("source".into(), "real".into());
+        rows[i].insert("row_id".into(), id.as_str().into());
+        wins[i].insert("row_id".into(), id.as_str().into());
+        ids.push(id);
+    }
+    let join = |v: &[Map<String, Value>]| {
+        let mut body = Vec::new();
+        for r in v {
+            body.extend(serde_json::to_vec(r).expect("json"));
+            body.push(b'\n');
+        }
+        body
+    };
+    let (rows_body, win_body) = (join(&rows), join(&wins));
+    std::fs::write(pre.join("rows.jsonl"), &rows_body).expect("rows");
+    std::fs::write(pre.join("window.jsonl"), &win_body).expect("window");
+    let mut summary: Map<String, Value> =
+        serde_json::from_slice(&std::fs::read(jd_prepass().join("summary.json")).expect("s"))
+            .expect("summary");
+    summary.insert("rows_out_sha256".into(), sha(&rows_body).into());
+    summary.insert("rows_in_sha256".into(), sha(&rows_body).into());
+    summary.insert("window_jsonl_sha256".into(), sha(&win_body).into());
+    std::fs::write(
+        pre.join("summary.json"),
+        serde_json::to_vec_pretty(&summary).expect("s"),
+    )
+    .expect("s");
+    // The v2 rows export's manifest for these rows (lane DC's shape, r1_export.rs:310-337).
+    let mut by_slot: BTreeMap<String, u64> = BTreeMap::new();
+    let (mut real, mut synthetic) = (0u64, 0u64);
+    for r in &rows {
+        *by_slot
+            .entry(r["slot"].as_str().expect("slot").to_owned())
+            .or_default() += 1;
+        match r["source"].as_str() {
+            Some("real") => real += 1,
+            _ => synthetic += 1,
+        }
+    }
+    let m = json!({
+        "format": "qd-r1-text-rows.v2",
+        "run_target": "mac-local",
+        "split": "train",
+        "redacted": true,
+        "counts": {"rows": rows.len(), "by_slot": by_slot,
+                   "by_source": {"real": real, "synthetic": synthetic}},
+        "files": [{"name": "rows.jsonl", "sha256": sha(&rows_body), "bytes": rows_body.len()}],
+    });
+    std::fs::write(
+        dir.join("rows-manifest.json"),
+        serde_json::to_vec(&m).expect("json"),
+    )
+    .expect("write");
+    (pre, ids)
+}
+
+/// A produced mixed manifest: (dir, pre-pass, manifest path, real ids).
+fn produced(tag: &str) -> (PathBuf, PathBuf, PathBuf, Vec<String>) {
+    let dir = scratch(tag);
+    let (pre, ids) = mixed_prepass(&dir);
+    let fam = families();
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let out = dir.join("train.json");
+    window_manifest::produce(&window_manifest::Inputs {
+        prepass: &pre,
+        rows_manifest: &dir.join("rows-manifest.json"),
+        families: &fam_ref,
+        config: &DataConfig::default(),
+        repo_root: &dir,
+        out: &out,
+    })
+    .expect("a v2 export with ruled real ids gets a manifest");
+    (dir, pre, out, ids)
+}
+
+fn doc(path: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(path).expect("manifest")).expect("json")
+}
+
+#[test]
+fn a_mixed_manifest_opens_through_the_door_and_its_set_opens_through_the_reader() {
+    let (dir, pre, manifest, ids) = produced("open");
+    let opened = open_training_manifest(&manifest, &DataConfig::default(), &dir, false, &OsFiles)
+        .expect("the door opens it unflagged");
+    assert_eq!(opened.n_rows(), 62);
+    for id in &ids {
+        assert!(opened.row_ids.contains(id), "{id}");
+    }
+    let m = doc(&manifest);
+    assert_eq!(m["adapter_visibility"], "private");
+    for e in m["entries"].as_array().expect("entries") {
+        let real = ids.iter().any(|id| e["row_id"] == id.as_str());
+        let (src, lic) = if real {
+            ("vani-agreed", "vani-agreed")
+        } else {
+            ("lappi/synth-career", "synthetic-by-rule")
+        };
+        assert_eq!(e["source_id"], src);
+        assert_eq!(e["licence_id"], lic);
+    }
+    let fam = families();
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let o = oracle();
+    let answer_ids: [u32; ANSWER_ROWS] = o["answer_ids"]
+        .as_array()
+        .expect("ids")
+        .iter()
+        .map(|v| u32::try_from(v.as_u64().expect("id")).expect("u32"))
+        .collect::<Vec<_>>()
+        .try_into()
+        .expect("17");
+    let shards = dir.join("shards");
+    let h = window_shards::write(&window_shards::Inputs {
+        prepass: &pre,
+        manifest: &manifest,
+        config: &DataConfig::default(),
+        repo_root: &dir,
+        allow_not_run_snapshot: false,
+        answer_ids,
+        vocab_size: o["vocab_size"].as_u64().expect("vocab"),
+        families: &fam_ref,
+        content_binding: ContentBinding::PrepassRowLine,
+        code_fingerprint: BTreeMap::new(),
+        code_fingerprint_version: 1,
+        corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
+        exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
+        created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
+        out: &shards,
+    })
+    .expect("the set is written, bound by content");
+    assert_eq!(h.n_sequences, 62);
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        dir.clone(),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+    );
+    opts.expect_rev = Some(o["corpus_rev"].as_str().expect("rev").to_owned());
+    let reader = ShardReader::open(&shards, &manifest, &opts).expect("the reader opens it");
+    assert_eq!(reader.len(), 62);
+}
+
+#[test]
+fn pool_policy_counts_exactly_the_real_rows_as_vani_agreed() {
+    let (_dir, _pre, manifest, ids) = produced("scan");
+    let found = scan_manifest(&doc(&manifest)).expect("scannable");
+    assert_eq!(found.rows, 62);
+    assert_eq!(found.vani_agreed.count, ids.len() as u64);
+    let mut sample = found.vani_agreed.sample.clone();
+    sample.sort();
+    let mut want = ids.clone();
+    want.sort();
+    assert_eq!(sample, want);
+    assert_eq!(found.share_alike.count + found.research_only.count, 0);
+}
+
+#[test]
+fn the_manifest_passes_as_private_and_without_the_field_is_refused_as_public() {
+    let (_dir, _pre, manifest, _ids) = produced("visibility");
+    let m = doc(&manifest);
+    let found = scan_manifest(&m).expect("scannable");
+    let vis = parse_visibility(m.get("adapter_visibility")).expect("a known value");
+    assert_eq!(vis, Visibility::Private);
+    check_visibility(&found, vis).expect("private admits vani-agreed rows");
+    let mut stripped = m.clone();
+    stripped
+        .as_object_mut()
+        .expect("object")
+        .remove("adapter_visibility");
+    let vis = parse_visibility(stripped.get("adapter_visibility")).expect("absent reads as public");
+    assert_eq!(vis, Visibility::Public);
+    let err = check_visibility(&scan_manifest(&stripped).expect("scannable"), vis)
+        .expect_err("public refuses vani-agreed rows");
+    assert!(err.contains("vani-agreed"), "{err}");
+}
+
+#[test]
+fn the_run_target_check_refuses_unstated_and_cloud_and_admits_mac() {
+    let (_dir, _pre, manifest, ids) = produced("target");
+    let n = scan_manifest(&doc(&manifest))
+        .expect("scannable")
+        .vani_agreed
+        .count;
+    assert_eq!(n, ids.len() as u64);
+    assert!(
+        check_run_target(n, None).is_err(),
+        "an unstated target is refused"
+    );
+    assert!(
+        check_run_target(n, Some(RunTarget::Cloud)).is_err(),
+        "a cloud target is refused"
+    );
+    check_run_target(n, Some(RunTarget::Mac)).expect("the Mac is admitted");
+}

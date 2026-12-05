@@ -37,3 +37,9 @@ qd-export = { path = "../qd-export" }
 # (~1k lines, no transitive deps beyond cfg-gated platform bindings). The alternative
 # is raw `libc::dlopen`, which is also a new dependency and an unsafe one.
 libloading = "0.8"
+
+[dev-dependencies]
+# The workspace's own crate, not a third-party dependency: tests/window_manifest_real_rows.rs
+# opens a produced manifest through qd-train's door and shard reader. qd-train is already in this
+# crate's build through qd-prep, and there is no cycle: qd-train depends on qd-export and ojas only.
+qd-train = { path = "../qd-train" }
