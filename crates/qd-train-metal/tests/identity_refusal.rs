@@ -79,7 +79,13 @@ impl World {
         let (s, t8, t4) = (sha_of(&source), sha_of(&q8), sha_of(&q4));
         assert!(s != t8 && s != t4 && t8 != t4, "three distinct files");
         let reg = registration(&root, &s, &t8, &t4);
-        Self { root, source, q8, q4, reg }
+        Self {
+            root,
+            source,
+            q8,
+            q4,
+            reg,
+        }
     }
 }
 
@@ -87,32 +93,60 @@ impl World {
 fn argv(root: &Path, snap: &Path, head_sha: &str, extra: &[&str]) -> Vec<String> {
     let fx = fixture();
     let meta: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(fx.join("oracle/meta.json")).unwrap()).unwrap();
+        serde_json::from_str(&std::fs::read_to_string(fx.join("oracle/meta.json")).unwrap())
+            .unwrap();
     let mut v: Vec<String> = vec![
-        "--snapshot".into(), snap.display().to_string(),
-        "--data-root".into(), fx.display().to_string(),
-        "--shards".into(), fx.join("shards/train").display().to_string(),
-        "--manifest".into(), fx.join("data/pool/train.json").display().to_string(),
-        "--qd-data".into(), fx.join("qd_data").display().to_string(),
-        "--expect-rev".into(), meta["corpus_rev"].as_str().unwrap().to_owned(),
-        "--head-init".into(), head_init().display().to_string(),
-        "--head-init-sha256".into(), head_sha.to_owned(),
-        "--head-init-content-digest".into(), head_pin().content_digest,
-        "--out".into(), root.join("out").display().to_string(),
-        "--ledger".into(), root.join("ledger").join("mac-ojas-w32.jsonl").display().to_string(),
-        "--repo".into(), repo().display().to_string(),
-        "--seed".into(), "0".into(),
-        "--lr".into(), "1e-3".into(),
-        "--steps".into(), "1".into(),
-        "--batch-tokens".into(), BATCH_TOKENS.to_string(),
-        "--span-weight".into(), "1.0".into(),
-        "--cap-s".into(), "3600".into(),
-        "--operands".into(), "exact_f32".into(),
-        "--checkpoint-every".into(), "1".into(),
-        "--preflight-label".into(), "identity nominal".into(),
-        "--preflight-resident-bytes".into(), "1048576".into(),
-        "--preflight-points".into(), "8:2097152,64:4194304".into(),
-        "--device-budget-bytes".into(), "1073741824".into(),
+        "--snapshot".into(),
+        snap.display().to_string(),
+        "--data-root".into(),
+        fx.display().to_string(),
+        "--shards".into(),
+        fx.join("shards/train").display().to_string(),
+        "--manifest".into(),
+        fx.join("data/pool/train.json").display().to_string(),
+        "--qd-data".into(),
+        fx.join("qd_data").display().to_string(),
+        "--expect-rev".into(),
+        meta["corpus_rev"].as_str().unwrap().to_owned(),
+        "--head-init".into(),
+        head_init().display().to_string(),
+        "--head-init-sha256".into(),
+        head_sha.to_owned(),
+        "--head-init-content-digest".into(),
+        head_pin().content_digest,
+        "--out".into(),
+        root.join("out").display().to_string(),
+        "--ledger".into(),
+        root.join("ledger")
+            .join("mac-ojas-w32.jsonl")
+            .display()
+            .to_string(),
+        "--repo".into(),
+        repo().display().to_string(),
+        "--seed".into(),
+        "0".into(),
+        "--lr".into(),
+        "1e-3".into(),
+        "--steps".into(),
+        "1".into(),
+        "--batch-tokens".into(),
+        BATCH_TOKENS.to_string(),
+        "--span-weight".into(),
+        "1.0".into(),
+        "--cap-s".into(),
+        "3600".into(),
+        "--operands".into(),
+        "exact_f32".into(),
+        "--checkpoint-every".into(),
+        "1".into(),
+        "--preflight-label".into(),
+        "identity nominal".into(),
+        "--preflight-resident-bytes".into(),
+        "1048576".into(),
+        "--preflight-points".into(),
+        "8:2097152,64:4194304".into(),
+        "--device-budget-bytes".into(),
+        "1073741824".into(),
         "--unpinned-ojas".into(),
     ];
     v.extend(extra.iter().map(|s| (*s).to_owned()));
@@ -122,7 +156,12 @@ fn argv(root: &Path, snap: &Path, head_sha: &str, extra: &[&str]) -> Vec<String>
 /// `run` from a command line naming `arm`: the refusal's text, or a panic naming what came back.
 fn refusal(w: &World, snap: &Path, arm: &str, head_sha: &str) -> String {
     let reg = w.reg.display().to_string();
-    let args = argv(&w.root, snap, head_sha, &["--registration", &reg, "--arm", arm]);
+    let args = argv(
+        &w.root,
+        snap,
+        head_sha,
+        &["--registration", &reg, "--arm", arm],
+    );
     let parsed = match parse(&args) {
         Ok(a) => a,
         Err(e) => panic!("the command line with --registration/--arm does not parse: {e:?}"),
@@ -134,7 +173,10 @@ fn refusal(w: &World, snap: &Path, arm: &str, head_sha: &str) -> String {
 }
 
 fn mismatch(m: &str, arm: &str, expected: &str, got: &str) {
-    assert!(m.contains("train base mismatch"), "not the identity refusal: {m}");
+    assert!(
+        m.contains("train base mismatch"),
+        "not the identity refusal: {m}"
+    );
     assert!(m.contains(arm), "the refusal names the arm {arm}: {m}");
     assert!(m.contains(expected) && m.contains(got), "both shas: {m}");
 }
@@ -169,7 +211,10 @@ fn t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas() {
 fn t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin() {
     let w = World::new("t3b");
     let m = refusal(&w, &w.q4, "2b.q4.affine-g64", &head_pin().sha256);
-    assert!(!m.contains("train base mismatch"), "the file is the arm's: {m}");
+    assert!(
+        !m.contains("train base mismatch"),
+        "the file is the arm's: {m}"
+    );
     assert!(m.contains("not available at this ojas pin"), "{m}");
 }
 
@@ -179,8 +224,14 @@ fn t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin() {
 fn t4_the_matching_source_passes_identity_and_reaches_the_next_check() {
     let w = World::new("t4");
     let m = refusal(&w, &w.source, "2b.bf16", &"0".repeat(64));
-    assert!(!m.contains("train base mismatch") && !m.contains("ojas pin"), "{m}");
-    assert!(m.contains("the head init"), "the next refusal is the head init's: {m}");
+    assert!(
+        !m.contains("train base mismatch") && !m.contains("ojas pin"),
+        "{m}"
+    );
+    assert!(
+        m.contains("the head init"),
+        "the next refusal is the head init's: {m}"
+    );
 }
 
 /// An unknown arm, and a draft registration, are refused before the snapshot is hashed.
@@ -192,28 +243,39 @@ fn an_unknown_arm_and_a_draft_registration_are_refused() {
     let draft = w.root.join("registration.DRAFT.json");
     std::fs::copy(&w.reg, &draft).unwrap();
     let d = draft.display().to_string();
-    let args = argv(&w.root, &w.source, &head_pin().sha256, &["--registration", &d, "--arm", "2b.bf16"]);
+    let args = argv(
+        &w.root,
+        &w.source,
+        &head_pin().sha256,
+        &["--registration", &d, "--arm", "2b.bf16"],
+    );
     match run(&parse(&args).expect("parses")) {
         Err(RunError::Refused(m)) => assert!(m.contains("is a draft"), "{m}"),
         other => panic!("expected a refusal, got {other:?}"),
     }
 }
 
-/// T5 (RED stage, c2fac840): a bf16 run's recipe is byte-identical with the new inputs. This stage
-/// prints the digest of `checkpoint_recipe()` then `recipe_extra(5)` (compact JSON, one per line) for
-/// the command line WITHOUT `--registration`/`--arm` (the golden, captured on the code before the
-/// inputs existed), then parses the line WITH them.
+/// T5: a bf16 run's recipe is byte-identical with the new inputs. The digest is of
+/// `checkpoint_recipe()` then `recipe_extra(5)` (compact JSON, one per line). [`T5_GOLDEN`] was
+/// printed by this test's RED form at 899c1b51 (c2fac840 code) for the same command line WITHOUT
+/// `--registration`/`--arm` (the qb-red hold log, AUDIT/lappi-v2-2026-12-04/qb/red-qb.log); the
+/// recipe holds no path, so the digest does not depend on the scratch directory.
 #[test]
 fn t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs() {
     let w = World::new("t5");
-    let plain = parse(&argv(&w.root, &w.source, &head_pin().sha256, &[])).expect("parses at c2fac840");
-    let golden = recipe_sha(&w.root, &plain);
-    eprintln!("T5 GOLDEN (c2fac840, no --registration/--arm): {golden}");
     let reg = w.reg.display().to_string();
-    let a = parse(&argv(&w.root, &w.source, &head_pin().sha256, &["--registration", &reg, "--arm", "2b.bf16"]))
-        .expect("the command line with --registration/--arm parses");
-    assert_eq!(recipe_sha(&w.root, &a), golden);
+    let a = parse(&argv(
+        &w.root,
+        &w.source,
+        &head_pin().sha256,
+        &["--registration", &reg, "--arm", "2b.bf16"],
+    ))
+    .expect("the command line with --registration/--arm parses");
+    assert_eq!(recipe_sha(&w.root, &a), T5_GOLDEN);
 }
+
+/// The bf16 recipe digest at c2fac840 (see T5).
+const T5_GOLDEN: &str = "b2cd38f7e610b821aa4f0c48bf6d1b49bf3ff5458abaf42a208cf2cc7ec9dd2c";
 
 fn recipe_sha(root: &Path, a: &qd_train_metal::args::TrainArgs) -> String {
     let mut text = serde_json::to_vec(&a.checkpoint_recipe()).unwrap();

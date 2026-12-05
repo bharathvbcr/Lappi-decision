@@ -34,6 +34,14 @@
 //! number, as the merge's is. The run's `ft` row is bound by its `row_id`; what both it and the
 //! checkpoint state must agree (the seed, the base sha256, the LoRA optimizer label), and the
 //! row line's sha256 is recorded. The row states no rank or alpha, so those are the checkpoint's.
+//!
+//! **The arm** (lane QB, 2026-12-05). The export is made for one registered arm
+//! (`--registration`, `--arm`): the checkpoint's base sha256 must be the arm's training base, and
+//! a checkpoint whose adapters carry a quantizer record is refused for a source-base arm; a
+//! quantised arm is refused at this pin (`crate::identity::require_export_arm`). The adapter's
+//! header carries [`AdapterIdentity`] (base sha256, arm, rank, alpha) beside [`META_LAYOUT`], for
+//! every arm, and the manifest names the arm and its registration's sha256, so the merge can hold
+//! the adapter to the base it folds into.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -44,7 +52,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::export::{read_bounded, refuse};
-use crate::identity::ArmSelection;
+use crate::identity::{AdapterIdentity, ArmSelection, IdentityError, require_export_arm};
 use crate::lora_merge::{D17_KEY, MAX_RANK, MAX_TRAIN_LEDGER_BYTES, TEXT_PREFIX};
 use crate::refusal::{Refusal, RefusalKind, Result};
 use crate::safetensors::{Dtype, PlannedTensor, SafeTensorsFile, Writer, sha256_file};
@@ -261,6 +269,8 @@ pub struct CheckpointExportSummary {
     pub rank: usize,
     pub alpha: u32,
     pub base_sha256: String,
+    /// The registered arm the export was made for (the adapter header's `qd_export_arm`).
+    pub arm: String,
     /// sha256 of `d17.delta`'s data (F32 little-endian), the value a merged release's `d17` block
     /// carries as `content_sha256`.
     pub d17_content_sha256: String,
@@ -277,6 +287,9 @@ pub struct ExportPins {
     pub alpha: u32,
     pub base_sha256: String,
     pub d17_content_sha256: String,
+    /// The arm the export was made for (`arm.id`); `None` for a manifest written before exports
+    /// named one.
+    pub arm: Option<String>,
 }
 
 /// Export `req.checkpoint`'s adapter and D17 into `req.out`.
@@ -287,6 +300,7 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
             format!("{} exists; an export never overwrites", req.out.display()),
         ));
     }
+    let (registration, arm) = req.arm.resolve().map_err(identity_refusal)?;
     let ckpt = &req.checkpoint;
     let layout = CheckpointLayout::detect(ckpt)?;
 
@@ -344,13 +358,7 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
             apath.display()
         )));
     }
-    if meta.contains_key(KEY_QUANT_FORMAT) {
-        return Err(ckpt_err(format!(
-            "{}: the adapters were trained over a quantized base; the merge folds into the bf16 \
-             base only",
-            apath.display()
-        )));
-    }
+    let has_quant_record = meta.contains_key(KEY_QUANT_FORMAT);
     let rank_text = get(KEY_RANK)?;
     let rank: usize = rank_text
         .parse()
@@ -376,6 +384,9 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
         return Err(ckpt_err(format!("{KEY_BASE} is not 64 lowercase hex")));
     }
     let base_file = get(KEY_BASE_FILE)?.to_owned();
+    // The arm's training base, then its quantizer record: before any factor is read.
+    require_export_arm(&arm, &base_sha256, has_quant_record)
+        .map_err(|e| ckpt_err(format!("{}: {e}", apath.display())))?;
 
     // Factors: <prefix><module>.lora_A.weight [r, in] and .lora_B.weight [out, r], F32, paired.
     let mut modules: BTreeMap<String, [Option<Factor>; 2]> = BTreeMap::new();
@@ -481,8 +492,14 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
         ));
     }
     fs::create_dir_all(&staging).map_err(|e| Refusal::io(&staging, e))?;
+    let identity = AdapterIdentity {
+        base_sha256: base_sha256.clone(),
+        arm: arm.id.clone(),
+        rank,
+        alpha,
+    };
     let written = write_outputs(
-        &staging, &adapters, &modules, &d17_shape, &d17_bytes, layout,
+        &staging, &adapters, &modules, &d17_shape, &d17_bytes, layout, &identity,
     );
     let (adapter_sha256, adapter_bytes) = match written {
         Ok(w) => w,
@@ -524,6 +541,13 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
             "source": "the checkpoint's adapters.safetensors metadata (ojas.adapter.lora_rank, ojas.adapter.lora_alpha), cross-checked against every factor's shape",
         },
         "base": {"safetensors_sha256": base_sha256, "file": base_file},
+        "arm": {
+            "id": arm.id,
+            "train_base_role": arm.role.as_str(),
+            "registration": registration.name,
+            "registration_sha256": registration.sha256,
+            "checked": "the checkpoint's ojas.adapter.base_sha256 is the arm's train_base.safetensors_sha256",
+        },
         "d17": {
             "key": D17_KEY,
             "shape": d17_shape,
@@ -557,11 +581,16 @@ pub fn export_checkpoint(req: &CheckpointExportRequest) -> Result<CheckpointExpo
         rank,
         alpha,
         base_sha256,
+        arm: arm.id,
         d17_content_sha256,
         hidden,
         factors: modules.len() * 2,
         dropped,
     })
+}
+
+fn identity_refusal(e: IdentityError) -> Refusal {
+    ckpt_err(e.to_string())
 }
 
 type Modules = BTreeMap<String, [Option<(String, Vec<usize>)>; 2]>;
@@ -573,6 +602,7 @@ fn write_outputs(
     d17_shape: &[usize],
     d17_bytes: &[u8],
     layout: CheckpointLayout,
+    identity: &AdapterIdentity,
 ) -> Result<(String, u64)> {
     let mut plan = Vec::new();
     let mut sources: BTreeMap<String, String> = BTreeMap::new();
@@ -596,8 +626,8 @@ fn write_outputs(
         shape: d17_shape.to_vec(),
     });
     let path = staging.join(EXPORT_ADAPTER_FILE);
-    let meta: BTreeMap<String, String> =
-        [(META_LAYOUT.to_owned(), layout.name().to_owned())].into();
+    let mut meta: BTreeMap<String, String> = identity.to_metadata();
+    meta.insert(META_LAYOUT.to_owned(), layout.name().to_owned());
     let mut w = Writer::create_with_metadata(&path, plan, &meta)?;
     for p in w.order() {
         w.begin(&p.name)?;
@@ -735,5 +765,14 @@ pub fn read_export_pins(r: &ExportManifestRef) -> Result<ExportPins> {
         alpha: u32::try_from(num_at("/lora/alpha")?).map_err(|e| err(e.to_string()))?,
         base_sha256: hex_at("/base/safetensors_sha256")?,
         d17_content_sha256: hex_at("/d17/content_sha256")?,
+        arm: match m.pointer("/arm/id") {
+            None => None,
+            Some(v) => Some(
+                v.as_str()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| err(format!("{}: /arm/id is not a name", r.path.display())))?
+                    .to_owned(),
+            ),
+        },
     })
 }
