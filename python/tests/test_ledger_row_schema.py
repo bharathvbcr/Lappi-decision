@@ -19,11 +19,16 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from qd_train.ledger import (
+    LEGACY_UNCHAINED_LEDGERS,
     Environment,
     Ledger,
+    LedgerChainError,
     LedgerRow,
+    LedgerState,
     Protocol,
     _population_paired_margin,
+    classify_ledger,
+    is_flat_job_row,
 )
 from qd_train.tristate import NotRun, Ran
 
@@ -155,17 +160,160 @@ def test_the_rust_oracle_fixture_is_what_python_reads_from_it() -> None:
 # -- every committed row still parses, and every chain still verifies -----------
 
 
+# The lead's ruling of 2026-12-04 (lane X): six J-track ledgers were written as flat, unchained
+# logs and can never verify as a chain. They are named here by file and pinned by the sha256 of
+# their bytes at main 4476168c and their line count, the same pins the verifier holds. They are
+# reported as legacy, never as verified; any other file must verify as a chain.
+LEGACY_PINS = {
+    "cuda-fla-attribution-quick-2026-11-19.jsonl": (
+        "ef14f66c3f7bbb6e50257b31d1a0a7183d19b9fb0a38cb462333ecb6471132f6",
+        10,
+    ),
+    "job-model-j2-2026-11-11.jsonl": (
+        "e055f7d20c144805a36f80815976aedd8ad7c653a1d54a9a4b81f10260a409b7",
+        2,
+    ),
+    "job-model-j3-2026-11-12.jsonl": (
+        "71ad3220bbf834ceb76710ad6eb0e984488042f85c41b597cf7f2b9cca46876f",
+        3,
+    ),
+    "job-model-j4-2026-11-13.jsonl": (
+        "d1240e009bbc6dd998f96288e53f3eb1ca3c4120d3752ca4f2890089916c9f05",
+        312,
+    ),
+    "job-model-j5-quick-2026-11-19.jsonl": (
+        "146015493d070479cff908816849f7e9ecb4f3d6fbd67b3088562feaba1eab29",
+        9,
+    ),
+    "job-model-lora-quick2-2026-11-19.jsonl": (
+        "a8c7c99d12d3ce47209305841081e1a83e16f69eb15918bf6afbdc9c4c73983e",
+        25,
+    ),
+}
+
+
+def test_the_legacy_table_is_exactly_the_six_pinned_files() -> None:
+    assert dict(LEGACY_UNCHAINED_LEDGERS) == LEGACY_PINS
+
+
 def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> None:
     files = sorted((REPO / "ledger").glob("*.jsonl"))
     assert files, "no committed ledgers found"
     lines = 0
+    legacy: dict[str, int] = {}
     for path in files:
+        state = classify_ledger(path)
+        if state.kind == "legacy":
+            # Not chain-verified, and never counted as a verified ledger or toward `lines`.
+            want_sha, want_lines = LEGACY_PINS[path.name]
+            assert hashlib.sha256(path.read_bytes()).hexdigest() == want_sha, path
+            assert state.rows == want_lines == len(Ledger(path).raw_lines()), path
+            legacy[path.name] = state.rows
+            continue
+        assert state.kind == "verified", (path, state.detail)
         led = Ledger(path)
         led.verify_chain()
         for line in led.raw_lines():
-            row = LedgerRow.from_json(json.loads(line))
-            assert row.val_without_train is None and row.train_manifest_sha256 is None, path
+            raw = json.loads(line)
+            row = LedgerRow.from_json(raw)
             out = row.to_json()
-            assert "val_without_train" not in out and "train_manifest_sha256" not in out
+            # Rows written after W2-1 may state the two fields (ojas-train-readiness-parity-legs
+            # 2026-11-10 states train_manifest_sha256 on 2 rows); they read back unchanged. A
+            # row that states neither still reads back None and writes neither, as before.
+            stated = {"val_without_train", "train_manifest_sha256"} & raw.keys()
+            for key in stated:
+                assert out[key] == raw[key], (path, key)
+            if not stated:
+                assert row.val_without_train is None and row.train_manifest_sha256 is None, path
+                assert "val_without_train" not in out and "train_manifest_sha256" not in out
             lines += 1
     assert lines > 100
+    assert set(legacy) == set(LEGACY_PINS), "a pinned legacy ledger is missing or no longer legacy"
+
+
+# -- the legacy table is closed and content-pinned --------------------------------
+
+
+def _legacy_copy(tmp_path: Path, name: str = "job-model-j3-2026-11-12.jsonl") -> Path:
+    out = tmp_path / "ledger" / name
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_bytes((REPO / "ledger" / "job-model-j3-2026-11-12.jsonl").read_bytes())
+    return out
+
+
+def test_a_pristine_copy_of_a_listed_file_is_legacy_not_verified(tmp_path: Path) -> None:
+    state = classify_ledger(_legacy_copy(tmp_path))
+    assert state.kind == "legacy" and state.rows == LEGACY_PINS["job-model-j3-2026-11-12.jsonl"][1]
+    assert "not chain-verified" in state.detail
+
+
+def test_a_seventh_unchained_file_is_broken(tmp_path: Path) -> None:
+    # The same bytes under a name the table does not list: no shape or date rule admits it.
+    state = classify_ledger(_legacy_copy(tmp_path, "job-model-j6-2026-12-04.jsonl"))
+    assert state.kind == "broken", state
+
+
+def test_an_edited_legacy_file_is_broken(tmp_path: Path) -> None:
+    path = _legacy_copy(tmp_path)
+    assert classify_ledger(path).kind == "legacy"
+    data = bytearray(path.read_bytes())
+    i = data.index(b'"kind"')
+    data[i + 1] = ord("K")
+    path.write_bytes(bytes(data))
+    assert classify_ledger(path).kind == "broken"
+
+
+def test_a_legacy_file_with_an_appended_row_is_broken(tmp_path: Path) -> None:
+    path = _legacy_copy(tmp_path)
+    assert classify_ledger(path).kind == "legacy"
+    Ledger(path).append_flat({"kind": "job-model-appended", "family": "career.jd_role_fit"})
+    assert classify_ledger(path).kind == "broken"
+
+
+def test_a_one_line_flat_file_that_states_no_prev_row_hash_is_broken(tmp_path: Path) -> None:
+    path = tmp_path / "one.jsonl"
+    path.write_text(json.dumps({"kind": "job-model-x"}) + "\n", encoding="utf-8")
+    with pytest.raises(LedgerChainError, match="prev_row_hash"):
+        Ledger(path).verify_chain()
+    assert classify_ledger(path).kind == "broken"
+
+
+def test_a_ledger_whose_rows_are_not_rows_is_broken_not_a_crash(tmp_path: Path) -> None:
+    path = tmp_path / "bad.jsonl"
+    path.write_text(json.dumps({"prev_row_hash": None, "row_id": "x"}) + "\n", encoding="utf-8")
+    state = classify_ledger(path)
+    assert state.kind == "broken" and "line 1" in state.detail
+
+
+# -- the chained flat writer --------------------------------------------------------
+
+
+def test_flat_rows_with_and_without_a_family_chain_and_verify(tmp_path: Path) -> None:
+    led = Ledger(tmp_path / "flat.jsonl")
+    led.append_flat({"kind": "job-model-a", "family": "career.jd_role_fit", "n": 1})
+    led.append_flat({"kind": "job-model-b", "slot": "seniority"})
+    led.verify_chain()
+    assert classify_ledger(led.path).kind == "verified"
+    assert led.rows() == []  # flat rows are not LedgerRows
+
+
+@pytest.mark.parametrize("bad", [
+    {"family": "f"},
+    {"kind": 3},
+    {"kind": "k", "family": 3},
+    {"kind": "k", "protocol": {}},
+    {"kind": "k", "prev_row_hash": None},
+    {"kind": "k", "x": float("nan")},
+])
+def test_append_flat_refuses_a_row_it_cannot_chain(tmp_path: Path, bad: dict[str, object]) -> None:
+    led = Ledger(tmp_path / "flat.jsonl")
+    with pytest.raises(ValueError):
+        led.append_flat(bad)
+    assert led.raw_lines() == []
+
+
+def test_the_flat_predicate() -> None:
+    assert is_flat_job_row({"kind": "k"}) and is_flat_job_row({"kind": "k", "family": "f"})
+    assert not is_flat_job_row({"kind": "k", "family": None})
+    assert not is_flat_job_row({"kind": "k", "protocol": {}})
+    assert LedgerState  # the classification type is exported
