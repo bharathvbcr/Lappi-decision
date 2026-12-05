@@ -1,0 +1,101 @@
+# cmd: cargo fmt --manifest-path <wt>/Cargo.toml -p qd-export -p qd-metal --check
+# exit 1
+Diff in /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export/tests/adv_visibility_wc.rs:9:
+     // Insert a raw JSON fragment (possibly a duplicate key) as the first member.
+     let text = std::fs::read_to_string(&fx.train_manifest).unwrap();
+     let brace = text.find('{').unwrap();
+[31m-    let edited = format!("{}{{{}, {}", &text[..brace], raw_fragment, &text[brace + 1..]);
+(B[m[32m+    let edited = format!(
+(B[m[32m+        "{}{{{}, {}",
+(B[m[32m+        &text[..brace],
+(B[m[32m+        raw_fragment,
+(B[m[32m+        &text[brace + 1..]
+(B[m[32m+    );
+(B[m     std::fs::write(&fx.train_manifest, edited).unwrap();
+ }
+ 
+Diff in /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export/tests/adv_visibility_wc.rs:22:
+ 
+ #[test]
+ fn lookalike_spellings_are_refused_in_a_train_manifest() {
+[31m-    for bad in ["\u{0440}rivate", "privat\u{0435}", "private\n", " private", "PRIVATE", "private\u{200b}"] {
+(B[m[32m+    for bad in [
+(B[m[32m+        "\u{0440}rivate",
+(B[m[32m+        "privat\u{0435}",
+(B[m[32m+        "private\n",
+(B[m[32m+        " private",
+(B[m[32m+        "PRIVATE",
+(B[m[32m+        "private\u{200b}",
+(B[m[32m+    ] {
+(B[m         let fx = common::standard();
+         write_raw_visibility(&fx, &format!("\"adapter_visibility\": {}", json!(bad)));
+         let mut req = fx.request();
+Diff in /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export/tests/adv_visibility_wc.rs:56:
+ fn duplicate_key_last_wins_like_python() {
+     // private then public (last = public): private release must be refused.
+     let fx = common::standard();
+[31m-    write_raw_visibility(&fx, "\"adapter_visibility\": \"private\", \"adapter_visibility\": \"public\"");
+(B[m[32m+    write_raw_visibility(
+(B[m[32m+        &fx,
+(B[m[32m+        "\"adapter_visibility\": \"private\", \"adapter_visibility\": \"public\"",
+(B[m[32m+    );
+(B[m     let mut req = fx.request();
+     req.adapter_visibility = AdapterVisibility::Private;
+     assert_eq!(export(&req).unwrap_err().kind, RefusalKind::TrainManifest);
+Diff in /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export/tests/adv_visibility_wc.rs:63:
+     // public then private (last = private): private release succeeds.
+     let fx = common::standard();
+[31m-    write_raw_visibility(&fx, "\"adapter_visibility\": \"public\", \"adapter_visibility\": \"private\"");
+(B[m[32m+    write_raw_visibility(
+(B[m[32m+        &fx,
+(B[m[32m+        "\"adapter_visibility\": \"public\", \"adapter_visibility\": \"private\"",
+(B[m[32m+    );
+(B[m     let mut req = fx.request();
+     req.adapter_visibility = AdapterVisibility::Private;
+     export(&req).unwrap();
+Diff in /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export/tests/adv_visibility_wc.rs:80:
+     let rel: Value =
+         serde_json::from_slice(&std::fs::read(fx.out.join("release_manifest.json")).unwrap())
+             .unwrap();
+[31m-    let recorded = rel["train_manifest"]["sha256"].as_str().unwrap().to_string();
+(B[m[32m+    let recorded = rel["train_manifest"]["sha256"]
+(B[m[32m+        .as_str()
+(B[m[32m+        .unwrap()
+(B[m[32m+        .to_string();
+(B[m     let bytes = std::fs::read(&fx.train_manifest).unwrap();
+[31m-    let doc = String::from_utf8(bytes).unwrap().replace("\"private\"", "\"public\"");
+(B[m[32m+    let doc = String::from_utf8(bytes)
+(B[m[32m+        .unwrap()
+(B[m[32m+        .replace("\"private\"", "\"public\"");
+(B[m     std::fs::write(&fx.train_manifest, &doc).unwrap();
+     use sha2::{Digest, Sha256};
+[31m-    let now: String = Sha256::digest(doc.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+(B[m[32m+    let now: String = Sha256::digest(doc.as_bytes())
+(B[m[32m+        .iter()
+(B[m[32m+        .map(|b| format!("{b:02x}"))
+(B[m[32m+        .collect();
+(B[m     assert_ne!(recorded, now, "flipping the field must move the file sha");
+ }
+ 
+Diff in /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export/tests/calibration_gate.rs:357:
+         true,
+         ECE_THRESHOLD,
+     );
+[31m-    let shapes = json!({"code.defect_class": [["choice:0", "span"]], "devcouncil.verdict": [["choice:0"]]});
+(B[m[32m+    let shapes =
+(B[m[32m+        json!({"code.defect_class": [["choice:0", "span"]], "devcouncil.verdict": [["choice:0"]]});
+(B[m     let out = run(&c, Some(&r), Some(&shapes), &[]);
+     refused(&c, &out, "choice:0");
+ }
+Diff in /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export/tests/ensemble.rs:806:
+         .map(|family| {
+             let name = family.as_str().expect("a family id is a string");
+             let kept = recorded.get(name).cloned();
+[31m-            (name.to_string(), kept.unwrap_or_else(|| fixture_shapes.clone()))
+(B[m[32m+            (
+(B[m[32m+                name.to_string(),
+(B[m[32m+                kept.unwrap_or_else(|| fixture_shapes.clone()),
+(B[m[32m+            )
+(B[m         })
+         .collect();
+     doc["trained_families"] = families;

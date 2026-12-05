@@ -1,0 +1,27 @@
+mac_heavy: 2026-11-29T00:52:40Z 'v2-merge-real' waits without the lock: machine busy (load 22.63, max 12; 1316 processes, max 2500)
+mac_heavy: 2026-11-29T00:57:47Z 'v2-merge-real' waits without the lock: machine busy (load 35.04, max 12; 1305 processes, max 2500)
+mac_heavy: 2026-11-29T01:02:50Z 'v2-merge-real' waits without the lock: machine busy (load 14.90, max 12; 1261 processes, max 2500)
+mac_heavy: 2026-11-29T01:03:51Z 'v2-merge-real' holds the lock (waited 660s; load 11.79, 1260 processes); running: /Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2merge/release/qd-merge-lora --base-snapshot /Users/bharath/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B-Base/snapshots/b1485b2fa6dfa1287294f269f5fb618e03d52d7c --adapter build/job-model-2026-11-09/lora-quick2/adapters/seed0/adapter-epoch3.safetensors --adapter-sha256 9ba9950ca58fd5dc425ac4cb8bffe50eb0f82bb400a4b6a2abaede562aff6c7f --alpha 16 --out /Users/bharath/Code/research/Lappi-decision/build/job-model-2026-11-09/lora-merge/seed0-epoch3
+merged snapshot: /Users/bharath/Code/research/Lappi-decision/build/job-model-2026-11-09/lora-merge/seed0-epoch3
+rank 16 alpha 16 scaling 1: 150 tensors merged, 482 copied
+update lost to the output dtype (relative L2): mean 0.1148
+  worst 0.6638 on model.language_model.layers.23.mlp.down_proj.weight
+base safetensors sha256: 928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d
+adapter sha256: 9ba9950ca58fd5dc425ac4cb8bffe50eb0f82bb400a4b6a2abaede562aff6c7f
+c7a3c4f5eed103fce6634ddcea0390d5744d62a281c3ac181f19ea47eb2925b5  model.safetensors
+50cbab8a892c5f2993b8c7351a99182507472def3b1374558308605d99b86b32  LICENSE
+50ca45b87d976d9850de95ad00e76fba77e105c2cdef1093b8e3bb261d9a1787  README.md
+ed1c1723241f23f7f4e23430759cbd7dcfb4103cbdfe052bfe7626b57c2615b4  config.json
+a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d  merges.txt
+27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516  preprocessor_config.json
+fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927  tokenizer.json
+e611fbccc7c29ef3b1cafb1cb7ea548d189968632901d678fd62be68c47885de  tokenizer_config.json
+d039cd7d88b3502a99edd455496b75b44ecf7dd3b3669748bafac37e6cecc085  video_preprocessor_config.json
+ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003  vocab.json
+mac_heavy: 2026-11-29T01:04:19Z 'v2-merge-real' finished with exit 0
+
+=== numpy float64 oracle (3 tensors, bitwise; oracle.py) ===
+{"layers.0.linear_attn.in_proj_qkv": {"elements": 12582912, "bit_mismatches": 0}, "layers.3.self_attn.q_proj": {"elements": 8388608, "bit_mismatches": 0}, "layers.23.mlp.down_proj": {"elements": 12582912, "bit_mismatches": 0}}
+
+=== numpy float64 oracle (all 150 merged tensors, bitwise; oracle_full.py) ===
+{"tensors": 150, "elements": 1371537408, "bit_mismatches": 0, "mismatched_tensors": [], "aggregate_update_lost_rel_l2": 0.09468697091189689}

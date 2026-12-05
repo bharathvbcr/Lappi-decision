@@ -1,0 +1,22 @@
+# tests run with tools/qd_metal_parity_probe.py absent (pre-change), then present
+## absent: exit 2
+
+==================================== ERRORS ====================================
+_________ ERROR collecting python/tests/test_qd_metal_parity_probe.py __________
+ImportError while importing test module '/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/python/tests/test_qd_metal_parity_probe.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+/Users/bharath/.local/share/uv/python/cpython-3.14.10-macos-aarch64-none/lib/python3.14/importlib/__init__.py:88: in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+python/tests/test_qd_metal_parity_probe.py:15: in <module>
+    import qd_metal_parity_probe as q  # noqa: E402
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   ModuleNotFoundError: No module named 'qd_metal_parity_probe'
+=========================== short test summary info ============================
+ERROR python/tests/test_qd_metal_parity_probe.py
+!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!
+1 error in 0.08s
+## present: exit 0
+.......                                                                  [100%]
+7 passed in 0.08s

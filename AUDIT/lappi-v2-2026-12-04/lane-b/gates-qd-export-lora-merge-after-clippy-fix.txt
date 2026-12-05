@@ -1,0 +1,41 @@
+# cmd: MAC_HEAVY_MAX_WAIT_S=28800 MAC_HEAVY_MAX_LOAD=24 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb bash tools/mac_heavy.sh laneb-qdexport-test2 cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-export --test lora_merge --no-fail-fast
+# exit 0
+/Users/bharath/Code/research/Lappi-decision/tools/mac_heavy.sh: line 448: /Users/bharath/Code/research/Lappi-decision/build/mac-heavy.lock.d/owner: No such file or directory
+mac_heavy: 2026-12-04T23:13:00Z 'laneb-qdexport-test2' waiting 0s for the lock; holder: unknown
+mac_heavy: 2026-12-04T23:13:20Z 'laneb-qdexport-test2' holds the lock (waited 20s; load 19.48, 1053 processes); running: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-export --test lora_merge --no-fail-fast
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.77s
+     Running tests/lora_merge.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-export/51c05f8845248f00/out/lora_merge-51c05f8845248f00)
+
+running 27 tests
+test a_train_row_gives_the_pins_of_one_epoch ... ok
+test a_train_row_that_cannot_pin_is_refused ... ok
+test a_factor_that_is_not_f32_is_refused ... ok
+test a_factor_shape_that_does_not_fit_the_base_is_refused ... ok
+test a_key_that_is_not_a_lora_factor_is_refused ... ok
+test given_pins_must_agree_with_the_train_row ... ok
+test an_adapter_module_the_base_lacks_is_refused ... ok
+test a_base_that_is_not_the_pinned_file_is_refused ... ok
+test an_adapter_that_misses_a_base_target_is_refused ... ok
+test an_adapter_whose_rank_is_not_the_pinned_rank_is_refused ... ok
+test an_unpaired_factor_is_refused ... ok
+test a_base_index_that_disagrees_with_its_shard_is_refused ... ok
+test a_module_outside_the_target_table_is_refused ... ok
+test an_existing_output_is_refused ... ok
+test a_base_split_over_two_shards_is_refused ... ok
+test the_target_table_equals_the_trainers ... ok
+test a_non_finite_factor_is_refused ... ok
+test an_adapter_that_is_not_the_pinned_file_is_refused ... ok
+test a_merge_that_overflows_bf16_is_refused ... ok
+test alpha_zero_is_refused ... ok
+test the_train_row_is_found_once_by_its_run_id ... ok
+test a_hand_computed_tiny_tower_merges_to_known_bf16_bits ... ok
+test ranks_that_disagree_are_refused ... ok
+test a_rerun_gives_the_same_bytes ... ok
+test merged_targets_equal_the_oracle_and_everything_else_is_copied ... ok
+test the_manifest_records_both_hashes_the_pins_and_the_train_row ... ok
+test the_scaling_is_alpha_over_rank ... ok
+
+test result: ok. 27 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+mac_heavy: 2026-12-04T23:13:27Z 'laneb-qdexport-test2' finished with exit 0

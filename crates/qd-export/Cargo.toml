@@ -21,6 +21,18 @@ path = "src/main.rs"
 name = "qd-export-ensemble"
 path = "src/bin/qd_export_ensemble.rs"
 
+# A bin of its own for the same reason: a base snapshot plus one LoRA adapter -> a merged snapshot
+# qd-metal loads as plain weights (src/lora_merge.rs).
+[[bin]]
+name = "qd-merge-lora"
+path = "src/bin/qd_merge_lora.rs"
+
+# A trainer checkpoint -> the one adapter file qd-merge-lora reads, plus its manifest
+# (src/checkpoint_export.rs).
+[[bin]]
+name = "qd-export-checkpoint"
+path = "src/bin/qd_export_checkpoint.rs"
+
 # A crate of its own rather than a bin in an existing one:
 #
 # * not in qd-metal, because tessl links `objc2-metal` unconditionally
@@ -38,6 +50,10 @@ clap.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 thiserror.workspace = true
+# The checkpoint export (src/checkpoint_export.rs) reads a trainer checkpoint through ojas-train's
+# own `ResumeState::read`. ojas-train depends on ojas-core and ojas-io only: path crates, no
+# registry crate, no build script, and they build on Linux (qd-train already depends on them).
+ojas-train = { path = "../../../ojas/ojas-train" }
 
 # Test-only, and the reason the round trip means something: the release is read back by the
 # serving loader's own reader and CPU load path (qd-metal), not by this crate's reader, and the

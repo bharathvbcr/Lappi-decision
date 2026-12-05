@@ -197,10 +197,22 @@ def test_the_legacy_table_is_exactly_the_six_pinned_files() -> None:
     assert dict(LEGACY_UNCHAINED_LEDGERS) == LEGACY_PINS
 
 
-def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> None:
-    files = sorted((REPO / "ledger").glob("*.jsonl"))
-    assert files, "no committed ledgers found"
+def _check_ledger_dir(ledger_dir: Path) -> tuple[int, int, dict[str, int]]:
+    """Check every ledger in ``ledger_dir``; return (LedgerRow lines, flat lines, legacy files).
+
+    A pinned legacy file is checked against its pin and counted apart. Every other file must
+    verify as a chain, and each of its lines is checked here as well, by its shape:
+
+    - a :class:`LedgerRow` line must parse and read back unchanged;
+    - a flat J-track line (``is_flat_job_row``) is not a LedgerRow, so it is not parsed as
+      one. It is checked by its chain: it must state ``prev_row_hash`` and that link must be
+      the sha256 of the line before it. It is counted as a flat line, never as a LedgerRow line,
+      so a flat line is a checked line, not a skipped one.
+    """
+    files = sorted(ledger_dir.glob("*.jsonl"))
+    assert files, f"no ledgers found in {ledger_dir}"
     lines = 0
+    flat = 0
     legacy: dict[str, int] = {}
     for path in files:
         state = classify_ledger(path)
@@ -214,8 +226,15 @@ def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> Non
         assert state.kind == "verified", (path, state.detail)
         led = Ledger(path)
         led.verify_chain()
-        for line in led.raw_lines():
+        prev: str | None = None
+        for n, line in enumerate(led.raw_lines(), start=1):
             raw = json.loads(line)
+            assert raw.get("prev_row_hash") == prev, (path, n, "prev_row_hash")
+            prev = hashlib.sha256(line).hexdigest()
+            if is_flat_job_row(raw):
+                assert "prev_row_hash" in raw, (path, n, "a flat row states no prev_row_hash")
+                flat += 1
+                continue
             row = LedgerRow.from_json(raw)
             out = row.to_json()
             # Rows written after W2-1 may state the two fields (ojas-train-readiness-parity-legs
@@ -228,8 +247,48 @@ def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> Non
                 assert row.val_without_train is None and row.train_manifest_sha256 is None, path
                 assert "val_without_train" not in out and "train_manifest_sha256" not in out
             lines += 1
+    return lines, flat, legacy
+
+
+def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> None:
+    lines, _flat, legacy = _check_ledger_dir(REPO / "ledger")
     assert lines > 100
     assert set(legacy) == set(LEGACY_PINS), "a pinned legacy ledger is missing or no longer legacy"
+
+
+def _chained_flat_ledger(path: Path) -> Path:
+    led = Ledger(path)
+    led.append_flat({"kind": "probe-start", "family": "synth.probe", "n": 1})
+    led.append_flat({"kind": "probe-arm", "label": "U"})
+    led.append_flat({"kind": "probe-verdict", "family": "synth.probe", "verdict": "pass"})
+    return path
+
+
+def test_a_chained_flat_ledger_is_chain_checked_and_counted_not_parsed_as_a_row(
+    tmp_path: Path,
+) -> None:
+    d = tmp_path / "ledger"
+    _chained_flat_ledger(d / "probe-2026-12-05.jsonl")
+    assert _check_ledger_dir(d) == (0, 3, {})
+
+
+def test_a_flat_ledger_with_an_edited_line_fails_the_committed_ledger_check(
+    tmp_path: Path,
+) -> None:
+    path = _chained_flat_ledger(tmp_path / "ledger" / "probe-2026-12-05.jsonl")
+    data = path.read_bytes()
+    path.write_bytes(data.replace(b'"n":1', b'"n":2', 1))
+    with pytest.raises(AssertionError):
+        _check_ledger_dir(path.parent)
+
+
+def test_an_unchained_flat_ledger_fails_the_committed_ledger_check(tmp_path: Path) -> None:
+    path = tmp_path / "ledger" / "probe-2026-12-05.jsonl"
+    path.parent.mkdir(parents=True)
+    rows = [{"kind": "probe-start", "family": "synth.probe"}, {"kind": "probe-verdict"}]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    with pytest.raises(AssertionError):
+        _check_ledger_dir(path.parent)
 
 
 # -- the legacy table is closed and content-pinned --------------------------------

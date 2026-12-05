@@ -24,14 +24,19 @@
 //! | [`layout`] | `config.json` -> the tensor set and shapes the loader reads |
 //! | [`export`] | the refusals, the staging directory, the manifest |
 //! | [`ensemble`] | N released towers and the ensemble's table -> one `qd-ensemble.v1` directory |
+//! | [`checkpoint_export`] | a trainer checkpoint's LoRA factors and D17 -> the one adapter file `qd-merge-lora` reads, and its manifest (`qd-export-checkpoint`) |
+//! | [`lora_merge`] | a base snapshot plus one LoRA adapter -> a snapshot with the adapter folded into its target linears (`qd-merge-lora`) |
 
 pub mod bf16;
 pub mod calibration_gate;
+pub mod checkpoint_export;
 pub mod ensemble;
 pub mod export;
 pub mod layout;
+pub mod lora_merge;
 pub mod refusal;
 pub mod safetensors;
+pub mod span_head_names;
 
 pub use calibration_gate::ExcludedFamily;
 pub use ensemble::{EnsembleRequest, EnsembleSummary, export_ensemble};

@@ -14,6 +14,19 @@ use serde_json::{Map, Value, json};
 use crate::backend::continuation_ids;
 use crate::tokenizer::QwenTokenizer;
 
+/// The eval/serve window a registration fixes (`window.eval.tokens`, which
+/// [`Window::from_registration`] refuses unless it equals `window.serve.tokens`): the one reader the
+/// letter-logits harness (`--window-registration`) and the D3 gate (its registration) take their
+/// scoring window from, so neither carries a number of its own (ruling R8).
+pub fn scoring_window(registration: &Value) -> Result<Window, String> {
+    Window::from_registration(registration, WindowPath::Eval).map_err(|e| e.to_string())
+}
+
+/// [`scoring_window`] over a registration file (at most 16 MiB).
+pub fn scoring_window_file(registration: &Path) -> Result<Window, String> {
+    Window::from_registration_file(registration, WindowPath::Eval).map_err(|e| e.to_string())
+}
+
 /// The pre-pass output's format name, in its `summary.json`.
 pub const ROWS_FORMAT: &str = "qd-window-rows.v1";
 

@@ -1,0 +1,71 @@
+{
+  "format": "lappi-probe-preregistration.v1",
+  "name": "qd-metal-kernel-parity-2026-11-29",
+  "written_utc": "2026-11-29",
+  "status": "DRAFT, not binding: bounds and meanings await Fable's ruling. Becomes binding only when committed alone, before any qd-metal forward on these rows.",
+  "label_on_every_row": "quick; probe; cannot promote (rules 2, 8); measures qd-metal's served letter decisions against the torch MPS bf16 scorer's on the same weights and token ids",
+  "question": "On the same weights (the bf16-merged snapshot) and the same token ids, how far are qd-metal's served letter decisions from the torch MPS bf16 scorer's? Is that kernel gap smaller than the merge's own perturbation (lora-merge-probe-2026-11-29, U vs M)?",
+  "why": "The runtime-LoRA plan (AUDIT/job-model-2026-11-09/qd-metal-lora-plan-2026-11-29.md) exists because the merge flipped 1 of 4,208 rows. Any qd-metal serve form, runtime LoRA included, also carries qd-metal's kernel gap from torch. If that gap is at least the merge's, runtime LoRA cannot be expected to beat the merge on a flip bound, and plan pieces 1-4 are not justified as scoped.",
+  "not_the_question": "It does not reopen lora-merge-probe-2026-11-29: that verdict (fail) stands as registered. No LoRA code; no label is read; no held-out test set is read.",
+  "weights": {
+    "snapshot": "build/job-model-2026-11-09/lora-merge/seed0-epoch3",
+    "model_sha256": "c7a3c4f5eed103fce6634ddcea0390d5744d62a281c3ac181f19ea47eb2925b5",
+    "note": "qd-metal's Model::load reads this directory as it reads the base (config.json + one model.safetensors)"
+  },
+  "arms": {
+    "T": "torch MPS bf16 on the merged snapshot: arm M of lora-merge-probe-2026-11-29, already on disk, not rerun",
+    "U": "torch MPS bf16 base + the seed-0 epoch-3 adapter: arm U of the same probe, on disk (the scorer's decisions)",
+    "Q": "qd-metal on the merged snapshot, served readout: Model::score at the last position, batch 1, seq = row length, no padding (qd-metal-letter-logits)",
+    "Qb": "descriptive only: the same qd-metal forward, read out as torch does (bf16-rounded final-norm state . bf16 embedding rows, f32)"
+  },
+  "pins": {
+    "T_val_logits_sha256": "e30b446690031d15de999e557daab6a5cf08ed81c7dbdab075521dbda5d3b57e",
+    "T_gate_logits_sha256": "a822dc6f27df0df295aff0719b23df9aececf62d78b1ac2e63e75249c5c156f1",
+    "U_val_logits_sha256": "d2aee7d60fd9c5b457ab024002fa8eb0168e381f5ac7792bb9c1a322226d8721",
+    "U_gate_logits_sha256": "457280fa62737f337669f092c65a2448e422f4e0966935bbc17ea7c74de77e80",
+    "val_rows_sha256": "57106f492a5424eadcfd7cfa275024c948ba9c8fb0191b8acffd5aa46c78aa72",
+    "gate_rows_sha256": "e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229"
+  },
+  "sets": {
+    "val": {
+      "rows": "build/job-model-2026-11-09/heldout/quick2/val/rows/rows.jsonl",
+      "n_by_slot": {
+        "career.jd_role_fit": 91,
+        "career.jd_seniority": 91,
+        "career.jd_sponsorship": 91,
+        "career.jd_work_mode": 91
+      }
+    },
+    "gate": {
+      "rows": "build/job-model-2026-11-09/lora-quick2/gate-rows/rows.jsonl",
+      "n_by_slot": {
+        "career.jd_role_fit": 1099,
+        "career.jd_seniority": 1035,
+        "career.jd_sponsorship": 931,
+        "career.jd_work_mode": 779
+      }
+    }
+  },
+  "comparisons": {
+    "C1_kernel": "Q vs T, per set and slot: flips (argmax over the first k, ties low), max and mean |log_softmax(Q) - log_softmax(T)|",
+    "C2_end_to_end_merged": "Q vs U, the same statistics: the merged form as qd-metal would serve it against the scorer's adapter decisions",
+    "reference": "U vs M from lora-merge-probe-2026-11-29's ledger rows (val: 1 flip, mean |dlogp| 0.021-0.030; gate: 0 flips, mean 0.017-0.023)",
+    "descriptive": "Qb vs T and Qb vs Q"
+  },
+  "OPEN_FOR_FABLE": {
+    "bound_C1": "(i) gate per slot flips <= floor(0.005 n) (the quick2 gate's cross-backend bound, CUDA vs MPS), val descriptive; or (ii) both sets at floor(0.005 n), so val allows 0 flips",
+    "gap_rule": "proposed: 'kernel gap >= merge perturbation' when, on gate, the pooled mean |dlogp| of Q vs T is >= that of U vs M (0.0207 pooled, to be computed from the ledger rows before commit), or C1 flips over both sets exceed U-vs-M's 1",
+    "C2_status": "descriptive only, or a registered end-to-end bound? A bound here would amount to re-reading the merge verdict at a cross-backend tolerance, which rule 2 forbids without a ruling",
+    "harness_invalid_stop": "proposed: any gate slot with Q-vs-T agreement below 0.90 stops the probe with no verdict (a wiring fault, e.g. a wrong last position), not a fail"
+  },
+  "verdict": "pending the bound",
+  "limits": "one adapter's merged weights; val is 91 rows per slot; the gate rows are synthetic, train-distribution; T and U ran under torch MPS bf16 only",
+  "wall_clock_cap_s": 10800,
+  "runs_under": "tools/mac_heavy.sh; one model loaded at a time; the qd-metal bin once per set",
+  "outputs": "val: build/job-model-2026-11-09/heldout/qd-metal-kernel-parity-2026-11-29/val; gate: build/job-model-2026-11-09/qd-metal-kernel-parity-2026-11-29/gate; ledger/qd-metal-kernel-parity-2026-11-29.jsonl",
+  "no_rerun": "one run per set; a death is reported; a rerun needs a dated amendment committed alone",
+  "kill_and_stop": {
+    "rule_2": "no bound, set, arm or verdict rule moves after its commit",
+    "amendments": "a new dated key committed alone; never an edit"
+  }
+}

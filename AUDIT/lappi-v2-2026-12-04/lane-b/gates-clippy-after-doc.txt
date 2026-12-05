@@ -1,0 +1,7 @@
+# cmd: MAC_HEAVY_MAX_LOAD=24 ... bash tools/mac_heavy.sh laneb-clippy3 cargo clippy -p qd-metal --all-targets --no-deps -- -D warnings
+# exit 0
+mac_heavy: 2026-12-04T23:31:08Z 'laneb-clippy3' waiting 0s for the lock; holder: label=lane-j-verify2 pid=70475 start=2026-12-04T23:30:54Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-04T23:31:28Z 'laneb-clippy3' holds the lock (waited 20s; load 6.70, 1028 processes); running: cargo clippy --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-metal --all-targets --no-deps -- -D warnings
+    Checking qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-metal)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.74s
+mac_heavy: 2026-12-04T23:31:33Z 'laneb-clippy3' finished with exit 0

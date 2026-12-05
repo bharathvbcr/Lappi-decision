@@ -1,0 +1,85 @@
+mac_heavy: 2026-12-05T01:15:11Z 'lane-i-failfirst2' waits without the lock: machine busy (load 34.45, max 24; 1134 processes, max 2500)
+mac_heavy: 2026-12-05T01:15:51Z 'lane-i-failfirst2' waiting 40s for the lock; holder: label=e2-batch2 pid=38721 start=2026-12-05T01:09:03Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T01:20:52Z 'lane-i-failfirst2' waiting 340s for the lock; holder: label=lane-x-clippy2 pid=45339 start=2026-12-05T01:19:56Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T01:21:52Z 'lane-i-failfirst2' holds the lock (waited 400s; load 12.03, 1111 processes); running: bash /private/tmp/claude-501/s/254037474184/scratchpad/lane-i-ff2.sh
+STEP failfirst-quant-gate
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.98s
+     Running tests/quant_gate_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/17098ae30f144574/out/quant_gate_cpu-17098ae30f144574)
+
+running 25 tests
+test eval_rows_without_labels_are_not_gold ... ok
+test a_label_outside_the_arms_options_is_refused ... ok
+test ece_matches_a_hand_worked_fixture ... ok
+test a_missing_or_extra_precision_is_refused ... ok
+test a_seeded_flip_fixture_reports_its_flip_counts_exactly_and_fails ... ok
+test the_registration_block_is_read_strictly ... ok
+test the_registration_block_must_carry_the_scoring_window ... ok
+test fewer_than_three_seeds_is_refused_for_want_of_a_noise_floor ... ok
+test flips_inside_the_floor_are_within_the_bound ... ok
+test an_arm_without_a_recorded_window_is_refused ... ok
+test every_one_of_the_nine_model_pins_must_be_distinct ... FAILED
+test a_tight_ece_bound_fails_on_ece_alone ... ok
+test a_temperature_on_some_seeds_only_is_refused ... FAILED
+test an_arm_scored_at_another_window_is_refused ... ok
+test an_arm_scored_on_other_rows_is_refused ... ok
+test an_arm_under_another_readout_is_refused ... ok
+test a_quantised_arm_carrying_its_seeds_bf16_model_pin_is_refused ... ok
+test an_arm_with_another_row_count_is_refused ... ok
+test the_gate_reuses_letter_rows_compare_for_its_flips ... ok
+test the_binary_fails_a_seeded_flip_fixture_with_exit_1_and_exact_counts ... ok
+test the_binary_reads_within_bound_with_exit_0_and_not_run_with_exit_3 ... ok
+test a_repeated_bf16_arm_is_refused_since_it_would_make_a_zero_floor ... ok
+test without_measured_peak_and_latency_rows_there_is_no_admission_verdict ... ok
+test the_binary_refuses_with_exit_2_without_a_registered_bound_or_a_noise_floor ... ok
+test a_measured_row_from_another_arm_or_half_a_measured_row_is_refused ... FAILED
+
+failures:
+
+---- every_one_of_the_nine_model_pins_must_be_distinct stdout ----
+
+thread 'every_one_of_the_nine_model_pins_must_be_distinct' (189862273) panicked at crates/qd-metal/tests/quant_gate_cpu.rs:72:82:
+called `Result::unwrap()` on an `Err` value: "/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/qd-metal-quant-gate-43346-nine-pins/bf16-s6.logits.f32 exists; an output is never overwritten"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- a_temperature_on_some_seeds_only_is_refused stdout ----
+
+thread 'a_temperature_on_some_seeds_only_is_refused' (189862263) panicked at crates/qd-metal/tests/quant_gate_cpu.rs:797:10:
+a temperature on one seed of three was read: GateReport { verdict: WithinBound, reasons: [], seeds: [6, 7, 8], temperature_applied: false, window: 4096, floor: NoiseFloor { flip_rate: Metric { per_slot: {"career.jd_role_fit": 0.05, "career.jd_work_mode": 0.1}, pooled: 0.075 }, ece: Metric { per_slot: {"career.jd_role_fit": 0.08940559874379997, "career.jd_work_mode": 0.08940559874379997}, pooled: 0.07632589094601183 } }, floor_pairs: [{"career.jd_role_fit": (1, 20), "career.jd_work_mode": (0, 20), "pooled": (1, 40)}, {"career.jd_role_fit": (0, 20), "career.jd_work_mode": (2, 20), "pooled": (2, 40)}, {"career.jd_role_fit": (1, 20), "career.jd_work_mode": (2, 20), "pooled": (3, 40)}], precisions: {"q4": PrecisionResult { scopes: {"career.jd_role_fit": ScopeResult { n: 20, flips: [1, 1, 1], flip_rate_max: 0.05, flip_floor: 0.05, flip_limit: 0.05, flip_within: true, ece_bf16: [0.20860852076591768, 0.15728262981990593, 0.11920292202211771], ece_quant: [0.23774766868932593, 0.19536233761769412, 0.15728262981990593], ece_difference_max: 0.038079707797788215, ece_floor: 0.08940559874379997, ece_limit: 0.08940559874379997, ece_within: true }, "career.jd_work_mode": ScopeResult { n: 20, flips: [0, 0, 0], flip_rate_max: 0.0, flip_floor: 0.1, flip_limit: 0.1, flip_within: true, ece_bf16: [0.20860852076591768, 0.11920292202211771, 0.19536233761769412], ece_quant: [0.20860852076591768, 0.11920292202211771, 0.19536233761769412], ece_difference_max: 0.0, ece_floor: 0.08940559874379997, ece_limit: 0.08940559874379997, ece_within: true }, "pooled": ScopeResult { n: 40, flips: [1, 1, 1], flip_rate_max: 0.025, flip_floor: 0.075, flip_limit: 0.075, flip_within: true, ece_bf16: [0.20860852076591774, 0.1322826298199059, 0.13344204541548238], ece_quant: [0.20231724265103007, 0.13940219151658825, 0.14056160711216473], ece_difference_max: 0.007119561696682347, ece_floor: 0.07632589094601183, ece_limit: 0.07632589094601183, ece_within: true }}, measured: [Some(Measured { peak_footprint_bytes: 3000000000, latency: Object {"n": Number(40), "p50_ms": Number(200.0), "p90_ms": Number(300.0), "p99_ms": Number(400.0)} }), Some(Measured { peak_footprint_bytes: 3000000000, latency: Object {"n": Number(40), "p50_ms": Number(200.0), "p90_ms": Number(300.0), "p99_ms": Number(400.0)} }), Some(Measured { peak_footprint_bytes: 3000000000, latency: Object {"n": Number(40), "p50_ms": Number(200.0), "p90_ms": Number(300.0), "p99_ms": Number(400.0)} })] }, "q8": PrecisionResult { scopes: {"career.jd_role_fit": ScopeResult { n: 20, flips: [0, 0, 0], flip_rate_max: 0.0, flip_floor: 0.05, flip_limit: 0.05, flip_within: true, ece_bf16: [0.20860852076591768, 0.15728262981990593, 0.11920292202211771], ece_quant: [0.20860852076591768, 0.15728262981990593, 0.11920292202211771], ece_difference_max: 0.0, ece_floor: 0.08940559874379997, ece_limit: 0.08940559874379997, ece_within: true }, "career.jd_work_mode": ScopeResult { n: 20, flips: [1, 1, 1], flip_rate_max: 0.05, flip_floor: 0.1, flip_limit: 0.1, flip_within: true, ece_bf16: [0.20860852076591768, 0.11920292202211771, 0.19536233761769412], ece_quant: [0.21688681661273415, 0.14536233761769418, 0.22152175321327056], ece_difference_max: 0.02615941559557647, ece_floor: 0.08940559874379997, ece_limit: 0.08940559874379997, ece_within: true }, "pooled": ScopeResult { n: 40, flips: [1, 1, 1], flip_rate_max: 0.025, flip_floor: 0.075, flip_limit: 0.075, flip_within: true, ece_bf16: [0.20860852076591774, 0.1322826298199059, 0.13344204541548238], ece_quant: [0.20231724265103007, 0.13940219151658825, 0.15844204541548237], ece_difference_max: 0.024999999999999994, ece_floor: 0.07632589094601183, ece_limit: 0.07632589094601183, ece_within: true }}, measured: [Some(Measured { peak_footprint_bytes: 3000000000, latency: Object {"n": Number(40), "p50_ms": Number(200.0), "p90_ms": Number(300.0), "p99_ms": Number(400.0)} }), Some(Measured { peak_footprint_bytes: 3000000000, latency: Object {"n": Number(40), "p50_ms": Number(200.0), "p90_ms": Number(300.0), "p99_ms": Number(400.0)} }), Some(Measured { peak_footprint_bytes: 3000000000, latency: Object {"n": Number(40), "p50_ms": Number(200.0), "p90_ms": Number(300.0), "p99_ms": Number(400.0)} })] }} }
+
+---- a_measured_row_from_another_arm_or_half_a_measured_row_is_refused stdout ----
+
+thread 'a_measured_row_from_another_arm_or_half_a_measured_row_is_refused' (189862258) panicked at crates/qd-metal/tests/quant_gate_cpu.rs:851:5:
+assertion `left == right` failed: a run summary of another arm was read: 
+  left: 0
+ right: 2
+
+
+failures:
+    a_measured_row_from_another_arm_or_half_a_measured_row_is_refused
+    a_temperature_on_some_seeds_only_is_refused
+    every_one_of_the_nine_model_pins_must_be_distinct
+
+test result: FAILED. 22 passed; 3 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.93s
+
+error: test failed, to rerun pass `-p qd-metal --test quant_gate_cpu`
+error: 1 target failed:
+    `-p qd-metal --test quant_gate_cpu`
+EXIT failfirst-quant-gate 101
+STEP failfirst-letter-rows
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+error[E0432]: unresolved imports `qd_metal::letter_rows::EVAL_SERVE_WINDOW`, `qd_metal::letter_rows::READOUT_LETTERS`, `qd_metal::letter_rows::arm_meta`, `qd_metal::letter_rows::check_window`
+ --> crates/qd-metal/tests/letter_rows_cpu.rs:7:11
+  |
+7 |     self, EVAL_SERVE_WINDOW, LOGITS_FORMAT, LetterRow, MAX_OPTIONS, MAX_ROW_TOKENS,
+  |           ^^^^^^^^^^^^^^^^^ no `EVAL_SERVE_WINDOW` in `letter_rows`
+8 |     READOUT_LETTERS, TORCH_LOGITS_FORMAT, arm_meta, check_out_dir, check_window, compare_arms,
+  |     ^^^^^^^^^^^^^^^                       ^^^^^^^^                 ^^^^^^^^^^^^ no `check_window` in `letter_rows`
+  |     |                                     |
+  |     |                                     no `arm_meta` in `letter_rows`
+  |     no `READOUT_LETTERS` in `letter_rows`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `qd-metal` (test "letter_rows_cpu") due to 1 previous error
+EXIT failfirst-letter-rows 101
+mac_heavy: 2026-12-05T01:22:02Z 'lane-i-failfirst2' finished with exit 0
