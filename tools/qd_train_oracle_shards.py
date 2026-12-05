@@ -25,7 +25,7 @@ Python code makes of it, so the Rust port can be held to byte equality:
 
 Usage (repository root)::
 
-    PYTHONPATH=python /Users/bharath/.venvs/ml/bin/python tools/qd_train_oracle_shards.py \\
+    PYTHONPATH=python python tools/qd_train_oracle_shards.py \\
         --out crates/qd-train/tests/fixtures/shards-tiny
 
 A second set, at the tiny Qwen3.5 tower's vocabulary (tessl's `tests/fixtures/qwen35_train`, 64
@@ -34,7 +34,7 @@ than 64 distinct bytes, so no lossless one fits, and there is no `decode`: the s
 is `NotRun`) and the identity remap over 64 ids, which is the shape `qd-train-metal`'s `run()`
 requires (`remap::require_identity_remap`)::
 
-    PYTHONPATH=python /Users/bharath/.venvs/ml/bin/python tools/qd_train_oracle_shards.py \\
+    PYTHONPATH=python python tools/qd_train_oracle_shards.py \\
         --vocab 64 --out crates/qd-train/tests/fixtures/shards-tiny-v64
 
 `--vocab 64` also freezes the `python/qd_data` sources the header's `code_fingerprint` names into
@@ -49,7 +49,7 @@ train rows given a cycle of loss weights through ``DataRow.metadata``, and only 
 against ``expected_weights.json``, which is derived here from the cycle and the sequence index, not
 from the file (run with the ml venv, which has torch)::
 
-    PYTHONPATH=python /Users/bharath/.venvs/ml/bin/python tools/qd_train_oracle_shards.py \\
+    PYTHONPATH=python python tools/qd_train_oracle_shards.py \\
         --weighted --out crates/qd-train/tests/fixtures/shards-tiny-weighted
 
 Refuses to write into a non-empty `--out` unless `--replace` is given. Nothing here trains,

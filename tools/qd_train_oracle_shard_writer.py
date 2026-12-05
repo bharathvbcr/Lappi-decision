@@ -27,7 +27,7 @@ depends on the letter only.
 
 Usage (repository root)::
 
-    PYTHONPATH=python /Users/bharath/.venvs/ml/bin/python -I \\
+    PYTHONPATH=python python -I \\
         tools/qd_train_oracle_shard_writer.py --out crates/qd-prep/tests/fixtures/window-shards
 
 Refuses a non-empty `--out`. Nothing here reads real rows: every row is synthetic.
