@@ -504,6 +504,9 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             ("lappi/synth-route", "crates/qd-prep/src/synth_tools.rs"),
             # career.jd_*, Vani's job-posting triage, one family per slot (fixture.json v2).
             ("lappi/synth-career", "crates/qd-prep/src/synth_career.rs"),
+            # form.field_select, form.field_input, career.skill_pick, career.bullet_relevance:
+            # synthetic personas for the registration-2 families (ruling 2026-12-04, D1 and D5).
+            ("lappi/synth-form", "crates/qd-prep/src/synth_form.rs"),
         )
     ),
     Source(
@@ -836,6 +839,21 @@ DECISION_FAMILIES: Final[tuple[tuple[str, str, str], ...]] = (
      "Where does this job posting say the work is done?"),
     ("career.jd_seniority", "lappi/synth-career",
      "What level of seniority does this job posting ask for?"),
+    # Registration 2 (ruling 2026-12-04, D1 and D5; rows by `qd-prep synth --kind form`,
+    # crates/qd-prep/src/synth_form.rs). Not bare-context: each row's own question is the item
+    # (the form field's label, the posting requirement, the resume bullet) and leads its context,
+    # as for the Open-Jev families, so the description is what the request asks of every row.
+    ("form.field_select", "lappi/synth-form",
+     "Which option does the applicant's saved profile select for this form field, as the "
+     "question above asks?"),
+    ("form.field_input", "lappi/synth-form",
+     "Which saved answer fills this form field, as the question above asks?"),
+    ("career.skill_pick", "lappi/synth-form",
+     "Which of the candidate's skills does this posting requirement name, as the question "
+     "above asks?"),
+    ("career.bullet_relevance", "lappi/synth-form",
+     "How relevant is this resume bullet to the posting requirement, as the question above "
+     "asks?"),
 )
 
 #: The decision families deduplicated by exact content alone and kept out of the MinHash
