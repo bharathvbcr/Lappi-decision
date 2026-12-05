@@ -19,11 +19,20 @@
 //! * `family_id`: the row's `slot` (its task family), one of the registration's.
 //! * `source_id`, `host`, `licence_id`: a synthetic floor row is `lappi/synth-career`, `local`,
 //!   `synthetic-by-rule`, the registered source and licence of the generator
-//!   (`python/qd_data/sources.py`, `python/qd_data/licences.py`). A real row is refused: its row id
-//!   is a digest of the posting key (`vani_pool::row_id_in`) and no licence is registered for
-//!   `vani-agreed` rows, both of which wait for a lead ruling.
+//!   (`python/qd_data/sources.py`, `python/qd_data/licences.py`).
+//! * A real row (ruling DC-3, 2026-12-05) is admitted only from a [`ROWS_FORMAT_V2`] export, whose
+//!   real ids are `vani-agreed:<pool line, six digits>:<slot>` (`<slot>` the row's rows.jsonl
+//!   `slot` value byte for byte, its family id, not the short slot name) and carry nothing derived from a
+//!   posting key. Under [`ROWS_FORMAT`] (v1) a real row is refused, because a v1 real id is a
+//!   digest of the posting key (`vani_pool::row_id_in`). Under any format a real row whose id is
+//!   not exactly that shape, with its own slot value, is refused. Its `source_id` and `licence_id` are
+//!   both exactly [`VANI_AGREED`] (what `qd_preflight::pool_policy` scans for), `host` is
+//!   `local`. No registry holds that licence, deliberately: `python/qd_data` keeps refusing these
+//!   rows by default.
 //! * `repo_key`: `<source_id>:<family>`; `identity_key`: the row id (for a floor row,
 //!   `floor:<sha256 of the synthetic context>`). Neither carries an owner identifier.
+//! * `adapter_visibility`: `private` when any entry is real, derived from the rows and never a
+//!   flag; absent (read as public) for a synthetic-only manifest.
 //!
 //! # The snapshot
 //!
@@ -43,8 +52,15 @@ use serde_json::{Map, Value, json};
 
 use crate::window_shards::{CheckedPrepass, check_prepass};
 
-/// The rows export's manifest format (`qd-heads r1-export`, `r1_export::FORMAT`).
+/// The rows export's manifest format (`qd-heads r1-export`, `r1_export::FORMAT`) before ruling
+/// DC-3: a real row's id there may be a posting-key digest, so its real rows are refused.
 pub const ROWS_FORMAT: &str = "qd-r1-text-rows.v1";
+/// The rows export's format after ruling DC-3: real ids are `vani-agreed:<NNNNNN>:<slot>`.
+pub const ROWS_FORMAT_V2: &str = "qd-r1-text-rows.v2";
+/// A real row's source and licence id, exactly (`qd_prep::vani_pool::VANI_AGREED_SOURCE`).
+pub const VANI_AGREED: &str = crate::vani_pool::VANI_AGREED_SOURCE;
+/// The visibility a manifest holding any real row records.
+pub const PRIVATE: &str = "private";
 /// The only run target the rows export writes.
 pub const ROWS_RUN_TARGET: &str = "mac-local";
 /// The registered source of synthetic career rows (`qd_data.sources`, `qd-prep synth --kind career`).
@@ -72,8 +88,11 @@ fn count(v: &Value, key: &str, at: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{at}: {key} is missing or not a non-negative integer"))
 }
 
-/// Check the rows export's manifest against the pre-pass; returns its bytes' sha256.
-fn check_rows_manifest(path: &Path, pre: &CheckedPrepass) -> Result<String, String> {
+/// Check the rows export's manifest against the pre-pass; returns its bytes' sha256 and its format.
+fn check_rows_manifest(
+    path: &Path,
+    pre: &CheckedPrepass,
+) -> Result<(String, &'static str), String> {
     let at = "rows-export manifest";
     let len = std::fs::metadata(path)
         .map_err(|e| format!("{}: {e}", path.display()))?
@@ -86,11 +105,16 @@ fn check_rows_manifest(path: &Path, pre: &CheckedPrepass) -> Result<String, Stri
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let m: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("{at}: not a JSON object: {e}"))?;
-    for (key, want) in [
-        ("format", ROWS_FORMAT),
-        ("run_target", ROWS_RUN_TARGET),
-        ("split", "train"),
-    ] {
+    let format = match m.get("format").and_then(Value::as_str) {
+        Some(ROWS_FORMAT) => ROWS_FORMAT,
+        Some(ROWS_FORMAT_V2) => ROWS_FORMAT_V2,
+        other => {
+            return Err(format!(
+                "{at}: format is {other:?}, not {ROWS_FORMAT:?} or {ROWS_FORMAT_V2:?}"
+            ));
+        }
+    };
+    for (key, want) in [("run_target", ROWS_RUN_TARGET), ("split", "train")] {
         if m.get(key).and_then(Value::as_str) != Some(want) {
             return Err(format!("{at}: {key} is not {want:?}"));
         }
@@ -153,21 +177,44 @@ fn check_rows_manifest(path: &Path, pre: &CheckedPrepass) -> Result<String, Stri
             "{at}: counts.by_slot is not the pre-pass's count per family"
         ));
     }
-    Ok(sha256_hex(&bytes))
+    Ok((sha256_hex(&bytes), format))
 }
 
-/// One entry's fields for a row, or the reason the row cannot be given one.
-fn entry(row: &crate::window_shards::PrepassRow) -> Result<Value, String> {
+/// True when `id` is `vani-agreed:<six digits>:<slot>` exactly (ruling DC-3), where `<slot>` is
+/// the row's rows.jsonl `slot` value byte for byte (its family id, e.g. `career.jd_role_fit`), not
+/// the registration's short slot name.
+fn is_ruled_real_id(id: &str, slot: &str) -> bool {
+    id.strip_prefix(VANI_AGREED)
+        .and_then(|rest| rest.strip_prefix(':'))
+        .and_then(|rest| rest.split_once(':'))
+        .is_some_and(|(line, s)| {
+            line.len() == 6 && line.bytes().all(|b| b.is_ascii_digit()) && s == slot
+        })
+}
+
+/// One entry's fields for a row, or the reason the row cannot be given one. `format` is the rows
+/// export's.
+fn entry(row: &crate::window_shards::PrepassRow, format: &str) -> Result<Value, String> {
     let (source_id, host, licence_id) = match row.source.as_str() {
         "synthetic" => (SYNTH_CAREER_SOURCE, SYNTH_HOST, SYNTH_LICENCE),
-        other => {
+        "real" if format != ROWS_FORMAT_V2 => {
             return Err(format!(
-                "row {:?}: source {other:?}. A real row's id is a digest of its posting key \
-                 (vani_pool::row_id_in) and no licence is registered for vani-agreed rows; the \
-                 manifest does not carry real rows until the lead rules on both",
+                "row {:?}: a real row from a {format:?} export. A real row's id there may be a \
+                 digest of its posting key (vani_pool::row_id_in); real rows are admitted only \
+                 from a {ROWS_FORMAT_V2:?} export (ruling DC-3)",
                 row.row_id
             ));
         }
+        "real" if !is_ruled_real_id(&row.row_id, &row.family) => {
+            return Err(format!(
+                "row {:?}: a real row's id must be exactly vani-agreed:NNNNNN:{} (six digits, \
+                 its own rows.jsonl slot value), so that nothing derived from a posting key names it \
+                 (ruling DC-3)",
+                row.row_id, row.family
+            ));
+        }
+        "real" => (VANI_AGREED, SYNTH_HOST, VANI_AGREED),
+        other => return Err(format!("row {:?}: source {other:?}", row.row_id)),
     };
     Ok(json!({
         "row_id": row.row_id,
@@ -220,8 +267,13 @@ pub fn produce(inp: &Inputs<'_>) -> Result<Written, String> {
         ));
     }
     let pre = check_prepass(inp.prepass, inp.families)?;
-    let rows_manifest_sha256 = check_rows_manifest(inp.rows_manifest, &pre)?;
-    let entries: Vec<Value> = pre.rows.iter().map(entry).collect::<Result<_, _>>()?;
+    let (rows_manifest_sha256, format) = check_rows_manifest(inp.rows_manifest, &pre)?;
+    let entries: Vec<Value> = pre
+        .rows
+        .iter()
+        .map(|r| entry(r, format))
+        .collect::<Result<_, _>>()?;
+    let any_real = pre.rows.iter().any(|r| r.source == "real");
     let admitted: BTreeSet<&str> = entries
         .iter()
         .filter_map(|e| e.get("source_id").and_then(Value::as_str))
@@ -270,6 +322,10 @@ pub fn produce(inp: &Inputs<'_>) -> Result<Written, String> {
         },
         "entries": entries,
     });
+    if any_real {
+        // Outside the hashed body, as Python's Manifest keeps it; derived from the rows, no flag.
+        manifest["adapter_visibility"] = Value::from(PRIVATE);
+    }
     let body = serde_json::to_vec(&manifest).map_err(|e| e.to_string())?;
     let snapshot = manifest_snapshot_hash(&body)?;
     manifest["data_snapshot_hash"] = Value::from(snapshot.clone());
