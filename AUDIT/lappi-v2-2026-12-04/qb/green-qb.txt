@@ -1,0 +1,2190 @@
+# lane QB qb-green hold, 2026-12-05 20:48-20:51Z, on f1858fc2 (rebased on 02b99ec4) plus R1b at pre-rebase e1add21c.
+# The "test" step here is VOID: the R1b step built the pre-C qd-train-metal into the same target dir and the test link picked it up
+# (provider.rs:310 is pre-C). The test, fmt and clippy steps were re-run in qb-gate2 with an unshared target dir. Paths sanitized.
+queue at 20:42Z
+mac_heavy: 2026-12-05T20:42:45Z 'qb-green' waiting 0s for the lock
+mac_heavy: 2026-12-05T20:47:46Z 'qb-green' waiting 300s for the lock
+mac_heavy: 2026-12-05T20:48:46Z 'qb-green' holds the lock (waited 360s; load 14.70, 840 processes)
+=== R1b-trainer: e1add21c qd-train-metal, qd-export: TAKES_VALUE counts the two new flags; the identity unit tests get a directory per call and a real uppercase sha
+   Compiling qd-export v0.1.0 (<repo>/crates/qd-export)
+   Compiling qd-train v0.1.0 (<repo>/crates/qd-train)
+   Compiling qd-prep v0.1.0 (<repo>/crates/qd-prep)
+   Compiling qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+   Compiling qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+   Compiling qd-metal v0.1.0 (<repo>/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 16.05s
+     Running tests/identity_refusal.rs (<scratch>
+
+running 7 tests
+test an_unknown_arm_and_a_draft_registration_are_refused ... FAILED
+test t1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas ... FAILED
+test t2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas ... FAILED
+test t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas ... FAILED
+test t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin ... FAILED
+test t4_the_matching_source_passes_identity_and_reaches_the_next_check ... ok
+test t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs ... FAILED
+
+failures:
+
+---- an_unknown_arm_and_a_draft_registration_are_refused stdout ----
+
+thread 'an_unknown_arm_and_a_draft_registration_are_refused' (230009323) panicked at crates/qd-train-metal/tests/identity_refusal.rs:132:18:
+expected a refusal, got Err(Failed("the schedule: warmup_steps 1 >= total_steps 1: the run would end before the warmup does, so the peak rate is never reached and the recipe's stated peak_lr describes a rate this run never uses"))
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- t1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas stdout ----
+
+thread 't1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas' (230009324) panicked at crates/qd-train-metal/tests/identity_refusal.rs:132:18:
+expected a refusal, got Err(Failed("the schedule: warmup_steps 1 >= total_steps 1: the run would end before the warmup does, so the peak rate is never reached and the recipe's stated peak_lr describes a rate this run never uses"))
+
+---- t2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas stdout ----
+
+thread 't2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas' (230009388) panicked at crates/qd-train-metal/tests/identity_refusal.rs:132:18:
+expected a refusal, got Err(Failed("the schedule: warmup_steps 1 >= total_steps 1: the run would end before the warmup does, so the peak rate is never reached and the recipe's stated peak_lr describes a rate this run never uses"))
+
+---- t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas stdout ----
+
+thread 't3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas' (230009389) panicked at crates/qd-train-metal/tests/identity_refusal.rs:132:18:
+expected a refusal, got Err(Failed("the schedule: warmup_steps 1 >= total_steps 1: the run would end before the warmup does, so the peak rate is never reached and the recipe's stated peak_lr describes a rate this run never uses"))
+
+---- t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin stdout ----
+
+thread 't3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin' (230009422) panicked at crates/qd-train-metal/tests/identity_refusal.rs:132:18:
+expected a refusal, got Err(Failed("the schedule: warmup_steps 1 >= total_steps 1: the run would end before the warmup does, so the peak rate is never reached and the recipe's stated peak_lr describes a rate this run never uses"))
+
+---- t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs stdout ----
+
+thread 't5_the_bf16_recipe_is_byte_identical_with_the_new_inputs' (230009489) panicked at crates/qd-train-metal/tests/identity_refusal.rs:209:75:
+parses at c2fac840: Usage("--registration is required")
+
+
+failures:
+    an_unknown_arm_and_a_draft_registration_are_refused
+    t1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas
+    t2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas
+    t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas
+    t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin
+    t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs
+
+test result: FAILED. 1 passed; 6 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+
+error: test failed, to rerun pass `-p qd-train-metal --test identity_refusal`
+=== R1b-trainer exit 101
+=== R1b-merged: e1add21c qd-train-metal, qd-export: TAKES_VALUE counts the two new flags; the identity unit tests get a directory per call and a real uppercase sha
+   Compiling qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.96s
+     Running tests/merged_release_d17_cpu.rs (<scratch>
+
+running 15 tests
+test a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17 ... ok
+test a_merged_release_scores_the_d17_distribution_of_the_lora_composed_forward ... ok
+test e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm ... FAILED
+test an_eval_pre_pass_is_scored_on_the_cpu_with_logits_for_every_row ... ok
+test e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm ... FAILED
+test e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha ... FAILED
+test e4_a_checkpoint_whose_base_is_not_its_rows_is_refused ... ok
+test e5a_a_quant_record_checkpoint_is_not_exported_for_the_bf16_arm ... FAILED
+test e5b_a_twin_arm_export_is_refused_at_this_pin ... FAILED
+test m1_a_twin_trained_export_does_not_merge_into_the_source ... ok
+test m4_a_header_less_adapter_into_a_twin_arm_is_refused ... FAILED
+test m2_a_source_trained_export_does_not_merge_into_the_twin ... ok
+test m5_a_release_merged_on_the_twin_fails_verification_against_the_source ... ok
+test m6_an_exported_adapter_merged_under_another_arm_is_refused ... FAILED
+test the_flat_layout_reads_the_same_adapter_and_every_other_shape_is_refused ... ok
+
+failures:
+
+---- e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm stdout ----
+
+thread 'e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm' (230016931) panicked at crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1516:76:
+the bf16 arm trains over the source: CheckpointExportSummary { out: "<tmp>", layout: Nested, adapter_sha256: "11ba3421d888aa48aaecc7e9a592a0ac97267fc104ad682764c9d78d62d29248", manifest_sha256: "efa098c9bf239d6462420a00715ad50b47aed56ae38bffff589e51285e4b1934", rank: 4, alpha: 8, base_sha256: "2e0a7ffeb827eeaba2325697a0adfb4651735e19ab42c9513af78a708694867c", d17_content_sha256: "a4e6f6eb9c10f3965661ef1641503d688ea94ac296a8c30e49ed767ca90a78e1", hidden: 64, factors: 50, dropped: ["span_head.start"] }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm stdout ----
+
+thread 'e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm' (230017388) panicked at crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1527:85:
+the q8 arm trains over the twin: CheckpointExportSummary { out: "<tmp>", layout: Nested, adapter_sha256: "11ba3421d888aa48aaecc7e9a592a0ac97267fc104ad682764c9d78d62d29248", manifest_sha256: "0ca3b27a7b15ac785a2a8741be83b13515d92d55dbcc65e6d6ee3acaf7d446b3", rank: 4, alpha: 8, base_sha256: "9d4b47d5ee67327aef6bb810f391200d0da6eac6f38142461e44dd53baad7c3e", d17_content_sha256: "a4e6f6eb9c10f3965661ef1641503d688ea94ac296a8c30e49ed767ca90a78e1", hidden: 64, factors: 50, dropped: ["span_head.start"] }
+
+---- e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha stdout ----
+
+thread 'e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha' (230017426) panicked at crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1543:5:
+assertion `left == right` failed
+  left: None
+ right: Some("9d4b47d5ee67327aef6bb810f391200d0da6eac6f38142461e44dd53baad7c3e")
+
+---- e5a_a_quant_record_checkpoint_is_not_exported_for_the_bf16_arm stdout ----
+
+thread 'e5a_a_quant_record_checkpoint_is_not_exported_for_the_bf16_arm' (230017735) panicked at crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1569:5:
+Checkpoint: <tmp> the adapters were trained over a quantized base; the merge folds into the bf16 base only
+
+---- e5b_a_twin_arm_export_is_refused_at_this_pin stdout ----
+
+thread 'e5b_a_twin_arm_export_is_refused_at_this_pin' (230018028) panicked at crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1583:5:
+Checkpoint: <tmp> the adapters were trained over a quantized base; the merge folds into the bf16 base only
+
+---- m4_a_header_less_adapter_into_a_twin_arm_is_refused stdout ----
+
+thread 'm4_a_header_less_adapter_into_a_twin_arm_is_refused' (230018755) panicked at crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1612:6:
+nothing ties a header-less adapter to the twin: MergeSummary { out: "<tmp>", rank: 4, alpha: 8, scaling: 2.0, merged: [MergedTensor { name: "model.language_model.layers.0.linear_attn.in_proj_qkv.weight", delta_l2: 2.267551208388912, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.0.linear_attn.in_proj_z.weight", delta_l2: 2.4429135971748406, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.0.linear_attn.out_proj.weight", delta_l2: 1.4615379364383387, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.0.mlp.down_proj.weight", delta_l2: 1.4149457164906485, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.0.mlp.gate_proj.weight", delta_l2: 2.270385791412046, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.0.mlp.up_proj.weight", delta_l2: 2.027037022196553, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.1.linear_attn.in_proj_qkv.weight", delta_l2: 2.245138213866851, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.1.linear_attn.in_proj_z.weight", delta_l2: 2.1493597097427024, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.1.linear_attn.out_proj.weight", delta_l2: 1.5246114267056396, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.1.mlp.down_proj.weight", delta_l2: 1.4020390511596181, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.1.mlp.gate_proj.weight", delta_l2: 2.3112393628912877, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.1.mlp.up_proj.weight", delta_l2: 1.9391747896324596, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.2.linear_attn.in_proj_qkv.weight", delta_l2: 2.2803142143704154, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.2.linear_attn.in_proj_z.weight", delta_l2: 2.4722612737459735, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.2.linear_attn.out_proj.weight", delta_l2: 1.4515582426437836, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.2.mlp.down_proj.weight", delta_l2: 1.5021359812292348, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.2.mlp.gate_proj.weight", delta_l2: 2.112862423838881, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.2.mlp.up_proj.weight", delta_l2: 2.0029903943902307, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.3.mlp.down_proj.weight", delta_l2: 1.5602351749879027, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.3.mlp.gate_proj.weight", delta_l2: 2.0625897012335646, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.3.mlp.up_proj.weight", delta_l2: 2.2078175452215887, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.3.self_attn.k_proj.weight", delta_l2: 2.309185229855165, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.3.self_attn.o_proj.weight", delta_l2: 0.8106633481827793, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.3.self_attn.q_proj.weight", delta_l2: 2.658911235818326, delta_rel_l2_error: 0.0 }, MergedTensor { name: "model.language_model.layers.3.self_attn.v_proj.weight", delta_l2: 2.1370659638480722, delta_rel_l2_error: 0.0 }], copied: 34, base_safetensors_sha256: "2e0a7ffeb827eeaba2325697a0adfb4651735e19ab42c9513af78a708694867c", adapter_sha256: "03de61f22e1feca0c2191c791bf294aeaeb81de27346b1a4d3fb2e66c8b9ca96", model_sha256: "22084c432a217651a5449c0ef2c1a93b326ca48754dece40814313cfde04d5ee", files: [("config.json", "94238eda8c7a24abcb2515793cf0cd6f9d92a7652a15c312a23d3faaf1059521")], d17: None }
+
+---- m6_an_exported_adapter_merged_under_another_arm_is_refused stdout ----
+
+thread 'm6_an_exported_adapter_merged_under_another_arm_is_refused' (230018976) panicked at crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1640:6:
+the header names 2b.bf16: MergeSummary { out: "<tmp>", rank: 4, alpha: 8, scaling: 2.0, merged: [MergedTensor { name: "model.language_model.layers.0.linear_attn.in_proj_qkv.weight", delta_l2: 2.588217804733102, delta_rel_l2_error: 0.012522887753499379 }, MergedTensor { name: "model.language_model.layers.0.linear_attn.in_proj_z.weight", delta_l2: 2.590189903288085, delta_rel_l2_error: 0.00769271143320349 }, MergedTensor { name: "model.language_model.layers.0.linear_attn.out_proj.weight", delta_l2: 1.5946775689561077, delta_rel_l2_error: 0.00845210651051217 }, MergedTensor { name: "model.language_model.layers.0.mlp.down_proj.weight", delta_l2: 1.5309507056611786, delta_rel_l2_error: 0.009107981844887005 }, MergedTensor { name: "model.language_model.layers.0.mlp.gate_proj.weight", delta_l2: 2.328706230847135, delta_rel_l2_error: 0.008391990894819597 }, MergedTensor { name: "model.language_model.layers.0.mlp.up_proj.weight", delta_l2: 2.2309531454145963, delta_rel_l2_error: 0.008742066124485326 }, MergedTensor { name: "model.language_model.layers.1.linear_attn.in_proj_qkv.weight", delta_l2: 2.626024065300524, delta_rel_l2_error: 0.012636428895382601 }, MergedTensor { name: "model.language_model.layers.1.linear_attn.in_proj_z.weight", delta_l2: 2.432081406477669, delta_rel_l2_error: 0.008286341831707834 }, MergedTensor { name: "model.language_model.layers.1.linear_attn.out_proj.weight", delta_l2: 1.6158654844565388, delta_rel_l2_error: 0.008764764279254827 }, MergedTensor { name: "model.language_model.layers.1.mlp.down_proj.weight", delta_l2: 1.4658774212001173, delta_rel_l2_error: 0.009484852214858733 }, MergedTensor { name: "model.language_model.layers.1.mlp.gate_proj.weight", delta_l2: 2.3302279246673536, delta_rel_l2_error: 0.008490344988201034 }, MergedTensor { name: "model.language_model.layers.1.mlp.up_proj.weight", delta_l2: 2.0936450244328064, delta_rel_l2_error: 0.009243737855919101 }, MergedTensor { name: "model.language_model.layers.2.linear_attn.in_proj_qkv.weight", delta_l2: 2.591116248206245, delta_rel_l2_error: 0.012724667417122141 }, MergedTensor { name: "model.language_model.layers.2.linear_attn.in_proj_z.weight", delta_l2: 2.6898082123607847, delta_rel_l2_error: 0.007334394715489266 }, MergedTensor { name: "model.language_model.layers.2.linear_attn.out_proj.weight", delta_l2: 1.660071024133677, delta_rel_l2_error: 0.00851002420720351 }, MergedTensor { name: "model.language_model.layers.2.mlp.down_proj.weight", delta_l2: 1.5437867473459705, delta_rel_l2_error: 0.008921596419775394 }, MergedTensor { name: "model.language_model.layers.2.mlp.gate_proj.weight", delta_l2: 2.2235640407731143, delta_rel_l2_error: 0.008571570056044427 }, MergedTensor { name: "model.language_model.layers.2.mlp.up_proj.weight", delta_l2: 2.080518697879005, delta_rel_l2_error: 0.009077292005155647 }, MergedTensor { name: "model.language_model.layers.3.mlp.down_proj.weight", delta_l2: 1.7315999451186919, delta_rel_l2_error: 0.007783130894995469 }, MergedTensor { name: "model.language_model.layers.3.mlp.gate_proj.weight", delta_l2: 2.2229883481400794, delta_rel_l2_error: 0.008826383684405019 }, MergedTensor { name: "model.language_model.layers.3.mlp.up_proj.weight", delta_l2: 2.4296127813516626, delta_rel_l2_error: 0.008045885630211538 }, MergedTensor { name: "model.language_model.layers.3.self_attn.k_proj.weight", delta_l2: 2.461313499393802, delta_rel_l2_error: 0.010792898342660964 }, MergedTensor { name: "model.language_model.layers.3.self_attn.o_proj.weight", delta_l2: 1.0260079215581266, delta_rel_l2_error: 0.01316976715102325 }, MergedTensor { name: "model.language_model.layers.3.self_attn.q_proj.weight", delta_l2: 3.4095264152126346, delta_rel_l2_error: 0.01580010846149071 }, MergedTensor { name: "model.language_model.layers.3.self_attn.v_proj.weight", delta_l2: 2.373174358036488, delta_rel_l2_error: 0.011317778441178723 }], copied: 34, base_safetensors_sha256: "9d4b47d5ee67327aef6bb810f391200d0da6eac6f38142461e44dd53baad7c3e", adapter_sha256: "11ba3421d888aa48aaecc7e9a592a0ac97267fc104ad682764c9d78d62d29248", model_sha256: "db165fc1809ca89d09c9b6c04e146d74594021b987779d69222ea7865002a761", files: [("config.json", "94238eda8c7a24abcb2515793cf0cd6f9d92a7652a15c312a23d3faaf1059521")], d17: Some(D17Binding { hidden: 64, file_sha256: "4f4c5e413faba211df2b6c9df188cb64981d30ea1884c8a225d1c60660b6af26", content_sha256: "a4e6f6eb9c10f3965661ef1641503d688ea94ac296a8c30e49ed767ca90a78e1" }) }
+
+
+failures:
+    e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm
+    e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm
+    e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha
+    e5a_a_quant_record_checkpoint_is_not_exported_for_the_bf16_arm
+    e5b_a_twin_arm_export_is_refused_at_this_pin
+    m4_a_header_less_adapter_into_a_twin_arm_is_refused
+    m6_an_exported_adapter_merged_under_another_arm_is_refused
+
+test result: FAILED. 8 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.70s
+
+error: test failed, to rerun pass `-p qd-train-metal --test merged_release_d17_cpu`
+=== R1b-merged exit 101
+=== R1b-identity-unit: e1add21c qd-train-metal, qd-export: TAKES_VALUE counts the two new flags; the identity unit tests get a directory per call and a real uppercase sha
+   Compiling qd-export v0.1.0 (<repo>/crates/qd-export)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.81s
+     Running unittests src/lib.rs (<scratch>
+
+running 7 tests
+test identity::tests::a_good_registration_reads_every_arm ... ok
+test identity::tests::a_draft_is_refused_by_name_status_or_flag ... ok
+test identity::tests::the_export_checks_the_sha_then_the_record ... ok
+test identity::tests::the_header_round_trips_and_partial_or_bad_keys_are_refused ... ok
+test identity::tests::the_merge_ties_header_base_pins_and_arm ... ok
+test identity::tests::the_trainer_checks_the_sha_before_the_pin ... ok
+test identity::tests::a_pending_or_malformed_sha_and_inconsistent_quant_are_refused ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.01s
+
+=== R1b-identity-unit exit 0
+=== fmt: f1858fc2 AUDIT qb DRAFT: the window block equals registration 1 (train 2,048, eval 4,096, serve 4,096, ruling R8) and operands replace the engine name
+Diff in <repo>/crates/qd-export/src/bin/qd_merge_lora.rs:154:
+         alpha: pins.alpha,
+         pins_from,
+         arm: match (cli.registration, cli.arm) {
+[31m-            (Some(registration), Some(arm)) => Some(qd_export::identity::ArmSelection { registration, arm }),
+(B[m[32m+            (Some(registration), Some(arm)) => {
+(B[m[32m+                Some(qd_export::identity::ArmSelection { registration, arm })
+(B[m[32m+            }
+(B[m             _ => None,
+         },
+         out: cli.out,
+Diff in <repo>/crates/qd-export/src/lora_merge.rs:560:
+     let adapter = SafeTensorsFile::open(&req.adapter)?;
+     let header = AdapterIdentity::from_metadata(adapter.metadata())
+         .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+[31m-    require_merge_identity(header.as_ref(), &base_sha256, req.rank, req.alpha, arm.as_ref())
+(B[m[31m-        .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+(B[m[32m+    require_merge_identity(
+(B[m[32m+        header.as_ref(),
+(B[m[32m+        &base_sha256,
+(B[m[32m+        req.rank,
+(B[m[32m+        req.alpha,
+(B[m[32m+        arm.as_ref(),
+(B[m[32m+    )
+(B[m[32m+    .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+(B[m     let (rank, targets, d17) = plan(&base, &adapter)?;
+     if rank != req.rank {
+         return Err(adapter_err(format!(
+Diff in <repo>/crates/qd-export/src/lora_merge.rs:560:
+     let adapter = SafeTensorsFile::open(&req.adapter)?;
+     let header = AdapterIdentity::from_metadata(adapter.metadata())
+         .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+[31m-    require_merge_identity(header.as_ref(), &base_sha256, req.rank, req.alpha, arm.as_ref())
+(B[m[31m-        .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+(B[m[32m+    require_merge_identity(
+(B[m[32m+        header.as_ref(),
+(B[m[32m+        &base_sha256,
+(B[m[32m+        req.rank,
+(B[m[32m+        req.alpha,
+(B[m[32m+        arm.as_ref(),
+(B[m[32m+    )
+(B[m[32m+    .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+(B[m     let (rank, targets, d17) = plan(&base, &adapter)?;
+     if rank != req.rank {
+         return Err(adapter_err(format!(
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:295:
+                                 if k == 0 {
+                                     continue;
+                                 }
+[31m-                                let Some(kind) =
+(B[m[31m-                                    posting_door::hit_kind(m, left, k, c.sig(j))
+(B[m[32m+                                let Some(kind) = posting_door::hit_kind(m, left, k, c.sig(j))
+(B[m                                 else {
+                                     continue;
+                                 };
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:430:
+ }
+ 
+ /// Marks train postings that share a non-empty value with a non-train posting.
+[31m-fn mark_link_direct<'a>(direct: &mut [bool], train: &[bool], values: impl Iterator<Item = &'a str>) {
+(B[m[32m+fn mark_link_direct<'a>(
+(B[m[32m+    direct: &mut [bool],
+(B[m[32m+    train: &[bool],
+(B[m[32m+    values: impl Iterator<Item = &'a str>,
+(B[m[32m+) {
+(B[m     let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+     for (i, v) in values.enumerate() {
+         if !v.is_empty() {
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:694:
+     }
+     let mut links = [0u64; 2];
+     for parent in &mut parents {
+[31m-        links[0] = job_split::union_equal(parent, units.iter().map(|p| p.description_sha256.as_str()));
+(B[m[32m+        links[0] =
+(B[m[32m+            job_split::union_equal(parent, units.iter().map(|p| p.description_sha256.as_str()));
+(B[m         links[1] = job_split::union_equal(parent, units.iter().map(|p| p.url.trim()));
+     }
+     for d in &mut direct {
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:701:
+[31m-        mark_link_direct(d, &train, units.iter().map(|p| p.description_sha256.as_str()));
+(B[m[32m+        mark_link_direct(
+(B[m[32m+            d,
+(B[m[32m+            &train,
+(B[m[32m+            units.iter().map(|p| p.description_sha256.as_str()),
+(B[m[32m+        );
+(B[m         mark_link_direct(d, &train, units.iter().map(|p| p.url.trim()));
+     }
+ 
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:741:
+         ));
+     }
+     if variants["V0"]["cluster_split"] != frozen["closure"]["cluster_split"] {
+[31m-        return Err("V0's cluster_split differs from the frozen report's; the audit is void".into());
+(B[m[32m+        return Err(
+(B[m[32m+            "V0's cluster_split differs from the frozen report's; the audit is void".into(),
+(B[m[32m+        );
+(B[m     }
+ 
+     let mut edge_table: Vec<Value> = hist
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:806:
+                 );
+                 blind.push('\n');
+                 // Only the exact figures go in the key; `kind` and `same_employer` are not read.
+[31m-                let f = pair_facts(&corpus.grams[*i], &corpus.grams[*j], Hit::ContainmentOnly, false);
+(B[m[32m+                let f = pair_facts(
+(B[m[32m+                    &corpus.grams[*i],
+(B[m[32m+                    &corpus.grams[*j],
+(B[m[32m+                    Hit::ContainmentOnly,
+(B[m[32m+                    false,
+(B[m[32m+                );
+(B[m                 key.push_str(
+                     &json!({"pair": pid, "set": set, "a": units[*i].key, "b": units[*j].key,
+                             "a_initial": initial[*i], "b_initial": initial[*j],
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:818:
+                 );
+                 key.push('\n');
+             }
+[31m-            write_ro(&dir.join(format!("audit_{file}_pairs.jsonl")), blind.as_bytes())?;
+(B[m[32m+            write_ro(
+(B[m[32m+                &dir.join(format!("audit_{file}_pairs.jsonl")),
+(B[m[32m+                blind.as_bytes(),
+(B[m[32m+            )?;
+(B[m             write_ro(&dir.join(format!("audit_{file}_key.jsonl")), key.as_bytes())?;
+         }
+         let report = json!({
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:916:
+         let on = variant_edges(&f);
+         assert!(on[V0] && on[V1]);
+         assert!(!on[V2_PRIMARY]);
+[31m-        assert!(!on[5], "cross-employer, so the same-employer fallback adds nothing");
+(B[m[32m+        assert!(
+(B[m[32m+            !on[5],
+(B[m[32m+            "cross-employer, so the same-employer fallback adds nothing"
+(B[m[32m+        );
+(B[m         assert!(!on[6], "not a Jaccard hit");
+     }
+ 
+Diff in <repo>/crates/qd-prep/src/job_dedupe_audit.rs:947:
+     fn real_containment_survives_boilerplate_removal() {
+         let boiler: Vec<(u64, u32)> = (100..160).map(|x| (x, 40)).collect();
+         let short = g(&(1..=80).chain(100..160).collect::<Vec<_>>(), &boiler);
+[31m-        let long = g(&(1..=80).chain(100..160).chain(5000..9000).collect::<Vec<_>>(), &boiler);
+(B[m[32m+        let long = g(
+(B[m[32m+            &(1..=80)
+(B[m[32m+                .chain(100..160)
+(B[m[32m+                .chain(5000..9000)
+(B[m[32m+                .collect::<Vec<_>>(),
+(B[m[32m+            &boiler,
+(B[m[32m+        );
+(B[m         let f = pair_facts(&short, &long, Hit::ContainmentOnly, false);
+         assert_eq!(f.free_containment[PRIMARY_T], 1.0);
+         assert!(variant_edges(&f)[V2_PRIMARY]);
+Diff in <repo>/crates/qd-prep/src/job_pairs.rs:981:
+ }
+ 
+ /// The snapshot's bytes and sha256, refused unless both match the freeze.
+[31m-pub(crate) fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String), String> {
+(B[m[32m+pub(crate) fn frozen_snapshot(
+(B[m[32m+    path: &Path,
+(B[m[32m+    facts: &FreezeFacts,
+(B[m[32m+) -> Result<(Vec<u8>, String), String> {
+(B[m     let bytes = files::read_bounded(path, MAX_SNAPSHOT_BYTES, "--snapshot")?;
+     let sha = sha256_hex(&bytes);
+     if sha != facts.snapshot_sha256 {
+Diff in <repo>/crates/qd-prep/src/job_pool_tests.rs:385:
+     );
+     assert_eq!(report(&out)["format"], "qd-job-pool.v2");
+     let door = PostingDoor::build(20260919, &[("held".to_owned(), text("held"))]).unwrap();
+[31m-    let got = vani_pool::gate("gh:acme:4012345678", "role_fit", &text("n"), &["a"], "x", &door);
+(B[m[32m+    let got = vani_pool::gate(
+(B[m[32m+        "gh:acme:4012345678",
+(B[m[32m+        "role_fit",
+(B[m[32m+        &text("n"),
+(B[m[32m+        &["a"],
+(B[m[32m+        "x",
+(B[m[32m+        &door,
+(B[m[32m+    );
+(B[m     assert!(got.is_ok(), "{got:?}");
+ }
+ 
+Diff in <repo>/crates/qd-prep/src/job_pool_tests.rs:422:
+     assert_eq!(residual_fields.len(), 6, "{refused:?}");
+     assert!(residual_fields.iter().all(|(f, _)| *f == "posting_key"));
+     assert_eq!(
+[31m-        residual_fields.iter().filter(|(_, k)| *k == ["email"]).count(),
+(B[m[32m+        residual_fields
+(B[m[32m+            .iter()
+(B[m[32m+            .filter(|(_, k)| *k == ["email"])
+(B[m[32m+            .count(),
+(B[m         2
+     );
+     assert_eq!(
+Diff in <repo>/crates/qd-prep/src/job_pool_tests.rs:429:
+[31m-        residual_fields.iter().filter(|(_, k)| *k == ["phone"]).count(),
+(B[m[32m+        residual_fields
+(B[m[32m+            .iter()
+(B[m[32m+            .filter(|(_, k)| *k == ["phone"])
+(B[m[32m+            .count(),
+(B[m         4
+     );
+     let secrets = refused.iter().filter(|r| r["kind"] == "secret").count();
+Diff in <repo>/crates/qd-prep/src/job_pool_tests.rs:452:
+         .iter()
+         .find(|r| r["kind"] == "residual_pii")
+         .expect("a residual refusal");
+[31m-    let keys: std::collections::BTreeSet<&str> =
+(B[m[31m-        rec.as_object().unwrap().keys().map(String::as_str).collect();
+(B[m[32m+    let keys: std::collections::BTreeSet<&str> = rec
+(B[m[32m+        .as_object()
+(B[m[32m+        .unwrap()
+(B[m[32m+        .keys()
+(B[m[32m+        .map(String::as_str)
+(B[m[32m+        .collect();
+(B[m     assert_eq!(
+         keys,
+[31m-        ["field", "id", "kind", "residual_kinds"].into_iter().collect()
+(B[m[32m+        ["field", "id", "kind", "residual_kinds"]
+(B[m[32m+            .into_iter()
+(B[m[32m+            .collect()
+(B[m     );
+     assert_eq!(rec["field"], "context");
+     assert_eq!(rec["residual_kinds"], json!(["email"]));
+Diff in <repo>/crates/qd-prep/src/minhash.rs:92:
+             hi.copy_from_slice(&blob[..16]);
+             lo.copy_from_slice(&blob[16..]);
+             // `% (p - 1) + 1` and `% p` are below 2**61, so the narrowing is exact.
+[31m-            a.push(u64::try_from(u128::from_be_bytes(hi) % (p - 1) + 1).map_err(|e| e.to_string())?);
+(B[m[32m+            a.push(
+(B[m[32m+                u64::try_from(u128::from_be_bytes(hi) % (p - 1) + 1).map_err(|e| e.to_string())?,
+(B[m[32m+            );
+(B[m             b.push(u64::try_from(u128::from_be_bytes(lo) % p).map_err(|e| e.to_string())?);
+         }
+         Self::new(&key, a, b)
+Diff in <repo>/crates/qd-prep/src/redact.rs:200:
+ }
+ 
+ fn is_phone_sep(c: char) -> bool {
+[31m-    matches!(c, ' ' | '-' | '.' | '/' | '(' | ')' | '\u{2013}' | '\u{2014}' | '\u{2011}' | '\u{a0}')
+(B[m[32m+    matches!(
+(B[m[32m+        c,
+(B[m[32m+        ' ' | '-' | '.' | '/' | '(' | ')' | '\u{2013}' | '\u{2014}' | '\u{2011}' | '\u{a0}'
+(B[m[32m+    )
+(B[m }
+ 
+ fn is_dash(c: char) -> bool {
+Diff in <repo>/crates/qd-prep/src/redact.rs:208:
+ }
+ 
+ const PHONE_KEYWORDS: [&str; 10] = [
+[31m-    "tel", "telephone", "phone", "call", "cell", "mobile", "fax", "whatsapp", "text", "contact",
+(B[m[32m+    "tel",
+(B[m[32m+    "telephone",
+(B[m[32m+    "phone",
+(B[m[32m+    "call",
+(B[m[32m+    "cell",
+(B[m[32m+    "mobile",
+(B[m[32m+    "fax",
+(B[m[32m+    "whatsapp",
+(B[m[32m+    "text",
+(B[m[32m+    "contact",
+(B[m ];
+ 
+ /// A keyword as a whole word in the 20 characters before `start` ("context" is not "text").
+Diff in <repo>/crates/qd-prep/src/redact.rs:254:
+     if keyword_before(chars, start) {
+         return true;
+     }
+[31m-    let seps = run.iter().filter(|c| digit(**c).is_none() && !matches!(c, '+')).count();
+(B[m[32m+    let seps = run
+(B[m[32m+        .iter()
+(B[m[32m+        .filter(|c| digit(**c).is_none() && !matches!(c, '+'))
+(B[m[32m+        .count();
+(B[m     let leading = run.first().copied();
+     if matches!(leading, Some('+' | '(')) {
+         return true;
+Diff in <repo>/crates/qd-prep/src/redact.rs:261:
+     }
+[31m-    let only_dashes = run.iter().filter(|c| digit(**c).is_none()).all(|c| is_dash(*c));
+(B[m[32m+    let only_dashes = run
+(B[m[32m+        .iter()
+(B[m[32m+        .filter(|c| digit(**c).is_none())
+(B[m[32m+        .all(|c| is_dash(*c));
+(B[m     let hyphen_pair = g.len() == 2 && seps == 1 && only_dashes;
+     let date_shape = matches!(g.as_slice(), [4, 2, 2] | [2, 2, 4])
+[31m-        && run.iter().filter(|c| digit(**c).is_none()).all(|c| matches!(c, '-' | '/' | '.'));
+(B[m[32m+        && run
+(B[m[32m+            .iter()
+(B[m[32m+            .filter(|c| digit(**c).is_none())
+(B[m[32m+            .all(|c| matches!(c, '-' | '/' | '.'));
+(B[m     let year_range = g.iter().all(|n| *n == 4) && only_dashes;
+[31m-    let version = run.iter().filter(|c| digit(**c).is_none()).all(|c| *c == '.')
+(B[m[32m+    let version = run
+(B[m[32m+        .iter()
+(B[m[32m+        .filter(|c| digit(**c).is_none())
+(B[m[32m+        .all(|c| *c == '.')
+(B[m         && g.iter().all(|n| *n <= 2);
+     if date_shape || year_range || version {
+         return false;
+Diff in <repo>/crates/qd-prep/src/redact.rs:284:
+     while i < chars.len() {
+         let c = chars[i];
+         let starts = digit(c).is_some()
+[31m-            || (c == '+' && chars.get(i + 1).is_some_and(|n| digit(*n).is_some() || *n == ' ' || *n == '('))
+(B[m[32m+            || (c == '+'
+(B[m[32m+                && chars
+(B[m[32m+                    .get(i + 1)
+(B[m[32m+                    .is_some_and(|n| digit(*n).is_some() || *n == ' ' || *n == '('))
+(B[m             || (c == '(' && chars.get(i + 1).is_some_and(|n| digit(*n).is_some()));
+         let bounded = i == 0 || !chars[i - 1].is_alphanumeric();
+         if !starts || !bounded {
+Diff in <repo>/crates/qd-prep/src/redact.rs:292:
+             continue;
+         }
+         let mut j = i + 1;
+[31m-        while j < chars.len() && j - i < MAX_PHONE_RUN && (digit(chars[j]).is_some() || is_phone_sep(chars[j])) {
+(B[m[32m+        while j < chars.len()
+(B[m[32m+            && j - i < MAX_PHONE_RUN
+(B[m[32m+            && (digit(chars[j]).is_some() || is_phone_sep(chars[j]))
+(B[m[32m+        {
+(B[m             j += 1;
+         }
+         // Trim trailing separators: a number ends on a digit or a closing parenthesis.
+Diff in <repo>/crates/qd-prep/src/redact.rs:312:
+ }
+ 
+ const SIGN_OFFS: [&str; 19] = [
+[31m-    "best", "best regards", "regards", "kind regards", "warm regards", "best wishes", "sincerely",
+(B[m[31m-    "yours sincerely", "yours faithfully", "yours truly", "thanks", "thank you", "many thanks",
+(B[m[31m-    "thanks and regards", "cheers", "respectfully", "with thanks", "all the best", "warmly",
+(B[m[32m+    "best",
+(B[m[32m+    "best regards",
+(B[m[32m+    "regards",
+(B[m[32m+    "kind regards",
+(B[m[32m+    "warm regards",
+(B[m[32m+    "best wishes",
+(B[m[32m+    "sincerely",
+(B[m[32m+    "yours sincerely",
+(B[m[32m+    "yours faithfully",
+(B[m[32m+    "yours truly",
+(B[m[32m+    "thanks",
+(B[m[32m+    "thank you",
+(B[m[32m+    "many thanks",
+(B[m[32m+    "thanks and regards",
+(B[m[32m+    "cheers",
+(B[m[32m+    "respectfully",
+(B[m[32m+    "with thanks",
+(B[m[32m+    "all the best",
+(B[m[32m+    "warmly",
+(B[m ];
+ 
+ const NAME_LABELS: [&str; 12] = [
+Diff in <repo>/crates/qd-prep/src/redact.rs:321:
+[31m-    "recruiter", "hiring manager", "contact", "posted by", "sent by", "recruiting contact",
+(B[m[31m-    "talent partner", "reach out to", "point of contact", "your recruiter", "hiring contact", "from",
+(B[m[32m+    "recruiter",
+(B[m[32m+    "hiring manager",
+(B[m[32m+    "contact",
+(B[m[32m+    "posted by",
+(B[m[32m+    "sent by",
+(B[m[32m+    "recruiting contact",
+(B[m[32m+    "talent partner",
+(B[m[32m+    "reach out to",
+(B[m[32m+    "point of contact",
+(B[m[32m+    "your recruiter",
+(B[m[32m+    "hiring contact",
+(B[m[32m+    "from",
+(B[m ];
+ 
+ /// One token of a name: a capital, then letters, `-`, `'` (or a typographic apostrophe), or an
+Diff in <repo>/crates/qd-prep/src/redact.rs:326:
+ /// initial with a dot.
+ fn name_token(tok: &str) -> bool {
+     let mut chars = tok.chars();
+[31m-    let Some(first) = chars.next() else { return false };
+(B[m[32m+    let Some(first) = chars.next() else {
+(B[m[32m+        return false;
+(B[m[32m+    };
+(B[m     // A capital, or a letter of a script with no case (a Chinese or Korean name has no capital to
+     // find, and a name that cannot be found is a name that stays).
+     if !(first.is_uppercase() || (first.is_alphabetic() && !first.is_lowercase())) {
+Diff in <repo>/crates/qd-prep/src/redact.rs:339:
+     if rest == ['.'] {
+         return true;
+     }
+[31m-    rest.iter().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'))
+(B[m[32m+    rest.iter()
+(B[m[32m+        .all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'))
+(B[m }
+ 
+ /// Whether `s` (trimmed) is one to four name tokens, and nothing else.
+Diff in <repo>/crates/qd-prep/src/redact.rs:523:
+ 
+     #[test]
+     fn plain_unicode_and_obfuscated_emails_are_removed() {
+[31m-        assert_eq!(red("write to jane.doe+jobs@example.co.uk now"), "write to [EMAIL] now");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            red("write to jane.doe+jobs@example.co.uk now"),
+(B[m[32m+            "write to [EMAIL] now"
+(B[m[32m+        );
+(B[m         assert_eq!(red("mail josé@exämple.com today"), "mail [EMAIL] today");
+         assert_eq!(red("mail jane\u{ff20}example.com"), "mail [EMAIL]");
+         assert_eq!(red("jane [at] example [dot] com"), "[EMAIL]");
+Diff in <repo>/crates/qd-prep/src/redact.rs:541:
+         assert!(residual_identifier("gh:acme:4012345678").is_empty());
+         assert!(residual_identifier("lever:acme:9876543210123").is_empty());
+         // Formatted numbers, emails and at signs still count.
+[31m-        assert_eq!(residual_identifier("gh:acme:+1 415 555 1234"), vec!["phone"]);
+(B[m[32m+        assert_eq!(
+(B[m[32m+            residual_identifier("gh:acme:+1 415 555 1234"),
+(B[m[32m+            vec!["phone"]
+(B[m[32m+        );
+(B[m         assert_eq!(residual_identifier("gh:acme:415-555-1234"), vec!["phone"]);
+         assert_eq!(residual_identifier("gh:acme:(415)5551234"), vec!["phone"]);
+         assert_eq!(residual_identifier("gh:jobs@acme.com:1"), vec!["email"]);
+Diff in <repo>/crates/qd-prep/src/redact.rs:568:
+         ] {
+             assert_eq!(red(&format!("call {s} today")), "call [PHONE] today", "{s}");
+         }
+[31m-        assert_eq!(red("\u{ff14}\u{ff11}\u{ff15}-\u{ff15}\u{ff15}\u{ff15}-\u{ff11}\u{ff12}\u{ff13}\u{ff14}"), "[PHONE]");
+(B[m[31m-        assert_eq!(red("\u{966}\u{967}\u{968}\u{969}\u{96a}\u{96b}\u{96c}\u{96d}\u{96e}\u{96f}"), "[PHONE]");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            red(
+(B[m[32m+                "\u{ff14}\u{ff11}\u{ff15}-\u{ff15}\u{ff15}\u{ff15}-\u{ff11}\u{ff12}\u{ff13}\u{ff14}"
+(B[m[32m+            ),
+(B[m[32m+            "[PHONE]"
+(B[m[32m+        );
+(B[m[32m+        assert_eq!(
+(B[m[32m+            red("\u{966}\u{967}\u{968}\u{969}\u{96a}\u{96b}\u{96c}\u{96d}\u{96e}\u{96f}"),
+(B[m[32m+            "[PHONE]"
+(B[m[32m+        );
+(B[m     }
+ 
+     #[test]
+Diff in <repo>/crates/qd-prep/src/redact.rs:599:
+             red("Please apply.\n\nBest regards,\nJane Doe\nSenior Recruiter\nAcme"),
+             "Please apply.\n\nBest regards,\n[NAME]\nSenior Recruiter\nAcme"
+         );
+[31m-        assert_eq!(red("Thanks,\n\nJos\u{e9} O'Neil-Smith\nTalent"), "Thanks,\n\n[NAME]\nTalent");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            red("Thanks,\n\nJos\u{e9} O'Neil-Smith\nTalent"),
+(B[m[32m+            "Thanks,\n\n[NAME]\nTalent"
+(B[m[32m+        );
+(B[m         assert_eq!(red("Regards, Jane Doe"), "Regards, [NAME]");
+         assert_eq!(red("Recruiter: Jane Doe"), "Recruiter: [NAME]");
+         assert_eq!(red("Posted by J. Smith"), "Posted by [NAME]");
+Diff in <repo>/crates/qd-prep/src/redact.rs:606:
+[31m-        assert_eq!(red("Hiring manager - \u{5f20}\u{4f1f}"), "Hiring manager - [NAME]");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            red("Hiring manager - \u{5f20}\u{4f1f}"),
+(B[m[32m+            "Hiring manager - [NAME]"
+(B[m[32m+        );
+(B[m     }
+ 
+     #[test]
+Diff in <repo>/crates/qd-prep/src/redact.rs:612:
+             red("Write to us or ring the clinic. Thanks,\n\nJos\u{e9} O'Neil"),
+             "Write to us or ring the clinic. Thanks,\n\n[NAME]"
+         );
+[31m-        assert_eq!(red("Apply today! Best regards\nJane Doe"), "Apply today! Best regards\n[NAME]");
+(B[m[32m+        assert_eq!(
+(B[m[32m+            red("Apply today! Best regards\nJane Doe"),
+(B[m[32m+            "Apply today! Best regards\n[NAME]"
+(B[m[32m+        );
+(B[m         // Only the last sentence counts, and it must be the whole sign-off.
+         for s in [
+             "Say thanks to the team.\nJane Doe",
+Diff in <repo>/crates/qd-prep/src/redact.rs:625:
+ 
+     #[test]
+     fn a_sentence_that_starts_with_a_sign_off_word_is_kept() {
+[31m-        for s in ["Best of luck to every applicant", "Thanks for your interest in this role", "Contact us for details"] {
+(B[m[32m+        for s in [
+(B[m[32m+            "Best of luck to every applicant",
+(B[m[32m+            "Thanks for your interest in this role",
+(B[m[32m+            "Contact us for details",
+(B[m[32m+        ] {
+(B[m             assert_eq!(red(s), s);
+         }
+     }
+Diff in <repo>/crates/qd-train-metal/src/run.rs:49:
+     self, ExportSummary, METAL_DEVICE, METAL_TRAINER, ManifestInfo, NamedTensor, Precision,
+ };
+ use qd_train::files::OsFiles;
+[31m-use qd_train::identity;
+(B[m use qd_train::ft_data::{HostSpanHead, RealBatch, load_span_head_pinned};
+[32m+use qd_train::identity;
+(B[m use qd_train::ledger::{
+     self, Environment, FtRecipe, FtRow, LORA_OPTIMIZER_RECIPE, LoraInit, LoraQuickReason,
+     METAL_FULL_FT_OPTIMIZER_RECIPE, Protocol, RunFacts, Status, WallClockSource, lora_ft_row,
+Diff in <repo>/crates/qd-train-metal/src/run.rs:297:
+     // ---- the GPU --------------------------------------------------------------------------
+     let (mut provider, opened) = match &a.lora {
+         Some(_) => {
+[31m-            let (p, o) =
+(B[m[31m-                provider::open_lora(
+(B[m[31m-                    &snapshot,
+(B[m[31m-                    base,
+(B[m[31m-                    a.operands,
+(B[m[31m-                    a.seed,
+(B[m[31m-                    widest,
+(B[m[31m-                    &header.buckets,
+(B[m[31m-                    plan,
+(B[m[31m-                )
+(B[m[31m-                .map_err(failed("TapeStepProvider::open_lora"))?;
+(B[m[32m+            let (p, o) = provider::open_lora(
+(B[m[32m+                &snapshot,
+(B[m[32m+                base,
+(B[m[32m+                a.operands,
+(B[m[32m+                a.seed,
+(B[m[32m+                widest,
+(B[m[32m+                &header.buckets,
+(B[m[32m+                plan,
+(B[m[32m+            )
+(B[m[32m+            .map_err(failed("TapeStepProvider::open_lora"))?;
+(B[m             (p, Some(o))
+         }
+         None => (
+Diff in <repo>/crates/qd-train-metal/tests/adv_lora_args.rs:5:
+ 
+ fn base() -> Vec<String> {
+     [
+[31m-        "--snapshot", "/nonexistent/snap/b1485b2f",
+(B[m[31m-        "--registration", "/nonexistent/registration.json",
+(B[m[31m-        "--arm", "2b.bf16",
+(B[m[31m-        "--data-root", "/nonexistent/out",
+(B[m[31m-        "--shards", "/nonexistent/out/shards/train",
+(B[m[31m-        "--manifest", "/nonexistent/out/data/pool/train.json",
+(B[m[31m-        "--qd-data", "/nonexistent/python/qd_data",
+(B[m[31m-        "--head-init", "/nonexistent/span_head_init-seed0.safetensors",
+(B[m[32m+        "--snapshot",
+(B[m[32m+        "/nonexistent/snap/b1485b2f",
+(B[m[32m+        "--registration",
+(B[m[32m+        "/nonexistent/registration.json",
+(B[m[32m+        "--arm",
+(B[m[32m+        "2b.bf16",
+(B[m[32m+        "--data-root",
+(B[m[32m+        "/nonexistent/out",
+(B[m[32m+        "--shards",
+(B[m[32m+        "/nonexistent/out/shards/train",
+(B[m[32m+        "--manifest",
+(B[m[32m+        "/nonexistent/out/data/pool/train.json",
+(B[m[32m+        "--qd-data",
+(B[m[32m+        "/nonexistent/python/qd_data",
+(B[m[32m+        "--head-init",
+(B[m[32m+        "/nonexistent/span_head_init-seed0.safetensors",
+(B[m         "--head-init-sha256",
+         "8f10b58bb45af911e5e8524157f1898604c3bca7fb97ff66437614cda5d48230",
+         "--head-init-content-digest",
+Diff in <repo>/crates/qd-train-metal/tests/adv_lora_args.rs:19:
+         "81bd953e1f27e8e2b703264df663f15f239327c9523d3e85973687009db471d6",
+[31m-        "--out", "/nonexistent/run",
+(B[m[31m-        "--ledger", "/nonexistent/ledger/mac-ojas-rung-d-2026-10-01.jsonl",
+(B[m[31m-        "--repo", "/nonexistent",
+(B[m[31m-        "--seed", "0", "--lr", "1e-5", "--steps", "200", "--batch-tokens", "35403",
+(B[m[31m-        "--span-weight", "1.0", "--cap-s", "21600", "--operands", "bf16",
+(B[m[32m+        "--out",
+(B[m[32m+        "/nonexistent/run",
+(B[m[32m+        "--ledger",
+(B[m[32m+        "/nonexistent/ledger/mac-ojas-rung-d-2026-10-01.jsonl",
+(B[m[32m+        "--repo",
+(B[m[32m+        "/nonexistent",
+(B[m[32m+        "--seed",
+(B[m[32m+        "0",
+(B[m[32m+        "--lr",
+(B[m[32m+        "1e-5",
+(B[m[32m+        "--steps",
+(B[m[32m+        "200",
+(B[m[32m+        "--batch-tokens",
+(B[m[32m+        "35403",
+(B[m[32m+        "--span-weight",
+(B[m[32m+        "1.0",
+(B[m[32m+        "--cap-s",
+(B[m[32m+        "21600",
+(B[m[32m+        "--operands",
+(B[m[32m+        "bf16",
+(B[m     ]
+     .iter()
+     .map(|s| (*s).to_owned())
+Diff in <repo>/crates/qd-train-metal/tests/adv_lora_args.rs:42:
+ fn adv_repeated_flag_never_parses_either_order() {
+     for order in [["f32", "lora"], ["lora", "f32"]] {
+         let r = parse(&with(&[
+[31m-            "--optimizer-recipe", order[0], "--optimizer-recipe", order[1],
+(B[m[32m+            "--optimizer-recipe",
+(B[m[32m+            order[0],
+(B[m[32m+            "--optimizer-recipe",
+(B[m[32m+            order[1],
+(B[m         ]));
+         assert!(is_refused_or_usage(&r), "{order:?}: {r:?}");
+     }
+Diff in <repo>/crates/qd-train-metal/tests/adv_lora_args.rs:50:
+ 
+ #[test]
+ fn adv_empty_case_unicode_and_padded_values_are_not_f32_runs() {
+[31m-    for v in ["", "LORA", "Lora", "l\u{43e}ra", "lora ", " lora", "lora\n", "F32", "f32 ", "f\u{ff13}2", "lora\0"] {
+(B[m[32m+    for v in [
+(B[m[32m+        "",
+(B[m[32m+        "LORA",
+(B[m[32m+        "Lora",
+(B[m[32m+        "l\u{43e}ra",
+(B[m[32m+        "lora ",
+(B[m[32m+        " lora",
+(B[m[32m+        "lora\n",
+(B[m[32m+        "F32",
+(B[m[32m+        "f32 ",
+(B[m[32m+        "f\u{ff13}2",
+(B[m[32m+        "lora\0",
+(B[m[32m+    ] {
+(B[m         let r = parse(&with(&["--optimizer-recipe", v]));
+         assert!(r.is_err(), "{v:?} parsed as a run: {r:?}");
+         let r = parse(&with(&[&format!("--optimizer-recipe={v}")]));
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1460:
+     let source_sha = hex(sha256_file(&source.join("model.safetensors")).unwrap());
+     let twin_sha = hex(sha256_file(&twin.join("model.safetensors")).unwrap());
+     assert_ne!(source_sha, twin_sha);
+[31m-    TwinWorld { root, source, source_sha, twin, twin_sha }
+(B[m[32m+    TwinWorld {
+(B[m[32m+        root,
+(B[m[32m+        source,
+(B[m[32m+        source_sha,
+(B[m[32m+        twin,
+(B[m[32m+        twin_sha,
+(B[m[32m+    }
+(B[m }
+ 
+ impl TwinWorld {
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1491:
+         out: w.root.0.join("e4-out"),
+     })
+     .expect_err("the row states another base");
+[31m-    assert!(e.detail.contains(&w.source_sha) && e.detail.contains(&w.twin_sha), "{e}");
+(B[m[32m+    assert!(
+(B[m[32m+        e.detail.contains(&w.source_sha) && e.detail.contains(&w.twin_sha),
+(B[m[32m+        "{e}"
+(B[m[32m+    );
+(B[m }
+ 
+ /// Export a checkpoint trained over `base` (its row agreeing), at c2fac840's request shape.
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1498:
+[31m-fn export_over(w: &TwinWorld, tag: &str, base: &Path, base_sha: &str) -> (PathBuf, qd_export::checkpoint_export::CheckpointExportSummary) {
+(B[m[32m+fn export_over(
+(B[m[32m+    w: &TwinWorld,
+(B[m[32m+    tag: &str,
+(B[m[32m+    base: &Path,
+(B[m[32m+    base_sha: &str,
+(B[m[32m+) -> (
+(B[m[32m+    PathBuf,
+(B[m[32m+    qd_export::checkpoint_export::CheckpointExportSummary,
+(B[m[32m+) {
+(B[m     let (ckpt, ledger) = w.checkpoint(tag, base, base_sha);
+     let out = w.root.0.join(format!("{tag}-export"));
+     let s = export_checkpoint(&CheckpointExportRequest {
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1511:
+ 
+ /// An exported adapter merged into `into` (pinned at `into_sha`) with pins by hand, then with its
+ /// export manifest: both refused.
+[31m-fn exported_into_other_base(w: &TwinWorld, out: &Path, s: &qd_export::checkpoint_export::CheckpointExportSummary, into: &Path, into_sha: &str, tag: &str) {
+(B[m[32m+fn exported_into_other_base(
+(B[m[32m+    w: &TwinWorld,
+(B[m[32m+    out: &Path,
+(B[m[32m+    s: &qd_export::checkpoint_export::CheckpointExportSummary,
+(B[m[32m+    into: &Path,
+(B[m[32m+    into_sha: &str,
+(B[m[32m+    tag: &str,
+(B[m[32m+) {
+(B[m     let adapter = out.join(EXPORT_ADAPTER_FILE);
+     let by_hand = merge_lora(&MergeRequest {
+         base_snapshot: into.to_path_buf(),
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1525:
+         out: w.root.0.join(format!("{tag}-hand")),
+     })
+     .expect_err("an exported adapter with hand pins");
+[31m-    assert!(by_hand.detail.contains("written by qd-export-checkpoint"), "{by_hand}");
+(B[m[32m+    assert!(
+(B[m[32m+        by_hand.detail.contains("written by qd-export-checkpoint"),
+(B[m[32m+        "{by_hand}"
+(B[m[32m+    );
+(B[m     let by_manifest = merge_lora(&MergeRequest {
+         base_snapshot: into.to_path_buf(),
+         base_sha256: into_sha.to_owned(),
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1600:
+         alpha: ALPHA,
+     };
+     let e = verify_merged_release(&release, Some(&expected)).expect_err("expected the source");
+[31m-    assert!(e.detail.contains(&w.source_sha) || e.detail.contains(&w.twin_sha), "{e}");
+(B[m[32m+    assert!(
+(B[m[32m+        e.detail.contains(&w.source_sha) || e.detail.contains(&w.twin_sha),
+(B[m[32m+        "{e}"
+(B[m[32m+    );
+(B[m }
+ 
+[31m-
+(B[m // ---- Lane QB: the refusals the identity work adds (fail-first against the unchecked inputs). ------
+ 
+ /// A synthetic registration with a source arm, a second source arm over the same file, and a q8
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1647:
+         arms_registration(&self.root.0.join("arms"), &self.source_sha, &self.twin_sha)
+     }
+ 
+[31m-    fn export_for(&self, ckpt: PathBuf, ledger: PathBuf, sel: ArmSelection, out: &str) -> Result<qd_export::checkpoint_export::CheckpointExportSummary, qd_export::Refusal> {
+(B[m[32m+    fn export_for(
+(B[m[32m+        &self,
+(B[m[32m+        ckpt: PathBuf,
+(B[m[32m+        ledger: PathBuf,
+(B[m[32m+        sel: ArmSelection,
+(B[m[32m+        out: &str,
+(B[m[32m+    ) -> Result<qd_export::checkpoint_export::CheckpointExportSummary, qd_export::Refusal> {
+(B[m         export_checkpoint(&CheckpointExportRequest {
+             checkpoint: ckpt,
+             ledger,
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1659:
+ }
+ 
+ fn names_both(detail: &str, a: &str, b: &str) {
+[31m-    assert!(detail.contains("train base mismatch"), "not the identity refusal: {detail}");
+(B[m[31m-    assert!(detail.contains(a) && detail.contains(b), "both shas: {detail}");
+(B[m[32m+    assert!(
+(B[m[32m+        detail.contains("train base mismatch"),
+(B[m[32m+        "not the identity refusal: {detail}"
+(B[m[32m+    );
+(B[m[32m+    assert!(
+(B[m[32m+        detail.contains(a) && detail.contains(b),
+(B[m[32m+        "both shas: {detail}"
+(B[m[32m+    );
+(B[m }
+ 
+ /// E1: a checkpoint trained over the TWIN is not exported for the bf16 arm.
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1668:
+ fn e1_a_twin_trained_checkpoint_is_not_exported_for_the_bf16_arm() {
+     let w = twin_world("qb-e1");
+     let (ckpt, ledger) = w.checkpoint("e1", &w.twin, &w.twin_sha);
+[31m-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e1-out").expect_err("the bf16 arm trains over the source");
+(B[m[32m+    let e = w
+(B[m[32m+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e1-out")
+(B[m[32m+        .expect_err("the bf16 arm trains over the source");
+(B[m     names_both(&e.detail, &w.source_sha, &w.twin_sha);
+     assert!(e.detail.contains("2b.bf16"), "{e}");
+     assert!(!w.root.0.join("e1-out").exists(), "nothing is written");
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1679:
+ fn e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm() {
+     let w = twin_world("qb-e2");
+     let (ckpt, ledger) = w.checkpoint("e2", &w.source, &w.source_sha);
+[31m-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e2-out").expect_err("the q8 arm trains over the twin");
+(B[m[32m+    let e = w
+(B[m[32m+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e2-out")
+(B[m[32m+        .expect_err("the q8 arm trains over the twin");
+(B[m     names_both(&e.detail, &w.twin_sha, &w.source_sha);
+ }
+ 
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1690:
+     let w = twin_world("qb-e3");
+     let reg = w.reg();
+     let (ckpt, ledger) = w.checkpoint("e3", &w.source, &w.source_sha);
+[31m-    let s = w.export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "e3-out").expect("the export");
+(B[m[32m+    let s = w
+(B[m[32m+        .export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "e3-out")
+(B[m[32m+        .expect("the export");
+(B[m     let out = w.root.0.join("e3-out");
+     let adapter = SafeTensorsFile::open(&out.join(EXPORT_ADAPTER_FILE)).unwrap();
+     let meta = adapter.metadata();
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1698:
+     assert_eq!(got("qd_export_base_sha256"), Some(w.source_sha.as_str()));
+     assert_eq!(got("qd_export_arm"), Some("2b.bf16"));
+     assert_eq!(got("qd_export_lora_rank"), Some(RANK.to_string().as_str()));
+[31m-    assert_eq!(got("qd_export_lora_alpha"), Some(ALPHA.to_string().as_str()));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        got("qd_export_lora_alpha"),
+(B[m[32m+        Some(ALPHA.to_string().as_str())
+(B[m[32m+    );
+(B[m     assert_eq!(got("qd_export_checkpoint_layout"), Some("nested"));
+     let manifest: serde_json::Value =
+         serde_json::from_slice(&std::fs::read(out.join(EXPORT_MANIFEST_FILE)).unwrap()).unwrap();
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1707:
+         manifest["arm"]["registration_sha256"].as_str(),
+         Some(hex(sha256_file(&reg).unwrap()).as_str())
+     );
+[31m-    assert_eq!(manifest["adapter"]["sha256"].as_str(), Some(s.adapter_sha256.as_str()));
+(B[m[32m+    assert_eq!(
+(B[m[32m+        manifest["adapter"]["sha256"].as_str(),
+(B[m[32m+        Some(s.adapter_sha256.as_str())
+(B[m[32m+    );
+(B[m }
+ 
+ /// E5 (a): a checkpoint carrying a quantizer record is not exported for the bf16 arm, even over
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1719:
+     std::fs::create_dir_all(&dir).unwrap();
+     let ckpt = trained_checkpoint_with(&dir, &w.source, SpanEntries::RealHead, Some(q8_record()));
+     let ledger = dir.join("mac-ojas-qb.jsonl");
+[31m-    std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, &w.source_sha))).unwrap();
+(B[m[31m-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e5a-out").expect_err("a quant record on a source arm");
+(B[m[31m-    assert!(e.detail.contains("ojas.adapter.quant.* record") && e.detail.contains("2b.bf16"), "{e}");
+(B[m[32m+    std::fs::write(
+(B[m[32m+        &ledger,
+(B[m[32m+        format!("{}\n", ft_row("row-1", SEED, &w.source_sha)),
+(B[m[32m+    )
+(B[m[32m+    .unwrap();
+(B[m[32m+    let e = w
+(B[m[32m+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.bf16"), "e5a-out")
+(B[m[32m+        .expect_err("a quant record on a source arm");
+(B[m[32m+    assert!(
+(B[m[32m+        e.detail.contains("ojas.adapter.quant.* record") && e.detail.contains("2b.bf16"),
+(B[m[32m+        "{e}"
+(B[m[32m+    );
+(B[m }
+ 
+ /// E5 (b): a twin-trained checkpoint with its record, for the twin arm, is refused at this pin:
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1734:
+     let ckpt = trained_checkpoint_with(&dir, &w.twin, SpanEntries::RealHead, Some(q8_record()));
+     let ledger = dir.join("mac-ojas-qb.jsonl");
+     std::fs::write(&ledger, format!("{}\n", ft_row("row-1", SEED, &w.twin_sha))).unwrap();
+[31m-    let e = w.export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e5b-out").expect_err("not at this pin");
+(B[m[32m+    let e = w
+(B[m[32m+        .export_for(ckpt, ledger, arm(&w.reg(), "2b.q8.affine-g64"), "e5b-out")
+(B[m[32m+        .expect_err("not at this pin");
+(B[m     assert!(e.detail.contains("not available at this ojas pin"), "{e}");
+ }
+ 
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1776:
+     let w = twin_world("qb-m6");
+     let reg = w.reg();
+     let (ckpt, ledger) = w.checkpoint("m6", &w.source, &w.source_sha);
+[31m-    let s = w.export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "m6-export").expect("the export");
+(B[m[32m+    let s = w
+(B[m[32m+        .export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "m6-export")
+(B[m[32m+        .expect("the export");
+(B[m     let out = w.root.0.join("m6-export");
+     let e = merge_lora(&MergeRequest {
+         base_snapshot: w.source.clone(),
+Diff in <repo>/crates/qd-train-metal/tests/merged_release_d17_cpu.rs:1793:
+         out: w.root.0.join("m6-out"),
+     })
+     .expect_err("the header names 2b.bf16");
+[31m-    assert!(e.detail.contains("2b.bf16.other") && e.detail.contains("qd_export_arm"), "{e}");
+(B[m[32m+    assert!(
+(B[m[32m+        e.detail.contains("2b.bf16.other") && e.detail.contains("qd_export_arm"),
+(B[m[32m+        "{e}"
+(B[m[32m+    );
+(B[m }
+ 
+Diff in <repo>/crates/qd-train/src/ft_data.rs:29:
+ use crate::objective::{self, FtBatch, LetterTarget};
+ use crate::run_control::ConsumedPrefix;
+ use crate::run_control::{sidecar_digest, tensor_ref_digest};
+[31m-use ojas_io::sha256::to_hex as hex;
+(B[m use crate::shards::Batch;
+ use crate::span_head::{self, PARAMETER_NAMES, SpanGold, SpanRowInput, SpanRowPlan};
+ use crate::step::ParamSpec;
+Diff in <repo>/crates/qd-train/src/ft_data.rs:36:
+ use crate::supervision::{ft_supervision, plan_span_batch};
+ use crate::trainer::{ConsumedBatch, HostParams, TrainError};
+[32m+use ojas_io::sha256::to_hex as hex;
+(B[m 
+ fn refuse<T>(m: impl Into<String>) -> Result<T, TrainError> {
+     Err(TrainError::Refused(m.into()))
+Diff in <repo>/crates/qd-train/src/lora_init.rs:106:
+          has no place in it"
+     )]
+     NoDrawPosition(String),
+[31m-    #[error("{first:?} and {second:?} are both layer {layer} {suffix:?}: the draw order is ambiguous")]
+(B[m[32m+    #[error(
+(B[m[32m+        "{first:?} and {second:?} are both layer {layer} {suffix:?}: the draw order is ambiguous"
+(B[m[32m+    )]
+(B[m     AmbiguousDrawPosition {
+         first: String,
+         second: String,
+=== fmt exit 1
+=== check: f1858fc2 AUDIT qb DRAFT: the window block equals registration 1 (train 2,048, eval 4,096, serve 4,096, ruling R8) and operands replace the engine name
+    Checking libc v0.2.189
+    Checking serde_core v1.0.229
+    Checking memchr v2.8.3
+    Checking cfg-if v1.0.4
+    Checking typenum v1.20.1
+    Checking serde v1.0.229
+    Checking hybrid-array v0.4.15
+    Checking itoa v1.0.18
+    Checking utf8parse v0.2.2
+    Checking anstyle-parse v1.0.0
+    Checking zmij v1.0.23
+    Checking is_terminal_polyfill v1.70.2
+    Checking anstyle v1.0.14
+    Checking anstyle-query v1.1.5
+    Checking colorchoice v1.0.5
+    Checking serde_json v1.0.151
+    Checking anstream v1.0.0
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.1
+    Checking const-oid v0.10.2
+    Checking strsim v0.11.1
+    Checking clap_lex v1.1.0
+    Checking clap_builder v4.6.6
+    Checking digest v0.11.3
+    Checking thiserror v2.0.20
+    Checking cpufeatures v0.3.1
+    Checking sha2 v0.11.0
+    Checking qd-lang v0.1.0 (<repo>/crates/qd-lang)
+    Checking base64 v0.23.1
+    Checking clap v4.6.6
+    Checking ojas-core v0.1.0 (<lappi>/build/ojas/ojas-core)
+    Checking qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+    Checking ojas-io v0.1.0 (<lappi>/build/ojas/ojas-io)
+    Checking ojas-train v0.1.0 (<lappi>/build/ojas/ojas-train)
+    Checking getrandom v0.3.4
+    Checking qd-export v0.1.0 (<repo>/crates/qd-export)
+    Checking zerocopy v0.8.57
+    Checking qd-train v0.1.0 (<repo>/crates/qd-train)
+    Checking qd-prep v0.1.0 (<repo>/crates/qd-prep)
+    Checking aho-corasick v1.1.5
+    Checking regex-syntax v0.8.11
+    Checking regex-automata v0.4.18
+    Checking ppv-lite86 v0.2.21
+    Checking rand_core v0.9.5
+    Checking rand_chacha v0.9.0
+    Checking regex v1.13.1
+    Checking rand v0.9.5
+    Checking objc2-encode v4.1.0
+    Checking bitflags v2.13.2
+    Checking objc2 v0.6.4
+   Compiling darling_core v0.20.11
+    Checking block2 v0.6.2
+    Checking objc2-core-foundation v0.3.2
+    Checking objc2-foundation v0.3.2
+    Checking dispatch2 v0.3.1
+    Checking crossbeam-utils v0.8.23
+    Checking crossbeam-epoch v0.9.21
+   Compiling darling_macro v0.20.11
+   Compiling darling v0.20.11
+    Checking crossbeam-deque v0.8.8
+    Checking either v1.18.0
+    Checking rayon-core v1.13.0
+   Compiling derive_builder_core v0.20.2
+    Checking once_cell v1.21.4
+    Checking minimal-lexical v0.2.1
+    Checking nom v7.1.3
+    Checking castaway v0.2.4
+    Checking onig_sys v69.9.3
+   Compiling derive_builder_macro v0.20.2
+    Checking rayon v1.12.0
+    Checking itertools v0.14.0
+    Checking unicode-segmentation v1.13.3
+    Checking ryu v1.0.23
+    Checking smallvec v1.16.2
+    Checking static_assertions v1.1.0
+    Checking base64 v0.13.1
+    Checking spm_precompiled v0.1.4
+    Checking compact_str v0.9.1
+    Checking macro_rules_attribute v0.2.3
+    Checking unicode-normalization-alignments v0.1.12
+    Checking monostate v0.1.18
+    Checking objc2-metal v0.3.2
+    Checking rayon-cond v0.4.0
+    Checking ahash v0.8.12
+    Checking derive_builder v0.20.2
+    Checking onig v6.5.3
+    Checking esaxx-rs v0.1.10
+    Checking dary_heap v0.3.9
+    Checking log v0.4.34
+    Checking unicode_categories v0.1.1
+    Checking tokenizers v0.22.2
+    Checking anyhow v1.0.104
+    Checking libloading v0.8.9
+    Checking qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+    Checking tessl v0.2.0 (<lappi>/build/tessl)
+    Checking ojas-kernels v0.1.0 (<lappi>/build/ojas/ojas-kernels)
+    Checking ojas-simd v0.1.0 (<lappi>/build/ojas/ojas-simd)
+    Checking ojas-cpu v0.1.0 (<lappi>/build/ojas/ojas-cpu)
+    Checking ojas-device v0.1.0 (<lappi>/build/ojas/ojas-device)
+    Checking ojas-autograd v0.1.0 (<lappi>/build/ojas/ojas-autograd)
+    Checking ojas-data v0.1.0 (<lappi>/build/ojas/ojas-data)
+    Checking ojas-model v0.1.0 (<lappi>/build/ojas/ojas-model)
+   Compiling tree-sitter-language v0.1.8
+    Checking qd-metal v0.1.0 (<repo>/crates/qd-metal)
+    Checking ojas-qwen35 v0.1.0 (<lappi>/build/ojas/ojas-qwen35)
+    Checking ojas-metal v0.1.0 (<lappi>/build/ojas/ojas-metal)
+   Compiling hashbrown v0.17.1
+    Checking qd-span-extract v0.1.0 (<repo>/crates/qd-span-extract)
+   Compiling equivalent v1.0.2
+   Compiling indexmap v2.14.2
+    Checking qd-heads v0.1.0 (<repo>/crates/qd-heads)
+   Compiling tree-sitter v0.25.10
+   Compiling tree-sitter-typescript v0.23.2
+   Compiling tree-sitter-rust v0.23.3
+   Compiling tree-sitter-go v0.23.4
+   Compiling tree-sitter-swift v0.7.3
+   Compiling tree-sitter-python v0.23.6
+    Checking qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+    Checking streaming-iterator v0.1.9
+    Checking qd-mutate v0.1.0 (<repo>/crates/qd-mutate)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 40.48s
+=== check exit 0
+=== test: f1858fc2 AUDIT qb DRAFT: the window block equals registration 1 (train 2,048, eval 4,096, serve 4,096, ruling R8) and operands replace the engine name
+   Compiling qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+   Compiling qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+error[E0425]: cannot find function `hashed_base` in module `provider`
+   --> crates/qd-train-metal/tests/gpu_rung_b.rs:128:19
+    |
+128 |         provider::hashed_base(&snapshot()).unwrap(),
+    |                   ^^^^^^^^^^^ not found in `provider`
+
+error[E0425]: cannot find function `hashed_base` in module `provider`
+   --> crates/qd-train-metal/tests/gpu_rung_b.rs:331:19
+    |
+331 |         provider::hashed_base(&snapshot()).unwrap(),
+    |                   ^^^^^^^^^^^ not found in `provider`
+
+error[E0061]: this function takes 5 arguments but 6 arguments were supplied
+   --> crates/qd-train-metal/tests/gpu_rung_b.rs:126:17
+    |
+126 |     let mut p = provider::open_full(
+    |                 ^^^^^^^^^^^^^^^^^^^
+127 |         &snapshot(),
+128 |         provider::hashed_base(&snapshot()).unwrap(),
+    |         ------------------------------------------- unexpected argument #2
+    |
+note: function defined here
+   --> crates/qd-train-metal/src/provider.rs:310:7
+help: remove the extra argument
+    |
+127 -         &snapshot(),
+128 -         provider::hashed_base(&snapshot()).unwrap(),
+127 +         &snapshot(),
+    |
+
+error[E0061]: this function takes 5 arguments but 6 arguments were supplied
+   --> crates/qd-train-metal/tests/gpu_rung_b.rs:329:15
+    |
+329 |     let err = provider::open_full(
+    |               ^^^^^^^^^^^^^^^^^^^
+330 |         &snapshot(),
+331 |         provider::hashed_base(&snapshot()).unwrap(),
+    |         ------------------------------------------- unexpected argument #2
+    |
+note: function defined here
+   --> crates/qd-train-metal/src/provider.rs:310:7
+help: remove the extra argument
+    |
+330 -         &snapshot(),
+331 -         provider::hashed_base(&snapshot()).unwrap(),
+330 +         &snapshot(),
+    |
+
+Some errors have detailed explanations: E0061, E0425.
+For more information about an error, try `rustc --explain E0061`.
+error: could not compile `qd-train-metal` (test "gpu_rung_b") due to 4 previous errors
+warning: build failed, waiting for other jobs to finish...
+=== test exit 101
+=== test-label-free: f1858fc2 AUDIT qb DRAFT: the window block equals registration 1 (train 2,048, eval 4,096, serve 4,096, ruling R8) and operands replace the engine name
+   Compiling serde_core v1.0.229
+   Compiling libc v0.2.189
+   Compiling serde v1.0.229
+   Compiling cpufeatures v0.3.1
+   Compiling sha2 v0.11.0
+   Compiling serde_json v1.0.151
+   Compiling qd-lang v0.1.0 (<repo>/crates/qd-lang)
+   Compiling qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+   Compiling qd-export v0.1.0 (<repo>/crates/qd-export)
+   Compiling qd-train v0.1.0 (<repo>/crates/qd-train)
+   Compiling qd-prep v0.1.0 (<repo>/crates/qd-prep)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 14.17s
+     Running unittests src/lib.rs (<scratch>
+
+running 3 tests
+test label_free::tests::a_target_off_the_mac_is_refused_before_anything_is_read ... ok
+test label_free::tests::the_door_refuses_non_train_lines_bad_pins_held_out_paths_and_an_existing_output ... ok
+test label_free::tests::trained_keys_leave_every_slot_and_one_row_per_posting_stays ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 378 filtered out; finished in 0.11s
+
+=== test-label-free exit 0
+=== clippy: f1858fc2 AUDIT qb DRAFT: the window block equals registration 1 (train 2,048, eval 4,096, serve 4,096, ruling R8) and operands replace the engine name
+    Checking qd-lang v0.1.0 (<repo>/crates/qd-lang)
+    Checking rand_chacha v0.9.0
+    Checking rand v0.9.5
+    Checking qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+    Checking tokenizers v0.22.2
+    Checking qd-export v0.1.0 (<repo>/crates/qd-export)
+    Checking qd-train v0.1.0 (<repo>/crates/qd-train)
+    Checking qd-prep v0.1.0 (<repo>/crates/qd-prep)
+error: the loop variable `i` is used to index `initial`
+   --> crates/qd-prep/src/job_dedupe_audit.rs:376:14
+    |
+376 |     for i in 0..n {
+    |              ^^^^
+    |
+note: for this index operation
+   --> crates/qd-prep/src/job_dedupe_audit.rs:379:26
+    |
+379 |             best[root] = initial[i];
+    |                          ^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_range_loop
+    = note: `-D clippy::needless-range-loop` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::needless_range_loop)]`
+help: consider using an iterator and `.enumerate()`
+    |
+376 -     for i in 0..n {
+376 +     for (i, <item>) in initial.iter().enumerate().take(n) {
+    |
+
+error: could not compile `qd-prep` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+error: could not compile `qd-prep` (lib test) due to 1 previous error
+=== clippy exit 101
+=== doc-green: f1858fc2 AUDIT qb DRAFT: the window block equals registration 1 (train 2,048, eval 4,096, serve 4,096, ruling R8) and operands replace the engine name
+ Documenting qd-metal v0.1.0 (<repo>/crates/qd-metal)
+ Documenting qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+error: public documentation for `run_target` links to private item `tier_mac_only`
+  --> crates/qd-preflight/src/train_data.rs:88:16
+   |
+88 |     /// row ([`tier_mac_only`]).
+   |                ^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: could not document `qd-preflight`
+warning: build failed, waiting for other jobs to finish...
+ Documenting qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+error: public documentation for `model` links to private item `concat_kv`
+  --> crates/qd-metal/src/model.rs:47:61
+   |
+47 | //! (`attn_prefix_rows`, tessl 7095bec). The only copy is [`concat_kv`], and only when a
+   |                                                             ^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `digest` links to private item `digest_v1`
+   --> crates/qd-metal/src/model.rs:215:78
+    |
+215 |     /// buffer's tag, length and SHA-256, in a fixed order (the v1 record, [`digest_v1`]). Reading
+    |                                                                              ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: table row has too many columns
+  --> crates/qd-metal/src/weights.rs:15:77
+   |
+15 | //! | `in_proj_{qkv,z,b,a}` | one bf16 `[in, width]` | `GdnProjLayout`: `[q | k | v | z | b | a]` |
+   |                                                                             ^ any content after this column divider is discarded
+   |
+   = help: to escape `|` characters in tables, add a `\` before them like `\|`
+   = note: `-D rustdoc::invalid-markdown-table` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::invalid_markdown_table)]`
+
+error: table row has too many columns
+  --> crates/qd-metal/src/weights.rs:16:86
+   |
+16 | ... width]` | `AttnProjLayout`: `[q+gate | k | v]`; `q_proj`'s rows are already `[D q, D gate]` per head (`view(..., -1, head_dim * ...
+   |                                          ^ any content after this column divider is discarded
+   |
+   = help: to escape `|` characters in tables, add a `\` before them like `\|`
+
+error: could not document `qd-metal`
+ Documenting qd-export v0.1.0 (<repo>/crates/qd-export)
+error: `reference` is both a module and a primitive type
+  --> crates/qd-runtime/src/lib.rs:17:9
+   |
+17 | //! | [`reference`] | a deterministic reference backend that is **not** a model and says so |
+   |         ^^^^^^^^^ ambiguous link
+   |
+   = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+help: to link to the module, prefix with `mod@`
+   |
+17 | //! | [`mod@reference`] | a deterministic reference backend that is **not** a model and says so |
+   |         ++++
+help: to link to the primitive type, prefix with `prim@`
+   |
+17 | //! | [`prim@reference`] | a deterministic reference backend that is **not** a model and says so |
+   |         +++++
+
+error: unresolved link to `tests::the_engine_config_this_module_depends_on`
+  --> crates/qd-runtime/src/b64.rs:24:29
+   |
+24 | //! rather than inherits: [`tests::the_engine_config_this_module_depends_on`] pins both behaviours
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no item named `tests` in scope
+
+error: public documentation for `secret_like_prefix` links to private item `SECRET_PREFIXES`
+   --> crates/qd-runtime/src/caller_record.rs:426:57
+    |
+426 | /// The first credential-shaped prefix in `s`: one of [`SECRET_PREFIXES`] at a word boundary (a
+    |                                                         ^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `non_whitespace_len` links to private item `is_wire_whitespace_byte`
+   --> crates/qd-runtime/src/context.rs:151:11
+    |
+151 |     /// [`is_wire_whitespace_byte`]; a caller on that path is heading for
+    |           ^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `Read`
+  --> crates/qd-runtime/src/oneshot.rs:47:41
+   |
+47 | /// Takes a [`BufRead`] rather than a [`Read`] on purpose: a reply arrives on a connection that
+   |                                         ^^^^ no item named `Read` in scope
+   |
+   = help: to escape `[` and `]` characters, add '\' before them like `\[` or `\]`
+
+error: public documentation for `ESCAPE_WORST_CASE_GROWTH` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:226:41
+    |
+226 | /// 2x, and the multi-byte members of [`HEX_ESCAPED`] are cheaper still per input byte — U+0085 is
+    |                                         ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `ESCAPE_WORST_CASE_GROWTH` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:233:13
+    |
+233 | /// rule. [`HEX_ESCAPED`] made it 6 and the constant was not updated on this side, so a 131072-byte
+    |             ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `unescape` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:355:26
+    |
+355 | /// escaper had gained [`HEX_ESCAPED`] and its unescaper had not; it is closed, and
+    |                          ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `unescape` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:361:23
+    |
+361 | /// point *outside* [`HEX_ESCAPED`], where this one accepts any scalar value. Both directions
+    |                       ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `crate::wire::parse_slot`
+  --> crates/qd-runtime/src/schema.rs:31:49
+   |
+31 | /// option text all do. A slot name had none: [`crate::wire::parse_slot`] checked it non-empty and
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^ no item named `parse_slot` in module `wire`
+   |
+help: there's a similarly named item `parse_op`
+   |
+31 - /// option text all do. A slot name had none: [`crate::wire::parse_slot`] checked it non-empty and
+31 + /// option text all do. A slot name had none: [`crate::wire::parse_op`] checked it non-empty and
+   |
+
+error: unresolved link to `crate::wire::parse_slot`
+  --> crates/qd-runtime/src/schema.rs:51:66
+   |
+51 | /// accepts: [`check_slot_name`] guards the request (called by [`crate::wire::parse_slot`], the sole
+   |                                                                  ^^^^^^^^^^^^^^^^^^^^^^^ no item named `parse_slot` in module `wire`
+   |
+help: there's a similarly named item `parse_op`
+   |
+51 - /// accepts: [`check_slot_name`] guards the request (called by [`crate::wire::parse_slot`], the sole
+51 + /// accepts: [`check_slot_name`] guards the request (called by [`crate::wire::parse_op`], the sole
+   |
+
+error: public documentation for `serve` links to private item `crate::deadline::DeadlineStream`
+  --> crates/qd-runtime/src/serve.rs:18:10
+   |
+18 | //!   ([`crate::deadline::DeadlineStream`]), so a client that connects and stops, or that drips a
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `wire` links to private item `known_keys`
+  --> crates/qd-runtime/src/wire.rs:21:82
+   |
+21 | //! A payload carrying the **old** integer-array `context` field is refused by [`known_keys`] as an
+   |                                                                                  ^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `wire::parse_slot`
+  --> crates/qd-runtime/src/lib.rs:97:74
+   |
+97 | /// ([`wire::validate`]), an option and its reserved-label comparison ([`wire::parse_slot`]), a slot
+   |                                                                          ^^^^^^^^^^^^^^^^ no item named `parse_slot` in module `wire`
+   |
+help: there's a similarly named item `parse_op`
+   |
+97 - /// ([`wire::validate`]), an option and its reserved-label comparison ([`wire::parse_slot`]), a slot
+97 + /// ([`wire::validate`]), an option and its reserved-label comparison ([`wire::parse_op`]), a slot
+   |
+
+error: public documentation for `is_wire_whitespace` links to private item `ISSPACE_BEYOND_WHITE_SPACE`
+   --> crates/qd-runtime/src/lib.rs:101:55
+    |
+101 | /// 25 codepoints against CPython's 29. The four in [`ISSPACE_BEYOND_WHITE_SPACE`] are the whole
+    |                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: could not document `qd-runtime`
+ Documenting qd-mutate v0.1.0 (<repo>/crates/qd-mutate)
+error: public documentation for `verify_release_train_manifest` links to private item `verify_ledger_binding`
+   --> crates/qd-export/src/export.rs:589:10
+    |
+589 | ///   ([`verify_ledger_binding`]): the hash-chained ledger, not the release's own text, is the
+    |          ^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `<unknown>` links to private item `span_head_block`
+  --> crates/qd-export/src/export.rs:29:71
+   |
+29 | /// and refuses a head whose provenance this export did not record ([`span_head_block`]).
+   |                                                                       ^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: `export` is both a function and a module
+  --> crates/qd-export/src/lib.rs:25:9
+   |
+25 | //! | [`export`] | the refusals, the staging directory, the manifest |
+   |         ^^^^^^ ambiguous link
+   |
+   = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+help: to link to the function, add parentheses
+   |
+25 | //! | [`export()`] | the refusals, the staging directory, the manifest |
+   |               ++
+help: to link to the module, prefix with `mod@`
+   |
+25 | //! | [`mod@export`] | the refusals, the staging directory, the manifest |
+   |         ++++
+
+error: could not document `qd-export`
+ Documenting qd-heads v0.1.0 (<repo>/crates/qd-heads)
+error: public documentation for `proxy_pieces` links to private item `LETTER_RUN_PIECE`
+   --> crates/qd-mutate/src/compose.rs:576:34
+    |
+576 | /// a letter run (plus one per [`LETTER_RUN_PIECE`] letters past the first), one per digit, one
+    |                                  ^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `proxy_pieces` links to private item `PUNCT_RUN_PIECE`
+   --> crates/qd-mutate/src/compose.rs:578:51
+    |
+578 | /// symbol, and a punctuation run (plus one per [`PUNCT_RUN_PIECE`] past the first).
+    |                                                   ^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: could not document `qd-mutate`
+ Documenting qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+error: public documentation for `read` links to private item `MAX_HEAD_BYTES`
+   --> crates/qd-heads/src/head_apply.rs:130:37
+    |
+130 |     /// Read `path` (refused over [`MAX_HEAD_BYTES`]). The metadata's `options` must be a
+    |                                     ^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: could not document `qd-heads`
+ Documenting qd-span-extract v0.1.0 (<repo>/crates/qd-span-extract)
+ Documenting qd-prep v0.1.0 (<repo>/crates/qd-prep)
+error: public documentation for `probe_weight` links to private item `BIAS_DIM`
+  --> crates/qd-span-extract/src/posting_arm.rs:64:7
+   |
+64 | /// [`BIAS_DIM`], the sum fits in `u32`, so this is the same residue Python computes.
+   |       ^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: unresolved link to `posting_forward::draw`
+ --> crates/qd-span-extract/src/ready_rows.rs:5:7
+  |
+5 | //! [`posting_forward::draw`] over the snapshot: the same function `posting-extract` calls, so a
+  |       ^^^^^^^^^^^^^^^^^^^^^ no item named `posting_forward` in scope
+  |
+  = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+
+error: could not document `qd-span-extract`
+ Documenting qd-train v0.1.0 (<repo>/crates/qd-train)
+error: public documentation for `qd_prep` links to private item `pyunicode_tables`
+  --> crates/qd-prep/src/lib.rs:21:22
+   |
+21 | //!   off CPython ([`pyunicode_tables`]); [`sha256`] the digests its attestation names.
+   |                      ^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `convert` links to private item `decisions::for_lines`
+  --> crates/qd-prep/src/convert.rs:10:9
+   |
+10 | //!   [`decisions::for_lines`] and checked against that sha256 after the read.
+   |         ^^^^^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `LineFacts` links to private item `for_lines`
+   --> crates/qd-prep/src/decisions.rs:450:12
+    |
+450 | /// What [`for_lines`] read without refusing the file, counted: a pinned input whose bytes are
+    |            ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `Lines` links to private item `for_lines`
+   --> crates/qd-prep/src/decisions.rs:468:12
+    |
+468 | /// What [`for_lines`] read: the sha256 of every byte, the role it read for, and the facts it
+    |            ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `record_input` links to private item `for_lines`
+   --> crates/qd-prep/src/decisions.rs:477:31
+    |
+477 | /// Record an input read by [`for_lines`] in a manifest's `inputs` map: its sha256 under `key`,
+    |                               ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `heldout` links to private item `BreakScan`
+  --> crates/qd-prep/src/heldout.rs:13:19
+   |
+13 | //! honour (see [`BreakScan`]), a non-regular file and a file over the byte budget
+   |                   ^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `vani_pool::text_screen`
+  --> crates/qd-prep/src/job_heldout_redaction.rs:11:8
+   |
+11 | //! ([`vani_pool::text_screen`]: redaction, the emptied check, and the residual and secret screens
+   |        ^^^^^^^^^^^^^^^^^^^^^^ no item named `vani_pool` in scope
+   |
+   = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+
+error: unresolved link to `job_pool::screen_title_location`
+  --> crates/qd-prep/src/job_heldout_redaction.rs:13:8
+   |
+13 | //! ([`job_pool::screen_title_location`]), with no door: these lines are held out by design.
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no item named `job_pool` in scope
+
+error: public documentation for `parse_log` links to private item `LOG_FORMAT`
+   --> crates/qd-prep/src/natural_bugs.rs:299:33
+    |
+299 | /// Parse `git log` output in [`LOG_FORMAT`].
+    |                                 ^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `ExampleText` links to private item `decisions::Candidate::text`
+  --> crates/qd-prep/src/pool.rs:82:7
+   |
+82 | /// [`decisions::Candidate::text`] (the rendered context, then every option, one per line).
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `pyunicode` links to private item `crate::pyunicode_tables`
+ --> crates/qd-prep/src/pyunicode.rs:8:45
+  |
+8 | //! Unicode data: every answer comes from [`crate::pyunicode_tables`], read off CPython's own
+  |                                             ^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+  |
+  = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `redact` links to private item `phone_spans`
+  --> crates/qd-prep/src/redact.rs:17:32
+   |
+17 | //!   number by the rules at [`phone_spans`]: international (`+44 20 7946 0958`), national
+   |                                ^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `report_only` links to private item `LEAK_PROBE_REPORT_ONLY`
+   --> crates/qd-prep/src/synth.rs:144:36
+    |
+144 |     /// together with a matching [`LEAK_PROBE_REPORT_ONLY`] entry in code.
+    |                                    ^^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `Scope` links to private item `decisions::keyed`
+   --> crates/qd-prep/src/synth.rs:340:7
+    |
+340 | /// [`decisions::keyed`] makes every other choice in this crate.
+    |       ^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `synth_career` links to private item `role_fit_label`
+  --> crates/qd-prep/src/synth_career.rs:23:51
+   |
+23 | //! under that profile is the template's class ([`role_fit_label`]). An empty summary is the rule
+   |                                                   ^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `OsFiles` links to private item `open_regular`
+  --> crates/qd-train/src/files.rs:75:8
+   |
+75 | /// ([`open_regular`]).
+   |        ^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `check_row_line` links to private item `check_optimizer_label`
+    --> crates/qd-train/src/ledger.rs:1527:27
+     |
+1527 | /// The reading side of [`check_optimizer_label`]: the verdict Rust's gate gives a ledger line
+     |                           ^^^^^^^^^^^^^^^^^^^^^ this item is private
+     |
+     = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `from_ojas` links to private item `to_ojas`
+   --> crates/qd-train/src/pyjson.rs:135:59
+    |
+135 | /// `serde_json` value this crate holds: the inverse of [`to_ojas`]. An integer stays an integer
+    |                                                           ^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: `redact` is both a function and a module
+  --> crates/qd-prep/src/vani_pool.rs:16:36
+   |
+16 | //! 3. **The text is redacted** ([`redact`]) and nothing is left: [`residual`] finds no email,
+   |                                    ^^^^^^ ambiguous link
+   |
+help: to link to the function, add parentheses
+   |
+16 | //! 3. **The text is redacted** ([`redact()`]) and nothing is left: [`residual`] finds no email,
+   |                                          ++
+help: to link to the module, prefix with `mod@`
+   |
+16 | //! 3. **The text is redacted** ([`mod@redact`]) and nothing is left: [`residual`] finds no email,
+   |                                    ++++
+
+error: could not document `qd-prep`
+ Documenting qd-lang v0.1.0 (<repo>/crates/qd-lang)
+error: could not document `qd-train`
+=== doc-green exit 101
+=== label-free: f1858fc2 AUDIT qb DRAFT: the window block equals registration 1 (train 2,048, eval 4,096, serve 4,096, ruling R8) and operands replace the engine name
+qd-prep label-free-set: 8996 rows; per slot: role_fit 2249 (of 6723 lines; 4474 trained-key, 0 duplicate), seniority 2249 (of 6723 lines; 4474 trained-key, 0 duplicate), sponsorship 2249 (of 6723 lines; 4474 trained-key, 0 duplicate), work_mode 2249 (of 6723 lines; 4474 trained-key, 0 duplicate); rows sha256 f63b31ae7e78f718361ba40c1339102a8ed07b29e12728a231106d8cb675d6af
+=== label-free exit 0
+=== doc-base: 02b99ec4 qd-export checkpoint_export: a checkpoint whose span-head host entries carry torch's bare names exports; the span-head name rule lives once in qd-export
+    Checking qd-export v0.1.0 (<repo>/crates/qd-export)
+ Documenting qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+error: `reference` is both a module and a primitive type
+  --> crates/qd-runtime/src/lib.rs:17:9
+   |
+17 | //! | [`reference`] | a deterministic reference backend that is **not** a model and says so |
+   |         ^^^^^^^^^ ambiguous link
+   |
+   = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+help: to link to the module, prefix with `mod@`
+   |
+17 | //! | [`mod@reference`] | a deterministic reference backend that is **not** a model and says so |
+   |         ++++
+help: to link to the primitive type, prefix with `prim@`
+   |
+17 | //! | [`prim@reference`] | a deterministic reference backend that is **not** a model and says so |
+   |         +++++
+
+error: unresolved link to `tests::the_engine_config_this_module_depends_on`
+  --> crates/qd-runtime/src/b64.rs:24:29
+   |
+24 | //! rather than inherits: [`tests::the_engine_config_this_module_depends_on`] pins both behaviours
+   |                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no item named `tests` in scope
+
+error: public documentation for `secret_like_prefix` links to private item `SECRET_PREFIXES`
+   --> crates/qd-runtime/src/caller_record.rs:426:57
+    |
+426 | /// The first credential-shaped prefix in `s`: one of [`SECRET_PREFIXES`] at a word boundary (a
+    |                                                         ^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `non_whitespace_len` links to private item `is_wire_whitespace_byte`
+   --> crates/qd-runtime/src/context.rs:151:11
+    |
+151 |     /// [`is_wire_whitespace_byte`]; a caller on that path is heading for
+    |           ^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `Read`
+  --> crates/qd-runtime/src/oneshot.rs:47:41
+   |
+47 | /// Takes a [`BufRead`] rather than a [`Read`] on purpose: a reply arrives on a connection that
+   |                                         ^^^^ no item named `Read` in scope
+   |
+   = help: to escape `[` and `]` characters, add '\' before them like `\[` or `\]`
+
+error: public documentation for `ESCAPE_WORST_CASE_GROWTH` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:226:41
+    |
+226 | /// 2x, and the multi-byte members of [`HEX_ESCAPED`] are cheaper still per input byte — U+0085 is
+    |                                         ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `ESCAPE_WORST_CASE_GROWTH` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:233:13
+    |
+233 | /// rule. [`HEX_ESCAPED`] made it 6 and the constant was not updated on this side, so a 131072-byte
+    |             ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `unescape` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:355:26
+    |
+355 | /// escaper had gained [`HEX_ESCAPED`] and its unescaper had not; it is closed, and
+    |                          ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `unescape` links to private item `HEX_ESCAPED`
+   --> crates/qd-runtime/src/render.rs:361:23
+    |
+361 | /// point *outside* [`HEX_ESCAPED`], where this one accepts any scalar value. Both directions
+    |                       ^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `crate::wire::parse_slot`
+  --> crates/qd-runtime/src/schema.rs:31:49
+   |
+31 | /// option text all do. A slot name had none: [`crate::wire::parse_slot`] checked it non-empty and
+   |                                                 ^^^^^^^^^^^^^^^^^^^^^^^ no item named `parse_slot` in module `wire`
+   |
+help: there's a similarly named item `parse_op`
+   |
+31 - /// option text all do. A slot name had none: [`crate::wire::parse_slot`] checked it non-empty and
+31 + /// option text all do. A slot name had none: [`crate::wire::parse_op`] checked it non-empty and
+   |
+
+error: unresolved link to `crate::wire::parse_slot`
+  --> crates/qd-runtime/src/schema.rs:51:66
+   |
+51 | /// accepts: [`check_slot_name`] guards the request (called by [`crate::wire::parse_slot`], the sole
+   |                                                                  ^^^^^^^^^^^^^^^^^^^^^^^ no item named `parse_slot` in module `wire`
+   |
+help: there's a similarly named item `parse_op`
+   |
+51 - /// accepts: [`check_slot_name`] guards the request (called by [`crate::wire::parse_slot`], the sole
+51 + /// accepts: [`check_slot_name`] guards the request (called by [`crate::wire::parse_op`], the sole
+   |
+
+error: public documentation for `serve` links to private item `crate::deadline::DeadlineStream`
+  --> crates/qd-runtime/src/serve.rs:18:10
+   |
+18 | //!   ([`crate::deadline::DeadlineStream`]), so a client that connects and stops, or that drips a
+   |          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `wire` links to private item `known_keys`
+  --> crates/qd-runtime/src/wire.rs:21:82
+   |
+21 | //! A payload carrying the **old** integer-array `context` field is refused by [`known_keys`] as an
+   |                                                                                  ^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `wire::parse_slot`
+  --> crates/qd-runtime/src/lib.rs:97:74
+   |
+97 | /// ([`wire::validate`]), an option and its reserved-label comparison ([`wire::parse_slot`]), a slot
+   |                                                                          ^^^^^^^^^^^^^^^^ no item named `parse_slot` in module `wire`
+   |
+help: there's a similarly named item `parse_op`
+   |
+97 - /// ([`wire::validate`]), an option and its reserved-label comparison ([`wire::parse_slot`]), a slot
+97 + /// ([`wire::validate`]), an option and its reserved-label comparison ([`wire::parse_op`]), a slot
+   |
+
+error: public documentation for `is_wire_whitespace` links to private item `ISSPACE_BEYOND_WHITE_SPACE`
+   --> crates/qd-runtime/src/lib.rs:101:55
+    |
+101 | /// 25 codepoints against CPython's 29. The four in [`ISSPACE_BEYOND_WHITE_SPACE`] are the whole
+    |                                                       ^^^^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: could not document `qd-runtime`
+warning: build failed, waiting for other jobs to finish...
+ Documenting qd-export v0.1.0 (<repo>/crates/qd-export)
+error: public documentation for `verify_release_train_manifest` links to private item `verify_ledger_binding`
+   --> crates/qd-export/src/export.rs:589:10
+    |
+589 | ///   ([`verify_ledger_binding`]): the hash-chained ledger, not the release's own text, is the
+    |          ^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `<unknown>` links to private item `span_head_block`
+  --> crates/qd-export/src/export.rs:29:71
+   |
+29 | /// and refuses a head whose provenance this export did not record ([`span_head_block`]).
+   |                                                                       ^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: `export` is both a function and a module
+  --> crates/qd-export/src/lib.rs:25:9
+   |
+25 | //! | [`export`] | the refusals, the staging directory, the manifest |
+   |         ^^^^^^ ambiguous link
+   |
+   = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+help: to link to the function, add parentheses
+   |
+25 | //! | [`export()`] | the refusals, the staging directory, the manifest |
+   |               ++
+help: to link to the module, prefix with `mod@`
+   |
+25 | //! | [`mod@export`] | the refusals, the staging directory, the manifest |
+   |         ++++
+
+error: could not document `qd-export`
+ Documenting qd-lang v0.1.0 (<repo>/crates/qd-lang)
+    Checking qd-train v0.1.0 (<repo>/crates/qd-train)
+ Documenting qd-train v0.1.0 (<repo>/crates/qd-train)
+error: public documentation for `OsFiles` links to private item `open_regular`
+  --> crates/qd-train/src/files.rs:75:8
+   |
+75 | /// ([`open_regular`]).
+   |        ^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `check_row_line` links to private item `check_optimizer_label`
+    --> crates/qd-train/src/ledger.rs:1527:27
+     |
+1527 | /// The reading side of [`check_optimizer_label`]: the verdict Rust's gate gives a ledger line
+     |                           ^^^^^^^^^^^^^^^^^^^^^ this item is private
+     |
+     = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `from_ojas` links to private item `to_ojas`
+   --> crates/qd-train/src/pyjson.rs:135:59
+    |
+135 | /// `serde_json` value this crate holds: the inverse of [`to_ojas`]. An integer stays an integer
+    |                                                           ^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: could not document `qd-train`
+    Checking qd-prep v0.1.0 (<repo>/crates/qd-prep)
+ Documenting qd-prep v0.1.0 (<repo>/crates/qd-prep)
+error: public documentation for `qd_prep` links to private item `pyunicode_tables`
+  --> crates/qd-prep/src/lib.rs:21:22
+   |
+21 | //!   off CPython ([`pyunicode_tables`]); [`sha256`] the digests its attestation names.
+   |                      ^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `convert` links to private item `decisions::for_lines`
+  --> crates/qd-prep/src/convert.rs:10:9
+   |
+10 | //!   [`decisions::for_lines`] and checked against that sha256 after the read.
+   |         ^^^^^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `LineFacts` links to private item `for_lines`
+   --> crates/qd-prep/src/decisions.rs:450:12
+    |
+450 | /// What [`for_lines`] read without refusing the file, counted: a pinned input whose bytes are
+    |            ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `Lines` links to private item `for_lines`
+   --> crates/qd-prep/src/decisions.rs:468:12
+    |
+468 | /// What [`for_lines`] read: the sha256 of every byte, the role it read for, and the facts it
+    |            ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `record_input` links to private item `for_lines`
+   --> crates/qd-prep/src/decisions.rs:477:31
+    |
+477 | /// Record an input read by [`for_lines`] in a manifest's `inputs` map: its sha256 under `key`,
+    |                               ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `heldout` links to private item `BreakScan`
+  --> crates/qd-prep/src/heldout.rs:13:19
+   |
+13 | //! honour (see [`BreakScan`]), a non-regular file and a file over the byte budget
+   |                   ^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `vani_pool::text_screen`
+  --> crates/qd-prep/src/job_heldout_redaction.rs:11:8
+   |
+11 | //! ([`vani_pool::text_screen`]: redaction, the emptied check, and the residual and secret screens
+   |        ^^^^^^^^^^^^^^^^^^^^^^ no item named `vani_pool` in scope
+   |
+   = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+
+error: unresolved link to `job_pool::screen_title_location`
+  --> crates/qd-prep/src/job_heldout_redaction.rs:13:8
+   |
+13 | //! ([`job_pool::screen_title_location`]), with no door: these lines are held out by design.
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no item named `job_pool` in scope
+
+error: public documentation for `parse_log` links to private item `LOG_FORMAT`
+   --> crates/qd-prep/src/natural_bugs.rs:299:33
+    |
+299 | /// Parse `git log` output in [`LOG_FORMAT`].
+    |                                 ^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `ExampleText` links to private item `decisions::Candidate::text`
+  --> crates/qd-prep/src/pool.rs:82:7
+   |
+82 | /// [`decisions::Candidate::text`] (the rendered context, then every option, one per line).
+   |       ^^^^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `pyunicode` links to private item `crate::pyunicode_tables`
+ --> crates/qd-prep/src/pyunicode.rs:8:45
+  |
+8 | //! Unicode data: every answer comes from [`crate::pyunicode_tables`], read off CPython's own
+  |                                             ^^^^^^^^^^^^^^^^^^^^^^^ this item is private
+  |
+  = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `redact` links to private item `phone_spans`
+  --> crates/qd-prep/src/redact.rs:17:32
+   |
+17 | //!   number by the rules at [`phone_spans`]: international (`+44 20 7946 0958`), national
+   |                                ^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `report_only` links to private item `LEAK_PROBE_REPORT_ONLY`
+   --> crates/qd-prep/src/synth.rs:144:36
+    |
+144 |     /// together with a matching [`LEAK_PROBE_REPORT_ONLY`] entry in code.
+    |                                    ^^^^^^^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `Scope` links to private item `decisions::keyed`
+   --> crates/qd-prep/src/synth.rs:340:7
+    |
+340 | /// [`decisions::keyed`] makes every other choice in this crate.
+    |       ^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: public documentation for `synth_career` links to private item `role_fit_label`
+  --> crates/qd-prep/src/synth_career.rs:23:51
+   |
+23 | //! under that profile is the template's class ([`role_fit_label`]). An empty summary is the rule
+   |                                                   ^^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+
+error: `redact` is both a function and a module
+  --> crates/qd-prep/src/vani_pool.rs:16:36
+   |
+16 | //! 3. **The text is redacted** ([`redact`]) and nothing is left: [`residual`] finds no email,
+   |                                    ^^^^^^ ambiguous link
+   |
+help: to link to the function, add parentheses
+   |
+16 | //! 3. **The text is redacted** ([`redact()`]) and nothing is left: [`residual`] finds no email,
+   |                                          ++
+help: to link to the module, prefix with `mod@`
+   |
+16 | //! 3. **The text is redacted** ([`mod@redact`]) and nothing is left: [`residual`] finds no email,
+   |                                    ++++
+
+error: could not document `qd-prep`
+    Checking qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+    Checking qd-metal v0.1.0 (<repo>/crates/qd-metal)
+ Documenting qd-metal v0.1.0 (<repo>/crates/qd-metal)
+error: public documentation for `model` links to private item `concat_kv`
+  --> crates/qd-metal/src/model.rs:47:61
+   |
+47 | //! (`attn_prefix_rows`, tessl 7095bec). The only copy is [`concat_kv`], and only when a
+   |                                                             ^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `digest` links to private item `digest_v1`
+   --> crates/qd-metal/src/model.rs:215:78
+    |
+215 |     /// buffer's tag, length and SHA-256, in a fixed order (the v1 record, [`digest_v1`]). Reading
+    |                                                                              ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: table row has too many columns
+  --> crates/qd-metal/src/weights.rs:15:77
+   |
+15 | //! | `in_proj_{qkv,z,b,a}` | one bf16 `[in, width]` | `GdnProjLayout`: `[q | k | v | z | b | a]` |
+   |                                                                             ^ any content after this column divider is discarded
+   |
+   = help: to escape `|` characters in tables, add a `\` before them like `\|`
+   = note: `-D rustdoc::invalid-markdown-table` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::invalid_markdown_table)]`
+
+error: table row has too many columns
+  --> crates/qd-metal/src/weights.rs:16:86
+   |
+16 | ... width]` | `AttnProjLayout`: `[q+gate | k | v]`; `q_proj`'s rows are already `[D q, D gate]` per head (`view(..., -1, head_dim * ...
+   |                                          ^ any content after this column divider is discarded
+   |
+   = help: to escape `|` characters in tables, add a `\` before them like `\|`
+
+error: could not document `qd-metal`
+ Documenting qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+error: public documentation for `run_target` links to private item `tier_mac_only`
+  --> crates/qd-preflight/src/train_data.rs:88:16
+   |
+88 |     /// row ([`tier_mac_only`]).
+   |                ^^^^^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: could not document `qd-preflight`
+    Checking qd-mutate v0.1.0 (<repo>/crates/qd-mutate)
+ Documenting qd-mutate v0.1.0 (<repo>/crates/qd-mutate)
+error: public documentation for `proxy_pieces` links to private item `LETTER_RUN_PIECE`
+   --> crates/qd-mutate/src/compose.rs:576:34
+    |
+576 | /// a letter run (plus one per [`LETTER_RUN_PIECE`] letters past the first), one per digit, one
+    |                                  ^^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `proxy_pieces` links to private item `PUNCT_RUN_PIECE`
+   --> crates/qd-mutate/src/compose.rs:578:51
+    |
+578 | /// symbol, and a punctuation run (plus one per [`PUNCT_RUN_PIECE`] past the first).
+    |                                                   ^^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: could not document `qd-mutate`
+    Checking qd-span-extract v0.1.0 (<repo>/crates/qd-span-extract)
+ Documenting qd-heads v0.1.0 (<repo>/crates/qd-heads)
+ Documenting qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+error: public documentation for `read` links to private item `MAX_HEAD_BYTES`
+   --> crates/qd-heads/src/head_apply.rs:130:37
+    |
+130 |     /// Read `path` (refused over [`MAX_HEAD_BYTES`]). The metadata's `options` must be a
+    |                                     ^^^^^^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+    = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: could not document `qd-heads`
+ Documenting qd-span-extract v0.1.0 (<repo>/crates/qd-span-extract)
+error: public documentation for `probe_weight` links to private item `BIAS_DIM`
+  --> crates/qd-span-extract/src/posting_arm.rs:64:7
+   |
+64 | /// [`BIAS_DIM`], the sum fits in `u32`, so this is the same residue Python computes.
+   |       ^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: unresolved link to `posting_forward::draw`
+ --> crates/qd-span-extract/src/ready_rows.rs:5:7
+  |
+5 | //! [`posting_forward::draw`] over the snapshot: the same function `posting-extract` calls, so a
+  |       ^^^^^^^^^^^^^^^^^^^^^ no item named `posting_forward` in scope
+  |
+  = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+
+error: could not document `qd-span-extract`
+=== doc-base exit 101
+=== GREEN done
+mac_heavy: 2026-12-05T20:51:04Z 'qb-green' finished with exit 0
+mac_heavy exit 0
+
+[exited with code 0]

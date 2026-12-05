@@ -131,6 +131,45 @@
           "near-duplicates (reposts) of trained postings can remain in the set: the exclusion is by exact posting key, not by repost cluster",
           "near-duplicates inside the set make the true n smaller than the row count, so m(n) is tighter than it should be; that works against the quantised arm, the safe direction for an 'as good as bf16' claim"
         ]
+      },
+      "builder_count_2026_12_05": {
+        "what": "qd-prep label-free-set run on the Mac in the qb-green hold (branch commit f1858fc2), the R9c rule; stdout is counts only; the rows stay on the Mac under the Lappi checkout's ignored build/ directory",
+        "inputs": "the agreed, d1_single and sonnet_single rows.jsonl at the pins above (agreed = --trained; d1_single then sonnet_single = --pool)",
+        "rows_sha256": "f63b31ae7e78f718361ba40c1339102a8ed07b29e12728a231106d8cb675d6af",
+        "rows_total": 8996,
+        "per_slot": {
+          "role_fit": {
+            "pool_lines": 6723,
+            "excluded_trained_key": 4474,
+            "duplicate_posting_dropped": 0,
+            "rows": 2249,
+            "n_for_m": 2249
+          },
+          "seniority": {
+            "pool_lines": 6723,
+            "excluded_trained_key": 4474,
+            "duplicate_posting_dropped": 0,
+            "rows": 2249,
+            "n_for_m": 2249
+          },
+          "sponsorship": {
+            "pool_lines": 6723,
+            "excluded_trained_key": 4474,
+            "duplicate_posting_dropped": 0,
+            "rows": 2249,
+            "n_for_m": 2249
+          },
+          "work_mode": {
+            "pool_lines": 6723,
+            "excluded_trained_key": 4474,
+            "duplicate_posting_dropped": 0,
+            "rows": 2249,
+            "n_for_m": 2249
+          }
+        },
+        "slot_names": "as the pool rows' slot field spells them (role_fit, seniority, sponsorship, work_mode), i.e. career.jd_<slot>",
+        "agrees_with_count_only_pass": "yes: 2,249 per slot, the same as the throwaway jq pass",
+        "r9a_rule_1": "not triggered: every slot has n = 2,249 >= 2,000, so m(n) is computed at n = 2,249 and the 1,000-row floor is not reached"
       }
     },
     "heldout": "read ONCE, for the single frozen candidate chosen on val, plus the label-free set, at the registered scoring step; never per arm or per seed (R9 D-J)."

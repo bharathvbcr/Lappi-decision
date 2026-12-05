@@ -258,7 +258,7 @@ fn an_unknown_arm_and_a_draft_registration_are_refused() {
 /// T5: a bf16 run's recipe is byte-identical with the new inputs. The digest is of
 /// `checkpoint_recipe()` then `recipe_extra(5)` (compact JSON, one per line). [`T5_GOLDEN`] was
 /// printed by this test's RED form at 899c1b51 (c2fac840 code) for the same command line WITHOUT
-/// `--registration`/`--arm` (the qb-red hold log, AUDIT/lappi-v2-2026-12-04/qb/red-qb.log); the
+/// `--registration`/`--arm` (the qb-red hold log, AUDIT/lappi-v2-2026-12-04/qb/red-qb.txt); the
 /// recipe holds no path, so the digest does not depend on the scratch directory.
 #[test]
 fn t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs() {

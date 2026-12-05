@@ -1,0 +1,53 @@
+# lane QB qb-gate3 hold, 2026-12-05 ~21:55Z, on 410b1563. Paths sanitized.
+queue at 21:56Z
+mac_heavy: 2026-12-05T21:56:21Z 'qb-gate3' holds the lock (waited 0s; load 10.19, 962 processes)
+=== clippy-prep: 410b1563 qd-prep: label-free-set's dispatch passes its inputs without a needless borrow (clippy, the qb-gate2 hold)
+   Compiling serde_core v1.0.229
+   Compiling libc v0.2.189
+   Compiling serde v1.0.229
+    Checking cpufeatures v0.3.1
+    Checking sha2 v0.11.0
+    Checking serde_json v1.0.151
+    Checking qd-lang v0.1.0 (<repo>/crates/qd-lang)
+    Checking qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+    Checking qd-export v0.1.0 (<repo>/crates/qd-export)
+    Checking qd-train v0.1.0 (<repo>/crates/qd-train)
+    Checking qd-prep v0.1.0 (<repo>/crates/qd-prep)
+    Checking qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+error: very complex type used. Consider factoring parts into `type` definitions
+   --> crates/qd-preflight/tests/pool_policy_gates.rs:569:16
+    |
+569 |     let cases: [(&str, fn(&mut Value)); 8] = [
+    |                ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    |
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#type_complexity
+    = note: `-D clippy::type-complexity` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::type_complexity)]`
+
+error: could not compile `qd-preflight` (test "pool_policy_gates") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+=== clippy-prep exit 101
+=== test-prep-bin: 410b1563 qd-prep: label-free-set's dispatch passes its inputs without a needless borrow (clippy, the qb-gate2 hold)
+   Compiling serde_core v1.0.229
+   Compiling libc v0.2.189
+   Compiling cpufeatures v0.3.1
+   Compiling sha2 v0.11.0
+   Compiling serde v1.0.229
+   Compiling serde_json v1.0.151
+   Compiling qd-lang v0.1.0 (<repo>/crates/qd-lang)
+   Compiling qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+   Compiling qd-export v0.1.0 (<repo>/crates/qd-export)
+   Compiling qd-train v0.1.0 (<repo>/crates/qd-train)
+   Compiling qd-prep v0.1.0 (<repo>/crates/qd-prep)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.32s
+     Running unittests src/main.rs (<scratch>
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+=== test-prep-bin exit 0
+mac_heavy: 2026-12-05T21:56:40Z 'qb-gate3' finished with exit 0
+mac_heavy exit 0
+
+[exited with code 0]
