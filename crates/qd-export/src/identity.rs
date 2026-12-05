@@ -290,7 +290,8 @@ impl ArmRegistration {
     /// Read and check a registration. Refusal order: unreadable or over
     /// [`MAX_REGISTRATION_BYTES`]; not JSON or not [`ARM_REGISTRATION_FORMAT`]; a draft (the
     /// file name contains `.DRAFT.`, `status` contains `DRAFT`, or `"draft": true`); an empty
-    /// arms table; then each arm's fields.
+    /// arms table; then each arm's fields; then two arms naming one training base file (ruling
+    /// R9e: a row resolves to the ONE arm whose train base sha256 is the row's).
     pub fn read(path: &Path) -> Result<Self, IdentityError> {
         let shown = path.display().to_string();
         let read_err = |msg: String| IdentityError::Read {
@@ -348,6 +349,22 @@ impl ArmRegistration {
         let mut arms = BTreeMap::new();
         for (id, a) in table {
             arms.insert(id.clone(), parse_arm(id, a)?);
+        }
+        // Every sha here already parsed as 64 lowercase hex, so a PENDING sha never reaches this
+        // comparison and never matches another arm.
+        let mut by_sha: BTreeMap<&str, &str> = BTreeMap::new();
+        for (id, arm) in &arms {
+            if let Some(first) = by_sha.insert(arm.base_sha256.as_str(), id.as_str()) {
+                return Err(IdentityError::BadArm {
+                    arm: id.clone(),
+                    field: "train_base.safetensors_sha256".into(),
+                    msg: format!(
+                        "{} is also the train base of arm {first:?}; one table names each training \
+                         base file once, so a row's base sha resolves to one arm (ruling R9e)",
+                        arm.base_sha256
+                    ),
+                });
+            }
         }
         Ok(Self {
             path: path.to_path_buf(),
