@@ -7,7 +7,7 @@
 //!
 //! - **chance** for a split of a family is the accuracy of the better of the two guessers that
 //!   read nothing: guess uniformly among a row's options and never abstain, which wins
-//!   (1 - q) * the mean over the rows that have a gold option of 1 / options; or always abstain,
+//!   (1 - q) * the mean over the split's rows of 1 / options; or always abstain,
 //!   which wins q, the split's share of 'noul' gold. A mix of the two is a weighted average of
 //!   them, so it cannot be better than the better one. (The first draft counted a row's 'noul'
 //!   as one more option for every row; that undercounts the first guesser whenever abstain is
@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::decisions::{Candidate, Gold};
 use crate::synth::{Config, Kind, assemble, tests::cfg};
-use crate::synth_form::{FAMILIES, generate};
+use crate::synth_form::{FAMILIES, UNSEEN_PREFIX, generate};
 
 /// What a solver answers: an option position or the abstain row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,7 +36,7 @@ pub(crate) enum Pred {
     Noul,
 }
 
-pub(crate) const SOLVERS: [&str; 8] = [
+pub(crate) const SOLVERS: [&str; 10] = [
     "substring",
     "longest_option",
     "shortest_option",
@@ -45,7 +45,14 @@ pub(crate) const SOLVERS: [&str; 8] = [
     "majority_class",
     "overlap_count_lookup",
     "length_lookup",
+    "shape_lookup",
+    "novel_option",
 ];
+
+/// Solvers that always pick an option and never abstain: their label-independent accuracy is the
+/// blind rate, so one far *below* it reads a feature too (it picks what is gold least often),
+/// which the upper margin alone would not see.
+const BLIND_CHOOSERS: [&str; 3] = ["longest_option", "shortest_option", "first_option"];
 
 /// The part of a bullet row's context that carries the requirement and the bullet.
 const BULLET_SPLIT: &str = "\n\nResume bullet:\n";
@@ -106,7 +113,15 @@ pub(crate) struct Fit {
     overlap_map: BTreeMap<usize, String>,
     length_cuts: [usize; 3],
     length_map: BTreeMap<usize, String>,
+    /// Majority class per (context lines, options offered): the shape of a row, not its words.
+    shape_map: BTreeMap<(usize, usize), String>,
     noul_allowed: bool,
+    /// Every word stem train's contexts and options carry: what a model has seen of the family.
+    vocab: BTreeSet<String>,
+}
+
+fn shape(c: &Candidate) -> (usize, usize) {
+    (c.context.lines().count(), c.options.len())
 }
 
 fn bucket(cuts: &[usize; 3], len: usize) -> usize {
@@ -141,12 +156,30 @@ impl Fit {
             .into_iter()
             .filter_map(|(b, v)| majority_of(v.iter()).map(|m| (b, m)))
             .collect();
+        let mut by_s: BTreeMap<(usize, usize), Vec<String>> = BTreeMap::new();
+        for (c, k) in train.iter().zip(&classes) {
+            by_s.entry(shape(c)).or_default().push(k.clone());
+        }
+        let shape_map = by_s
+            .into_iter()
+            .filter_map(|(s, v)| majority_of(v.iter()).map(|m| (s, m)))
+            .collect();
+        let vocab = train
+            .iter()
+            .flat_map(|c| {
+                words(&c.context)
+                    .into_iter()
+                    .chain(c.options.iter().flat_map(|o| words(o)))
+            })
+            .collect();
         Self {
             majority,
             overlap_map,
             length_cuts,
             length_map,
+            shape_map,
             noul_allowed,
+            vocab,
         }
     }
 
@@ -204,6 +237,23 @@ impl Fit {
                 let b = bucket(&self.length_cuts, c.context.len());
                 of_class(c, self.length_map.get(&b).unwrap_or(&self.majority))
             }
+            "shape_lookup" => match self.shape_map.get(&shape(c)) {
+                Some(class) => of_class(c, class),
+                None => of_class(c, &self.majority),
+            },
+            // The option with the most word stems train never showed: on unseen val rows the gold
+            // is the one a model has not met, unless the distractors are as new as it is.
+            "novel_option" => {
+                let scores: Vec<usize> = c
+                    .options
+                    .iter()
+                    .map(|o| words(o).iter().filter(|w| !self.vocab.contains(*w)).count())
+                    .collect();
+                match scores.iter().max() {
+                    Some(&m) if m > 0 => Pred::Option(scores.iter().position(|&s| s == m).unwrap()),
+                    _ => self.nothing(),
+                }
+            }
             other => panic!("no solver {other}"),
         }
     }
@@ -226,19 +276,24 @@ pub(crate) struct Cell {
     pub rows: usize,
     pub accuracy: f64,
     pub chance: f64,
+    /// What a solver that always picks an option and reads nothing scores.
+    pub blind: f64,
     pub margin: f64,
 }
 
 impl Cell {
+    /// Over the margin above chance; or, for a solver that always picks an option, under the
+    /// margin below its blind rate.
     pub(crate) fn over(&self) -> bool {
         self.accuracy > self.chance + self.margin
+            || (BLIND_CHOOSERS.contains(&self.solver) && self.accuracy < self.blind - self.margin)
     }
 }
 
 /// The splits a family's rows are scored on: train, val, and the val rows whose attribute or
 /// skills train never shows (template names starting 'unseen:').
 fn splits<'a>(rows: &[&'a Candidate]) -> Vec<(&'static str, Vec<&'a Candidate>)> {
-    let unseen = |c: &&Candidate| c.group_key.starts_with("unseen:");
+    let unseen = |c: &&Candidate| c.group_key.starts_with(UNSEEN_PREFIX);
     vec![
         (
             "train",
@@ -275,7 +330,20 @@ pub(crate) fn measure(c: &Config) -> Vec<Cell> {
             .collect();
         let noul_allowed = rows.iter().any(|r| r.gold == Gold::Noul);
         let parts = splits(&rows);
-        let fit = Fit::from(&parts[0].1, noul_allowed);
+        let train = &parts[0].1;
+        let fit = Fit::from(train, noul_allowed);
+        // The train rows are scored by a fit that never saw their template: two folds by template,
+        // each scored by the fit on the other. (A lookup fit on train and scored on it would read
+        // its own rows back.)
+        let fold = |c: &Candidate| {
+            c.group_key.bytes().fold(0usize, |a, b| {
+                a.wrapping_mul(31).wrapping_add(usize::from(b))
+            }) % 2
+        };
+        let folds: [Fit; 2] = [0, 1].map(|k| {
+            let part: Vec<&Candidate> = train.iter().copied().filter(|c| fold(c) == k).collect();
+            Fit::from(&part, noul_allowed)
+        });
         for (split, part) in &parts {
             if part.is_empty() {
                 continue;
@@ -283,17 +351,25 @@ pub(crate) fn measure(c: &Config) -> Vec<Cell> {
             let n = part.len();
             let noul = part.iter().filter(|r| r.gold == Gold::Noul).count();
             let q = noul as f64 / n as f64;
-            let blind_pick = part
+            let blind = part
                 .iter()
+                .filter(|r| r.gold != Gold::Noul)
                 .map(|r| 1.0 / r.options.len() as f64)
                 .sum::<f64>()
                 / n as f64;
-            let chance = q.max((1.0 - q) * blind_pick);
+            let chance = q.max(blind);
             let margin = 3.0 * (chance * (1.0 - chance) / n as f64).sqrt();
             for solver in SOLVERS {
                 let hits = part
                     .iter()
-                    .filter(|r| correct(fit.solve(solver, r), r))
+                    .filter(|r| {
+                        let f = if *split == "train" {
+                            &folds[1 - fold(r)]
+                        } else {
+                            &fit
+                        };
+                        correct(f.solve(solver, r), r)
+                    })
                     .count();
                 cells.push(Cell {
                     family: family.to_owned(),
@@ -302,6 +378,7 @@ pub(crate) fn measure(c: &Config) -> Vec<Cell> {
                     rows: n,
                     accuracy: hits as f64 / n as f64,
                     chance,
+                    blind,
                     margin,
                 });
             }
@@ -311,17 +388,19 @@ pub(crate) fn measure(c: &Config) -> Vec<Cell> {
 }
 
 pub(crate) fn table(cells: &[Cell]) -> String {
-    let mut out =
-        String::from("family | split | solver | rows | accuracy | chance | margin | over\n");
+    let mut out = String::from(
+        "family | split | solver | rows | accuracy | chance | blind | margin | over\n",
+    );
     for c in cells {
         out.push_str(&format!(
-            "{} | {} | {} | {} | {:.3} | {:.3} | {:.3} | {}\n",
+            "{} | {} | {} | {} | {:.3} | {:.3} | {:.3} | {:.3} | {}\n",
             c.family,
             c.split,
             c.solver,
             c.rows,
             c.accuracy,
             c.chance,
+            c.blind,
             c.margin,
             if c.over() { "OVER" } else { "" }
         ));
@@ -346,6 +425,72 @@ mod tests {
             "{} solver cell(s) beat chance by more than the margin:\n{t}",
             over.len()
         );
+    }
+
+    /// Nothing about a row's shape may tell abstain from answer. Two shape features, over every
+    /// row of a family that has noul: the number of context lines, and whether the row offers
+    /// fewer options than is usual for its question. A feature value holding ten rows or more of
+    /// which four in five are noul 'tells' them; no more than a quarter of a family's noul rows
+    /// may be told. (An accuracy score cannot see this while noul is rare: a rule right on 80% of
+    /// one slice still loses to a blind guess overall.)
+    #[test]
+    fn no_shape_feature_tells_noul() {
+        let c = cfg(Kind::Form);
+        let a = assemble(&c, &generate(&c).unwrap().drafts).unwrap();
+        for family in FAMILIES {
+            let rows: Vec<&Candidate> = a
+                .candidates
+                .iter()
+                .filter(|r| r.family_id == family)
+                .collect();
+            let noul_total = rows.iter().filter(|r| r.gold == Gold::Noul).count();
+            if noul_total == 0 {
+                continue;
+            }
+            let mut counts: BTreeMap<&str, BTreeMap<usize, usize>> = BTreeMap::new();
+            for r in &rows {
+                *counts
+                    .entry(r.question.as_str())
+                    .or_default()
+                    .entry(r.options.len())
+                    .or_default() += 1;
+            }
+            let mode = |q: &str| -> usize {
+                counts[q]
+                    .iter()
+                    .max_by(|a, b| a.1.cmp(b.1).then(b.0.cmp(a.0)))
+                    .map(|(n, _)| *n)
+                    .unwrap()
+            };
+            type Feature<'f> = (&'static str, Box<dyn Fn(&Candidate) -> String + 'f>);
+            let features: [Feature; 2] = [
+                (
+                    "context lines",
+                    Box::new(|r| r.context.lines().count().to_string()),
+                ),
+                (
+                    "fewer options than usual for the question",
+                    Box::new(|r| (r.options.len() < mode(&r.question)).to_string()),
+                ),
+            ];
+            for (name, key) in &features {
+                let mut by: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+                for r in &rows {
+                    let e = by.entry(key(r)).or_default();
+                    e.1 += 1;
+                    e.0 += usize::from(r.gold == Gold::Noul);
+                }
+                let told: usize = by
+                    .values()
+                    .filter(|(noul, n)| *n >= 10 && noul * 5 >= n * 4)
+                    .map(|(noul, _)| *noul)
+                    .sum();
+                assert!(
+                    told * 4 <= noul_total,
+                    "{family}: {told} of {noul_total} noul rows are told by {name}: {by:?}"
+                );
+            }
+        }
     }
 
     /// Abstain is the reserved minority row: one family row in five at most, so always abstaining

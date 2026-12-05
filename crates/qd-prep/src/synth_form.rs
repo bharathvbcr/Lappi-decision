@@ -91,6 +91,10 @@ pub const MAX_INPUT_CANDIDATES: usize = 10;
 /// The smallest value domain a select row can leave its value out of and still offer 3 options.
 const GAP_MIN_DOMAIN: usize = 4;
 
+/// The profile lines a select row shows, whatever its kind.
+const SELECT_MIN_LINES: usize = 4;
+const SELECT_MAX_LINES: usize = 9;
+
 /// Template-name prefix of the rows built from held-out attributes and skills.
 pub const UNSEEN_PREFIX: &str = "unseen:";
 
@@ -1019,10 +1023,13 @@ impl Persona {
     }
 }
 
-/// The attributes a row may show: every seen one, plus the asked one when it is held out.
+/// The attributes a row may show: the seen ones, and the held-out ones too when the asked one is
+/// held out. An unseen row therefore shows other held-out answers beside the asked one: its gold
+/// is not the only value train never met.
 fn visible(cat: &Catalog, asked: usize) -> Vec<usize> {
+    let unseen = cat.attrs[asked].held_out;
     (0..cat.attrs.len())
-        .filter(|&i| !cat.attrs[i].held_out || i == asked)
+        .filter(|&i| unseen || !cat.attrs[i].held_out)
         .collect()
 }
 
@@ -1065,10 +1072,24 @@ fn select_row(x: &SelectRow) -> Result<Draft, String> {
     let s = scope(x.cfg, FIELD_SELECT_FAMILY, x.template, x.r);
     let p = Persona::draw(x.cat, &s, x.ai);
     let layout = s.below("layout", PROFILE_LAYOUTS.len());
-    let rows: Vec<(String, String)> = visible(x.cat, x.ai)
+    // Four to nine lines whatever the kind: a pick shows its own entry among T - 1 others, an
+    // absent row T others, so the profile's length does not tell an absent row from a pick.
+    let others: Vec<usize> = visible(x.cat, x.ai)
         .into_iter()
-        .filter(|&i| !(x.kind == SelectKind::Absent && i == x.ai))
-        .map(|i| {
+        .filter(|&i| i != x.ai)
+        .collect();
+    let others = s.shuffle("others", &others);
+    let hi = SELECT_MAX_LINES.min(others.len());
+    let lines = SELECT_MIN_LINES.min(hi) + s.below("lines", hi - SELECT_MIN_LINES.min(hi) + 1);
+    let own = x.kind != SelectKind::Absent;
+    let mut shown: Vec<usize> = others[..lines - usize::from(own)].to_vec();
+    if own {
+        shown.push(x.ai);
+    }
+    let shown = s.shuffle("order", &shown);
+    let rows: Vec<(String, String)> = shown
+        .iter()
+        .map(|&i| {
             let a = &x.cat.attrs[i];
             (
                 a.bank_key.to_owned(),
@@ -1077,11 +1098,22 @@ fn select_row(x: &SelectRow) -> Result<Draft, String> {
         })
         .collect();
     let truth = p.value[x.ai];
-    // At most MAX_CANDIDATES options: a pick row's persona value always stays, a gap row's never
-    // does.
+    // One value fewer than the domain in every kind once the domain is big enough for a gap row
+    // (a gap row leaves the persona's value out, a pick row drops a value that is not it, an
+    // absent row any one), so the number of options does not tell the kinds apart. Then at most
+    // MAX_CANDIDATES: a pick row's persona value always stays, a gap row's never does.
     let mut keep: Vec<usize> = (0..attr.values.len())
         .filter(|&i| x.kind != SelectKind::Gap || i != truth)
         .collect();
+    if x.kind != SelectKind::Gap && attr.values.len() >= GAP_MIN_DOMAIN {
+        let droppable: Vec<usize> = keep
+            .iter()
+            .copied()
+            .filter(|&i| x.kind != SelectKind::Pick || i != truth)
+            .collect();
+        let dropped = droppable[s.below("drop", droppable.len())];
+        keep.retain(|&i| i != dropped);
+    }
     if keep.len() > MAX_CANDIDATES {
         keep = s.shuffle("keep", &keep);
         if x.kind == SelectKind::Pick && !keep[..MAX_CANDIDATES].contains(&truth) {
@@ -1217,10 +1249,19 @@ fn input_row(x: &InputRow) -> Result<Draft, String> {
         .into_iter()
         .filter(|&i| i != x.ai)
         .collect();
-    let others = s.shuffle("others", &others);
+    let mut others = s.shuffle("others", &others);
+    // An unseen row shows every other held-out answer (they sort first, the shuffle's order kept
+    // within each group) and offers them as its in-context distractors.
+    let unseen = attr.held_out;
+    let held = if unseen {
+        others.sort_by_key(|&i| !x.cat.attrs[i].held_out);
+        others.iter().filter(|&&i| x.cat.attrs[i].held_out).count()
+    } else {
+        0
+    };
     let (lo, hi) = if x.pick { (4, 8) } else { (5, 9) };
     let hi = hi.min(others.len());
-    let lo = lo.min(hi);
+    let lo = lo.max(held + usize::from(x.pick)).min(hi);
     let take = lo + s.below("take", hi - lo + 1);
     let mut shown: Vec<usize> = others[..take].to_vec();
     if x.pick {
@@ -1237,7 +1278,7 @@ fn input_row(x: &InputRow) -> Result<Draft, String> {
     let mut seen = std::collections::BTreeSet::new();
     seen.insert(norm(truth));
     let in_ctx: Vec<&str> = s
-        .shuffle("in-context", &others[..take])
+        .shuffle("in-context", &others[..if unseen { held } else { take }])
         .into_iter()
         .map(answer)
         .filter(|a| seen.insert(norm(a)))
@@ -1265,7 +1306,9 @@ fn input_row(x: &InputRow) -> Result<Draft, String> {
     let least = least.min(most);
     let n_dis = least + s.below("count", most - least + 1);
     // One of the distractors is this field's own other value in one row of four, once there are
-    // three or more (two stay in the context), so the context never holds just the gold.
+    // three or more (two stay in the context), so the context never holds just the gold. An unseen
+    // row has at most two distractors, both other held-out answers in the context: every
+    // candidate is in the context and as new to train as the gold.
     let n_alt = usize::from(n_dis >= 3 && !alt.is_empty() && s.below("alt", 4) == 0);
     let mut options: Vec<String> = Vec::new();
     if x.pick {
@@ -1350,14 +1393,10 @@ fn requirement_context(s: &Scope, tpl: &str, skill_text: &str) -> Result<String,
 
 fn skill_pick(cfg: &Config, cat: &Catalog, out: &mut Vec<Draft>) -> Result<(), String> {
     for unseen in [false, true] {
-        // The named skill is held out in an unseen row; the candidate's list may hold any skill
-        // there. A seen row shows seen skills only.
+        // An unseen row names a held-out skill and lists held-out skills only, so its gold is not
+        // the one skill train never met; a seen row shows seen skills only.
         let named_pool = cat.skill_ids(unseen);
-        let list_pool: Vec<usize> = if unseen {
-            (0..cat.skills.len()).collect()
-        } else {
-            named_pool.clone()
-        };
+        let list_pool = named_pool.clone();
         if named_pool.is_empty() {
             continue;
         }
@@ -1380,7 +1419,9 @@ fn skill_pick(cfg: &Config, cat: &Catalog, out: &mut Vec<Draft>) -> Result<(), S
                         let rest: Vec<usize> =
                             list_pool.iter().copied().filter(|&i| i != named).collect();
                         let rest = s.shuffle("rest", &rest);
-                        let n = 3 + s.below("n", MAX_CANDIDATES - 2);
+                        // At most one fewer than the pool, so a noul row (which cannot list the
+                        // named skill) reaches the same longest list a pick row does.
+                        let n = (3 + s.below("n", MAX_CANDIDATES - 2)).min(list_pool.len() - 1);
                         let mut ids: Vec<usize> = rest[..n.min(rest.len())].to_vec();
                         let gold = if kind == "pick" {
                             ids.truncate(n - 1);
@@ -1745,7 +1786,10 @@ mod tests {
                 // The profile holds no value for the field: nothing to restate.
                 (None, Gold::Noul) => {
                     assert!(
-                        c.options.len() >= attr.values.len().min(decisions::MAX_OPTIONS),
+                        c.options.len()
+                            >= (attr.values.len()
+                                - usize::from(attr.values.len() >= GAP_MIN_DOMAIN))
+                            .min(decisions::MAX_OPTIONS),
                         "{}",
                         c.id
                     );

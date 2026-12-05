@@ -4,7 +4,7 @@
     "seed": 20261006,
     "val_templates_per_class": 1
   },
-  "examples_sha256": "da6947869816e11fa4cad6c5167ff20085d91a93a1dcffe120e452c2f71604f4",
+  "examples_sha256": "7fd27ca2372050896cb115e1df8c6840ae739ca4d8bc02f93285aa75818c61c8",
   "families": {
     "career.bullet_relevance": {
       "max_options": 3,
@@ -28,7 +28,7 @@
       "val": 196
     },
     "form.field_select": {
-      "max_options": 8,
+      "max_options": 7,
       "min_options": 3,
       "noul": 69,
       "train": 349,
