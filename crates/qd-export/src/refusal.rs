@@ -36,6 +36,9 @@ pub enum RefusalKind {
     /// An ensemble's members are not N distinct, loadable towers that agree on config,
     /// tokenizer and trained width, or a member's file is not the one its manifest records.
     Ensemble,
+    /// A LoRA adapter is not the pinned file, or its factors do not pair up with exactly the base
+    /// snapshot's target linears (`lora_merge`).
+    Adapter,
     /// The filesystem failed.
     Io,
 }

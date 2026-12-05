@@ -21,6 +21,12 @@ path = "src/main.rs"
 name = "qd-export-ensemble"
 path = "src/bin/qd_export_ensemble.rs"
 
+# A bin of its own for the same reason: a base snapshot plus one LoRA adapter -> a merged snapshot
+# qd-metal loads as plain weights (src/lora_merge.rs).
+[[bin]]
+name = "qd-merge-lora"
+path = "src/bin/qd_merge_lora.rs"
+
 # A crate of its own rather than a bin in an existing one:
 #
 # * not in qd-metal, because tessl links `objc2-metal` unconditionally

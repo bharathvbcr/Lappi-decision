@@ -38,6 +38,12 @@ path = "src/bin/window_rows.rs"
 name = "qd-metal-record-parity"
 path = "src/bin/record_parity.rs"
 
+# qd-metal's served letter readout on the rows the torch scorer reads, in its logits layout: the
+# harness of the qd-metal kernel-parity probe (AUDIT/job-model-2026-11-09/qd-metal-lora-plan-2026-11-29.md).
+[[bin]]
+name = "qd-metal-letter-logits"
+path = "src/bin/letter_logits.rs"
+
 # Two dependencies are new to this workspace, both approved:
 #
 # * `tessl` — the user's own Metal crate, canonical copy (CLAUDE.md rule 6). A path dependency,
@@ -61,6 +67,11 @@ path = "src/bin/record_parity.rs"
 [dependencies]
 clap.workspace = true
 qd-export = { path = "../qd-export" }
+# A workspace crate, not a third-party one (2026-11-29): `letter_rows` calls
+# `qd_prep::heldout::check_held_out_path`, the one owner of rule 3's output-path check, and
+# `qd_prep::files::read_bounded`, rather than carrying copies. qd-prep depends on qd-lang and
+# qd-runtime only, both already here; no cycle.
+qd-prep = { path = "../qd-prep" }
 qd-runtime = { path = "../qd-runtime" }
 qd-train = { path = "../qd-train" }
 serde_json.workspace = true

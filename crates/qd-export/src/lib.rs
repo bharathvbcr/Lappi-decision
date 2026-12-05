@@ -24,12 +24,14 @@
 //! | [`layout`] | `config.json` -> the tensor set and shapes the loader reads |
 //! | [`export`] | the refusals, the staging directory, the manifest |
 //! | [`ensemble`] | N released towers and the ensemble's table -> one `qd-ensemble.v1` directory |
+//! | [`lora_merge`] | a base snapshot plus one LoRA adapter -> a snapshot with the adapter folded into its target linears (`qd-merge-lora`) |
 
 pub mod bf16;
 pub mod calibration_gate;
 pub mod ensemble;
 pub mod export;
 pub mod layout;
+pub mod lora_merge;
 pub mod refusal;
 pub mod safetensors;
 

@@ -18,6 +18,7 @@
 //! | [`parity_row`] | the parity gate's result as a ledger row |
 //! | [`ledger`] | `ledger/mac-qd-metal-*.jsonl` rows and what ran (executable, tessl state) |
 //! | [`window`] | a registration's context window: the shard pre-pass and the served ids, one cut |
+//! | [`letter_rows`] | `qd-metal-letter-logits`' rows and outputs: the torch scorer's rows, its logits layout (CPU) |
 //!
 //! Tests that need the model snapshot or the GPU are `#[ignore]`d and named `snapshot_*` /
 //! `gpu_*`: `cargo test` never touches the GPU, and an ignored test is reported as ignored, not
@@ -29,6 +30,7 @@ pub mod config;
 pub mod decision;
 pub mod error;
 pub mod ledger;
+pub mod letter_rows;
 pub mod model;
 pub mod parity_row;
 pub mod safetensors;
