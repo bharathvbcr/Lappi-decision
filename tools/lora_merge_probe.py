@@ -25,7 +25,6 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
-import os
 import sys
 import time
 from collections.abc import Mapping, Sequence
@@ -197,15 +196,12 @@ def admit_gate_rows(rows_dir: Path, reg: Mapping[str, Any]) -> list[Any]:
 
 
 def append_ledger(row: Mapping[str, Any], ledger: Path = LEDGER) -> None:
-    """One line, O_APPEND and fsync: never read-modify-write."""
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    line = (json.dumps(row, sort_keys=True) + "\n").encode("utf-8")
-    fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, line)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    """One chained line through the ledger's own writer (``Ledger.append_flat``): under its lock,
+    O_APPEND, fsync, never read-modify-write, with ``prev_row_hash`` set so the file verifies as
+    a chain. The probe, the kernel-parity probe and the serve gate all write through here."""
+    from qd_train.ledger import Ledger
+
+    Ledger(ledger).append_flat(row)
 
 
 def write_logits(out: Path, name: str, logits: Any, index: Mapping[str, Any]) -> str:

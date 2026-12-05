@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import sys
@@ -89,11 +90,60 @@ def test_counts_must_equal_the_registration():
         p.check_expected_counts(["a", "b"], {"a": 2, "b": 1}, "x")
 
 
-def test_the_ledger_append_is_one_line_per_call(tmp_path):
+def test_the_ledger_append_is_one_chained_line_per_call(tmp_path):
+    from qd_train.ledger import classify_ledger
+
     led = tmp_path / "l.jsonl"
-    p.append_ledger({"a": 1}, led)
-    p.append_ledger({"b": 2}, led)
-    assert [json.loads(x) for x in led.read_text().splitlines()] == [{"a": 1}, {"b": 2}]
+    p.append_ledger({"family": p.FAMILY, "kind": "lora-merge-probe-set", "a": 1}, led)
+    p.append_ledger({"family": p.FAMILY, "kind": "lora-merge-probe-verdict", "b": 2}, led)
+    lines = led.read_bytes().splitlines()
+    rows = [json.loads(x) for x in lines]
+    assert [{k: v for k, v in r.items() if k != "prev_row_hash"} for r in rows] == [
+        {"family": p.FAMILY, "kind": "lora-merge-probe-set", "a": 1},
+        {"family": p.FAMILY, "kind": "lora-merge-probe-verdict", "b": 2},
+    ]
+    assert rows[0]["prev_row_hash"] is None
+    assert rows[1]["prev_row_hash"] == hashlib.sha256(lines[0]).hexdigest()
+    assert classify_ledger(led).kind == "verified"
+
+
+@pytest.mark.parametrize("bad", [{"a": 1}, {"kind": "k", "prev_row_hash": None},
+                                 {"kind": "k", "x": float("nan")}])
+def test_the_ledger_append_refuses_a_row_it_cannot_chain_and_writes_nothing(tmp_path, bad):
+    led = tmp_path / "l.jsonl"
+    with pytest.raises(ValueError):
+        p.append_ledger(bad, led)
+    assert not led.exists() or led.read_bytes() == b""
+
+
+@pytest.mark.parametrize("name", ["lora-merge-probe-2026-11-29.jsonl",
+                                  "qd-metal-kernel-parity-2026-11-29.jsonl"])
+def test_every_row_a_caller_wrote_appends_through_the_chained_writer(tmp_path, name):
+    """The probe (lora_merge_probe) and the kernel-parity probe (qd_metal_parity_probe) both write
+    through append_ledger: each row they wrote, as archived before the re-emit, goes through it in
+    order and the file verifies as a chain."""
+    from qd_train.ledger import classify_ledger
+
+    arch = REPO / "AUDIT/lappi-v2-2026-12-04/int2/ledger-original" / name
+    rows = [json.loads(x) for x in arch.read_bytes().splitlines() if x.strip()]
+    led = tmp_path / name
+    for row in rows:
+        p.append_ledger(row, led)
+    state = classify_ledger(led)
+    assert (state.kind, state.rows) == ("verified", len(rows)), state.detail
+
+
+def test_the_serve_gate_rows_append_through_the_chained_writer(tmp_path):
+    """qd_metal_serve_gate writes its stopped, adapter and verdict rows through append_ledger with
+    family FAMILY and kind f"{FAMILY}-<what>"; each shape chains."""
+    import qd_metal_serve_gate as sg
+
+    from qd_train.ledger import classify_ledger
+
+    led = tmp_path / "serve.jsonl"
+    for what in ("stopped", "adapter", "verdict"):
+        p.append_ledger({"family": sg.FAMILY, "quick": True, "kind": f"{sg.FAMILY}-{what}"}, led)
+    assert classify_ledger(led).kind == "verified"
 
 
 def test_logits_are_never_overwritten(tmp_path):
