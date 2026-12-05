@@ -38,7 +38,7 @@ const MAX_LINE_BYTES: usize = 64 << 20;
 /// eval or serve window; a train window is refused), one list per slot:
 /// the runtime's cut ([`fit_request`] with the backend's encoder), then the prefix encoded as the
 /// worker's prefill encodes it and each slot's continuation as its decode does
-/// ([`continuation_ids`]). It runs no model, so a test can compare it with a training row.
+/// (`backend::continuation_ids`, crate-private). It runs no model, so a test can compare it with a training row.
 pub fn served_ids(
     tok: &QwenTokenizer,
     request: &DecisionRequest,
@@ -55,7 +55,7 @@ pub fn served_ids(
 
 /// The ids the Metal worker prefills and decodes for `request` as it stands, one list per slot:
 /// the prefix encoded as `Worker::prefill` encodes it and each slot's continuation as its decode
-/// does ([`continuation_ids`]). No cut is made here; [`served_ids`] cuts first. A training row
+/// does (`backend::continuation_ids`, crate-private). No cut is made here; [`served_ids`] cuts first. A training row
 /// already cut to the train window is checked against this: its ids must be what the server's
 /// encoding makes of the same text.
 pub fn served_encoding(
