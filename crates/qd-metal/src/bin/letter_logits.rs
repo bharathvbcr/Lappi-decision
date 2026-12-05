@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! qd-metal-letter-logits --snapshot <dir> --model-sha256 <hex> --rows <rows.jsonl> \
-//!     --rows-sha256 <hex> --set <name> --arm <name> --out <dir> --probe <name> --wall-clock-cap-s <s>
+//!     --rows-sha256 <hex> --set <name> --arm <name> --out <dir> --probe <name> --wall-clock-cap-s <s> \
+//!     [--window-tokens <n>]
 //! ```
 //!
 //! Per row, batch 1 with seq equal to the row's own length (no padding; `Model::run` has no mask):

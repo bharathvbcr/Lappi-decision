@@ -2,30 +2,31 @@
 //! admitted to serving only if its decisions stay within a registered bound of its bf16 tower's,
 //! read against a 3-seed noise floor, with measured peak and latency rows.
 //!
-//! This module is CPU only. It reads arms the letter-logits harness wrote (\`read_arm\`) and
-//! compares them with the one comparator, [\`compare_arms\`]: a flip is an argmax disagreement
+//! This module is CPU only. It reads arms the letter-logits harness wrote (`read_arm`) and
+//! compares them with the one comparator, [`compare_arms`]: a flip is an argmax disagreement
 //! there. What is new here is ECE, the noise floor, the bound and the verdict.
 //!
 //! * **Flips.** For each seed, the quantised arm against that seed's bf16 arm, per slot and
-//!   pooled: \`flips\` and \`flips / n\`.
-//! * **ECE.** [\`arm_ece\`]: J1's definition (\`campaign/job-model-preregistered.json\`
-//!   \`metrics.ece\`), 15 equal-mass bins over the top-1 probability, through the one owner
-//!   [\`qd_runtime::calibration_fit::ece_equal_mass\`]. An optional per-slot temperature is
+//!   pooled: `flips` and `flips / n`.
+//! * **ECE.** [`arm_ece`]: J1's definition (`campaign/job-model-preregistered.json`
+//!   `metrics.ece`), 15 equal-mass bins over the top-1 probability, through the one owner
+//!   [`qd_runtime::calibration_fit::ece_equal_mass`]. An optional per-slot temperature is
 //!   applied to every arm of a seed alike (ECE "after the frozen temperature"); without one the
-//!   ECE is the raw one and the report says so. The difference is \`|ECE(q) - ECE(bf16)|\`.
+//!   ECE is the raw one and the report says so. The difference is `|ECE(q) - ECE(bf16)|`.
 //! * **Noise floor.** From the three bf16 seed arms: the flip rate is the largest of the three
 //!   seed pairs' rates, the ECE floor is the max-min range of the three ECEs (J1 noise floor,
 //!   term (i)). J1's term (ii), the paired bootstrap over repost clusters, is **not computed**:
 //!   arms carry no cluster ids. Since J1's floor is the larger of the two, the floor here is never
 //!   above J1's, so a bound read against it is never looser than the registered one.
-//! * **Bound.** Not chosen here: [\`GateSpec\`] comes from the registration's block
-//!   ([\`parse_spec\`]). A metric is within when its worst seed is at most
-//!   \`floor_multiple * floor + plus\`, per slot and pooled.
-//! * **Verdict.** \`outside_bound\` if any check is outside; otherwise \`not_run\` when a quantised
-//!   arm has no measured peak-footprint and latency row; otherwise \`within_bound\`. A verdict
+//! * **Bound.** Not chosen here: [`GateSpec`] comes from the registration's block
+//!   ([`parse_spec`]). A metric is within when its worst seed is at most
+//!   `floor_multiple * floor + plus`, per slot and pooled.
+//! * **Verdict.** `outside_bound` if any check is outside; otherwise `not_run` when a quantised
+//!   arm has no measured peak-footprint and latency row; otherwise `within_bound`. A verdict
 //!   admits or refuses an arm; it never emits PASS (CLAUDE.md rule 7).
 //!
-//! Refused, with no verdict at all: fewer or more than three seeds, a repeated seed id, bf16 arm or
+//! Refused, with no verdict at all: an arm scored at a window other than the registered one or
+//! with no window recorded (ruling R8: eval and serve score at 4,096), fewer or more than three seeds, a repeated seed id, bf16 arm or
 //! bf16 model pin (a repeated arm makes a zero floor), an arm without the rows pin, readout or
 //! model pin in its index, an arm scored on another rows file or another row count or readout,
 //! a quantised arm carrying its seed's bf16 model pin (a dense stand-in), and a precision set that
@@ -46,7 +47,7 @@ pub const KNOWN_PRECISIONS: [&str; 2] = ["q8", "q4"];
 /// The scope name of the all-slot figures.
 pub const POOLED: &str = "pooled";
 
-/// \`value <= floor_multiple * floor + plus\`.
+/// `value <= floor_multiple * floor + plus`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Bound {
     pub floor_multiple: f64,
@@ -65,6 +66,8 @@ impl Bound {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GateSpec {
     pub readout: String,
+    /// The token window every arm must have been scored at (ruling R8: 4,096 for eval and serve).
+    pub window_tokens: u64,
     pub precisions: Vec<String>,
     pub flip_rate: Bound,
     pub ece_difference: Bound,
@@ -98,7 +101,7 @@ fn parse_bound(v: &Value, what: &str) -> Result<Bound, String> {
 }
 
 /// Read a registration's gate block. Every key is required and no other is accepted, so a block
-/// written for another gate (the 2026-10 \`d3_gate\` bars) is refused rather than half-read.
+/// written for another gate (the 2026-10 `d3_gate` bars) is refused rather than half-read.
 pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
     let obj = block.as_object().ok_or("the gate block is not an object")?;
     exact_keys(
@@ -106,6 +109,7 @@ pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
         &[
             "format",
             "readout",
+            "window_tokens",
             "precisions",
             "flip_rate",
             "ece_difference",
@@ -138,8 +142,18 @@ pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
     {
         return Err("the gate block's precisions are empty or repeated".into());
     }
+    let window_tokens = obj["window_tokens"]
+        .as_u64()
+        .filter(|w| *w > 0)
+        .ok_or_else(|| {
+            format!(
+                "the gate block's window_tokens is {}, not a positive count",
+                obj["window_tokens"]
+            )
+        })?;
     Ok(GateSpec {
         readout,
+        window_tokens,
         precisions,
         flip_rate: parse_bound(&obj["flip_rate"], "flip_rate")?,
         ece_difference: parse_bound(&obj["ece_difference"], "ece_difference")?,
@@ -147,7 +161,7 @@ pub fn parse_spec(block: &Value) -> Result<GateSpec, String> {
 }
 
 /// A measured row for one arm: the peak memory footprint of the process that scored it and its
-/// per-row latency summary (\`letter_rows::latency_summary\`'s shape).
+/// per-row latency summary (`letter_rows::latency_summary`'s shape).
 #[derive(Debug, Clone, PartialEq)]
 pub struct Measured {
     pub peak_footprint_bytes: u64,
@@ -155,7 +169,7 @@ pub struct Measured {
 }
 
 /// One seed's arms: its bf16 tower, its quantised towers by precision, the optional frozen
-/// per-slot temperature, and the measured rows of the quantised arms (\`None\`: not measured).
+/// per-slot temperature, and the measured rows of the quantised arms (`None`: not measured).
 #[derive(Debug, Clone)]
 pub struct SeedArms {
     pub seed: u64,
@@ -193,7 +207,7 @@ impl Metric {
 }
 
 /// ECE of one arm against the gold labels, per slot and pooled: top-1 probability of
-/// \`softmax(logits / T)\` (T the slot's temperature, 1 without one), correct when the argmax is
+/// `softmax(logits / T)` (T the slot's temperature, 1 without one), correct when the argmax is
 /// the label. Refused: a row count, ordinal or slot that differs from the gold rows, an arm k
 /// below the gold k, a label outside the arm's options, and a temperature map that misses a slot
 /// or holds a value that is not finite and positive.
@@ -312,7 +326,7 @@ impl Verdict {
     }
 }
 
-/// One precision's figures in one scope (a slot or [\`POOLED\`]), per seed in seed order.
+/// One precision's figures in one scope (a slot or [`POOLED`]), per seed in seed order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScopeResult {
     pub n: usize,
@@ -343,6 +357,7 @@ pub struct GateReport {
     pub reasons: Vec<String>,
     pub seeds: Vec<u64>,
     pub temperature_applied: bool,
+    pub window_tokens: u64,
     pub floor: NoiseFloor,
     pub floor_pairs: Vec<FlipCounts>,
     pub precisions: BTreeMap<String, PrecisionResult>,
@@ -373,6 +388,15 @@ fn check_arm(
             ));
         }
     }
+    match arm.window_tokens {
+        Some(w) if w == spec.window_tokens => {}
+        other => {
+            return Err(format!(
+                "{what} was scored at window {other:?}, the registered window {}",
+                spec.window_tokens
+            ));
+        }
+    }
     if arm.model_sha256.is_none() {
         return Err(format!("{what}'s index carries no model_sha256"));
     }
@@ -389,7 +413,7 @@ fn distinct<T: Ord>(items: impl Iterator<Item = T>, n: usize) -> bool {
     items.collect::<BTreeSet<T>>().len() == n
 }
 
-/// Run the gate. \`rows_sha256\` is the pin of the gold rows file every arm must have been scored on.
+/// Run the gate. `rows_sha256` is the pin of the gold rows file every arm must have been scored on.
 pub fn evaluate(
     spec: &GateSpec,
     rows_sha256: &str,
@@ -585,6 +609,7 @@ pub fn evaluate(
         reasons,
         seeds: seeds.iter().map(|s| s.seed).collect(),
         temperature_applied: seeds.iter().all(|s| s.temperature.is_some()),
+        window_tokens: spec.window_tokens,
         floor,
         floor_pairs,
         precisions,
@@ -648,6 +673,7 @@ impl GateReport {
             "verdict": self.verdict.as_str(),
             "reasons": self.reasons,
             "seeds": self.seeds,
+            "window_tokens": self.window_tokens,
             "ece": {
                 "definition": "J1 metrics.ece: 15 equal-mass bins over the top-1 probability, ties by row index",
                 "temperature": if self.temperature_applied { "after the frozen per-slot temperature" } else { "raw (no temperature given)" },

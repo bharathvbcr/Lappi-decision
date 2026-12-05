@@ -414,6 +414,42 @@ fn arms_scored_on_different_rows_files_are_not_compared() {
     assert!(compare_arms(&a, &c).is_ok());
 }
 
+/// Ruling R8 (2026-12-05): eval and serve score at a registered window; two arms scored at
+/// different windows are not compared (an index without one is the pre-R8 layout and is not checked).
+#[test]
+fn arms_scored_at_different_windows_are_not_compared() {
+    let dir = scratch("compare-window");
+    let rows = vec![
+        row(4, "career.jd_role_fit", 2),
+        row(9, "career.jd_work_mode", 3),
+    ];
+    let l = vec![vec![1.0, 2.0], vec![3.0, 1.0, 0.0]];
+    write_arm(&dir, "A", "val", &rows, &l, &json!({"window_tokens": 4096})).unwrap();
+    write_arm(&dir, "B", "val", &rows, &l, &json!({"window_tokens": 2048})).unwrap();
+    write_arm(&dir, "C", "val", &rows, &l, &json!({"window_tokens": 4096})).unwrap();
+    write_arm(
+        &dir,
+        "D",
+        "val",
+        &rows,
+        &l,
+        &json!({"window_tokens": "4096"}),
+    )
+    .unwrap();
+    let read = |n: &str| {
+        read_arm(
+            &dir.join(format!("{n}.index.json")),
+            &dir.join(format!("{n}.logits.f32")),
+            None,
+        )
+    };
+    let (a, b, c) = (read("A").unwrap(), read("B").unwrap(), read("C").unwrap());
+    let err = compare_arms(&a, &b).expect_err("arms at different windows were compared");
+    assert!(err.contains("window"), "{err}");
+    assert!(compare_arms(&a, &c).is_ok());
+    assert!(read("D").is_err(), "a window that is not a count was read");
+}
+
 /// Different row counts are refused by name, before any per-row field is compared.
 #[test]
 fn arms_with_different_row_counts_are_refused_by_count() {

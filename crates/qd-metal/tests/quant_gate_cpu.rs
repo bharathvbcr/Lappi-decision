@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 const ROLE: &str = "career.jd_role_fit";
 const WORK: &str = "career.jd_work_mode";
+/// Ruling R8: eval and serve score at 4,096 tokens; the fixtures register that window.
+const WINDOW: u64 = 4096;
 
 fn scratch(name: &str) -> PathBuf {
     let dir =
@@ -65,7 +67,8 @@ fn arm(
     readout: &str,
     logits: &[Vec<f32>],
 ) -> Arm {
-    let extra = json!({"rows_sha256": rows_sha, "readout_id": readout, "model_sha256": model});
+    let extra = json!({"rows_sha256": rows_sha, "readout_id": readout, "model_sha256": model,
+                       "window_tokens": WINDOW});
     let sha = write_arm(dir, name, "val", &letter_rows_of(gold), logits, &extra).unwrap();
     read_arm(
         &dir.join(format!("{name}.index.json")),
@@ -78,6 +81,7 @@ fn arm(
 fn spec(flip: Bound, ece: Bound) -> GateSpec {
     GateSpec {
         readout: "letter".into(),
+        window_tokens: WINDOW,
         precisions: vec!["q8".into(), "q4".into()],
         flip_rate: flip,
         ece_difference: ece,
@@ -511,6 +515,7 @@ fn the_registration_block_is_read_strictly() {
     let good = json!({
         "format": "qd-d3-quant-gate.v1",
         "readout": "letter",
+        "window_tokens": 4096,
         "precisions": ["q8", "q4"],
         "flip_rate": {"floor_multiple": 1.0, "plus": 0.0},
         "ece_difference": {"floor_multiple": 1.0, "plus": 0.005},
@@ -621,6 +626,7 @@ fn gate_block(flip_plus: f64, ece_plus: f64) -> Value {
     json!({
         "format": "qd-d3-quant-gate.v1",
         "readout": "letter",
+        "window_tokens": 4096,
         "precisions": ["q8", "q4"],
         "flip_rate": {"floor_multiple": 1.0, "plus": flip_plus},
         "ece_difference": {"floor_multiple": 1.0, "plus": ece_plus},
@@ -702,4 +708,61 @@ fn the_binary_refuses_with_exit_2_without_a_registered_bound_or_a_noise_floor() 
     assert_eq!(code, 2);
     assert_eq!(v, Value::Null);
     assert!(err.contains("noise floor"), "{err}");
+}
+
+// --- ruling R8: the scoring window is registered, and arms at another window are refused --------
+
+/// An arm like the fixture's, scored at another window.
+fn arm_at_window(f: &Fixture, name: &str, model: &str, window: Value) -> Arm {
+    let extra = json!({"rows_sha256": f.rows_sha, "readout_id": "letter", "model_sha256": model,
+                       "window_tokens": window});
+    let sha = write_arm(
+        &f.dir,
+        name,
+        "val",
+        &letter_rows_of(&f.gold),
+        &base_logits(&[]),
+        &extra,
+    )
+    .unwrap();
+    read_arm(
+        &f.dir.join(format!("{name}.index.json")),
+        &f.dir.join(format!("{name}.logits.f32")),
+        Some(&sha),
+    )
+    .unwrap()
+}
+
+#[test]
+fn an_arm_scored_at_another_window_is_refused() {
+    let f = fixture("window-other");
+    let mut s = seeds(&f, &[("q8", vec![]), ("q4", vec![])], true);
+    s[1].quant.insert(
+        "q4".into(),
+        arm_at_window(&f, "q4-2048", &"9".repeat(64), json!(2048)),
+    );
+    let err = evaluate(&ok_spec(), &f.rows_sha, &f.gold, &s).unwrap_err();
+    assert!(err.contains("window"), "{err}");
+}
+
+#[test]
+fn an_arm_without_a_recorded_window_is_refused() {
+    let f = fixture("window-none");
+    let mut s = seeds(&f, &[("q8", vec![]), ("q4", vec![])], true);
+    s[0].bf16 = arm_at_window(&f, "bf16-nowin", &"7".repeat(64), Value::Null);
+    let err = evaluate(&ok_spec(), &f.rows_sha, &f.gold, &s).unwrap_err();
+    assert!(err.contains("window"), "{err}");
+}
+
+#[test]
+fn the_registration_block_must_carry_the_scoring_window() {
+    let mut b = gate_block(0.0, 0.0);
+    assert_eq!(parse_spec(&b).unwrap().window_tokens, 4096);
+    b.as_object_mut().unwrap().remove("window_tokens");
+    assert!(parse_spec(&b).is_err());
+    for bad in [json!(0), json!(-1), json!(4096.5), json!("4096")] {
+        let mut b = gate_block(0.0, 0.0);
+        b["window_tokens"] = bad.clone();
+        assert!(parse_spec(&b).is_err(), "{bad}");
+    }
 }

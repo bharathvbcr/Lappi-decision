@@ -1,0 +1,230 @@
+mac_heavy: 2026-12-05T00:51:48Z 'lane-i-verify4' waiting 0s for the lock; holder: label=lane-w-verify2 pid=36502 start=2026-12-05T00:50:59Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T00:53:48Z 'lane-i-verify4' waits without the lock: machine busy (load 28.99, max 24; 1069 processes, max 2500)
+mac_heavy: 2026-12-05T00:56:49Z 'lane-i-verify4' waiting 300s for the lock; holder: label=lane-x-verify2 pid=31379 start=2026-12-05T00:55:26Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T01:01:50Z 'lane-i-verify4' waiting 600s for the lock; holder: label=e2-gen1 pid=50778 start=2026-12-05T00:59:46Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T01:02:30Z 'lane-i-verify4' waits without the lock: machine busy (load 24.26, max 24; 1090 processes, max 2500)
+mac_heavy: 2026-12-05T01:03:30Z 'lane-i-verify4' holds the lock (waited 700s; load 22.04, 1079 processes); running: bash /private/tmp/claude-501/s/254037474184/scratchpad/lane-i-batch5.sh
+STEP test-qd-metal
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 13.07s
+     Running unittests src/lib.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/2594301561e5584f/out/qd_metal-2594301561e5584f)
+
+running 48 tests
+test backend::tests::continuation_ids_refuses_a_merged_boundary_and_an_empty_suffix ... ignored, needs the model snapshot's tokenizer
+test backend::tests::the_backend_handle_is_send_and_sync ... ok
+test backend::tests::the_batch_path_is_only_two_readonly_letter_queries_of_equal_rows ... ok
+test decision::tests::equal_length_passes_pack_as_one_batch_and_unequal_ones_do_not ... ok
+test decision::tests::the_bench_score_row_does_not_wrap ... ok
+test backend::tests::a_changed_digest_changes_the_bytes_the_runtime_hashes ... ok
+test backend::tests::a_pointer_head_and_a_prefill_handle_are_refused_before_any_forward ... ok
+test decision::tests::statistics_are_min_and_median ... ok
+test backend::tests::unequal_or_empty_continuations_are_not_packed_and_the_score_row_does_not_wrap ... ok
+test choice::tests::one_prefill_scores_four_slots_in_full_precision ... ok
+test decision::tests::bad_arguments_are_refused_not_defaulted ... ok
+test backend::tests::state_record_round_trips_and_refuses_foreign_bytes ... ok
+test decision::tests::the_retired_arms_are_refused ... ok
+test decision::tests::a_repeated_t_is_refused ... ok
+test decision::tests::the_ruling_spelling_parses_and_defaults_are_the_rulings ... ok
+test decision::tests::interleaving_rotates_so_no_arm_always_runs_first ... ok
+test decision::tests::a_run_must_say_where_its_row_goes ... ok
+test ledger::tests::backbone_commit_is_the_python_spelling ... ok
+test ledger::tests::only_mac_qd_metal_ledgers_are_writable ... ok
+test decision::tests::the_runtime_is_a_run_flag_defaulting_to_the_workers ... ok
+test decision::tests::the_bench_context_is_the_frozen_v1_file ... ok
+test ledger::tests::recipe_hash_is_the_sha256_of_pythons_dumps ... ok
+test decision::tests::the_second_pass_is_the_runtimes_permuted_suffix ... ok
+test ledger::tests::a_tree_digest_moves_with_head_and_with_each_dirty_file ... ok
+test config::tests::parses_the_2b_config ... ok
+test model::digest_record_tests::prefix_state_bytes_match_the_measured_states ... ok
+test model::digest_record_tests::the_scratch_of_a_default_max_tokens_state_is_kept ... ok
+test model::digest_record_tests::the_v1_record_matches_an_independent_oracle ... ok
+test parity_row::tests::a_nan_is_counted_wherever_main_parity_would_have_hidden_it ... ok
+test parity_row::tests::worst_refuses_to_fold_a_missing_value_into_zero ... ok
+test choice::tests::a_release_without_choice_heads_loads_none_and_int8_is_refused ... ok
+test tokenizer::tests::answer_rows_end_on_noul ... ok
+test weights::tests::attn_packing_agrees_with_the_layout_getters ... ok
+test weights::tests::norms_are_offset_by_one ... ok
+test weights::tests::gdn_packing_agrees_with_the_layout_getters ... ok
+test weights::tests::weight_hash_is_order_independent_and_name_sensitive ... ok
+test weights::tests::transpose_puts_out_features_on_columns ... ok
+test config::tests::refuses_what_the_kernels_do_not_implement ... ok
+test weights::tests::the_2b_reads_exactly_its_320_text_tensors ... ok
+test safetensors::tests::refuses_truncated_files ... ok
+test safetensors::tests::reads_tensors_and_widens_to_f32 ... ok
+test ledger::tests::build_output_is_named_not_hashed_and_a_source_tree_is_hashed_by_content ... ok
+test choice::tests::one_prefill_yields_four_full_precision_slot_scores ... ok
+test safetensors::tests::refuses_malformed_headers ... ok
+test backend::tests::continuation_ids_refuses_empty_overflow_mismatch_and_a_non_continuation ... ok
+test tokenizer::tests::untrusted_text_does_not_emit_an_added_tool_call_token ... ok
+test decision::tests::the_context_search_never_asks_render_for_more_than_its_cap ... ok
+test ledger::tests::the_running_tessl_checkout_is_readable ... ok
+
+test result: ok. 47 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running unittests src/bin/letter_logits.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/f5a6fbbf348d51fd/out/qd_metal_letter_logits-f5a6fbbf348d51fd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/quant_gate.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/7cb775459f0bb749/out/qd_metal_quant_gate-7cb775459f0bb749)
+
+running 1 test
+test tests::the_peak_footprint_line_of_time_l_is_read ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/letter_rows_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/f572082ae6906246/out/letter_rows_cpu-f572082ae6906246)
+
+running 16 tests
+test the_bf16_state_readout_is_the_torch_dot_in_f32 ... ok
+test eval_rows_and_gate_rows_parse_and_no_label_is_kept ... ok
+test latency_percentiles_are_nearest_rank ... ok
+test rows_under_a_held_out_segment_need_an_output_under_one ... ok
+test the_writer_refuses_what_it_cannot_lay_out ... ok
+test bad_rows_are_refused ... ok
+test the_rows_file_must_hash_to_its_pin ... ok
+test an_arm_reads_back_what_write_arm_wrote_and_a_pin_binds_it ... ok
+test the_arm_file_is_n_by_kmax_with_minus_inf_past_k_and_is_never_overwritten ... ok
+test a_shift_shared_by_every_option_moves_rel_l2_but_no_log_probability ... ok
+test arms_over_different_rows_are_not_compared ... ok
+test arms_with_different_row_counts_are_refused_by_count ... ok
+test the_comparison_follows_its_stated_definitions ... ok
+test arms_scored_on_different_rows_files_are_not_compared ... ok
+test the_torch_scorers_index_is_read_and_a_bad_layout_is_refused ... ok
+test arms_scored_at_different_windows_are_not_compared ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+
+     Running tests/quant_gate_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/17098ae30f144574/out/quant_gate_cpu-17098ae30f144574)
+
+running 22 tests
+test eval_rows_without_labels_are_not_gold ... ok
+test a_label_outside_the_arms_options_is_refused ... ok
+test the_registration_block_is_read_strictly ... ok
+test ece_matches_a_hand_worked_fixture ... ok
+test the_registration_block_must_carry_the_scoring_window ... ok
+test a_missing_or_extra_precision_is_refused ... ok
+test flips_inside_the_floor_are_within_the_bound ... ok
+test fewer_than_three_seeds_is_refused_for_want_of_a_noise_floor ... ok
+test a_seeded_flip_fixture_reports_its_flip_counts_exactly_and_fails ... ok
+test an_arm_under_another_readout_is_refused ... ok
+test an_arm_with_another_row_count_is_refused ... ok
+test a_quantised_arm_carrying_its_seeds_bf16_model_pin_is_refused ... ok
+test a_tight_ece_bound_fails_on_ece_alone ... ok
+test the_gate_reuses_letter_rows_compare_for_its_flips ... ok
+test an_arm_scored_on_other_rows_is_refused ... ok
+test an_arm_scored_at_another_window_is_refused ... ok
+test an_arm_without_a_recorded_window_is_refused ... ok
+test without_measured_peak_and_latency_rows_there_is_no_admission_verdict ... ok
+test a_repeated_bf16_arm_is_refused_since_it_would_make_a_zero_floor ... ok
+test the_binary_fails_a_seeded_flip_fixture_with_exit_1_and_exact_counts ... ok
+test the_binary_refuses_with_exit_2_without_a_registered_bound_or_a_noise_floor ... ok
+test the_binary_reads_within_bound_with_exit_0_and_not_run_with_exit_3 ... ok
+
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+EXIT test-qd-metal 0
+STEP clippy
+    Checking qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 6.10s
+EXIT clippy 0
+STEP check-dependents
+    Checking qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Checking qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-export)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.58s
+EXIT check-dependents 0
+STEP doc
+ Documenting qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+error: public documentation for `model` links to private item `concat_kv`
+  --> crates/qd-metal/src/model.rs:47:61
+   |
+47 | //! (`attn_prefix_rows`, tessl 7095bec). The only copy is [`concat_kv`], and only when a
+   |                                                             ^^^^^^^^^ this item is private
+   |
+   = note: this link will resolve properly if you pass `--document-private-items`
+   = note: `-D rustdoc::private-intra-doc-links` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::private_intra_doc_links)]`
+
+error: public documentation for `digest` links to private item `digest_v1`
+   --> crates/qd-metal/src/model.rs:215:78
+    |
+215 |     /// buffer's tag, length and SHA-256, in a fixed order (the v1 record, [`digest_v1`]). Reading
+    |                                                                              ^^^^^^^^^ this item is private
+    |
+    = note: this link will resolve properly if you pass `--document-private-items`
+
+error: unresolved link to `\compare_arms\`
+ --> crates/qd-metal/src/quant_gate.rs:6:45
+  |
+6 | //! compares them with the one comparator, [\`compare_arms\`]: a flip is an argmax disagreement
+  |                                             ^^^^^^^^^^^^^^^ no item named `\compare_arms\` in scope
+  |
+  = help: there's a similarly named item `compare_arms`
+  = help: to escape `[` and `]` characters, add '\' before them like `\[` or `\]`
+  = note: `-D rustdoc::broken-intra-doc-links` implied by `-D warnings`
+  = help: to override `-D warnings` add `#[allow(rustdoc::broken_intra_doc_links)]`
+
+error: unresolved link to `\arm_ece\`
+  --> crates/qd-metal/src/quant_gate.rs:11:17
+   |
+11 | //! * **ECE.** [\`arm_ece\`]: J1's definition (\`campaign/job-model-preregistered.json\`
+   |                 ^^^^^^^^^^ no item named `\arm_ece\` in scope
+   |
+   = help: there's a similarly named item `arm_ece`
+   = help: to escape `[` and `]` characters, add '\' before them like `\[` or `\]`
+
+error: unresolved link to `\qd_runtime::calibration_fit::ece_equal_mass\`
+  --> crates/qd-metal/src/quant_gate.rs:13:8
+   |
+13 | //!   [\`qd_runtime::calibration_fit::ece_equal_mass\`]. An optional per-slot temperature is
+   |        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ no item named `\qd_runtime` in scope
+
+error: unresolved link to `\GateSpec\`
+  --> crates/qd-metal/src/quant_gate.rs:21:36
+   |
+21 | //! * **Bound.** Not chosen here: [\`GateSpec\`] comes from the registration's block
+   |                                    ^^^^^^^^^^^ no item named `\GateSpec\` in scope
+   |
+   = help: there's a similarly named item `GateSpec`
+   = help: to escape `[` and `]` characters, add '\' before them like `\[` or `\]`
+
+error: unresolved link to `\parse_spec\`
+  --> crates/qd-metal/src/quant_gate.rs:22:9
+   |
+22 | //!   ([\`parse_spec\`]). A metric is within when its worst seed is at most
+   |         ^^^^^^^^^^^^^ no item named `\parse_spec\` in scope
+   |
+   = help: there's a similarly named item `parse_spec`
+   = help: to escape `[` and `]` characters, add '\' before them like `\[` or `\]`
+
+error: unresolved link to `\POOLED\`
+   --> crates/qd-metal/src/quant_gate.rs:329:54
+    |
+329 | /// One precision's figures in one scope (a slot or [\`POOLED\`]), per seed in seed order.
+    |                                                      ^^^^^^^^^ no item named `\POOLED\` in scope
+    |
+    = help: there's a similarly named item `POOLED`
+    = help: to escape `[` and `]` characters, add '\' before them like `\[` or `\]`
+
+error: table row has too many columns
+  --> crates/qd-metal/src/weights.rs:15:77
+   |
+15 | //! | `in_proj_{qkv,z,b,a}` | one bf16 `[in, width]` | `GdnProjLayout`: `[q | k | v | z | b | a]` |
+   |                                                                             ^ any content after this column divider is discarded
+   |
+   = help: to escape `|` characters in tables, add a `\` before them like `\|`
+   = note: `-D rustdoc::invalid-markdown-table` implied by `-D warnings`
+   = help: to override `-D warnings` add `#[allow(rustdoc::invalid_markdown_table)]`
+
+error: table row has too many columns
+  --> crates/qd-metal/src/weights.rs:16:86
+   |
+16 | ... width]` | `AttnProjLayout`: `[q+gate | k | v]`; `q_proj`'s rows are already `[D q, D gate]` per head (`view(..., -1, head_dim * ...
+   |                                          ^ any content after this column divider is discarded
+   |
+   = help: to escape `|` characters in tables, add a `\` before them like `\|`
+
+error: could not document `qd-metal`
+EXIT doc 101
+mac_heavy: 2026-12-05T01:04:00Z 'lane-i-verify4' finished with exit 0

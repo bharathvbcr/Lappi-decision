@@ -485,6 +485,9 @@ pub struct Arm {
     pub readout_id: Option<String>,
     /// The scored weights file's pin (`model_sha256` in the index).
     pub model_sha256: Option<String>,
+    /// The token window the rows were scored at (`window_tokens` in the index; ruling R8 registers
+    /// 4,096 for eval and serve). `None` for an index written before the window was recorded.
+    pub window_tokens: Option<u64>,
 }
 
 fn usize_list(index: &Value, key: &str) -> Result<Vec<usize>, String> {
@@ -640,6 +643,15 @@ pub fn read_arm(index: &Path, logits: &Path, expect_sha256: Option<&str>) -> Res
         rows_sha256: opt_str("rows_sha256")?,
         readout_id: opt_str("readout_id")?,
         model_sha256: opt_str("model_sha256")?,
+        window_tokens: match iv.get("window_tokens") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(v.as_u64().filter(|w| *w > 0).ok_or_else(|| {
+                format!(
+                    "{}: window_tokens is {v}, not a positive count",
+                    index.display()
+                )
+            })?),
+        },
     })
 }
 
@@ -745,8 +757,8 @@ fn rel_l2(a: &[f64], b: &[f64]) -> (f64, f64, f64) {
 }
 
 /// Compare `a` with `reference` row by row. Refused unless both read the same rows in the same
-/// order: the same row count, ordinals, slots and k, and, when both indexes name the rows file
-/// they were scored on, the same rows file.
+/// order: the same row count, ordinals, slots and k, and, when both indexes name them, the same
+/// rows file and the same scoring window.
 pub fn compare_arms(a: &Arm, reference: &Arm) -> Result<ParityReport, String> {
     let is_d17 = |x: &Arm| x.format == D17_LOGITS_FORMAT;
     if is_d17(a) != is_d17(reference) {
@@ -768,6 +780,13 @@ pub fn compare_arms(a: &Arm, reference: &Arm) -> Result<ParityReport, String> {
     {
         return Err(format!(
             "the two arms were scored on different rows files ({x} and {y})"
+        ));
+    }
+    if let (Some(x), Some(y)) = (a.window_tokens, reference.window_tokens)
+        && x != y
+    {
+        return Err(format!(
+            "the two arms were scored at different windows ({x} and {y} tokens)"
         ));
     }
     if a.ordinals != reference.ordinals {
