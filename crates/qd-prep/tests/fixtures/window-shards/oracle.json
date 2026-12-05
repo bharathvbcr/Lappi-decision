@@ -1,0 +1,122 @@
+{
+ "answer_ids": [
+  65,
+  66,
+  67,
+  68,
+  69,
+  70,
+  71,
+  72,
+  73,
+  74,
+  75,
+  76,
+  77,
+  78,
+  79,
+  80,
+  90
+ ],
+ "corpus_rev": "oracle-rev-0000000000000000000000000000000000",
+ "exclusions_sha256": "e24cd29c51870bfa77e8230576691d78631c0ffc75e7f8bbb5c719f5837c9fdb",
+ "sets": {
+  "jd": {
+   "families": [
+    [
+     "career.jd_role_fit",
+     "implements_claim"
+    ],
+    [
+     "career.jd_role_fit",
+     "in_scope"
+    ],
+    [
+     "career.jd_role_fit",
+     "intent"
+    ],
+    [
+     "career.jd_seniority",
+     "implements_claim"
+    ],
+    [
+     "career.jd_seniority",
+     "in_scope"
+    ],
+    [
+     "career.jd_seniority",
+     "intent"
+    ],
+    [
+     "career.jd_sponsorship",
+     "implements_claim"
+    ],
+    [
+     "career.jd_sponsorship",
+     "in_scope"
+    ],
+    [
+     "career.jd_sponsorship",
+     "intent"
+    ],
+    [
+     "career.jd_work_mode",
+     "implements_claim"
+    ],
+    [
+     "career.jd_work_mode",
+     "in_scope"
+    ],
+    [
+     "career.jd_work_mode",
+     "intent"
+    ]
+   ],
+   "loss_weight_sha256": "",
+   "manifest": "data/pool/train-jd.json",
+   "n_sequences": 62,
+   "shard_hash": "9c9f9a2c34ede28210a31a81f217e5c71200eba86861692c85d7eb491f07e833"
+  },
+  "unit": {
+   "families": [
+    [
+     "code.commit_intent",
+     "implements_claim"
+    ],
+    [
+     "intent.classification",
+     "intent"
+    ],
+    [
+     "intent.in_scope",
+     "in_scope"
+    ]
+   ],
+   "loss_weight_sha256": "",
+   "manifest": "data/pool/train.json",
+   "n_sequences": 62,
+   "shard_hash": "8490079b5c66e862eab0c8da0d1622bf20551e7e1671f519f176ea6e17c8c2e9"
+  },
+  "weighted": {
+   "families": [
+    [
+     "code.commit_intent",
+     "implements_claim"
+    ],
+    [
+     "intent.classification",
+     "intent"
+    ],
+    [
+     "intent.in_scope",
+     "in_scope"
+    ]
+   ],
+   "loss_weight_sha256": "34b5f94a4b9f98552cfc8fec8e5bac4ad80079ba9807b752e6485e5d0996bff6",
+   "manifest": "data/pool/train.json",
+   "n_sequences": 62,
+   "shard_hash": "0d10bfb4d2b586a89d11248dae57176a2aa938086deaf2aaff97f573494e6a15"
+  }
+ },
+ "vocab_size": 256
+}

@@ -844,6 +844,7 @@ dependencies = [
  "clap",
  "qd-lang",
  "qd-runtime",
+ "qd-train",
  "serde_json",
 ]
 

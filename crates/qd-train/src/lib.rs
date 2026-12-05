@@ -29,6 +29,7 @@ pub mod objective;
 pub mod posting_head;
 pub mod pyjson;
 pub mod remap;
+pub mod shard_writer;
 pub mod shards;
 pub mod span_head;
 pub mod supervision;

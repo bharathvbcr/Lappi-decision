@@ -1,0 +1,15 @@
+{
+  "format": "qd-window-rows.v1",
+  "max_kept_tokens": 1617,
+  "note": "oracle fixture: synthetic rows, ids from the Python writer",
+  "registration_sha256": "4f665c3cc4fbad91c09af87480b010888d8af9e0132de5ec4e57e90d8e393905",
+  "rows": 62,
+  "rows_in_sha256": "2222163151ef4985cc3dc16fc84a8e81f626679bad23150f903685e6e50f372d",
+  "rows_out_sha256": "2222163151ef4985cc3dc16fc84a8e81f626679bad23150f903685e6e50f372d",
+  "tokenizer_sha256": "8c205a5663049d6e0d103a145e9950d1bd48d42986a7f18cd8c1b15464453cae",
+  "tokens_cut_total": 0,
+  "truncated_rows": 0,
+  "window_jsonl_sha256": "3677e84b12c3a81768a89015f329ef80b29764bc404257e9ce140278e81f00b8",
+  "window_path": "train",
+  "window_tokens": 2048
+}
