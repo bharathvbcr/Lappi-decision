@@ -700,3 +700,77 @@ fn a_dry_run_set_opens_through_the_trainers_reader() {
         reader.header().shard_hash().expect("hash")
     );
 }
+
+// --- eval pre-passes (lane INT3): the same checks, label-free rows -----------------------------
+
+/// The `jd` set's pre-pass made an eval one: no label and no loss weight, a split on every row,
+/// and the eval path in the summary.
+fn eval_files() -> Files {
+    let mut f = load("jd");
+    for r in &mut f.rows {
+        r.remove("label");
+        r.remove("loss_weight");
+        r.insert("split".into(), "val".into());
+    }
+    f.summary.insert("window_path".into(), "eval".into());
+    f
+}
+
+fn check_eval(f: &Files, tag: &str) -> Result<window_shards::CheckedEvalPrepass, String> {
+    let fam = families("jd");
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    window_shards::check_eval_prepass(&save(f, tag, true), &fam_ref)
+}
+
+#[test]
+fn an_eval_pre_pass_reads_back_its_ids_k_and_split_with_no_label() {
+    let f = eval_files();
+    let got = check_eval(&f, "eval-control").expect("a label-free eval pre-pass is admitted");
+    assert_eq!(got.rows.len(), f.rows.len());
+    for ((r, row), win) in got.rows.iter().zip(&f.rows).zip(&f.windows) {
+        assert_eq!(Some(r.row_id.as_str()), row["row_id"].as_str());
+        assert_eq!(Some(r.family.as_str()), row["slot"].as_str());
+        assert_eq!(Some(r.k), row["k"].as_u64());
+        assert_eq!(r.split, "val");
+        let ids: Vec<u32> = win["slots"][0]["ids"]
+            .as_array()
+            .expect("ids")
+            .iter()
+            .map(|v| u32::try_from(v.as_u64().expect("an id")).expect("a u32"))
+            .collect();
+        assert_eq!(
+            r.prompt_ids, ids,
+            "{}: the pre-pass's ids, unchanged",
+            r.row_id
+        );
+    }
+    // The training reader does not take an eval row: it has no label.
+    let fam = families("jd");
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let dir = save(&f, "eval-as-train", true);
+    let err = window_shards::check_prepass(&dir, &fam_ref)
+        .expect_err("an eval row is not a training row");
+    assert!(err.contains("loss_weight"), "{err}");
+}
+
+#[test]
+fn an_eval_row_carrying_a_label_or_a_loss_weight_is_refused() {
+    for (key, value) in [("label", Value::from(0)), ("loss_weight", Value::from(1.0))] {
+        let mut f = eval_files();
+        f.rows[1].insert(key.into(), value);
+        let err = check_eval(&f, &format!("eval-{key}")).expect_err("refused");
+        assert!(err.contains(&format!("carries {key:?}")), "{key}: {err}");
+    }
+}
+
+#[test]
+fn an_eval_row_without_a_split_or_a_summary_off_the_eval_path_is_refused() {
+    let mut f = eval_files();
+    f.rows[0].remove("split");
+    let err = check_eval(&f, "eval-split").expect_err("refused");
+    assert!(err.contains("split"), "{err}");
+    let mut f = eval_files();
+    f.summary.insert("window_path".into(), "train".into());
+    let err = check_eval(&f, "eval-path").expect_err("refused");
+    assert!(err.contains("window_path is \"train\""), "{err}");
+}
