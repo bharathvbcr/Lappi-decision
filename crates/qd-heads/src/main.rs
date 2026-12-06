@@ -1612,6 +1612,8 @@ fn main() -> ExitCode {
                         out: &out,
                         code_commit: &code_commit,
                     })?;
+                    // "synthetic" here is the manifest's count: synthetic by the source pin's
+                    // provenance, not measured per row (run_gate_rows's doc).
                     println!(
                         "r1-export (gate-rows): {} rows (0 real, {} synthetic, {} dropped as J4 \
                          floor); rows.jsonl sha256 {}",

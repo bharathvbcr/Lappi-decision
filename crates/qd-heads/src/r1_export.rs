@@ -1068,9 +1068,14 @@ fn registered_sha<'a>(reg: &'a Value, pointer: &str) -> Result<&'a str, String> 
 /// fixture slot's wire request over the row's context (the same render the train export's floor
 /// rows take), screened by [`zero_shot::build_prompt_from_context`], keys [`EVAL_ROW_KEYS`] with
 /// `source` `synthetic` and `split` [`GATE_SPLIT`], ready for `qd-window-rows --path eval`.
-/// It opens no pool report, agreed rows, exclusion list, held-out or val file. A row that is not
-/// synthetic (a `source` other than `synthetic`, or a posting key) refuses the whole export, by
-/// count. Written whole or not at all.
+/// It opens no pool report, agreed rows, exclusion list, held-out or val file. Written whole or not
+/// at all.
+///
+/// Synthetic-ness is established by provenance, not by this function: the generated floor's rows
+/// (`qd-job-floor.v1`) carry no `source` field, and they are synthetic because the file is the
+/// generator's output held to `source_rows_sha256`. The per-row check below refuses the whole
+/// export, by count, when a row is marked with a `source` other than `synthetic` or carries a
+/// posting key; it establishes nothing about an unmarked row, which it passes.
 pub fn run_gate_rows(io: &GateInputs<'_>) -> Result<GateSummary, String> {
     if check_held_out_path(io.out).is_ok() {
         return Err(format!(
@@ -1105,6 +1110,9 @@ pub fn run_gate_rows(io: &GateInputs<'_>) -> Result<GateSummary, String> {
         .map_err(|_| "the J4 floor rows are not UTF-8".to_owned())?;
     let (kept, dropped, _) = filter_gate_rows(io.gate_rows, floor, source_pin, kept_pin)?;
 
+    // Catches only a row explicitly marked otherwise (a `source` other than `synthetic`, or a
+    // posting key). An absent `source` passes: on a source-less floor this check proves nothing,
+    // and the rows are synthetic by the source pin above (provenance), not by this count.
     let total = kept.lines().count();
     let mut not_synthetic = 0usize;
     for (n, raw) in kept.lines().enumerate() {
@@ -1151,6 +1159,8 @@ pub fn run_gate_rows(io: &GateInputs<'_>) -> Result<GateSummary, String> {
         zero_shot::build_prompt_from_context(&tok, &added, r.spec, &r.context, false)
             .map_err(|e| format!("{}: {e}", r.at))?;
         *by_slot.entry(r.spec.task.clone()).or_default() += 1;
+        // `source` is written as `synthetic` for every row by the source pin's provenance; it is not
+        // read from the row (the floor's rows carry none).
         out.push(
             json!({"row_id": format!("gate:{:06}:{}", r.line, r.family),
                    "request": zero_shot::wire_request(r.spec, &r.context), "slot": r.spec.task,
@@ -1182,6 +1192,9 @@ pub fn run_gate_rows(io: &GateInputs<'_>) -> Result<GateSummary, String> {
         "counts": {
             "rows": out.len(),
             "by_slot": by_slot,
+            // Not a per-row measurement: every written row is counted as synthetic, by the
+            // source pin's provenance, and the per-row check above only refused rows marked
+            // otherwise. The field name is the export format's and is kept.
             "by_source": {"real": 0, "synthetic": out.len()},
             "dropped_as_j4_floor": dropped,
         },
