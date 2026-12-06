@@ -22,6 +22,9 @@ use qd_train::score_door::{
 };
 use serde_json::{Map, Value, json};
 
+/// One edit to a registration or summary, applied before the door is asked again.
+type Edit = Box<dyn Fn(&mut Value)>;
+
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const WINDOW: u64 = 4096;
 const N_LINES: usize = 5;
@@ -398,7 +401,7 @@ fn a_pinned_synthetic_gate_set_opens_off_the_mac() {
 #[test]
 fn each_pin_moved_alone_is_refused() {
     let g = gate("pins-moved");
-    let moves: Vec<(&str, Box<dyn Fn(&mut Value)>)> = vec![
+    let moves: Vec<(&str, Edit)> = vec![
         (
             "prepass/summary_sha256",
             Box::new(|v: &mut Value| v["prepass"]["summary_sha256"] = json!(OTHER_SHA)),
@@ -542,7 +545,7 @@ fn each_recorded_value_moved_alone_is_refused() {
 #[test]
 fn pending_absent_uppercase_and_malformed_pins_are_refused() {
     let g = gate("pin-forms");
-    let cases: Vec<(&str, ScoreRefusal, Box<dyn Fn(&mut Value)>)> = vec![
+    let cases: Vec<(&str, ScoreRefusal, Edit)> = vec![
         (
             "whole pin PENDING",
             ScoreRefusal::PinPending,
