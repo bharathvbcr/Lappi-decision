@@ -163,7 +163,7 @@
           "DC-1a": 31,
           "DC-1b": 11
         },
-        "sha256": "PENDING: sha256 of the 42-entry exclusion list r1-export reads; filled by the pins amendment. r1-export compares the list's sha256 with this pin: a sha256 that differs refuses, and a PENDING pin is accepted only while this file is a draft (the export manifest then records the pin as pending). The list is rebuilt by the recovered generator in a named pass (R1-EXCL-1); that rebuild reads held-out split placements (keys, no row text). It is accepted only if its sha256 equals the recorded a56b48b7ff0e5c1c867499fdd2f1a8bbeed9612acd021660913144890e9a8cd6; otherwise the pass stops and reports."
+        "sha256": "a56b48b7ff0e5c1c867499fdd2f1a8bbeed9612acd021660913144890e9a8cd6"
       },
       "rows_sha256": "PENDING: rows.jsonl sha256 of r1-export at this registration's code commit; filled by the Mac-only r1-export run of the pins step",
       "manifest_sha256": "PENDING: manifest.json sha256 of that export; filled by the same run",
