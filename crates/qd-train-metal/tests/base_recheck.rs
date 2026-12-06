@@ -39,8 +39,9 @@ fn plan() -> Preflight {
     }
 }
 
-fn refused(d: &std::path::Path, base: provider::HashedBase) -> String {
-    match provider::open_full(&snapshot(d), base, Operands::ExactF32, 16, &[16], &plan()) {
+/// The snapshot is the one the run took before the change: a grown file no longer parses as one.
+fn refused(snap: &Snapshot, base: provider::HashedBase) -> String {
+    match provider::open_full(snap, base, Operands::ExactF32, 16, &[16], &plan()) {
         Ok(_) => panic!("a base changed after its hash opened"),
         Err(e) => e.to_string(),
     }
@@ -49,14 +50,15 @@ fn refused(d: &std::path::Path, base: provider::HashedBase) -> String {
 #[test]
 fn a_base_grown_after_its_hash_is_refused_before_the_device_opens() {
     let d = scratch("grown");
-    let base = provider::hashed_base(&snapshot(&d)).unwrap();
+    let snap = snapshot(&d);
+    let base = provider::hashed_base(&snap).unwrap();
     std::fs::OpenOptions::new()
         .append(true)
         .open(d.join("init.safetensors"))
         .unwrap()
         .write_all(b" ")
         .unwrap();
-    let e = refused(&d, base);
+    let e = refused(&snap, base);
     assert!(e.contains("changed since it was hashed"), "{e}");
 }
 
@@ -66,7 +68,8 @@ fn a_base_grown_after_its_hash_is_refused_before_the_device_opens() {
 fn a_base_swapped_for_a_same_size_file_with_the_old_mtime_is_refused() {
     let d = scratch("swapped");
     let path = d.join("init.safetensors");
-    let base = provider::hashed_base(&snapshot(&d)).unwrap();
+    let snap = snapshot(&d);
+    let base = provider::hashed_base(&snap).unwrap();
     let old_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
     let mut bytes = std::fs::read(&path).unwrap();
     let last = bytes.len() - 1;
@@ -80,6 +83,6 @@ fn a_base_swapped_for_a_same_size_file_with_the_old_mtime_is_refused() {
         .set_modified(old_mtime)
         .unwrap();
     std::fs::rename(&tmp, &path).unwrap();
-    let e = refused(&d, base);
+    let e = refused(&snap, base);
     assert!(e.contains("changed since it was hashed"), "{e}");
 }
