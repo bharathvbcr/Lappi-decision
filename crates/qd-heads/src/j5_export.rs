@@ -327,7 +327,7 @@ fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
 }
 
 /// `Err` unless `bytes` hash to `want`.
-fn held_to_pin(what: &str, bytes: &[u8], want: &str) -> Result<(), String> {
+pub(crate) fn held_to_pin(what: &str, bytes: &[u8], want: &str) -> Result<(), String> {
     let got = sha256_hex(bytes);
     if got == want {
         Ok(())
@@ -578,6 +578,27 @@ fn gate_text(gate: &Path, floor: &str, pins: &Pins) -> Result<(String, u64), Str
         .gate
         .as_ref()
         .ok_or("the registration pins no gate rows (its gate amendment is absent)")?;
+    let (kept, dropped, n_slot) = filter_gate_rows(gate, floor, &gp.generated, &gp.filtered)?;
+    if n_slot != gp.n_slot {
+        return Err(format!(
+            "the filtered gate rows count {n_slot:?} per family, not the pinned {:?}",
+            gp.n_slot
+        ));
+    }
+    Ok((kept, dropped))
+}
+
+/// The generated gate floor at `gate` less every row whose context the J4 floor `floor` holds
+/// (context_sha256 recomputed and held to each line's own): the generated file held to
+/// `generated`, the kept lines (in file order, each with its newline) to `filtered`. Returns the
+/// kept text, the dropped count and the kept rows per family. j5-export's gate rows and
+/// r1-export's gate-rows scope both read the gate floor through this.
+pub(crate) fn filter_gate_rows(
+    gate: &Path,
+    floor: &str,
+    generated: &str,
+    filtered: &str,
+) -> Result<(String, u64, BTreeMap<String, u64>), String> {
     let mut j4 = std::collections::HashSet::new();
     for (n, raw) in floor.lines().enumerate() {
         let at = format!("floor rows line {}", n + 1);
@@ -585,7 +606,7 @@ fn gate_text(gate: &Path, floor: &str, pins: &Pins) -> Result<(String, u64), Str
         j4.insert(context_sha(&v, &at)?);
     }
     let bytes = read(gate, MAX_ROWS_BYTES, "the gate rows")?;
-    held_to_pin("the gate rows", &bytes, &gp.generated)?;
+    held_to_pin("the gate rows", &bytes, generated)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| "the gate rows are not UTF-8".to_owned())?;
     let (mut kept, mut dropped) = (String::new(), 0u64);
     let mut n_slot: BTreeMap<String, u64> = BTreeMap::new();
@@ -600,14 +621,8 @@ fn gate_text(gate: &Path, floor: &str, pins: &Pins) -> Result<(String, u64), Str
         kept.push_str(raw);
         kept.push('\n');
     }
-    held_to_pin("the filtered gate rows", kept.as_bytes(), &gp.filtered)?;
-    if n_slot != gp.n_slot {
-        return Err(format!(
-            "the filtered gate rows count {n_slot:?} per family, not the pinned {:?}",
-            gp.n_slot
-        ));
-    }
-    Ok((kept, dropped))
+    held_to_pin("the filtered gate rows", kept.as_bytes(), filtered)?;
+    Ok((kept, dropped, n_slot))
 }
 
 /// One validated floor-format line (`qd-job-floor.v1`), as [`for_each_floor_row`] hands it on.

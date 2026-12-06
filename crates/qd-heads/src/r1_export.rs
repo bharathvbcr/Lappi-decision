@@ -54,8 +54,8 @@ use qd_prep::synth_career;
 use serde_json::{Value, json};
 
 use crate::j5_export::{
-    self, PoolPaths, for_each_floor_row, for_each_pool_row, index_path, project, read,
-    registration_row_pins, slot_of_family, text_of, write_with_index,
+    self, PoolPaths, filter_gate_rows, for_each_floor_row, for_each_pool_row, held_to_pin,
+    index_path, project, read, registration_row_pins, slot_of_family, text_of, write_with_index,
 };
 use crate::zero_shot;
 
@@ -1011,6 +1011,201 @@ pub fn run_eval(io: &EvalInputs<'_>) -> Result<EvalSummary, String> {
     Ok(EvalSummary {
         rows: out.len() as u64,
         by_slot,
+        rows_sha256,
+    })
+}
+
+/// Where a registration pins the gate-row set: the only rows a scorer may open off the Mac,
+/// admitted by these pins through the score door.
+pub const GATE_ROWS_PIN: &str = "/device_and_trainer/gate_rows";
+/// The `split` a gate row states (an eval row's key, with this value).
+pub const GATE_SPLIT: &str = "gate-rows";
+/// Where a registration pins the J4 floor the gate floor is filtered against.
+const J4_FLOOR_PIN: &str = "/rows/train_synthetic/rows_sha256";
+
+/// What one gate-rows export reads and writes.
+pub struct GateInputs<'a> {
+    /// The registration whose [`GATE_ROWS_PIN`] pins the source and its filter; hashed into the
+    /// manifest.
+    pub registration: &'a Path,
+    pub tokenizer: &'a Path,
+    /// The generated gate floor (`qd-job-floor.v1`), held to `source_rows_sha256`.
+    pub gate_rows: &'a Path,
+    /// The J4 floor, held to `rows.train_synthetic.rows_sha256`: its contexts are filtered out.
+    pub floor_rows: &'a Path,
+    /// A new directory, not under a held-out path segment.
+    pub out: &'a Path,
+    pub code_commit: &'a str,
+}
+
+/// What a gate-rows export wrote, as counts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GateSummary {
+    pub rows: u64,
+    pub by_slot: BTreeMap<String, u64>,
+    pub dropped: u64,
+    pub rows_sha256: String,
+}
+
+/// One lowercase sha256 at `pointer` in the registration: absent, PENDING or any other form refuses.
+fn registered_sha<'a>(reg: &'a Value, pointer: &str) -> Result<&'a str, String> {
+    match reg.pointer(pointer) {
+        None | Some(Value::Null) => Err(format!("the registration states no pin at {pointer}")),
+        Some(Value::String(s)) if s.starts_with("PENDING") => Err(format!(
+            "the registration's pin at {pointer} is PENDING; a gate-rows export reads only a \
+             filled pin"
+        )),
+        Some(Value::String(s)) if is_lower_sha256(s) => Ok(s),
+        Some(_) => Err(format!(
+            "the registration's pin at {pointer} is not a lowercase sha256"
+        )),
+    }
+}
+
+/// Export the registration's gate rows as label-free eval rows: the generated gate floor, held to
+/// `source_rows_sha256`, less every row whose context the J4 floor holds (the kept lines held to
+/// `source_filter.kept_rows_sha256`), each rendered as [`run_eval`] renders an eval row: the
+/// fixture slot's wire request over the row's context (the same render the train export's floor
+/// rows take), screened by [`zero_shot::build_prompt_from_context`], keys [`EVAL_ROW_KEYS`] with
+/// `source` `synthetic` and `split` [`GATE_SPLIT`], ready for `qd-window-rows --path eval`.
+/// It opens no pool report, agreed rows, exclusion list, held-out or val file. A row that is not
+/// synthetic (a `source` other than `synthetic`, or a posting key) refuses the whole export, by
+/// count. Written whole or not at all.
+pub fn run_gate_rows(io: &GateInputs<'_>) -> Result<GateSummary, String> {
+    if check_held_out_path(io.out).is_ok() {
+        return Err(format!(
+            "{} carries a held-out path segment; gate rows are synthetic and are not written \
+             where held-out sets live",
+            io.out.display()
+        ));
+    }
+    if io.out.exists() {
+        return Err(format!(
+            "{} exists; refusing to overwrite it",
+            io.out.display()
+        ));
+    }
+    let reg_bytes = read(io.registration, MAX_LIST_BYTES, "the registration")?;
+    let reg: Value = serde_json::from_slice(&reg_bytes)
+        .map_err(|_| "the registration is not JSON".to_owned())?;
+    let registration = io
+        .registration
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or("the registration path has no file name")?;
+    let source_pin = registered_sha(&reg, &format!("{GATE_ROWS_PIN}/source_rows_sha256"))?;
+    let kept_pin = registered_sha(
+        &reg,
+        &format!("{GATE_ROWS_PIN}/source_filter/kept_rows_sha256"),
+    )?;
+    let floor_pin = registered_sha(&reg, J4_FLOOR_PIN)?;
+    let floor_bytes = read(io.floor_rows, MAX_RQ_BYTES, "the J4 floor rows")?;
+    held_to_pin("the J4 floor rows", &floor_bytes, floor_pin)?;
+    let floor = std::str::from_utf8(&floor_bytes)
+        .map_err(|_| "the J4 floor rows are not UTF-8".to_owned())?;
+    let (kept, dropped, _) = filter_gate_rows(io.gate_rows, floor, source_pin, kept_pin)?;
+
+    let total = kept.lines().count();
+    let mut not_synthetic = 0usize;
+    for (n, raw) in kept.lines().enumerate() {
+        let v: Value = serde_json::from_str(raw)
+            .map_err(|_| format!("gate rows kept line {}: not JSON", n + 1))?;
+        let source_ok = v
+            .get("source")
+            .is_none_or(|s| s.as_str() == Some("synthetic"));
+        if !source_ok || v.get("posting_key").is_some() {
+            not_synthetic += 1;
+        }
+    }
+    if not_synthetic > 0 {
+        return Err(format!(
+            "{not_synthetic} of {total} gate rows are not synthetic (a source other than \
+             synthetic, or a posting key); a gate-rows export holds synthetic rows only"
+        ));
+    }
+
+    let tok_bytes = read(io.tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
+    let tok = tokenizers::Tokenizer::from_bytes(&tok_bytes)
+        .map_err(|_| "the tokenizer.json cannot be parsed".to_owned())?;
+    let letters = zero_shot::letter_ids(&tok)?;
+    let added = zero_shot::added_ids(&tok);
+    let specs = synth_career::fixture()?;
+    let mut out: Vec<String> = Vec::new();
+    let mut by_slot: BTreeMap<String, u64> = BTreeMap::new();
+    for_each_floor_row(&kept, "gate", &specs, |r| {
+        let sha = sha256_hex(r.context.as_bytes());
+        if r.v["context_sha256"].as_str() != Some(sha.as_str()) {
+            return Err(format!(
+                "{}: context_sha256 is not the context's sha256",
+                r.at
+            ));
+        }
+        let k = r.spec.options.len();
+        if letters.len() < k {
+            return Err(format!(
+                "slot {} has more options than letters",
+                r.spec.slot
+            ));
+        }
+        // The scorer's own render refuses what this refuses; a refused prompt refuses the run.
+        zero_shot::build_prompt_from_context(&tok, &added, r.spec, &r.context, false)
+            .map_err(|e| format!("{}: {e}", r.at))?;
+        *by_slot.entry(r.spec.task.clone()).or_default() += 1;
+        out.push(
+            json!({"row_id": format!("gate:{:06}:{}", r.line, r.family),
+                   "request": zero_shot::wire_request(r.spec, &r.context), "slot": r.spec.task,
+                   "k": k, "source": "synthetic", "split": GATE_SPLIT})
+            .to_string(),
+        );
+        Ok(())
+    })?;
+    let mut body = out.join("\n");
+    body.push('\n');
+    let rows_sha256 = sha256_hex(body.as_bytes());
+    let manifest = json!({
+        "format": FORMAT,
+        "rows_scope": "gate-rows",
+        "run_target": RUN_TARGET,
+        "off_mac": "only the eval pre-pass of these rows, through the score door, by the \
+                    registration's device_and_trainer.gate_rows pins",
+        "split": GATE_SPLIT,
+        "labels": "none: label-free, as an eval export",
+        "registration": registration,
+        "registration_sha256": sha256_hex(&reg_bytes),
+        "pins": {
+            "tokenizer_json_sha256": sha256_hex(&tok_bytes),
+            "source_rows_sha256": source_pin,
+            "kept_rows_sha256": kept_pin,
+            "j4_floor_rows_sha256": floor_pin,
+        },
+        "source_sha256": source_pin,
+        "counts": {
+            "rows": out.len(),
+            "by_slot": by_slot,
+            "by_source": {"real": 0, "synthetic": out.len()},
+            "dropped_as_j4_floor": dropped,
+        },
+        "files": [{"name": "rows.jsonl", "sha256": rows_sha256, "bytes": body.len()}],
+        "code_commit": io.code_commit,
+    });
+    if let Some(parent) = io.out.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    files::write_new_dir(io.out, |dir| {
+        for (name, bytes) in [
+            ("rows.jsonl", body.as_bytes().to_vec()),
+            ("manifest.json", manifest.to_string().into_bytes()),
+        ] {
+            let path = dir.join(name);
+            files::write_synced_new(&path, &bytes)?;
+            set_read_only(&path)?;
+        }
+        Ok(())
+    })?;
+    Ok(GateSummary {
+        rows: out.len() as u64,
+        by_slot,
+        dropped,
         rows_sha256,
     })
 }

@@ -614,6 +614,166 @@ fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binar
     assert!(!root.join("prepass-flat").exists());
 }
 
+/// The gate-rows scope through both binaries (lead, stage 5): `qd-heads r1-export --gate-rows`
+/// renders the pinned gate floor less the J4 floor's contexts, and the real `qd-window-rows --path
+/// eval` accepts its rows. The pre-pass carries every field the score door reads: the summary's
+/// format, path, window, the three sha256 (rows in, rows out, window.jsonl), the registration's
+/// sha256 and the truncation count; window.jsonl's `row_id` and per-slot `ids`; rows.jsonl's
+/// `slot` (a family, counted as the export's manifest counts it) and `source` synthetic.
+#[test]
+fn a_gate_rows_export_runs_through_qd_window_rows_path_eval_with_the_fields_the_score_door_reads() {
+    let root = scratch_root("gate-rows");
+    let s = setup(&root);
+    let floor: Vec<Value> = std::fs::read_to_string(&s.floor)
+        .expect("floor")
+        .lines()
+        .map(|l| serde_json::from_str(l).expect("floor line"))
+        .collect();
+    let gate: Vec<Value> = floor
+        .iter()
+        .enumerate()
+        .map(|(n, r)| {
+            let mut r = r.clone();
+            if n > 0 {
+                let context = format!("{} Gate.", r["context"].as_str().expect("context"));
+                r["context_sha256"] = json!(sha256_hex(context.as_bytes()));
+                r["context"] = json!(context);
+            }
+            r
+        })
+        .collect();
+    let gate_body = jsonl(&gate);
+    let gate_path = root.join("gate-floor/rows.jsonl");
+    std::fs::create_dir_all(gate_path.parent().expect("dir")).expect("gate dir");
+    std::fs::write(&gate_path, &gate_body).expect("gate rows");
+    let contexts: Vec<String> = gate
+        .iter()
+        .map(|r| r["context"].as_str().expect("context").to_owned())
+        .collect();
+    let tok_dir = root.join("gate-tokenizer");
+    std::fs::create_dir_all(&tok_dir).expect("tokenizer dir");
+    let (tokenizer, _, _) = chain_tokenizer(&tok_dir, &contexts);
+    let mut reg = s.reg.clone();
+    reg["window"] = json!({
+        "train": {"tokens": 2048},
+        "eval": {"tokens": 4096},
+        "serve": {"tokens": 4096},
+    });
+    reg["device_and_trainer"] = json!({"gate_rows": {
+        "source_rows_sha256": sha256_hex(gate_body.as_bytes()),
+        "source_filter": {"kept_rows_sha256": sha256_hex(jsonl(&gate[1..]).as_bytes())},
+    }});
+    let reg_bytes = reg.to_string();
+    let registration =
+        commit_registration(&root.join("repo"), "campaign/registration.json", &reg_bytes);
+
+    let export = root.join("gate-text");
+    let out = run_bin(
+        Path::new(env!("CARGO_BIN_EXE_qd-heads")),
+        &[
+            "r1-export".as_ref(),
+            "--registration".as_ref(),
+            registration.as_os_str(),
+            "--tokenizer".as_ref(),
+            tokenizer.as_os_str(),
+            "--gate-rows".as_ref(),
+            gate_path.as_os_str(),
+            "--floor-rows".as_ref(),
+            s.floor.as_os_str(),
+            "--out".as_ref(),
+            export.as_os_str(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "qd-heads r1-export --gate-rows: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let prepass = root.join("gate-prepass");
+    let out = run_bin(
+        &window_rows_bin(),
+        &[
+            "--registration".as_ref(),
+            registration.as_os_str(),
+            "--path".as_ref(),
+            "eval".as_ref(),
+            "--tokenizer".as_ref(),
+            tokenizer.as_os_str(),
+            "--rows".as_ref(),
+            export.join("rows.jsonl").as_os_str(),
+            "--out".as_ref(),
+            prepass.as_os_str(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "qd-window-rows --path eval: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let file_sha = |p: &Path| sha256_hex(&std::fs::read(p).expect("file"));
+    let m = doc(&export.join("manifest.json"));
+    let summary = doc(&prepass.join("summary.json"));
+    let reg_sha = sha256_hex(reg_bytes.as_bytes());
+    assert_eq!(summary["format"], "qd-window-rows.v1");
+    assert_eq!(summary["window_path"], "eval");
+    assert_eq!(summary["window_tokens"], 4096);
+    assert_eq!(summary["registration_sha256"], reg_sha.as_str());
+    assert_eq!(m["registration_sha256"], reg_sha.as_str());
+    assert_eq!(summary["rows"], 7);
+    assert_eq!(summary["truncated_rows"].as_u64(), Some(0));
+    let rows_in = file_sha(&export.join("rows.jsonl"));
+    assert_eq!(summary["rows_in_sha256"], rows_in.as_str());
+    assert_eq!(m["files"][0]["sha256"], rows_in.as_str());
+    assert_eq!(
+        summary["window_jsonl_sha256"],
+        file_sha(&prepass.join("window.jsonl")).as_str()
+    );
+    assert_eq!(
+        summary["rows_out_sha256"],
+        file_sha(&prepass.join("rows.jsonl")).as_str()
+    );
+
+    let lines = |name: &str| -> Vec<Value> {
+        std::fs::read_to_string(prepass.join(name))
+            .expect("pre-pass file")
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("pre-pass line"))
+            .collect()
+    };
+    let window = lines("window.jsonl");
+    assert_eq!(window.len(), 7);
+    for w in &window {
+        assert!(
+            w["row_id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("gate:")),
+            "{w}"
+        );
+        let slots = w["slots"].as_array().expect("slots");
+        assert!(!slots.is_empty(), "{w}");
+        for slot in slots {
+            assert!(
+                slot["ids"].as_array().is_some_and(|ids| !ids.is_empty()),
+                "{w}"
+            );
+        }
+    }
+    let mut by_slot = std::collections::BTreeMap::<String, u64>::new();
+    for r in lines("rows.jsonl") {
+        assert_eq!(r["source"], "synthetic", "{r}");
+        *by_slot
+            .entry(r["slot"].as_str().expect("slot").to_owned())
+            .or_default() += 1;
+    }
+    let families: std::collections::BTreeSet<&str> = FAMILIES.iter().map(|(f, _)| *f).collect();
+    assert!(
+        by_slot.keys().all(|k| families.contains(k.as_str())),
+        "{by_slot:?}"
+    );
+    assert_eq!(json!(by_slot), m["counts"]["by_slot"]);
+}
+
 /// Registration 1's DRAFT, as committed under `campaign/`.
 const DRAFT_REL: &str = "campaign/lappi-d-r1-preregistered.draft.json";
 /// The pointers `qd-heads r1-export` reads as lowercase sha256 pins (`j5_export::row_pins`).

@@ -296,6 +296,12 @@ enum Cmd {
         /// The floor rows alone: no pool file and no exclusion list is opened.
         #[arg(long)]
         synthetic_only: bool,
+        /// The generated gate floor (qd-job-floor.v1), held to the registration's
+        /// device_and_trainer.gate_rows.source_rows_sha256: its rows less the J4 floor's contexts
+        /// (--floor-rows), as label-free eval rows for qd-window-rows --path eval. No pool file,
+        /// exclusion list, held-out or val file is opened.
+        #[arg(long)]
+        gate_rows: Option<PathBuf>,
         /// A new directory: rows.jsonl and manifest.json.
         #[arg(long)]
         out: PathBuf,
@@ -1575,10 +1581,45 @@ fn main() -> ExitCode {
             floor_rows,
             exclusions,
             synthetic_only,
+            gate_rows,
             out,
-        } => {
+        } => 'r1: {
             use qd_heads::j5_export::PoolPaths;
             use qd_heads::r1_export::Rows;
+            if let Some(gate_rows) = gate_rows {
+                let given: Vec<&str> = [
+                    ("--pool-report", pool_report.is_some()),
+                    ("--agreed-rows", agreed_rows.is_some()),
+                    ("--exclusions", exclusions.is_some()),
+                    ("--synthetic-only", synthetic_only),
+                ]
+                .into_iter()
+                .filter_map(|(flag, given)| given.then_some(flag))
+                .collect();
+                if !given.is_empty() {
+                    break 'r1 Err(format!(
+                        "--gate-rows renders the pinned gate floor alone and opens no pool file \
+                         or exclusion list: drop {}",
+                        given.join(" and ")
+                    ));
+                }
+                break 'r1 repo_commit(&registration).and_then(|code_commit| {
+                    let s = qd_heads::r1_export::run_gate_rows(&qd_heads::r1_export::GateInputs {
+                        registration: &registration,
+                        tokenizer: &tokenizer,
+                        gate_rows: &gate_rows,
+                        floor_rows: &floor_rows,
+                        out: &out,
+                        code_commit: &code_commit,
+                    })?;
+                    println!(
+                        "r1-export (gate-rows): {} rows (0 real, {} synthetic, {} dropped as J4 \
+                         floor); rows.jsonl sha256 {}",
+                        s.rows, s.rows, s.dropped, s.rows_sha256
+                    );
+                    Ok(())
+                });
+            }
             let rows = if synthetic_only {
                 let given: Vec<&str> = [
                     ("--pool-report", pool_report.is_some()),

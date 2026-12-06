@@ -10,7 +10,8 @@ use std::process::{Command, Output};
 
 use qd_heads::j5_export::{self, PoolPaths, Rows};
 use qd_heads::r1_export::{
-    self, FLOOR_POSTING_KEY, FORMAT, Inputs, ROW_KEYS, RUN_TARGET, Rows as R1Rows, Summary,
+    self, FLOOR_POSTING_KEY, FORMAT, GATE_SPLIT, Inputs, ROW_KEYS, RUN_TARGET, Rows as R1Rows,
+    Summary,
 };
 use qd_preflight::pool_policy::{
     J5_EXCEPTION_ID, QUICK2_EXCEPTION_ID, STOPPED_EXCEPTIONS, check_cloud_train_rows,
@@ -758,6 +759,215 @@ fn the_cli_refuses_a_pool_file_or_an_exclusion_list_beside_synthetic_only_by_nam
         "{err}"
     );
     assert!(!w.root.join("out").exists());
+}
+
+/// The gate floor for a gate-rows export: the floor fixture with every row but the first given a
+/// new context (and its sha256), so the first is the one row the J4 floor holds. Returns the file
+/// and the registration with `device_and_trainer.gate_rows` pinning it and its kept lines.
+fn gate_world(w: &World, rows: impl Fn(Vec<Value>) -> Vec<Value>) -> (PathBuf, Value) {
+    let gate: Vec<Value> = floor_fixture()
+        .into_iter()
+        .enumerate()
+        .map(|(n, mut r)| {
+            if n > 0 {
+                let context = format!("{} Gate.", r["context"].as_str().unwrap());
+                r["context_sha256"] = json!(sha256_hex(context.as_bytes()));
+                r["context"] = json!(context);
+            }
+            r
+        })
+        .collect();
+    let gate = rows(gate);
+    let body = jsonl(&gate);
+    let kept = jsonl(&gate[1..]);
+    let path = w.root.join("gate-floor.jsonl");
+    std::fs::write(&path, &body).unwrap();
+    let mut reg = registration_json(w);
+    reg["device_and_trainer"] = json!({"gate_rows": {
+        "source_rows_sha256": sha256_hex(body.as_bytes()),
+        "source_filter": {"kept_rows_sha256": sha256_hex(kept.as_bytes()), "rows_dropped": 1},
+        "rows_sha256": "PENDING: filled from the eval pre-pass",
+    }});
+    (path, reg)
+}
+
+fn gate_cli(w: &World, registration: &Path, gate: &Path, out: &str, extra: &[&OsStr]) -> Output {
+    let mut args: Vec<&OsStr> = vec!["--gate-rows".as_ref(), gate.as_os_str()];
+    args.extend_from_slice(extra);
+    cli(w, registration, out, &args)
+}
+
+/// `--gate-rows` renders the pinned gate floor, less the J4 floor's contexts, as label-free eval
+/// rows (the eval export's keys, `source` synthetic, `split` gate-rows). Neither pool file
+/// exists, so neither is opened. The manifest counts by slot and by source and carries the source
+/// and output sha256, the registration's sha256 and the code commit.
+#[test]
+fn the_cli_exports_the_gate_rows_as_label_free_eval_rows_and_opens_no_pool_file() {
+    let w = world("cli-gate");
+    let (gate, reg) = gate_world(&w, |g| g);
+    std::fs::remove_file(&w.agreed).unwrap();
+    std::fs::remove_file(&w.report).unwrap();
+    let path = committed(&w, "gate", &reg);
+    let out = gate_cli(&w, &path, &gate, "gate", &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout
+            .contains("r1-export (gate-rows): 7 rows (0 real, 7 synthetic, 1 dropped as J4 floor)"),
+        "{stdout}"
+    );
+    let dir = w.root.join("gate");
+    let body = std::fs::read(dir.join("rows.jsonl")).unwrap();
+    let rows = rows_of(&dir);
+    assert_eq!(rows.len(), 7);
+    for r in &rows {
+        let keys: Vec<&str> = r.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(keys, r1_export::EVAL_ROW_KEYS, "{r}");
+        assert_eq!(r["source"], "synthetic");
+        assert_eq!(r["split"], GATE_SPLIT);
+        assert!(r["row_id"].as_str().unwrap().starts_with("gate:"), "{r}");
+        assert_eq!(r["request"]["task"], r["slot"], "{r}");
+        assert_eq!(
+            r["k"],
+            r["request"]["slots"][0]["options"]
+                .as_array()
+                .unwrap()
+                .len()
+        );
+    }
+    let m = manifest(&dir);
+    assert_eq!(m["format"], FORMAT);
+    assert_eq!(m["run_target"], RUN_TARGET);
+    assert_eq!(m["rows_scope"], "gate-rows");
+    assert_eq!(m["split"], GATE_SPLIT);
+    assert_eq!(m["counts"]["rows"], 7);
+    assert_eq!(m["counts"]["by_source"], json!({"real": 0, "synthetic": 7}));
+    assert_eq!(m["counts"]["dropped_as_j4_floor"], 1);
+    let by_slot = m["counts"]["by_slot"].as_object().unwrap();
+    assert_eq!(by_slot.values().filter_map(Value::as_u64).sum::<u64>(), 7);
+    let gp = &reg["device_and_trainer"]["gate_rows"];
+    assert_eq!(m["source_sha256"], gp["source_rows_sha256"]);
+    assert_eq!(m["pins"]["source_rows_sha256"], gp["source_rows_sha256"]);
+    assert_eq!(
+        m["pins"]["kept_rows_sha256"],
+        gp["source_filter"]["kept_rows_sha256"]
+    );
+    assert_eq!(
+        m["pins"]["j4_floor_rows_sha256"],
+        reg["rows"]["train_synthetic"]["rows_sha256"]
+    );
+    assert_eq!(
+        m["registration_sha256"],
+        sha256_hex(&std::fs::read(&path).unwrap()).as_str()
+    );
+    let commit = m["code_commit"].as_str().unwrap();
+    assert!(
+        commit.len() == 40 && commit.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{commit}"
+    );
+    assert_eq!(m["files"][0]["sha256"], sha256_hex(&body).as_str());
+    assert_eq!(m["files"][0]["bytes"], body.len());
+    assert!(!w.root.join("gate.mac-index.jsonl").exists());
+}
+
+/// The gate floor is held to `device_and_trainer.gate_rows.source_rows_sha256`: an absent,
+/// PENDING, malformed or different pin each refuses before anything is written.
+#[test]
+fn a_gate_rows_export_refuses_a_source_pin_that_is_absent_pending_malformed_or_different() {
+    let w = world("cli-gate-pin");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let cases: [(&str, Option<Value>, &str); 5] = [
+        (
+            "absent",
+            None,
+            "states no pin at /device_and_trainer/gate_rows/source_rows_sha256",
+        ),
+        (
+            "pending",
+            Some(json!("PENDING: filled later")),
+            "is PENDING",
+        ),
+        ("short", Some(json!("abc123")), "is not a lowercase sha256"),
+        (
+            "upper",
+            Some(json!(BASE_PIN.to_uppercase())),
+            "is not a lowercase sha256",
+        ),
+        ("other", Some(json!(BASE_PIN)), BASE_PIN),
+    ];
+    for (tag, pin, want) in cases {
+        let mut r = reg.clone();
+        let gp = r["device_and_trainer"]["gate_rows"]
+            .as_object_mut()
+            .unwrap();
+        match pin {
+            Some(p) => {
+                gp.insert("source_rows_sha256".into(), p);
+            }
+            None => {
+                gp.remove("source_rows_sha256");
+            }
+        }
+        let path = committed(&w, &format!("pin-{tag}"), &r);
+        let out = gate_cli(&w, &path, &gate, "out", &[]);
+        assert_eq!(out.status.code(), Some(2), "{tag}");
+        let err = stderr(&out);
+        assert!(err.contains(want), "{tag}: {err}");
+        assert!(!w.root.join("out").exists(), "{tag}");
+    }
+}
+
+/// A gate row that is not synthetic (a `source` other than synthetic, or a posting key) refuses the
+/// whole export, by count; the refusal carries no row text.
+#[test]
+fn a_gate_rows_export_refuses_rows_that_are_not_synthetic_by_count() {
+    let w = world("cli-gate-real");
+    let (gate, reg) = gate_world(&w, |mut g| {
+        g[2]["source"] = json!("real");
+        g[5]["posting_key"] = json!("a-posting");
+        g
+    });
+    let path = committed(&w, "real", &reg);
+    let out = gate_cli(&w, &path, &gate, "out", &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert!(err.contains("2 of 7 gate rows are not synthetic"), "{err}");
+    assert!(
+        !err.contains("Fixture") && !err.contains("a-posting"),
+        "{err}"
+    );
+    assert!(!w.root.join("out").exists());
+}
+
+/// `--gate-rows` opens no pool file and no exclusion list: each of them, and `--synthetic-only`,
+/// beside it is refused by name before anything is written.
+#[test]
+fn the_cli_refuses_a_pool_file_an_exclusion_list_or_synthetic_only_beside_gate_rows_by_name() {
+    let w = world("cli-gate-flags");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let path = committed(&w, "gate-flags", &reg);
+    let empty = empty(&w);
+    let cases: [(&str, Option<&OsStr>); 4] = [
+        ("--pool-report", Some(w.report.as_os_str())),
+        ("--agreed-rows", Some(w.agreed.as_os_str())),
+        ("--exclusions", Some(empty.as_os_str())),
+        ("--synthetic-only", None),
+    ];
+    for (flag, value) in cases {
+        let mut extra: Vec<&OsStr> = vec![flag.as_ref()];
+        extra.extend(value);
+        let out = gate_cli(&w, &path, &gate, "out", &extra);
+        assert_eq!(out.status.code(), Some(2), "{flag}");
+        let err = stderr(&out);
+        assert!(
+            err.contains(&format!(
+                "--gate-rows renders the pinned gate floor alone and opens no pool file or \
+                 exclusion list: drop {flag}"
+            )),
+            "{flag}: {err}"
+        );
+        assert!(!w.root.join("out").exists(), "{flag}");
+    }
 }
 
 /// Under `--synthetic-only` the floor is still held to the registration's `train_synthetic` pin.
