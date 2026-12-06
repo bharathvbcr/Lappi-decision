@@ -36,7 +36,7 @@
       "snapshot": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
       "safetensors_sha256": "c2b1e5a17d9c1e27685d92ed9b382911ebb99955ecd89052d1721241adfbab6c",
       "tokenizer_json_sha256": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927",
-      "on_disk": "not present at the recorded path on 2026-12-04 (the 0.8B-Base snapshot is absent from the local Hugging Face cache; only the 2B-Base snapshot is there), and no step so far fetches it. Fetching and re-hashing it against this sha256 is a pre-run condition for any 0.8B step.",
+      "on_disk": "fetched on 2026-12-06 into the local Hugging Face cache at this snapshot (hf download Qwen/Qwen3.5-0.8B-Base --revision dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68) and re-hashed: model.safetensors-00001-of-00001.safetensors sha256 equals safetensors_sha256 above, tokenizer.json sha256 equals tokenizer_json_sha256 above. config.json hashes to b90b86f35c8e6925ef74ee04d0e758f0a845c83a42089ad82bbaa948de9b4204, recorded here with no earlier registered value to compare. It was absent on 2026-12-04.",
       "role": "the latency arm of this registration (D4): the same rows, render, window, readout, recipe and seeds as the 2B arm; decided by size_pick below"
     },
     "why_not_4b": "out (ruling D8 item 7): no weights, and it works against the 8 GB serve target"
@@ -106,8 +106,31 @@
     "cost": "the adapter never trains on a row longer than 2,048 tokens, and it is scored and served on rows up to 4,096: 9.0% of test_employer and 4.8% of test_time rows are over 2,048 (R8, corrected). Separately from the window, held-out postings are about 40% longer at the median than train postings.",
     "reported_not_gating": [
       "every held-out cell split at 2,048 tokens (rows at or under 2,048, rows over), fixed here before any held-out read. It decides nothing; it shows whether length matters.",
-      "a latency and peak-memory row for qd-metal at 4,096 tokens, measured on a synthetic row and read against the serve deadline the Jev HTTP adapter enforces. It is a ledger row of the pins amendment (pending_pins latency_4096)."
+      "a latency and peak-memory row for qd-metal at 4,096 tokens, measured on a synthetic row and read against the serve deadline the Jev HTTP adapter enforces. It is a ledger row of the pins amendment (window.latency_4096)."
     ],
+    "latency_4096": {
+      "tool": "qd-metal-bench --decision T=4096 (crates/qd-metal/src/bin/bench.rs, qd_metal::decision): one fixed synthetic request per T, k 4, a prefill of 4,093 prefix tokens then two read-only passes of 61 tokens each with readback and three state digests; 7 interleaved samples after 2 warm-up; the row records min and median only, no maximum",
+      "ledger": "ledger/mac-qd-metal-2026-12-06.jsonl (qd-metal writes only ledger/mac-qd-metal-*.jsonl; chained; quick, rule 8)",
+      "code_commit": "c48103c067fec6eda148189642119d4e5a30b588",
+      "rows": {
+        "2b": {
+          "row_id": "6e4efa29-92fe-4575-a16d-f0fa0cfec673",
+          "snapshot": "b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+          "total_ms": {"min": 1711.95, "median": 1782.77},
+          "prefill_ms": {"min": 1603.25, "median": 1669.64},
+          "state_mb": 120.79
+        },
+        "0p8b": {
+          "row_id": "ea41ecb3-ac23-4b93-a92f-cb7934ed72e5",
+          "snapshot": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+          "total_ms": {"min": 1185.01, "median": 1237.42},
+          "prefill_ms": {"min": 1084.6, "median": 1133.74},
+          "state_mb": 120.79
+        }
+      },
+      "memory_scope": "state_mb is the PrefixState's device bytes (conv, GDN and KV state of the 4,093-token prefix), as the tool records it; it is not the process's peak memory and excludes the weights and transient activations",
+      "deadline": "the Jev HTTP adapter's one deadline per request, qd-runtime --jev-http-deadline-ms, default 20,000 ms (crates/qd-runtime/src/main.rs:113, applied at :210; JevHttpOptions::new crates/qd-runtime/src/jev_http.rs:150), over reading the request and answering it. The 2B median decision (1,782.77 ms) is under it, as is the 0.8B median (1,237.42 ms); this reads one synthetic request in one process, not a served load, and decides nothing (reported_not_gating)"
+    },
     "not_allowed": [
       "slicing quick2's existing held-out results by length to inform this design (a held-out read steering the design)",
       "training over a quantised base for this registration (D3; quantised-base arms are the sibling registration's)"
@@ -497,7 +520,7 @@
     "val and held-out are scored by qd-metal-letter-logits fed by qd-window-rows --path eval, and every baseline is re-scored through the same scorer (R8's 'eval and serve identical' at the id level)",
     "the trainer-side scorer (per-row letter logits in qd-metal-letter-logits' output shape, for the base and for an adapter) exists and has passed its host tests, before the oracle row (device_and_trainer.oracle_row_first and serve_parity_row both read it)",
     "qd-metal scorer sharding with per-shard caps (caps.scorer)",
-    "the pins amendment, committed alone. It fills every pending_pins entry. Filled in this draft: the exclusion list, export and pre-pass hashes and counts, data.train_shard (hash, rows, tokens, width histogram), the train cut counts read against window.truncation_bound.train, test_time's count over 4,096 read against window.truncation_bound.eval_serve, and the serve-parity bound (device_and_trainer.serve_parity_bound). Still pending (pending_pins): the qd-metal latency and peak-memory row at 4,096, the re-rendered gate rows, the 0.8B snapshot fetched and re-hashed, the per-seed caps per operands arm from the first forge smoke, the forge environment (driver, CUDA, card) and the tokens and projected hours per seed",
+    "the pins amendment, committed alone. It fills every pending_pins entry. Filled in this draft: the exclusion list, export and pre-pass hashes and counts, data.train_shard (hash, rows, tokens, width histogram), the train cut counts read against window.truncation_bound.train, test_time's count over 4,096 read against window.truncation_bound.eval_serve, the serve-parity bound (device_and_trainer.serve_parity_bound), the qd-metal latency and peak-memory row at 4,096 (window.latency_4096) and the 0.8B snapshot fetched and re-hashed (base.latency_arm.on_disk). Still pending (pending_pins): the re-rendered gate rows, the per-seed caps per operands arm from the first forge smoke, the forge environment (driver, CUDA, card) and the tokens and projected hours per seed",
     "the forge transport and allowlist, and the forge synthetic smoke and parity",
     "the owner's explicit line naming this exception, with its security-impact statement, recorded verbatim; then an in-force amendment committed alone moves the door entry from NAMED_NOT_IN_FORCE to BOUND_EXCEPTIONS with a failing test first. Without it, no Vani row is built into a forge-bound export.",
     "the D17-on-merged-tower release path served by the product server (qd-metal-serve admitting the merged release format)"
@@ -519,19 +542,9 @@
   },
   "pending_pins": [
     {
-      "pin": "window.reported_not_gating latency_4096",
-      "filled_by": "a qd-metal latency and peak-memory ledger row at 4,096 tokens on a synthetic row",
-      "needs": "Mac (synthetic row)"
-    },
-    {
       "pin": "device_and_trainer.oracle_row_first re-rendered gate rows sha256",
       "filled_by": "re-rendering the synthetic gate rows in the D17 render",
       "needs": "Mac (synthetic)"
-    },
-    {
-      "pin": "base.latency_arm on-disk snapshot",
-      "filled_by": "fetching Qwen3.5-0.8B-Base and re-hashing it against base.latency_arm.safetensors_sha256",
-      "needs": "Mac (download)"
     },
     {
       "pin": "caps.per_seed_cap_s (four arms), seeds_and_schedule.tokens_and_hours, forge environment",
