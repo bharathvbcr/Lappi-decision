@@ -20,6 +20,10 @@ fn qd_metal_re_exports_the_one_format_owner() {
         qd_metal::letter_rows::LOGITS_FORMAT,
         qd_train::letter_logits::LOGITS_FORMAT
     );
+    assert_eq!(
+        qd_metal::window::ROWS_FORMAT,
+        qd_train::score_door::PREPASS_FORMAT
+    );
     let dir = std::env::temp_dir().join(format!("qd-metal-format-home-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let row: qd_train::letter_logits::LetterRow = qd_metal::letter_rows::LetterRow {

@@ -53,8 +53,9 @@ use qd_train::shard_writer::{WriteRequest, WriterPins, WriterSequence, write_sha
 use qd_train::shards::{SLOT_CHOICE, ShardHeader, WindowProvenance};
 use serde_json::{Map, Value};
 
-/// `qd_metal::window::ROWS_FORMAT`: the pre-pass's format name in its `summary.json`.
-pub const ROWS_FORMAT: &str = "qd-window-rows.v1";
+/// The pre-pass's format name in its `summary.json` (`qd_metal::window::ROWS_FORMAT`; owned by the
+/// score door, which reads it).
+pub const ROWS_FORMAT: &str = qd_train::score_door::PREPASS_FORMAT;
 /// The D17 rows: sixteen option letters, then noul.
 pub const ANSWER_ROWS: usize = 17;
 /// Registration 1's families and each one's slot name (ruling D4: the four job-matching slots).

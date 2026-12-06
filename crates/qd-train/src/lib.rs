@@ -34,6 +34,7 @@ pub mod posting_head;
 pub mod pyjson;
 pub mod remap;
 pub mod run_files;
+pub mod score_door;
 pub mod shard_writer;
 pub mod shards;
 pub mod span_head;
