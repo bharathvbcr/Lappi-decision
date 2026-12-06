@@ -1043,4 +1043,17 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// The pin a refusal names is the ojas commit upstream.lock.json locks this workspace to.
+    #[test]
+    fn the_named_pin_is_the_locked_ojas_commit() {
+        let lock =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../upstream.lock.json");
+        let v: Value = serde_json::from_slice(&std::fs::read(&lock).unwrap()).unwrap();
+        let rev = v["ojas"]["revision"].as_str().unwrap();
+        assert!(
+            OJAS_PIN.len() >= 7 && rev.starts_with(OJAS_PIN),
+            "OJAS_PIN {OJAS_PIN} is not the locked ojas {rev}"
+        );
+    }
 }
