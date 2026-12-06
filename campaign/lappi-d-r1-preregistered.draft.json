@@ -412,7 +412,7 @@
     "trainer": "qd-train-cuda, the CUDA trainer, mirroring qd-train-metal; it lives in the private CUDA repository and writes qd-train's ft row shape (tool and trainer 'qd-train-cuda', device 'cuda': crates/qd-train/src/export.rs, crates/qd-train/tests/cuda_row.rs). It opens shard sets through qd-train's training door, which refuses vani-agreed manifests off the Mac (RunTarget::this_host), and it reads its window from this file's window.train.tokens. Neither the trainer nor the backend's library-level training entry point has run a real step; both are pre_run_conditions.",
     "device_budget": "PENDING: the trainer's device memory budget for this arm (bytes), filled by the pins amendment from the first forge measurement (the forge synthetic smoke)",
     "score_device": "the Mac. Val and held-out forwards run on qd-metal over the offline-merged bf16 tower with D17 carried as its own file (qd-export-checkpoint -> qd-merge-lora with pins from the export manifest -> qd-metal; D2), scored by qd-metal-letter-logits --window-registration <this file> --eval-export <qd-window-rows --path eval output>. Promotion is decided by Mac scoring, not by the trainer's device (D6).",
-    "oracle_row_first": "before any training step: one ledger row comparing the 2B base forward on forge (the CUDA trainer's backend, bf16 operands) with the transformers reference on the synthetic gate rows: the quick2/v2 gate rows (letter-only export rows sha256 e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229), re-rendered in this file's D17 render. The re-rendered set's sha256 goes into the pins amendment. Bound: per-slot letter-argmax agreement with flips * 200 <= n_slot. A fail stops the arm.",
+    "oracle_row_first": "before any training step: one ledger row comparing the 2B base forward on forge (the CUDA trainer's backend, bf16 operands) with the transformers reference on the synthetic gate rows: the quick2/v2 gate rows (letter-only export rows sha256 e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229), re-rendered in this file's D17 render. The re-rendered set's sha256 goes into the pins amendment. Bound: per-slot letter-argmax agreement with flips * 200 <= n_slot. A fail stops the arm. The re-rendered set and its eval pre-pass are pinned at device_and_trainer.gate_rows.",
     "serve_parity_row": "after training, before any held-out read: the forge adapter, merged offline, is scored on qd-metal against the trainer-side (CUDA) scorer on the same rows: the re-rendered gate rows (pinned in the pins amendment) and val. The row is defined in decision terms (lead ruling B2, 2026-12-04): argmax flips and ECE difference per slot, each read against the 3-seed noise floor. Raw-logit rel-L2 is reported beside it as a diagnostic and gates nothing. The bound is a decision-flip floor from the seed-to-seed argmax flip rate (lead probe B4), fixed at serve_parity_bound before any adapter of this arm exists and never fitted to a result. A fail means not admitted and not servable. The val half of the row needs label-free val prompts on the training host, which the exception must cover; until it does, that half is NOT_RUN and the row cannot pass. Merge rounding and the Metal kernels are inside every Mac-scored metric by construction (D2).",
     "serve_parity_bound": {
       "ruling": "lead ruling R11 of 2026-12-06: fixed before any adapter of this arm exists; never fitted to a result",
@@ -435,10 +435,26 @@
         "career.jd_sponsorship": 1,
         "career.jd_work_mode": 4
       },
-      "allowed_flips_gate_rows": "the same formula with the re-rendered gate rows' own n_slot (device_and_trainer.oracle_row_first)",
+      "allowed_flips_gate_rows": "the same formula with the re-rendered gate rows' own n_slot (device_and_trainer.gate_rows.by_slot)",
       "ece": "per slot, on val only: |ECE(qd-metal) - ECE(trainer-side)| <= 0.01, half of J1's 0.02 underpowered cap for ECE (noise_floor). The reference measured no ECE spread, so this half is taken from the registered cap, not from a measurement.",
       "pass": "every slot within both bounds on both row sets, ECE on val only (the gate rows are synthetic and their calibration is not a served quantity). One slot over either bound fails the row; a fail means not admitted and not servable. Raw-logit rel-L2 stays a diagnostic and gates nothing.",
       "reported_not_gating": "this arm's own three pairwise seed flip counts per slot on the same rows, beside the row, so a reader can see whether the reference was representative. If this arm's smallest seed pair in a slot is below twice that slot's allowed flips, the report says the bound was loose for that slot; the bound does not move."
+    },
+    "gate_rows": {
+      "rule": "the only row set a scorer may open off the Mac, admitted by these pins through the score door: the quick2/v2 synthetic gate rows re-rendered in this file's D17 render as label-free eval rows (qd-heads r1-export --gate-rows), fitted to window.eval.tokens by qd-window-rows --path eval under this file; every row synthetic",
+      "source_rows_sha256": "69001cf4f73a467afee136c1fee2e1f6fdb2905f89740e4b80f5b045cc679abc",
+      "source_rows_are": "the generated gate floor (qd-job-floor.v1, 3,967 rows) before the filter and before render; the export holds the file it reads to this pin",
+      "source_filter": {
+        "rule": "a generated row is dropped when its context_sha256 is among the J4 floor's (the file pinned at rows.train_synthetic.rows_sha256); the kept lines, in generation order with their newlines, are held to kept_rows_sha256",
+        "kept_rows_sha256": "40d3dc7952bc478bbbbe42ef1f84fa52629bd547b224977bbebfba78c55c67d3",
+        "rows_dropped": 123
+      },
+      "letter_only_rows_sha256": "e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229",
+      "letter_only_rows_are": "the same kept rows in quick2's letter-only export (qd-j5-colab-rows.v1, 3,844 rows); a cross-reference, not read by the export",
+      "rows_sha256": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)",
+      "rows": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)",
+      "by_slot": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)",
+      "prepass": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)"
     }
   },
   "seeds_and_schedule": {
