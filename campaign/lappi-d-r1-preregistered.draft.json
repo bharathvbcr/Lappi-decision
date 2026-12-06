@@ -451,10 +451,22 @@
       },
       "letter_only_rows_sha256": "e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229",
       "letter_only_rows_are": "the same kept rows in quick2's letter-only export (qd-j5-colab-rows.v1, 3,844 rows); a cross-reference, not read by the export",
-      "rows_sha256": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)",
-      "rows": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)",
-      "by_slot": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)",
-      "prepass": "PENDING: filled from this draft's gate-rows pins step (qd-heads r1-export --gate-rows, then qd-window-rows --path eval, both run on the Mac under this draft as committed before the fill)"
+      "rows_sha256": "e025a93174a477a0cd7de7c241f194d0702f66f211c4ca6f960a0d85fce408a4",
+      "rows": 3844,
+      "by_slot": {
+        "career.jd_role_fit": 1099,
+        "career.jd_seniority": 1035,
+        "career.jd_sponsorship": 931,
+        "career.jd_work_mode": 779
+      },
+      "prepass": {
+        "window_tokens": 4096,
+        "summary_sha256": "a8037f006e6d54d435e06d2cad0fee6a1108125e7cada42828f0a8a33033a961",
+        "window_jsonl_sha256": "533228f772ce1b4fabafe91b022d81b1cbc1adb127ae66fcb21d9e97b46a025f",
+        "rows_out_sha256": "e025a93174a477a0cd7de7c241f194d0702f66f211c4ca6f960a0d85fce408a4",
+        "truncated_rows": 0,
+        "registration_sha256_at_run": "75ab917c87589a37c3144da1d83eb3eb3fbcdf96da886b17dbecb5228dd59169"
+      }
     }
   },
   "seeds_and_schedule": {
@@ -536,7 +548,7 @@
     "val and held-out are scored by qd-metal-letter-logits fed by qd-window-rows --path eval, and every baseline is re-scored through the same scorer (R8's 'eval and serve identical' at the id level)",
     "the trainer-side scorer (per-row letter logits in qd-metal-letter-logits' output shape, for the base and for an adapter) exists and has passed its host tests, before the oracle row (device_and_trainer.oracle_row_first and serve_parity_row both read it)",
     "qd-metal scorer sharding with per-shard caps (caps.scorer)",
-    "the pins amendment, committed alone. It fills every pending_pins entry. Filled in this draft: the exclusion list, export and pre-pass hashes and counts, data.train_shard (hash, rows, tokens, width histogram), the train cut counts read against window.truncation_bound.train, test_time's count over 4,096 read against window.truncation_bound.eval_serve, the serve-parity bound (device_and_trainer.serve_parity_bound), the qd-metal latency and peak-memory row at 4,096 (window.latency_4096) and the 0.8B snapshot fetched and re-hashed (base.latency_arm.on_disk). Still pending (pending_pins): the re-rendered gate rows, the per-seed caps per operands arm from the first forge smoke, the forge environment (driver, CUDA, card) and the tokens and projected hours per seed",
+    "the pins amendment, committed alone. It fills every pending_pins entry. Filled in this draft: the exclusion list, export and pre-pass hashes and counts, data.train_shard (hash, rows, tokens, width histogram), the train cut counts read against window.truncation_bound.train, test_time's count over 4,096 read against window.truncation_bound.eval_serve, the serve-parity bound (device_and_trainer.serve_parity_bound), the qd-metal latency and peak-memory row at 4,096 (window.latency_4096) and the 0.8B snapshot fetched and re-hashed (base.latency_arm.on_disk), and the re-rendered gate rows with their eval pre-pass (device_and_trainer.gate_rows). Still pending (pending_pins): the per-seed caps per operands arm from the first forge smoke, the forge environment (driver, CUDA, card) and the tokens and projected hours per seed",
     "the forge transport and allowlist, and the forge synthetic smoke and parity",
     "the owner's explicit line naming this exception, with its security-impact statement, recorded verbatim; then an in-force amendment committed alone moves the door entry from NAMED_NOT_IN_FORCE to BOUND_EXCEPTIONS with a failing test first. Without it, no Vani row is built into a forge-bound export.",
     "the D17-on-merged-tower release path served by the product server (qd-metal-serve admitting the merged release format)"
@@ -557,11 +569,6 @@
     "fewer_seeds": "if fewer than three seeds complete the full schedule, every row and report of that base is quick and cannot promote (rule 8)"
   },
   "pending_pins": [
-    {
-      "pin": "device_and_trainer.oracle_row_first re-rendered gate rows sha256",
-      "filled_by": "re-rendering the synthetic gate rows in the D17 render",
-      "needs": "Mac (synthetic)"
-    },
     {
       "pin": "caps.per_seed_cap_s (four arms), seeds_and_schedule.tokens_and_hours, forge environment",
       "filled_by": "the forge synthetic smoke",
