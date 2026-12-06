@@ -5,21 +5,46 @@ use qd_train_metal::args::{ArgsError, parse};
 
 fn base() -> Vec<String> {
     [
-        "--snapshot", "/nonexistent/snap/b1485b2f",
-        "--data-root", "/nonexistent/out",
-        "--shards", "/nonexistent/out/shards/train",
-        "--manifest", "/nonexistent/out/data/pool/train.json",
-        "--qd-data", "/nonexistent/python/qd_data",
-        "--head-init", "/nonexistent/span_head_init-seed0.safetensors",
+        "--snapshot",
+        "/nonexistent/snap/b1485b2f",
+        "--registration",
+        "/nonexistent/registration.json",
+        "--arm",
+        "2b.bf16",
+        "--data-root",
+        "/nonexistent/out",
+        "--shards",
+        "/nonexistent/out/shards/train",
+        "--manifest",
+        "/nonexistent/out/data/pool/train.json",
+        "--qd-data",
+        "/nonexistent/python/qd_data",
+        "--head-init",
+        "/nonexistent/span_head_init-seed0.safetensors",
         "--head-init-sha256",
         "8f10b58bb45af911e5e8524157f1898604c3bca7fb97ff66437614cda5d48230",
         "--head-init-content-digest",
         "81bd953e1f27e8e2b703264df663f15f239327c9523d3e85973687009db471d6",
-        "--out", "/nonexistent/run",
-        "--ledger", "/nonexistent/ledger/mac-ojas-rung-d-2026-10-01.jsonl",
-        "--repo", "/nonexistent",
-        "--seed", "0", "--lr", "1e-5", "--steps", "200", "--batch-tokens", "35403",
-        "--span-weight", "1.0", "--cap-s", "21600", "--operands", "bf16",
+        "--out",
+        "/nonexistent/run",
+        "--ledger",
+        "/nonexistent/ledger/mac-ojas-rung-d-2026-10-01.jsonl",
+        "--repo",
+        "/nonexistent",
+        "--seed",
+        "0",
+        "--lr",
+        "1e-5",
+        "--steps",
+        "200",
+        "--batch-tokens",
+        "35403",
+        "--span-weight",
+        "1.0",
+        "--cap-s",
+        "21600",
+        "--operands",
+        "bf16",
     ]
     .iter()
     .map(|s| (*s).to_owned())
@@ -40,7 +65,10 @@ fn is_refused_or_usage(r: &Result<qd_train_metal::args::TrainArgs, ArgsError>) -
 fn adv_repeated_flag_never_parses_either_order() {
     for order in [["f32", "lora"], ["lora", "f32"]] {
         let r = parse(&with(&[
-            "--optimizer-recipe", order[0], "--optimizer-recipe", order[1],
+            "--optimizer-recipe",
+            order[0],
+            "--optimizer-recipe",
+            order[1],
         ]));
         assert!(is_refused_or_usage(&r), "{order:?}: {r:?}");
     }
@@ -48,7 +76,19 @@ fn adv_repeated_flag_never_parses_either_order() {
 
 #[test]
 fn adv_empty_case_unicode_and_padded_values_are_not_f32_runs() {
-    for v in ["", "LORA", "Lora", "l\u{43e}ra", "lora ", " lora", "lora\n", "F32", "f32 ", "f\u{ff13}2", "lora\0"] {
+    for v in [
+        "",
+        "LORA",
+        "Lora",
+        "l\u{43e}ra",
+        "lora ",
+        " lora",
+        "lora\n",
+        "F32",
+        "f32 ",
+        "f\u{ff13}2",
+        "lora\0",
+    ] {
         let r = parse(&with(&["--optimizer-recipe", v]));
         assert!(r.is_err(), "{v:?} parsed as a run: {r:?}");
         let r = parse(&with(&[&format!("--optimizer-recipe={v}")]));

@@ -32,6 +32,7 @@ pub mod calibration_gate;
 pub mod checkpoint_export;
 pub mod ensemble;
 pub mod export;
+pub mod identity;
 pub mod layout;
 pub mod lora_merge;
 pub mod refusal;
