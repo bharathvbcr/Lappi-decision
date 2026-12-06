@@ -40,12 +40,8 @@ fn scratch() -> PathBuf {
 #[test]
 fn the_cloud_train_rows_door_refuses_a_label_free_manifest() {
     let d = scratch();
-    let trained = pinned(&d, "agreed.jsonl", &[("k1", "career.jd_role_fit")]);
-    let pool = pinned(
-        &d,
-        "d1.jsonl",
-        &[("k2", "career.jd_role_fit"), ("k3", "career.jd_seniority")],
-    );
+    let trained = pinned(&d, "agreed.jsonl", &[("k1", "role_fit")]);
+    let pool = pinned(&d, "d1.jsonl", &[("k2", "role_fit"), ("k3", "seniority")]);
     run(&Inputs {
         trained: vec![trained.clone()],
         pools: vec![pool],
