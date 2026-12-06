@@ -264,7 +264,32 @@ const SUMMARY: &str = "the train pre-pass summary";
 
 /// What the export manifest records (a dotted path into it) against where the amendment records
 /// the same value; the `rows.jsonl` entry of `files` is compared by name beside these.
-const MANIFEST_FIELDS: [(&str, &str, Pin); 10] = [
+const MANIFEST_FIELDS: [(&str, &str, Pin); 15] = [
+    (
+        "pins.agreed_rows_sha256",
+        "/rows/train_real/rows_sha256",
+        Pin::Sha256,
+    ),
+    (
+        "pins.pool_report_sha256",
+        "/rows/train_real/pool_report_sha256",
+        Pin::Sha256,
+    ),
+    (
+        "pins.floor_rows_sha256",
+        "/rows/train_synthetic/rows_sha256",
+        Pin::Sha256,
+    ),
+    (
+        "pins.base_safetensors_sha256",
+        "/base/safetensors_sha256",
+        Pin::Sha256,
+    ),
+    (
+        "pins.tokenizer_json_sha256",
+        "/base/tokenizer_json_sha256",
+        Pin::Sha256,
+    ),
     ("counts.rows", "/rows/train_export/counts/rows", Pin::Count),
     (
         "counts.by_source.real",
@@ -393,18 +418,26 @@ fn compare(
 ///    `window_tokens`, `rows`, `truncated_rows`, `tokens_cut_total`, `max_kept_tokens` against
 ///    `train_cut_counts.*`; and the summary's `rows_in_sha256` against `/rows/train_export/rows_sha256`,
 ///    which ties the pre-pass to this export's rows.
+/// 4. The manifest's input pins against the amended registration: `pins.agreed_rows_sha256` and
+///    `pins.pool_report_sha256` against `/rows/train_real/{rows_sha256, pool_report_sha256}`,
+///    `pins.floor_rows_sha256` against `/rows/train_synthetic/rows_sha256`,
+///    `pins.base_safetensors_sha256` against `/base/safetensors_sha256` and
+///    `pins.tokenizer_json_sha256` against `/base/tokenizer_json_sha256`. r1-export held the first
+///    four to the PRE-amendment draft when it ran; this says the amendment did not move them
+///    afterwards. r1-export never compares the tokenizer's sha256 with the registration (it only
+///    records it), so this is the only check of that pin.
 ///
 /// A pin the amendment leaves absent, PENDING or of the wrong kind is refused by name, and so is a
 /// field the file does not record. NOT compared: any row file (`rows.jsonl`, `window.jsonl`; their
-/// sha256s are compared only as the two files record them); the manifest's `pins`, which the
-/// registration also records (`rows.train_real`, `rows.train_synthetic`, `base`: r1-export holds
-/// the row and base pins to the registration it ran on, and records the tokenizer's sha256 without
-/// comparing it); values only one side records (`train_cut_counts.{real_rows,
-/// real_truncated_rows, synthetic_truncated_rows}` and its prose; the manifest's
+/// sha256s are compared only as the two files record them); values only one side records
+/// (`train_cut_counts.{real_rows, real_truncated_rows, synthetic_truncated_rows}` and its prose; the
+/// manifest's
 /// `exclusions.{list, registration_pin}` and `files[].bytes`; the summary's `tokenizer_sha256`,
-/// `window_path` and `format`); and the shard set: nothing here reads
-/// `data.train_shard`. Its `shard_hash` is bound to a run by `qd-prereg-bind` against the set's
-/// `header.json`; its `manifest_sha256` is read by no check.
+/// `window_path` and `format`); and the shard set: nothing here reads `data.train_shard`. Its
+/// `shard_hash` is bound to a run by `qd-prereg-bind` against the set's `header.json`.
+///
+/// Limit: nothing in this repository reads `data.train_shard.manifest_sha256`; no check holds a
+/// shard set's manifest to it.
 ///
 /// Returns the pre-amendment sha256.
 pub fn check_amendment_binding(

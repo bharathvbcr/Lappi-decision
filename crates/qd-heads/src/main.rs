@@ -307,10 +307,11 @@ enum Cmd {
     /// summary's to rows.train_prepass.summary_sha256 (a re-serialised copy is refused); the
     /// manifest's rows.jsonl sha256, counts, exclusions, code_commit and format equal
     /// rows.train_export's; the summary's window and rows-out sha256 and cut counts equal
-    /// rows.train_prepass's, and its rows_in_sha256 equals rows.train_export.rows_sha256. A pin
-    /// absent, PENDING or malformed is refused by name. Not compared: any row file, the
-    /// manifest's pins (r1-export holds the row and base pins to the registration it ran on),
-    /// values only one side records, and the shard set (data.train_shard: qd-prereg-bind binds
+    /// rows.train_prepass's, and its rows_in_sha256 equals rows.train_export.rows_sha256; the
+    /// manifest's five input pins equal rows.train_real.{rows_sha256, pool_report_sha256},
+    /// rows.train_synthetic.rows_sha256 and base.{safetensors_sha256, tokenizer_json_sha256}. A
+    /// pin absent, PENDING or malformed is refused by name. Not compared: any row file, values
+    /// only one side records, and the shard set (data.train_shard: qd-prereg-bind binds
     /// shard_hash to a run; nothing reads manifest_sha256). Reads the three JSON files only;
     /// prints that sha256.
     R1AmendmentCheck {

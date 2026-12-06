@@ -1093,7 +1093,12 @@ enum Kind {
 
 /// Every value the pins amendment records that `qd-heads r1-amendment-check` compares with the
 /// export manifest or the pre-pass summary (beside the pre-amendment sha256).
-const AMENDMENT_PINS: [(&str, Kind); 21] = [
+const AMENDMENT_PINS: [(&str, Kind); 26] = [
+    ("/rows/train_real/rows_sha256", Kind::Sha256),
+    ("/rows/train_real/pool_report_sha256", Kind::Sha256),
+    ("/rows/train_synthetic/rows_sha256", Kind::Sha256),
+    ("/base/safetensors_sha256", Kind::Sha256),
+    ("/base/tokenizer_json_sha256", Kind::Sha256),
     ("/rows/train_export/manifest_sha256", Kind::Sha256),
     ("/rows/train_export/rows_sha256", Kind::Sha256),
     ("/rows/train_export/counts/rows", Kind::Count),
@@ -1132,12 +1137,29 @@ const AMENDMENT_PINS: [(&str, Kind); 21] = [
     ),
 ];
 
+/// The manifest's input pins and where the registration records each (read from the draft).
+const MANIFEST_INPUT_PINS: [(&str, &str); 5] = [
+    ("/rows/train_real/rows_sha256", "agreed_rows_sha256"),
+    ("/rows/train_real/pool_report_sha256", "pool_report_sha256"),
+    ("/rows/train_synthetic/rows_sha256", "floor_rows_sha256"),
+    ("/base/safetensors_sha256", "base_safetensors_sha256"),
+    ("/base/tokenizer_json_sha256", "tokenizer_json_sha256"),
+];
+
 /// Fill `amended`'s pins from the export manifest's and the pre-pass summary's bytes, as the pins
 /// amendment is filled: `pre` as the pre-amendment sha256, each file's own sha256, and what each
 /// file records.
 fn fill_amendment(amended: &mut Value, pre: &str, manifest: &[u8], summary: &[u8]) {
     let m: Value = serde_json::from_slice(manifest).expect("manifest");
     let s: Value = serde_json::from_slice(summary).expect("summary");
+    for (p, k) in MANIFEST_INPUT_PINS {
+        let (parent, key) = p.rsplit_once('/').expect("pointer");
+        let mut at = &mut *amended;
+        for seg in parent.split('/').skip(1) {
+            at = &mut at[seg];
+        }
+        at[key] = m["pins"][k].clone();
+    }
     let e = &mut amended["rows"]["train_export"];
     e["pre_amendment_registration_sha256"] = json!(pre);
     e["manifest_sha256"] = json!(sha256_hex(manifest));
@@ -1201,7 +1223,12 @@ fn amend_world(tag: &str) -> Amend {
     let manifest = json!({
         "format": "qd-r1-text-rows.v2", "run_target": "mac-local", "rows_scope": "train",
         "split": "train", "redacted": true, "registration": "registration.json",
-        "registration_sha256": pre, "pins": {"tokenizer_json_sha256": sha256_hex(b"made-up tokenizer")},
+        "registration_sha256": pre,
+        "pins": {"agreed_rows_sha256": sha256_hex(b"made-up pool"),
+                 "pool_report_sha256": sha256_hex(b"made-up pool report"),
+                 "floor_rows_sha256": sha256_hex(b"made-up floor"),
+                 "base_safetensors_sha256": sha256_hex(b"made-up base"),
+                 "tokenizer_json_sha256": sha256_hex(b"made-up tokenizer")},
         "exclusions": {"list": "read", "registration_pin": "matched",
                        "sha256": sha256_hex(b"made-up list"), "entries": 3, "rows_excluded": 4,
                        "by_ruling_item": {"DC-1a": 2, "DC-1b": 1}},
@@ -1483,4 +1510,36 @@ fn r1_amendment_check_refuses_an_empty_or_oversized_record() {
             "{tag}: {e}"
         );
     }
+}
+
+/// The manifest's five input pins are held to the amended registration: an amendment that moved
+/// any of them after the export ran (r1-export held four to the pre-amendment draft, and never
+/// compares the tokenizer's) is refused, naming the pointer and both sha256s.
+#[test]
+fn r1_amendment_check_holds_the_manifests_input_pins_to_the_amended_registration() {
+    let w = amend_world("amend-input-pins");
+    let mut accepted = Vec::new();
+    for (p, _) in MANIFEST_INPUT_PINS {
+        let was = w
+            .amended
+            .pointer(p)
+            .and_then(Value::as_str)
+            .expect("filled")
+            .to_owned();
+        let now = sha256_hex(format!("moved {p}").as_bytes());
+        match w.check(p, &w.with(p, Some(json!(now))), &w.manifest, &w.summary) {
+            Ok(_) => accepted.push(p),
+            Err(e) => assert!(
+                e.contains("the export manifest")
+                    && e.contains(p)
+                    && e.contains(&now)
+                    && e.contains(&was),
+                "{p}: {e}"
+            ),
+        }
+    }
+    assert!(
+        accepted.is_empty(),
+        "accepted with a moved input pin: {accepted:?}"
+    );
 }
