@@ -91,7 +91,7 @@
     "code_state": "one truncation function, qd_runtime::window::fit_request (crates/qd-runtime/src/window.rs), called by the train pre-pass, the eval pre-pass, the Mac scorer and qd serve. The window is read only from this file; there is no default. Parity rows: train path 2,047 / 2,048 / 2,049 / 2,638 tokens; eval and serve paths add 3,214 / 4,095 / 4,096 / 4,097 (the last synthetic, to prove the cut).",
     "truncation_bound": {
       "cut_count": "the cut count is the pre-pass's own truncated_rows: a row is cut when its widest prompt is longer than the window less the answer token, i.e. full_tokens >= window tokens (qd_runtime::window Window::prompt_budget is tokens - 1 and fit_request cuts when full_tokens > budget). Every share below is truncated_rows over rows, read from the qd-window-rows summary.json of that path.",
-      "train": "registration 1 does not go in force if more than 2.0% of (a) all train rows or (b) the real train rows are cut at window.train.tokens (2,048) under this file's D17 render (cut_count). Reference, on the 12,077-row quick2 population: 95 of 12,077 (0.79%) and 95 of 8,036 (1.18%). This registration's own counts are pending_pins train_cut_counts.",
+      "train": "registration 1 does not go in force if more than 2.0% of (a) all train rows or (b) the real train rows are cut at window.train.tokens (2,048) under this file's D17 render (cut_count). Reference, on the 12,077-row quick2 population: 95 of 12,077 (0.79%) and 95 of 8,036 (1.18%). This registration's own counts (rows.train_prepass.train_cut_counts): 95 of 12,035 (0.79%) and 95 of 7,994 (1.19%), all 95 real rows.",
       "eval_serve": "registration 1 does not go in force if more than 2.0% of either held-out set is cut at window.eval.tokens (4,096) (cut_count): R8 finding 1, the 2.0% is not moved, applied on the eval/serve path (lead ruling of 2026-12-05). test_employer: 0 of 6,813 over 4,096 (max 3,214). test_time: PENDING: R8's count was taken on a file capped at 4,096 tokens, so its cut count at 4,096 is unknown and is never read as 0; filled by the count-only pass R1-HO-COUNT-1 over the uncapped test_time on the Mac, which prints rows and truncated_rows (and the count of full_tokens > 4,096 as a number beside it). The eval/serve window stays 4,096 whatever the count; if the share exceeds this bound the registration does not go in force as written and returns to the lead, and nothing is tuned on it (R10). val: 0 of 364 over 4,096 (max 2,193).",
       "why_2_0": "set when this draft was first written, after the quick2 width histogram was read, and disclosed as such: if every truncated row's decision changed, a per-slot accuracy moves by at most 2.0 points, under J1's 3.0-point macro-F1 underpowered cap. Macro-F1 itself is not bounded this way, and every report says so."
     },
@@ -250,13 +250,14 @@
       "format": "qd-r1-text-rows.v2",
       "row_ids": "real rows 'vani-agreed:<pool line, 1-based, zero-padded to 6>:<family id>', floor rows 'floor:<sha256 of the synthetic context>' (ruling DC-3). The join back to the pool id and posting key is the Mac-only index written beside the export directory; nothing under the export holds a posting key or its digest.",
       "exclusions": {
-        "rule": "ruling DC items 1 and 2 (as corrected by DC-2): exclude the 31 rows (9 postings) of the employer slug shared with test_employer (DC-1a) and the 11 rows (3 postings) whose body differs from the prompt context (DC-1b), through r1-export's exclusion input; held-out is not touched. No near-duplicate removal (DC item 8, resolved). No train-only text normalisation, no caps and no class weights (DC items 4 and 6).",
+        "rule": "ruling DC items 1 and 2 (as corrected by DC-2): exclude the 31 rows (9 postings) of the employer slug shared with test_employer (DC-1a) and the 11 rows (3 postings) whose body differs from the prompt context (DC-1b), through r1-export's exclusion input; the export opens no held-out file (the list's rebuild reads held-out split placements, keys only: sha256_rule). No near-duplicate removal (DC item 8, resolved). No train-only text normalisation, no caps and no class weights (DC items 4 and 6).",
         "entries": 42,
         "by_ruling_item": {
           "DC-1a": 31,
           "DC-1b": 11
         },
-        "sha256": "a56b48b7ff0e5c1c867499fdd2f1a8bbeed9612acd021660913144890e9a8cd6"
+        "sha256": "a56b48b7ff0e5c1c867499fdd2f1a8bbeed9612acd021660913144890e9a8cd6",
+        "sha256_rule": "r1-export compares the list's sha256 with this pin: a sha256 that differs refuses (ruling R10). The list was rebuilt by the recovered generator in the named pass R1-EXCL-1, which reads held-out split placements (keys, no row text); the rebuild reproduced this sha256 with 42 entries (DC-1a 31, DC-1b 11)."
       },
       "rows_sha256": "7c261695f8159b92c80826fabc1a132c0e1a3cf3727ef1e58f578ca8b8bee638",
       "manifest_sha256": "c2e82234fffcad5ab46ccdc7d9d6de72d0bd312f392583750e9a06e0eec4cbab",
@@ -272,7 +273,7 @@
           "career.jd_work_mode": 2689
         }
       },
-      "parity": "with an empty exclusion list the export equals the quick2 train set by position and token ids (DC-2); re-run at the pins step",
+      "parity": "with an empty exclusion list the export equals the quick2 train set by position and token ids (DC-2); not re-run for this export (the pins amendment ran the 42-entry export only)",
       "code_commit": "311336c46fa5ef3ef7685c241bc6a5b3c22cba8e",
       "pre_amendment_registration_sha256": "4095d980bd00acc65021d8bd0b45e53ce348fc5bf7cd667586d648c4f40a9dea",
       "pre_amendment_rule": "the sha256 of this file as it stood when the export and the train pre-pass ran (the draft at code_commit), which both recorded as registration_sha256; qd-heads r1-amendment-check refuses an export manifest or pre-pass summary that records another (ruling R10, binding order)"
