@@ -939,6 +939,191 @@ fn a_gate_rows_export_refuses_rows_that_are_not_synthetic_by_count() {
     assert!(!w.root.join("out").exists());
 }
 
+/// A gate-rows export over `reg` committed under `tag`, into `<root>/out`, refused with exit 2
+/// and a message holding every `want`; nothing is written. Returns the message.
+fn gate_refused(w: &World, tag: &str, reg: &Value, gate: &Path, want: &[&str]) -> String {
+    let path = committed(w, tag, reg);
+    let out = gate_cli(w, &path, gate, "out", &[]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{tag}: {err}");
+    for needle in want {
+        assert!(err.contains(needle), "{tag}: {err} lacks {needle:?}");
+    }
+    assert!(!w.root.join("out").exists(), "{tag}");
+    err
+}
+
+/// The registration's gate_rows object with `key` (a JSON pointer below it) set to `value`
+/// (`None` removes it).
+fn with_gate_pin(reg: &Value, key: &str, value: Option<Value>) -> Value {
+    let mut reg = reg.clone();
+    let (parent, leaf) = key.rsplit_once('/').unwrap();
+    let obj = reg
+        .pointer_mut(&format!("/device_and_trainer/gate_rows{parent}"))
+        .unwrap()
+        .as_object_mut()
+        .unwrap();
+    match value {
+        Some(v) => {
+            obj.insert(leaf.to_owned(), v);
+        }
+        None => {
+            obj.remove(leaf);
+        }
+    }
+    reg
+}
+
+/// A PENDING source pin is refused as PENDING (not as malformed), on its own.
+#[test]
+fn a_gate_rows_export_refuses_a_pending_source_pin() {
+    let w = world("gate-src-pending");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let reg = with_gate_pin(
+        &reg,
+        "/source_rows_sha256",
+        Some(json!("PENDING: filled later")),
+    );
+    gate_refused(
+        &w,
+        "src-pending",
+        &reg,
+        &gate,
+        &[
+            "/device_and_trainer/gate_rows/source_rows_sha256",
+            "is PENDING",
+        ],
+    );
+}
+
+/// A source pin that is not a lowercase sha256 is refused by its form, before any file is hashed.
+#[test]
+fn a_gate_rows_export_refuses_a_malformed_source_pin() {
+    let w = world("gate-src-malformed");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let reg = with_gate_pin(&reg, "/source_rows_sha256", Some(json!("abc123")));
+    let err = gate_refused(
+        &w,
+        "src-malformed",
+        &reg,
+        &gate,
+        &[
+            "/device_and_trainer/gate_rows/source_rows_sha256",
+            "is not a lowercase sha256",
+        ],
+    );
+    assert!(!err.contains("hashes to"), "{err}");
+}
+
+/// A well-formed source pin the gate floor does not hash to is refused naming both sha256.
+#[test]
+fn a_gate_rows_export_refuses_a_mismatched_source_pin_naming_both() {
+    let w = world("gate-src-mismatch");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let got = sha256_hex(&std::fs::read(&gate).unwrap());
+    let reg = with_gate_pin(&reg, "/source_rows_sha256", Some(json!(BASE_PIN)));
+    gate_refused(
+        &w,
+        "src-mismatch",
+        &reg,
+        &gate,
+        &["the gate rows hashes to", &got, BASE_PIN],
+    );
+}
+
+/// The kept-rows pin must be stated: absent, it is refused naming its pointer.
+#[test]
+fn a_gate_rows_export_refuses_an_absent_kept_rows_pin() {
+    let w = world("gate-kept-absent");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let reg = with_gate_pin(&reg, "/source_filter/kept_rows_sha256", None);
+    gate_refused(
+        &w,
+        "kept-absent",
+        &reg,
+        &gate,
+        &["states no pin at /device_and_trainer/gate_rows/source_filter/kept_rows_sha256"],
+    );
+}
+
+/// The kept lines are held to the kept-rows pin: a pin they do not hash to is refused naming both.
+#[test]
+fn a_gate_rows_export_refuses_kept_rows_that_are_not_the_kept_rows_pin() {
+    let w = world("gate-kept-mismatch");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let kept = reg["device_and_trainer"]["gate_rows"]["source_filter"]["kept_rows_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let reg = with_gate_pin(
+        &reg,
+        "/source_filter/kept_rows_sha256",
+        Some(json!(BASE_PIN)),
+    );
+    gate_refused(
+        &w,
+        "kept-mismatch",
+        &reg,
+        &gate,
+        &["the filtered gate rows hashes to", &kept, BASE_PIN],
+    );
+}
+
+/// The J4 floor the gate floor is filtered against is held to rows.train_synthetic.rows_sha256.
+#[test]
+fn a_gate_rows_export_refuses_a_j4_floor_that_is_not_its_registered_pin() {
+    let w = world("gate-j4-pin");
+    let (gate, mut reg) = gate_world(&w, |g| g);
+    let floor = sha256_hex(&std::fs::read(&w.floor).unwrap());
+    reg["rows"]["train_synthetic"]["rows_sha256"] = json!(BASE_PIN);
+    gate_refused(
+        &w,
+        "j4-pin",
+        &reg,
+        &gate,
+        &["the J4 floor rows hashes to", &floor, BASE_PIN],
+    );
+}
+
+/// Gate rows are not written where held-out sets live: an --out under a held-out path segment is
+/// refused, and nothing is written there.
+#[test]
+fn a_gate_rows_export_refuses_an_out_under_a_held_out_segment() {
+    let w = world("gate-out-heldout");
+    let (gate, reg) = gate_world(&w, |g| g);
+    let path = committed(&w, "out-heldout", &reg);
+    let out = gate_cli(&w, &path, &gate, "held-out/gate", &[]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("carries a held-out path segment"), "{err}");
+    assert!(!w.root.join("held-out/gate").exists());
+}
+
+/// An existing --out is refused before any input is read: the gate floor named here does not
+/// exist, and the refusal is the out directory's, not the missing file's. The directory is left
+/// as it was.
+#[test]
+fn a_gate_rows_export_refuses_an_existing_out_before_reading_any_input() {
+    let w = world("gate-out-exists");
+    let (_, reg) = gate_world(&w, |g| g);
+    let path = committed(&w, "out-exists", &reg);
+    let existing = w.root.join("exists");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("keep.txt"), b"kept").unwrap();
+    let missing = w.root.join("no-such-gate-floor.jsonl");
+    let out = gate_cli(&w, &path, &missing, "exists", &[]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(err.contains("exists; refusing to overwrite it"), "{err}");
+    assert!(!err.contains("no-such-gate-floor"), "{err}");
+    let names: Vec<_> = std::fs::read_dir(&existing)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, vec![std::ffi::OsString::from("keep.txt")]);
+    assert_eq!(std::fs::read(existing.join("keep.txt")).unwrap(), b"kept");
+}
+
 /// `--gate-rows` opens no pool file and no exclusion list: each of them, and `--synthetic-only`,
 /// beside it is refused by name before anything is written.
 #[test]
