@@ -28,6 +28,11 @@ qd-export = { path = "../qd-export" }
 ojas-train = { path = "../../../ojas/ojas-train" }
 # `ojas_io::json::JsonValue`, the value type ojas-train's pyjson is typed on (src/pyjson.rs).
 ojas-io = { path = "../../../ojas/ojas-io" }
+# A workspace crate, not a third-party one: the score door reads the eval window through its one
+# reader (`qd_runtime::window::Window::from_registration`) and the letter-logits format hashes with
+# `qd_runtime::sha256`. No cycle: qd-runtime depends on qd-lang only, and qd-export (already here)
+# depends on it.
+qd-runtime = { path = "../qd-runtime" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
