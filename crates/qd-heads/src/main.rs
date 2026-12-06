@@ -301,9 +301,18 @@ enum Cmd {
         out: PathBuf,
     },
     /// Hold registration 1's pins amendment to the export and the train pre-pass it was filled
-    /// from (lead ruling R10, "Binding order"): both must have recorded the pre-amendment sha256
-    /// the amendment records at rows.train_export.pre_amendment_registration_sha256, and the
-    /// amendment must hash differently. Reads the three JSON files only; prints that sha256.
+    /// from (lead ruling R10, "Binding order"). Compared: both files recorded the pre-amendment
+    /// sha256 at rows.train_export.pre_amendment_registration_sha256 (and the amendment hashes
+    /// differently); the manifest's bytes hash to rows.train_export.manifest_sha256 and the
+    /// summary's to rows.train_prepass.summary_sha256 (a re-serialised copy is refused); the
+    /// manifest's rows.jsonl sha256, counts, exclusions, code_commit and format equal
+    /// rows.train_export's; the summary's window and rows-out sha256 and cut counts equal
+    /// rows.train_prepass's, and its rows_in_sha256 equals rows.train_export.rows_sha256. A pin
+    /// absent, PENDING or malformed is refused by name. Not compared: any row file, the
+    /// manifest's pins (r1-export holds the row and base pins to the registration it ran on),
+    /// values only one side records, and the shard set (data.train_shard: qd-prereg-bind binds
+    /// shard_hash to a run; nothing reads manifest_sha256). Reads the three JSON files only;
+    /// prints that sha256.
     R1AmendmentCheck {
         /// The amended registration.
         #[arg(long)]

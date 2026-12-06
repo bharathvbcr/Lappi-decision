@@ -212,17 +212,208 @@ pub fn check_list_pin(registration: &Value, list_sha256: &str) -> Result<ListPin
 /// train export and its pre-pass ran on (lead ruling R10, "Binding order").
 pub const PRE_AMENDMENT_PIN: &str = "/rows/train_export/pre_amendment_registration_sha256";
 
+/// Where the pins amendment records the sha256 of the export's `manifest.json`, as bytes.
+pub const MANIFEST_PIN: &str = "/rows/train_export/manifest_sha256";
+/// Where the pins amendment records the sha256 of the train pre-pass's `summary.json`, as bytes.
+pub const SUMMARY_PIN: &str = "/rows/train_prepass/summary_sha256";
+/// The read bound for the export manifest and the pre-pass summary (counts and hashes, a few KiB).
+pub const MAX_RECORD_BYTES: u64 = 1 << 20;
+
+/// What a value the amendment records must be before it is compared.
+#[derive(Clone, Copy)]
+enum Pin {
+    /// A lowercase sha256.
+    Sha256,
+    /// A non-negative integer.
+    Count,
+    /// A string or an object, compared whole.
+    Exact,
+}
+
+/// The value the amended registration records at `at`, refused by name when it is absent, PENDING
+/// or not of its kind: a pin the amendment did not fill is never compared as if it had been.
+fn amended_pin<'a>(amended: &'a Value, at: &str, kind: Pin) -> Result<&'a Value, String> {
+    let v = amended
+        .pointer(at)
+        .ok_or_else(|| format!("the amended registration records nothing at {at}"))?;
+    if v.as_str().is_some_and(|s| s.starts_with("PENDING")) {
+        return Err(format!(
+            "the amended registration's {at} is {v}: a pins amendment fills it before it is \
+             compared"
+        ));
+    }
+    let (ok, want) = match kind {
+        Pin::Sha256 => (
+            v.as_str().is_some_and(is_lower_sha256),
+            "a lowercase sha256",
+        ),
+        Pin::Count => (v.as_u64().is_some(), "a non-negative integer"),
+        Pin::Exact => (v.is_string() || v.is_object(), "a string or an object"),
+    };
+    if ok {
+        Ok(v)
+    } else {
+        Err(format!(
+            "the amended registration's {at} is {v}, not {want}"
+        ))
+    }
+}
+
+const MANIFEST: &str = "the export manifest";
+const SUMMARY: &str = "the train pre-pass summary";
+
+/// What the export manifest records (a dotted path into it) against where the amendment records
+/// the same value; the `rows.jsonl` entry of `files` is compared by name beside these.
+const MANIFEST_FIELDS: [(&str, &str, Pin); 10] = [
+    ("counts.rows", "/rows/train_export/counts/rows", Pin::Count),
+    (
+        "counts.by_source.real",
+        "/rows/train_export/counts/real",
+        Pin::Count,
+    ),
+    (
+        "counts.by_source.synthetic",
+        "/rows/train_export/counts/synthetic",
+        Pin::Count,
+    ),
+    (
+        "exclusions.rows_excluded",
+        "/rows/train_export/counts/excluded",
+        Pin::Count,
+    ),
+    (
+        "counts.by_slot",
+        "/rows/train_export/counts/by_slot",
+        Pin::Exact,
+    ),
+    (
+        "exclusions.sha256",
+        "/rows/train_export/exclusions/sha256",
+        Pin::Sha256,
+    ),
+    (
+        "exclusions.entries",
+        "/rows/train_export/exclusions/entries",
+        Pin::Count,
+    ),
+    (
+        "exclusions.by_ruling_item",
+        "/rows/train_export/exclusions/by_ruling_item",
+        Pin::Exact,
+    ),
+    ("code_commit", "/rows/train_export/code_commit", Pin::Exact),
+    ("format", "/rows/train_export/format", Pin::Exact),
+];
+
+/// What the pre-pass summary records against where the amendment records the same value. The
+/// summary's `rows_in_sha256` is the export's `rows.jsonl` the pre-pass read.
+const SUMMARY_FIELDS: [(&str, &str, Pin); 8] = [
+    (
+        "window_jsonl_sha256",
+        "/rows/train_prepass/window_jsonl_sha256",
+        Pin::Sha256,
+    ),
+    (
+        "rows_out_sha256",
+        "/rows/train_prepass/rows_out_sha256",
+        Pin::Sha256,
+    ),
+    (
+        "window_tokens",
+        "/rows/train_prepass/train_cut_counts/window_tokens",
+        Pin::Count,
+    ),
+    (
+        "rows",
+        "/rows/train_prepass/train_cut_counts/rows",
+        Pin::Count,
+    ),
+    (
+        "truncated_rows",
+        "/rows/train_prepass/train_cut_counts/truncated_rows",
+        Pin::Count,
+    ),
+    (
+        "tokens_cut_total",
+        "/rows/train_prepass/train_cut_counts/tokens_cut_total",
+        Pin::Count,
+    ),
+    (
+        "max_kept_tokens",
+        "/rows/train_prepass/train_cut_counts/max_kept_tokens",
+        Pin::Count,
+    ),
+    (
+        "rows_in_sha256",
+        "/rows/train_export/rows_sha256",
+        Pin::Sha256,
+    ),
+];
+
+/// One value `what` records (`got`, at `field`) against the amendment's pin at `at`: equal, or
+/// refused naming the file, the field, both values and the pointer.
+fn compare(
+    amended: &Value,
+    what: &str,
+    field: &str,
+    got: Option<&Value>,
+    at: &str,
+    kind: Pin,
+) -> Result<(), String> {
+    let want = amended_pin(amended, at, kind)?;
+    let got = got.ok_or_else(|| {
+        format!("{what} records no {field}; the amended registration records {want} at {at}")
+    })?;
+    if got == want {
+        Ok(())
+    } else {
+        Err(format!(
+            "{what} records {field} {got}, not the {want} the amended registration records at {at}"
+        ))
+    }
+}
+
 /// Hold a pins amendment to the export and the train pre-pass it was filled from (R10, "Binding
-/// order"). Both recorded the sha256 of the registration file they ran on (`registration_sha256`
-/// in the export's manifest and in the pre-pass's summary), and that must be the pre-amendment
-/// sha256 the amendment records at [`PRE_AMENDMENT_PIN`]. The amendment is another file, so its own
-/// sha256 (`amended_sha256`) must differ from the one it records. Every refusal names both values.
+/// order"). Every refusal names the file and both values; the files are those the amendment
+/// records, not merely files that ran on the same draft.
+///
+/// Compared, in this order:
+/// 1. The pre-amendment sha256 at [`PRE_AMENDMENT_PIN`] (a lowercase sha256) differs from the
+///    amendment's own sha256 (`amended_sha256`), and equals the `registration_sha256` both the
+///    export manifest and the pre-pass summary recorded.
+/// 2. The sha256 of the manifest's bytes (`export_manifest_sha256`) equals [`MANIFEST_PIN`], and
+///    the sha256 of the summary's bytes (`prepass_summary_sha256`) equals [`SUMMARY_PIN`]. The
+///    pins are over bytes: a re-serialised copy with the same content is another file.
+/// 3. What both a file and the amendment record. Manifest against `/rows/train_export`: the
+///    `rows.jsonl` entry of `files` (its sha256) against `rows_sha256`; `counts.rows`,
+///    `counts.by_source.real`, `counts.by_source.synthetic`, `exclusions.rows_excluded` and
+///    `counts.by_slot` against `counts.{rows, real, synthetic, excluded, by_slot}`;
+///    `exclusions.{sha256, entries, by_ruling_item}` against `exclusions.*`; `code_commit`; `format`.
+///    Summary against `/rows/train_prepass`: `window_jsonl_sha256`, `rows_out_sha256`, and
+///    `window_tokens`, `rows`, `truncated_rows`, `tokens_cut_total`, `max_kept_tokens` against
+///    `train_cut_counts.*`; and the summary's `rows_in_sha256` against `/rows/train_export/rows_sha256`,
+///    which ties the pre-pass to this export's rows.
+///
+/// A pin the amendment leaves absent, PENDING or of the wrong kind is refused by name, and so is a
+/// field the file does not record. NOT compared: any row file (`rows.jsonl`, `window.jsonl`; their
+/// sha256s are compared only as the two files record them); the manifest's `pins`, which the
+/// registration also records (`rows.train_real`, `rows.train_synthetic`, `base`: r1-export holds
+/// the row and base pins to the registration it ran on, and records the tokenizer's sha256 without
+/// comparing it); values only one side records (`train_cut_counts.{real_rows,
+/// real_truncated_rows, synthetic_truncated_rows}` and its prose; the manifest's
+/// `exclusions.{list, registration_pin}` and `files[].bytes`; the summary's `tokenizer_sha256`,
+/// `window_path` and `format`); and the shard set: nothing here reads
+/// `data.train_shard`. Its `shard_hash` is bound to a run by `qd-prereg-bind` against the set's
+/// `header.json`; its `manifest_sha256` is read by no check.
+///
 /// Returns the pre-amendment sha256.
 pub fn check_amendment_binding(
     amended: &Value,
     amended_sha256: &str,
     export_manifest: &Value,
+    export_manifest_sha256: &str,
     prepass_summary: &Value,
+    prepass_summary_sha256: &str,
 ) -> Result<String, String> {
     let pin = amended
         .pointer(PRE_AMENDMENT_PIN)
@@ -241,10 +432,7 @@ pub fn check_amendment_binding(
              draft the export ran on"
         ));
     }
-    for (what, recorded) in [
-        ("the export manifest", export_manifest),
-        ("the train pre-pass summary", prepass_summary),
-    ] {
+    for (what, recorded) in [(MANIFEST, export_manifest), (SUMMARY, prepass_summary)] {
         let recorded = recorded
             .get("registration_sha256")
             .and_then(Value::as_str)
@@ -256,25 +444,80 @@ pub fn check_amendment_binding(
             ));
         }
     }
+    for (what, at, got) in [
+        (MANIFEST, MANIFEST_PIN, export_manifest_sha256),
+        (SUMMARY, SUMMARY_PIN, prepass_summary_sha256),
+    ] {
+        let want = amended_pin(amended, at, Pin::Sha256)?;
+        if want != got {
+            return Err(format!(
+                "{what}'s bytes hash to {got}, not the sha256 {want} the amended registration \
+                 records at {at}: it is not the file the amendment was filled from (the pin is \
+                 over bytes, so a re-serialised copy is another file)"
+            ));
+        }
+    }
+    let rows_file = export_manifest
+        .get("files")
+        .and_then(Value::as_array)
+        .and_then(|files| {
+            let mut named = files
+                .iter()
+                .filter(|f| f.get("name").and_then(Value::as_str) == Some("rows.jsonl"));
+            match (named.next(), named.next()) {
+                (Some(f), None) => f.get("sha256"),
+                _ => None,
+            }
+        });
+    let rows_pin = "/rows/train_export/rows_sha256";
+    compare(
+        amended,
+        MANIFEST,
+        "files[rows.jsonl].sha256",
+        rows_file,
+        rows_pin,
+        Pin::Sha256,
+    )?;
+    for (what, record, fields) in [
+        (MANIFEST, export_manifest, &MANIFEST_FIELDS[..]),
+        (SUMMARY, prepass_summary, &SUMMARY_FIELDS[..]),
+    ] {
+        for &(field, at, kind) in fields {
+            let got = record.pointer(&format!("/{}", field.replace('.', "/")));
+            compare(amended, what, field, got, at, kind)?;
+        }
+    }
     Ok(pin.to_owned())
 }
 
-/// [`check_amendment_binding`] over files: the amended registration (hashed as read), the export's
-/// `manifest.json` and the pre-pass's `summary.json`, each read bounded. No row file is opened.
+/// [`check_amendment_binding`] over files: the amended registration, the export's `manifest.json`
+/// and the pre-pass's `summary.json`, each hashed as read. The registration is read under
+/// 16 MiB, the manifest and the summary under [`MAX_RECORD_BYTES`]. No row file is opened.
 pub fn check_amendment_files(
     amended: &Path,
     export_manifest: &Path,
     prepass_summary: &Path,
 ) -> Result<String, String> {
-    let json = |path: &Path, what: &str| -> Result<(Value, Vec<u8>), String> {
-        let bytes = read(path, MAX_LIST_BYTES, what)?;
+    let json = |path: &Path, max: u64, what: &str| -> Result<(Value, String), String> {
+        let bytes = read(path, max, what)?;
         let v = serde_json::from_slice(&bytes).map_err(|_| format!("{what} is not JSON"))?;
-        Ok((v, bytes))
+        Ok((v, sha256_hex(&bytes)))
     };
-    let (reg, bytes) = json(amended, "the amended registration")?;
-    let (manifest, _) = json(export_manifest, "the export manifest")?;
-    let (summary, _) = json(prepass_summary, "the train pre-pass summary")?;
-    check_amendment_binding(&reg, &sha256_hex(&bytes), &manifest, &summary)
+    let (reg, reg_sha) = json(amended, MAX_LIST_BYTES, "the amended registration")?;
+    let (manifest, manifest_sha) = json(export_manifest, MAX_RECORD_BYTES, "the export manifest")?;
+    let (summary, summary_sha) = json(
+        prepass_summary,
+        MAX_RECORD_BYTES,
+        "the train pre-pass summary",
+    )?;
+    check_amendment_binding(
+        &reg,
+        &reg_sha,
+        &manifest,
+        &manifest_sha,
+        &summary,
+        &summary_sha,
+    )
 }
 
 fn read_list(path: &Path) -> Result<List, String> {

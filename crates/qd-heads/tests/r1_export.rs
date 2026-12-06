@@ -859,22 +859,36 @@ fn an_exclusions_pin_that_is_absent_or_malformed_is_refused() {
     }
 }
 
-/// An amended registration recording `pre` at the pre-amendment pointer.
+/// An amended registration recording `pre` at the pre-amendment pointer, and nothing else.
 fn amendment(pre: &str) -> Value {
     json!({"status": "DRAFT", "rows": {"train_export": {"pre_amendment_registration_sha256": pre}}})
 }
 
+/// The check over values with any bytes' sha256 (`r1_chain.rs` holds the file-level cases,
+/// including the full match).
+fn binding(
+    amended: &Value,
+    amended_sha: &str,
+    manifest: &Value,
+    summary: &Value,
+) -> Result<String, String> {
+    let (m_sha, s_sha) = (sha256_hex(b"a manifest"), sha256_hex(b"a summary"));
+    r1_export::check_amendment_binding(amended, amended_sha, manifest, &m_sha, summary, &s_sha)
+}
+
 /// R10 "Binding order", checked after the fact: the pins amendment records the sha256 of the draft
-/// the export and the pre-pass ran on, and both records must carry exactly that sha256.
+/// the export and the pre-pass ran on, and both records must carry exactly that sha256. With the
+/// registration matched, the check goes on to the file pins this amendment leaves out.
 #[test]
 fn a_pins_amendment_is_held_to_the_registration_sha256_its_export_and_prepass_recorded() {
     let pre = sha256_hex(b"the pre-amendment draft");
     let amended = amendment(&pre);
     let amended_sha = sha256_hex(amended.to_string().as_bytes());
     let ran_on_pre = json!({"registration_sha256": pre});
-    assert_eq!(
-        r1_export::check_amendment_binding(&amended, &amended_sha, &ran_on_pre, &ran_on_pre),
-        Ok(pre.clone())
+    let e = binding(&amended, &amended_sha, &ran_on_pre, &ran_on_pre).unwrap_err();
+    assert!(
+        e.contains(&format!("records nothing at {}", r1_export::MANIFEST_PIN)),
+        "the registration matched, so the next refusal is the absent manifest pin: {e}"
     );
     let other = sha256_hex(b"another registration");
     let ran_on_other = json!({"registration_sha256": other});
@@ -882,15 +896,13 @@ fn a_pins_amendment_is_held_to_the_registration_sha256_its_export_and_prepass_re
         (&ran_on_other, &ran_on_pre, "the export manifest"),
         (&ran_on_pre, &ran_on_other, "the train pre-pass summary"),
     ] {
-        let e = r1_export::check_amendment_binding(&amended, &amended_sha, manifest, summary)
-            .unwrap_err();
+        let e = binding(&amended, &amended_sha, manifest, summary).unwrap_err();
         assert!(
             e.contains(what) && e.contains(&other) && e.contains(&pre),
             "{e}"
         );
     }
-    let e = r1_export::check_amendment_binding(&amended, &amended_sha, &json!({}), &ran_on_pre)
-        .unwrap_err();
+    let e = binding(&amended, &amended_sha, &json!({}), &ran_on_pre).unwrap_err();
     assert!(
         e.contains("no registration_sha256") && e.contains(&pre),
         "{e}"
@@ -906,11 +918,9 @@ fn an_amendment_without_a_pre_amendment_sha256_or_hashing_to_it_is_refused() {
         amendment("PENDING"),
         amendment(&pre.to_uppercase()),
     ] {
-        let e = r1_export::check_amendment_binding(&amended, "0", &ran_on_pre, &ran_on_pre)
-            .unwrap_err();
+        let e = binding(&amended, "0", &ran_on_pre, &ran_on_pre).unwrap_err();
         assert!(e.contains(r1_export::PRE_AMENDMENT_PIN), "{e}");
     }
-    let e = r1_export::check_amendment_binding(&amendment(&pre), &pre, &ran_on_pre, &ran_on_pre)
-        .unwrap_err();
+    let e = binding(&amendment(&pre), &pre, &ran_on_pre, &ran_on_pre).unwrap_err();
     assert!(e.contains("same sha256") && e.contains(&pre), "{e}");
 }

@@ -549,9 +549,11 @@ fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binar
     // R10 "Binding order", checked after the fact: `qd-heads r1-amendment-check` holds an
     // amendment recording this file's sha256 to both records, and refuses one recording another,
     // naming both.
+    let manifest_bytes = std::fs::read(export.join("manifest.json")).expect("manifest");
+    let summary_bytes = std::fs::read(prepass.join("summary.json")).expect("summary");
     let amendment_check = |pre: &str| -> std::process::Output {
         let mut amended = reg.clone();
-        amended["rows"]["train_export"]["pre_amendment_registration_sha256"] = json!(pre);
+        fill_amendment(&mut amended, pre, &manifest_bytes, &summary_bytes);
         let path = root.join("amended-registration.json");
         std::fs::write(&path, amended.to_string()).expect("amended");
         run_bin(
@@ -696,6 +698,20 @@ fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stay
         is_sha256(draft.pointer(r1_export::PRE_AMENDMENT_PIN)),
         "the pins amendment records the pre-amendment sha256"
     );
+    for (p, kind) in AMENDMENT_PINS {
+        let v = draft.pointer(p);
+        let ok = match kind {
+            Kind::Sha256 => is_sha256(v),
+            Kind::Count => v.and_then(Value::as_u64).is_some(),
+            Kind::Exact => v.is_some_and(|v| {
+                v.is_object() || v.as_str().is_some_and(|s| !s.starts_with("PENDING"))
+            }),
+        };
+        assert!(
+            ok,
+            "{p}: r1-amendment-check compares the value the draft records here"
+        );
+    }
     for p in ROW_PIN_POINTERS {
         assert!(
             is_sha256(draft.pointer(p)),
@@ -1065,4 +1081,406 @@ fn a_built_real_train_set_is_refused_for_a_cloud_target_and_opens_on_the_mac() {
         h.exclusions_sha256,
         h.shard_hash().expect("shard_hash")
     );
+}
+
+/// What a pin the pins amendment fills holds.
+#[derive(Clone, Copy)]
+enum Kind {
+    Sha256,
+    Count,
+    Exact,
+}
+
+/// Every value the pins amendment records that `qd-heads r1-amendment-check` compares with the
+/// export manifest or the pre-pass summary (beside the pre-amendment sha256).
+const AMENDMENT_PINS: [(&str, Kind); 21] = [
+    ("/rows/train_export/manifest_sha256", Kind::Sha256),
+    ("/rows/train_export/rows_sha256", Kind::Sha256),
+    ("/rows/train_export/counts/rows", Kind::Count),
+    ("/rows/train_export/counts/real", Kind::Count),
+    ("/rows/train_export/counts/synthetic", Kind::Count),
+    ("/rows/train_export/counts/excluded", Kind::Count),
+    ("/rows/train_export/counts/by_slot", Kind::Exact),
+    ("/rows/train_export/exclusions/sha256", Kind::Sha256),
+    ("/rows/train_export/exclusions/entries", Kind::Count),
+    ("/rows/train_export/exclusions/by_ruling_item", Kind::Exact),
+    ("/rows/train_export/code_commit", Kind::Exact),
+    ("/rows/train_export/format", Kind::Exact),
+    ("/rows/train_prepass/summary_sha256", Kind::Sha256),
+    ("/rows/train_prepass/window_jsonl_sha256", Kind::Sha256),
+    ("/rows/train_prepass/rows_out_sha256", Kind::Sha256),
+    (
+        "/rows/train_prepass/train_cut_counts/window_tokens",
+        Kind::Count,
+    ),
+    ("/rows/train_prepass/train_cut_counts/rows", Kind::Count),
+    (
+        "/rows/train_prepass/train_cut_counts/truncated_rows",
+        Kind::Count,
+    ),
+    (
+        "/rows/train_prepass/train_cut_counts/tokens_cut_total",
+        Kind::Count,
+    ),
+    (
+        "/rows/train_prepass/train_cut_counts/max_kept_tokens",
+        Kind::Count,
+    ),
+    (
+        "/rows/train_export/pre_amendment_registration_sha256",
+        Kind::Sha256,
+    ),
+];
+
+/// Fill `amended`'s pins from the export manifest's and the pre-pass summary's bytes, as the pins
+/// amendment is filled: `pre` as the pre-amendment sha256, each file's own sha256, and what each
+/// file records.
+fn fill_amendment(amended: &mut Value, pre: &str, manifest: &[u8], summary: &[u8]) {
+    let m: Value = serde_json::from_slice(manifest).expect("manifest");
+    let s: Value = serde_json::from_slice(summary).expect("summary");
+    let e = &mut amended["rows"]["train_export"];
+    e["pre_amendment_registration_sha256"] = json!(pre);
+    e["manifest_sha256"] = json!(sha256_hex(manifest));
+    e["rows_sha256"] = m["files"][0]["sha256"].clone();
+    e["counts"] = json!({
+        "rows": m["counts"]["rows"],
+        "real": m["counts"]["by_source"]["real"],
+        "synthetic": m["counts"]["by_source"]["synthetic"],
+        "excluded": m["exclusions"]["rows_excluded"],
+        "by_slot": m["counts"]["by_slot"],
+    });
+    for k in ["sha256", "entries", "by_ruling_item"] {
+        e["exclusions"][k] = m["exclusions"][k].clone();
+    }
+    e["code_commit"] = m["code_commit"].clone();
+    e["format"] = m["format"].clone();
+    let p = &mut amended["rows"]["train_prepass"];
+    p["summary_sha256"] = json!(sha256_hex(summary));
+    p["window_jsonl_sha256"] = s["window_jsonl_sha256"].clone();
+    p["rows_out_sha256"] = s["rows_out_sha256"].clone();
+    for k in [
+        "window_tokens",
+        "rows",
+        "truncated_rows",
+        "tokens_cut_total",
+        "max_kept_tokens",
+    ] {
+        p["train_cut_counts"][k] = s[k].clone();
+    }
+}
+
+/// Made-up records for `r1-amendment-check`, shaped as r1-export (compact) and qd-window-rows
+/// (pretty, LF-terminated) write them, and an amendment filled from them. Counts and hashes only;
+/// no value comes from a real record.
+struct Amend {
+    root: PathBuf,
+    pre: String,
+    manifest: Vec<u8>,
+    summary: Vec<u8>,
+    amended: Value,
+}
+
+fn made_up_summary(pre: &str, rows_in: &str) -> Value {
+    json!({
+        "format": "qd-window-rows.v1", "window_path": "train", "window_tokens": 2048,
+        "registration_sha256": pre, "tokenizer_sha256": sha256_hex(b"made-up tokenizer"),
+        "rows_in_sha256": rows_in, "rows_out_sha256": sha256_hex(b"made-up rows out"),
+        "window_jsonl_sha256": sha256_hex(b"made-up window"), "rows": 10, "truncated_rows": 1,
+        "tokens_cut_total": 5, "max_kept_tokens": 2047, "note": "counts and sha256 only",
+    })
+}
+
+fn pretty(v: &Value) -> Vec<u8> {
+    format!("{v:#}\n").into_bytes()
+}
+
+fn amend_world(tag: &str) -> Amend {
+    let root = scratch_root(tag);
+    std::fs::create_dir_all(&root).expect("root");
+    let pre = sha256_hex(b"the pre-amendment draft");
+    let manifest = json!({
+        "format": "qd-r1-text-rows.v2", "run_target": "mac-local", "rows_scope": "train",
+        "split": "train", "redacted": true, "registration": "registration.json",
+        "registration_sha256": pre, "pins": {"tokenizer_json_sha256": sha256_hex(b"made-up tokenizer")},
+        "exclusions": {"list": "read", "registration_pin": "matched",
+                       "sha256": sha256_hex(b"made-up list"), "entries": 3, "rows_excluded": 4,
+                       "by_ruling_item": {"DC-1a": 2, "DC-1b": 1}},
+        "counts": {"rows": 10, "by_slot": {"career.jd_role_fit": 6, "career.jd_work_mode": 4},
+                   "by_source": {"real": 7, "synthetic": 3}},
+        "files": [{"name": "rows.jsonl", "sha256": sha256_hex(b"made-up rows"), "bytes": 100}],
+        "code_commit": COMMIT,
+    })
+    .to_string()
+    .into_bytes();
+    let summary = pretty(&made_up_summary(&pre, &sha256_hex(b"made-up rows")));
+    let mut amended = json!({"status": "DRAFT"});
+    fill_amendment(&mut amended, &pre, &manifest, &summary);
+    Amend {
+        root,
+        pre,
+        manifest,
+        summary,
+        amended,
+    }
+}
+
+impl Amend {
+    /// `r1_export::check_amendment_files` on the three as files under `<root>/<tag>/`.
+    fn check(
+        &self,
+        tag: &str,
+        amended: &Value,
+        manifest: &[u8],
+        summary: &[u8],
+    ) -> Result<String, String> {
+        let dir = self
+            .root
+            .join(tag.trim_start_matches('/').replace('/', "_"));
+        std::fs::create_dir_all(&dir).expect("dir");
+        std::fs::write(dir.join("registration.json"), amended.to_string()).expect("registration");
+        std::fs::write(dir.join("manifest.json"), manifest).expect("manifest");
+        std::fs::write(dir.join("summary.json"), summary).expect("summary");
+        r1_export::check_amendment_files(
+            &dir.join("registration.json"),
+            &dir.join("manifest.json"),
+            &dir.join("summary.json"),
+        )
+    }
+
+    /// The amendment with the value at `p` replaced (`None`: removed).
+    fn with(&self, p: &str, v: Option<Value>) -> Value {
+        let mut a = self.amended.clone();
+        let (parent, key) = p.rsplit_once('/').expect("pointer");
+        let obj = a
+            .pointer_mut(parent)
+            .and_then(Value::as_object_mut)
+            .expect("parent");
+        match v {
+            Some(v) => obj.insert(key.to_owned(), v),
+            None => obj.remove(key),
+        };
+        a
+    }
+
+    fn refused(&self, tag: &str, amended: &Value, manifest: &[u8], summary: &[u8]) -> String {
+        match self.check(tag, amended, manifest, summary) {
+            Ok(pre) => panic!("{tag}: accepted (pre-amendment {pre}); it must be refused"),
+            Err(e) => e,
+        }
+    }
+}
+
+const MANIFEST_PIN: &str = "/rows/train_export/manifest_sha256";
+const SUMMARY_PIN: &str = "/rows/train_prepass/summary_sha256";
+
+/// An amendment, a manifest and a summary that all record the right registration_sha256, but the
+/// amendment records another manifest (or summary) than the one given: refused, naming the file,
+/// the pointer and both sha256s. Until this, any export and pre-pass run on the same draft passed.
+#[test]
+fn r1_amendment_check_holds_the_amendment_to_the_manifest_and_summary_bytes_it_records() {
+    let w = amend_world("amend-bytes");
+    assert_eq!(
+        w.check("ok", &w.amended, &w.manifest, &w.summary),
+        Ok(w.pre.clone())
+    );
+    let other = sha256_hex(b"another record");
+    for (p, what, sha) in [
+        (MANIFEST_PIN, "the export manifest", sha256_hex(&w.manifest)),
+        (
+            SUMMARY_PIN,
+            "the train pre-pass summary",
+            sha256_hex(&w.summary),
+        ),
+    ] {
+        let e = w.refused(
+            what,
+            &w.with(p, Some(json!(other))),
+            &w.manifest,
+            &w.summary,
+        );
+        assert!(
+            e.contains(what) && e.contains(p) && e.contains(&other) && e.contains(&sha),
+            "{e}"
+        );
+    }
+}
+
+/// The pins are over bytes: a manifest or a summary re-serialised with the same content is another
+/// file, and refused.
+#[test]
+fn r1_amendment_check_refuses_a_re_serialised_manifest_or_summary() {
+    let w = amend_world("amend-reserialised");
+    let doc = |b: &[u8]| serde_json::from_slice::<Value>(b).expect("json");
+    let manifest = pretty(&doc(&w.manifest));
+    let summary = doc(&w.summary).to_string().into_bytes();
+    assert_ne!(manifest, w.manifest);
+    assert_ne!(summary, w.summary);
+    for (tag, m, s, p, sha) in [
+        (
+            "manifest",
+            &manifest,
+            &w.summary,
+            MANIFEST_PIN,
+            sha256_hex(&manifest),
+        ),
+        (
+            "summary",
+            &w.manifest,
+            &summary,
+            SUMMARY_PIN,
+            sha256_hex(&summary),
+        ),
+    ] {
+        let e = w.refused(tag, &w.amended, m, s);
+        assert!(
+            e.contains(p) && e.contains(&sha) && e.contains("re-serialised"),
+            "{tag}: {e}"
+        );
+    }
+}
+
+/// A file pin the amendment leaves absent, PENDING or in uppercase hex is refused by name, never
+/// compared as if it were filled.
+#[test]
+fn r1_amendment_check_refuses_file_pins_absent_pending_or_uppercase() {
+    let w = amend_world("amend-file-pins");
+    for (p, sha) in [
+        (MANIFEST_PIN, sha256_hex(&w.manifest)),
+        (SUMMARY_PIN, sha256_hex(&w.summary)),
+    ] {
+        for (tag, v, needle) in [
+            ("absent", None, "records nothing at"),
+            (
+                "pending",
+                Some(json!("PENDING: filled by the pins amendment")),
+                "PENDING",
+            ),
+            (
+                "upper",
+                Some(json!(sha.to_uppercase())),
+                "not a lowercase sha256",
+            ),
+        ] {
+            let e = w.refused(tag, &w.with(p, v), &w.manifest, &w.summary);
+            assert!(e.contains(p) && e.contains(needle), "{p} {tag}: {e}");
+        }
+    }
+}
+
+/// Every value both the amendment and a record hold is compared: each one changed alone in the
+/// amendment is refused, naming its pointer and both values. The pre-pass summary's rows_in_sha256
+/// is held to the export's rows_sha256.
+#[test]
+fn r1_amendment_check_compares_every_value_both_the_amendment_and_a_record_hold() {
+    let w = amend_world("amend-fields");
+    for (p, kind) in AMENDMENT_PINS {
+        if p == r1_export::PRE_AMENDMENT_PIN {
+            continue;
+        }
+        let was = w.amended.pointer(p).expect("filled").clone();
+        let now = match kind {
+            Kind::Sha256 => json!(sha256_hex(format!("another {p}").as_bytes())),
+            Kind::Count => json!(was.as_u64().expect("count") + 1),
+            Kind::Exact => match &was {
+                Value::String(s) => json!(format!("{s}-other")),
+                other => {
+                    let mut o = other.clone();
+                    o["other"] = json!(1);
+                    o
+                }
+            },
+        };
+        let e = w.refused(p, &w.with(p, Some(now.clone())), &w.manifest, &w.summary);
+        let shown = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
+        assert!(
+            e.contains(p) && e.contains(&shown(&now)) && e.contains(&shown(&was)),
+            "{p}: {e}"
+        );
+    }
+    let rows_in = sha256_hex(b"other rows");
+    let summary = pretty(&made_up_summary(&w.pre, &rows_in));
+    let mut amended = json!({"status": "DRAFT"});
+    fill_amendment(&mut amended, &w.pre, &w.manifest, &summary);
+    let e = w.refused("rows-in", &amended, &w.manifest, &summary);
+    assert!(
+        e.contains("rows_in_sha256")
+            && e.contains("/rows/train_export/rows_sha256")
+            && e.contains(&rows_in),
+        "{e}"
+    );
+}
+
+/// An amendment value absent, PENDING or of the wrong type is refused by its pointer, and a value
+/// the record does not hold is refused by its field.
+#[test]
+fn r1_amendment_check_refuses_malformed_amendment_values_and_missing_record_fields() {
+    let w = amend_world("amend-malformed");
+    for (p, v, needle) in [
+        ("/rows/train_export/rows_sha256", None, "records nothing at"),
+        (
+            "/rows/train_export/counts/rows",
+            Some(json!("10")),
+            "not a non-negative integer",
+        ),
+        (
+            "/rows/train_prepass/train_cut_counts/truncated_rows",
+            Some(json!("PENDING")),
+            "PENDING",
+        ),
+        (
+            "/rows/train_export/code_commit",
+            Some(Value::Null),
+            "not a string or an object",
+        ),
+    ] {
+        let e = w.refused(p, &w.with(p, v), &w.manifest, &w.summary);
+        assert!(e.contains(p) && e.contains(needle), "{p}: {e}");
+    }
+    let doc = |b: &[u8]| serde_json::from_slice::<Value>(b).expect("json");
+    let mut m = doc(&w.manifest);
+    m["counts"]["by_source"]
+        .as_object_mut()
+        .expect("by_source")
+        .remove("real");
+    let mut two = doc(&w.manifest);
+    let entry = two["files"][0].clone();
+    two["files"].as_array_mut().expect("files").push(entry);
+    for (tag, m, needle) in [
+        ("no-real", m, "records no counts.by_source.real"),
+        ("two-rows-files", two, "records no files[rows.jsonl].sha256"),
+    ] {
+        let bytes = m.to_string().into_bytes();
+        let mut amended = w.amended.clone();
+        amended["rows"]["train_export"]["manifest_sha256"] = json!(sha256_hex(&bytes));
+        let e = w.refused(tag, &amended, &bytes, &w.summary);
+        assert!(
+            e.contains("the export manifest") && e.contains(needle),
+            "{tag}: {e}"
+        );
+    }
+}
+
+/// An empty summary is refused as not JSON, and a manifest or summary over the 1 MiB read bound
+/// is refused before it is parsed.
+#[test]
+fn r1_amendment_check_refuses_an_empty_or_oversized_record() {
+    let w = amend_world("amend-bounds");
+    let e = w.refused("empty", &w.amended, &w.manifest, b"");
+    assert!(e.contains("the train pre-pass summary is not JSON"), "{e}");
+    let big = vec![b' '; (1 << 20) + 1];
+    for (tag, m, s, what) in [
+        ("big-manifest", &big, &w.summary, "the export manifest"),
+        (
+            "big-summary",
+            &w.manifest,
+            &big,
+            "the train pre-pass summary",
+        ),
+    ] {
+        let e = w.refused(tag, &w.amended, m, s);
+        assert!(
+            e.contains(what) && e.contains("the bound is 1048576"),
+            "{tag}: {e}"
+        );
+    }
 }
