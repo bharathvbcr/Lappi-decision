@@ -51,7 +51,8 @@ impl ArmRegistration {
     pub fn arm(&self, id: &str) -> Result<&Arm, IdentityError>;
 }
 
-/// What the calling trainer's ojas can write. qd-train-metal at ojas 83c1b003 passes both false.
+/// What the calling trainer can train. qd-train-metal passes both false: at ojas 8850840 it opens every base with no
+/// quantizer record and has no resident provider.
 pub struct TrainerCaps { pub quantizer_record: bool /* FakeQuantBf16 record (R9a) */, pub resident: bool }
 
 /// Both together, as the binaries take them (--registration FILE --arm ID).
@@ -116,8 +117,8 @@ pub enum IdentityError {   // Display names the arm, both shas, and the file whe
 4. **Export** (`require_export_arm`), after the checkpoint is read and before anything is written:
    - checkpoint base differs from the arm's: TrainBaseMismatch;
    - source arm with a quant record: QuantRecordOnSourceArm;
-   - twin or resident arm: NotAvailableAtPin. qd-export builds against ojas 83c1b003, whose quantizer record has
-     no storage key, so it cannot tell FakeQuantBf16 from ResidentPacked. This lifts at the pin stage.
+   - twin or resident arm: NotAvailableAtPin. At ojas 8850840 the record can state FakeQuantBf16 or ResidentPacked,
+     but this export reads only whether a record is present, not its storage and bits, so it stays refused.
 5. **Merge** (`require_merge_identity`), after the adapter and base shas are checked and before any weight is read:
    - With a header:
      - header base differs from the base file: HeaderBaseMismatch;

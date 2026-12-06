@@ -13,7 +13,8 @@
 //! 5. the shard set's remap is the identity over the snapshot's vocabulary ([`crate::remap`]);
 //! 6. the snapshot's weights file is the training base of the registered arm (`--registration`,
 //!    `--arm`): its sha256, hashed here once, is the arm's, and this trainer can train that arm's
-//!    base (`qd_train::identity`; a twin or resident arm is refused at ojas 83c1b003);
+//!    base (`qd_train::identity`; a twin or resident arm is refused: this trainer writes no quantizer record and has no
+//!    resident provider);
 //! 7. the span head's initial weights load at the tower's width.
 //!
 //! Then the ft row's id is minted, the provider opens (ojas-model's `TapeStepProvider` on

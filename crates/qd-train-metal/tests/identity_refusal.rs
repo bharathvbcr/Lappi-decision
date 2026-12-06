@@ -206,7 +206,8 @@ fn t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas() {
 }
 
 /// T3b: the right twin for its arm passes the identity check and is then refused by the pin: the
-/// Metal trainer at ojas 83c1b003 cannot write the FakeQuantBf16 record a twin run carries.
+/// Metal trainer opens its base with no quantizer record, so it cannot write the FakeQuantBf16
+/// record a twin run carries.
 #[test]
 fn t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin() {
     let w = World::new("t3b");

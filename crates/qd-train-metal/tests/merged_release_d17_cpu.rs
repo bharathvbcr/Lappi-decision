@@ -1836,7 +1836,7 @@ fn e5a_a_quant_record_checkpoint_is_not_exported_for_the_bf16_arm() {
 }
 
 /// E5 (b): a twin-trained checkpoint with its record, for the twin arm, is refused at this pin:
-/// ojas 83c1b003's record cannot tell FakeQuantBf16 from ResidentPacked.
+/// the export reads only that a quantizer record is present, not its storage and bits.
 #[test]
 fn e5b_a_twin_arm_export_is_refused_at_this_pin() {
     let w = twin_world("qb-e5b");

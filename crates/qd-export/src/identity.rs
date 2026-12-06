@@ -30,7 +30,7 @@ pub const ARM_REGISTRATION_FORMAT: &str = "lappi-arm-registration.v1";
 /// The largest registration read.
 pub const MAX_REGISTRATION_BYTES: u64 = 1 << 20;
 /// The ojas commit this workspace builds against, named in [`IdentityError::NotAvailableAtPin`].
-pub const OJAS_PIN: &str = "83c1b003";
+pub const OJAS_PIN: &str = "8850840";
 
 /// The adapter header keys [`AdapterIdentity`] writes (beside
 /// `qd_export_checkpoint_layout`).
@@ -481,12 +481,12 @@ pub fn require_trainable(arm: &Arm, caps: TrainerCaps) -> Result<(), IdentityErr
         TrainBaseRole::Twin if caps.quantizer_record => return Ok(()),
         TrainBaseRole::Resident if caps.resident => return Ok(()),
         TrainBaseRole::Twin => {
-            "a twin run's checkpoint carries the FakeQuantBf16 quantizer record (R9a), which this \
-             trainer's ojas cannot write"
+            "a twin run's checkpoint carries the FakeQuantBf16 quantizer record (R9a), and this \
+             trainer opens its base with no quantizer record"
         }
         TrainBaseRole::Resident => {
-            "a resident run opens the packed base through TapeStepProvider::open_lora_resident, \
-             which this trainer's ojas does not have"
+            "a resident run trains over the packed base loaded resident (ojas-model \
+             load_hf_q8_pinned), and this trainer has no resident provider"
         }
     };
     Err(IdentityError::NotAvailableAtPin {
@@ -514,9 +514,9 @@ pub fn require_export_arm(
         TrainBaseRole::Twin | TrainBaseRole::Resident => Err(IdentityError::NotAvailableAtPin {
             arm: arm.id.clone(),
             role: arm.role.as_str(),
-            what: "the quantizer record at this pin has no storage key, so a FakeQuantBf16 \
-                   checkpoint cannot be told from a ResidentPacked one; the export of a quantised \
-                   arm waits for the pin stage"
+            what: "this export reads only whether the checkpoint carries a quantizer record, \
+                   not its storage and bits, so it cannot hold a FakeQuantBf16 checkpoint to a \
+                   twin arm or a ResidentPacked one to a resident arm"
                 .to_owned(),
         }),
     }

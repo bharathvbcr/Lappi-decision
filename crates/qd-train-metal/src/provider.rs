@@ -58,9 +58,11 @@ pub const HOST_BUDGET_BYTES: u64 = 4 << 30;
 
 /// The provider this crate trains with.
 pub type MetalTape = TapeStepProvider<MetalBackend>;
-/// What this trainer's ojas (83c1b003) can write: no FakeQuantBf16 quantizer record (its record has
-/// no storage key) and no resident provider, so only a source-base arm trains here
-/// (`qd_train::identity::require_trainable`).
+/// What this trainer can train: it opens every base with no quantizer record ([`hashed_base`]) and
+/// has no resident provider, so only a source-base arm trains here
+/// (`qd_train::identity::require_trainable`). ojas 8850840 has the parts for both (a
+/// `QuantizerRecord` that states FakeQuantBf16 or ResidentPacked, and `load_hf_q8_pinned`); this
+/// trainer does not use them yet.
 pub const TRAINER_CAPS: TrainerCaps = TrainerCaps {
     quantizer_record: false,
     resident: false,
