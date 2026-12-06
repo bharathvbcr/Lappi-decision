@@ -42,7 +42,7 @@ use ojas_core::{Budget, DType, Numerics, Tensor};
 use ojas_cpu::CpuBackend;
 use ojas_io::SafeTensors;
 use ojas_model::lora::{LoraConfig, LoraSite};
-use ojas_model::qwen35::adapters::{BaseIdentity, QuantizerRecord};
+use ojas_model::qwen35::adapters::{BaseIdentity, QuantStorage, QuantizerRecord};
 use ojas_model::qwen35::{
     DeviceHooks, LORA_KINDS, LoraInit, LoraTarget, OpenConfig, Qwen35Lora, TapeStepProvider,
     lora_targets,
@@ -1686,12 +1686,17 @@ fn arm(reg: &Path, id: &str) -> ArmSelection {
     }
 }
 
-/// The QuantizerRecord a fake-quant run records at this pin.
+/// The record a q8 twin run carries (R9a): the twin is `dequant(Q(W))` held dense in bf16, so the
+/// storage is `FakeQuantBf16` and there are no bits (ojas-model `qwen35/adapters.rs`: bits are for
+/// a resident packed base only, and a fake-quant record with bits is refused on write). ojas
+/// writes this record with no storage key, the same bytes as the three-field record before it.
 fn q8_record() -> QuantizerRecord {
     QuantizerRecord {
         format: "mlx-affine".into(),
         group_size: "64".into(),
         mlx_version: "0.31.2".into(),
+        storage: QuantStorage::FakeQuantBf16,
+        bits: None,
     }
 }
 
@@ -1753,14 +1758,17 @@ fn e2_a_source_trained_checkpoint_is_not_exported_for_the_q8_arm() {
 }
 
 /// E3: the exported adapter's header carries the base sha256, the arm, the rank and the alpha, and
-/// the manifest names the arm and the registration's sha256.
+/// the manifest names the arm and the registration's sha256. The trainer writes the flat layout;
+/// the nested one (the pin before the public tree) carries the same identity header.
 #[test]
 fn e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha() {
     let w = twin_world("qb-e3");
     let reg = w.reg();
     let (ckpt, ledger) = w.checkpoint("e3", &w.source, &w.source_sha);
+    let nested = w.root.0.join("e3-nested-ckpt");
+    nest(&ckpt, &nested);
     let s = w
-        .export_for(ckpt, ledger, arm(&reg, "2b.bf16"), "e3-out")
+        .export_for(ckpt, ledger.clone(), arm(&reg, "2b.bf16"), "e3-out")
         .expect("the export");
     let out = w.root.0.join("e3-out");
     let adapter = SafeTensorsFile::open(&out.join(EXPORT_ADAPTER_FILE)).unwrap();
@@ -1773,7 +1781,24 @@ fn e3_the_exported_adapter_header_carries_base_arm_rank_and_alpha() {
         got("qd_export_lora_alpha"),
         Some(ALPHA.to_string().as_str())
     );
-    assert_eq!(got("qd_export_checkpoint_layout"), Some("nested"));
+    assert_eq!(got("qd_export_checkpoint_layout"), Some("flat"));
+    w.export_for(nested, ledger, arm(&reg, "2b.bf16"), "e3-nested-out")
+        .expect("the nested export");
+    let na =
+        SafeTensorsFile::open(&w.root.0.join("e3-nested-out").join(EXPORT_ADAPTER_FILE)).unwrap();
+    let nmeta = na.metadata();
+    for k in [
+        "qd_export_base_sha256",
+        "qd_export_arm",
+        "qd_export_lora_rank",
+        "qd_export_lora_alpha",
+    ] {
+        assert_eq!(nmeta.get(k), meta.get(k), "{k}");
+    }
+    assert_eq!(
+        nmeta.get("qd_export_checkpoint_layout").map(String::as_str),
+        Some("nested")
+    );
     let manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(out.join(EXPORT_MANIFEST_FILE)).unwrap()).unwrap();
     assert_eq!(manifest["arm"]["id"], "2b.bf16");
