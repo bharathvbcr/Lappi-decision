@@ -92,7 +92,15 @@
     "truncation_bound": {
       "cut_count": "the cut count is the pre-pass's own truncated_rows: a row is cut when its widest prompt is longer than the window less the answer token, i.e. full_tokens >= window tokens (qd_runtime::window Window::prompt_budget is tokens - 1 and fit_request cuts when full_tokens > budget). Every share below is truncated_rows over rows, read from the qd-window-rows summary.json of that path.",
       "train": "registration 1 does not go in force if more than 2.0% of (a) all train rows or (b) the real train rows are cut at window.train.tokens (2,048) under this file's D17 render (cut_count). Reference, on the 12,077-row quick2 population: 95 of 12,077 (0.79%) and 95 of 8,036 (1.18%). This registration's own counts (rows.train_prepass.train_cut_counts): 95 of 12,035 (0.79%) and 95 of 7,994 (1.19%), all 95 real rows.",
-      "eval_serve": "registration 1 does not go in force if more than 2.0% of either held-out set is cut at window.eval.tokens (4,096) (cut_count): R8 finding 1, the 2.0% is not moved, applied on the eval/serve path (lead ruling of 2026-12-05). test_employer: 0 of 6,813 over 4,096 (max 3,214). test_time: PENDING: R8's count was taken on a file capped at 4,096 tokens, so its cut count at 4,096 is unknown and is never read as 0; filled by the count-only pass R1-HO-COUNT-1 over the uncapped test_time on the Mac, which prints rows and truncated_rows (and the count of full_tokens > 4,096 as a number beside it). The eval/serve window stays 4,096 whatever the count; if the share exceeds this bound the registration does not go in force as written and returns to the lead, and nothing is tuned on it (R10). val: 0 of 364 over 4,096 (max 2,193).",
+      "eval_serve": "registration 1 does not go in force if more than 2.0% of either held-out set is cut at window.eval.tokens (4,096) (cut_count): R8 finding 1, the 2.0% is not moved, applied on the eval/serve path (lead ruling of 2026-12-05). test_employer: 0 of 6,813 over 4,096 (max 3,214). test_time: 4 of 48,275 over 4,096 (0.008%; the pre-pass's truncated_rows, full_tokens >= 4,096; full_tokens > 4,096 is also 4; no maximum, which the count-only pass does not print), from R1-HO-COUNT-1 over the uncapped test_time on the Mac (test_time_count). R8's count, taken on a file capped at 4,096 tokens, is not used. The eval/serve window stays 4,096 whatever the count; if the share exceeds this bound the registration does not go in force as written and returns to the lead, and nothing is tuned on it (R10). val: 0 of 364 over 4,096 (max 2,193).",
+      "test_time_count": {
+        "pass": "R1-HO-COUNT-1",
+        "script": "tools/r1_ho_count_1.sh",
+        "script_sha256": "60b850e5c3e3817ed0e6082e5963aa6c281bc524d352d699f1c4088402efa1d8",
+        "ran_at_commit": "6390c78ce1bcc6978203bff5ef6e2af484bbc11b",
+        "summary_sha256": "f360fca50828823868b079d04d6cefb0d879a0eb0ebe535e6ada22d78f0fd71d",
+        "date": "2026-12-06"
+      },
       "why_2_0": "set when this draft was first written, after the quick2 width histogram was read, and disclosed as such: if every truncated row's decision changed, a per-slot accuracy moves by at most 2.0 points, under J1's 3.0-point macro-F1 underpowered cap. Macro-F1 itself is not bounded this way, and every report says so."
     },
     "cost": "the adapter never trains on a row longer than 2,048 tokens, and it is scored and served on rows up to 4,096: 9.0% of test_employer and 4.8% of test_time rows are over 2,048 (R8, corrected). Separately from the window, held-out postings are about 40% longer at the median than train postings.",
@@ -483,11 +491,6 @@
     "fewer_seeds": "if fewer than three seeds complete the full schedule, every row and report of that base is quick and cannot promote (rule 8)"
   },
   "pending_pins": [
-    {
-      "pin": "window.truncation_bound.eval_serve (test_time cut count at 4,096)",
-      "filled_by": "R1-HO-COUNT-1, a fixed count-only script: qd-heads r1-eval-export --split test_time, then qd-window-rows --path eval; prints rows and truncated_rows only (plus the count of full_tokens > 4,096 as a number)",
-      "needs": "Mac-only count over a held-out set, scheduled by the lead; never assumed 0"
-    },
     {
       "pin": "window.reported_not_gating latency_4096",
       "filled_by": "a qd-metal latency and peak-memory ledger row at 4,096 tokens on a synthetic row",
