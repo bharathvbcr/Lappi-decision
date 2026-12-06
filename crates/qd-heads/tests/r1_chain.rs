@@ -579,6 +579,10 @@ fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binar
 /// Registration 1's DRAFT, as committed under `campaign/`.
 const DRAFT_REL: &str = "campaign/lappi-d-r1-preregistered.draft.json";
 /// The pointers `qd-heads r1-export` reads as lowercase sha256 pins (`j5_export::row_pins`).
+/// The sha256 of the 42-entry exclusion list (DC-1a 31, DC-1b 11) that R1-EXCL-1 rebuilt.
+const R1_EXCLUSIONS_SHA256: &str =
+    "a56b48b7ff0e5c1c867499fdd2f1a8bbeed9612acd021660913144890e9a8cd6";
+
 const ROW_PIN_POINTERS: [&str; 4] = [
     "/rows/train_real/rows_sha256",
     "/rows/train_real/pool_report_sha256",
@@ -602,10 +606,11 @@ fn is_sha256(v: Option<&Value>) -> bool {
 ///   to `window.serve.tokens`), `qd serve`'s `window.serve.tokens`, and `qd-prereg-bind`'s
 ///   `data.train_shard.shard_hash`, which is present and PENDING, so the bind is NOT_RUN for that
 ///   reason and never for a missing key.
-/// * Through the binaries: the draft with only its four row and base pins replaced by the
-///   synthetic fixtures' pins (each pointer must already hold a sha256 in the draft, so a pin
-///   under another name fails here) drives `qd-heads r1-export`, then `qd-window-rows` on the
-///   train and the eval path, then `qd-prep shards-manifest`'s producer.
+/// * Through the binaries: the draft with only its four row and base pins and its exclusion-list
+///   pin replaced by the synthetic fixtures' pins (each pointer must already hold a sha256 in the
+///   draft, so a pin under another name fails here; the list pin is the 42-entry list R1-EXCL-1
+///   rebuilt) drives `qd-heads r1-export`, which records the list pin as matched, then
+///   `qd-window-rows` on the train and the eval path, then `qd-prep shards-manifest`'s producer.
 /// * The forge door: the draft's exception is the one entry of `NAMED_NOT_IN_FORCE`, bound to
 ///   this file's path, absent from `BOUND_EXCEPTIONS`, and `check_cloud_train_rows` refuses it.
 #[test]
@@ -651,11 +656,19 @@ fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stay
             "{p}: r1-export reads a lowercase sha256 here"
         );
     }
+    assert_eq!(
+        draft.pointer(r1_export::EXCLUSIONS_PIN),
+        Some(&json!(R1_EXCLUSIONS_SHA256)),
+        "the draft pins the exclusion list R1-EXCL-1 rebuilt"
+    );
 
-    // Through the binaries, with only the row and base pins pointed at the synthetic fixtures.
+    // Through the binaries, with only the row, base and list pins pointed at the fixtures.
     let s = setup(&root);
     let mut reg = draft.clone();
-    for p in ROW_PIN_POINTERS {
+    for p in ROW_PIN_POINTERS
+        .into_iter()
+        .chain([r1_export::EXCLUSIONS_PIN])
+    {
         *reg.pointer_mut(p).expect("pin") = s.reg.pointer(p).expect("fixture pin").clone();
     }
     let reg_bytes = serde_json::to_string_pretty(&reg).expect("json");
@@ -690,8 +703,8 @@ fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stay
     let reg_sha = sha256_hex(reg_bytes.as_bytes());
     let export_manifest = doc(&export.join("manifest.json"));
     assert_eq!(export_manifest["registration_sha256"], reg_sha.as_str());
-    // The draft's exclusion-list pin is PENDING, so the export records it as pending (R10).
-    assert_eq!(export_manifest["exclusions"]["registration_pin"], "pending");
+    // The draft's exclusion-list pin is a hash, compared with the list the export read (R10).
+    assert_eq!(export_manifest["exclusions"]["registration_pin"], "matched");
     let window_rows = window_rows_bin();
     for (path, tokens) in [("train", 2048), ("eval", 4096)] {
         let prepass = root.join(format!("prepass-{path}"));
@@ -896,6 +909,109 @@ fn a_built_synthetic_kit_opens_through_the_training_door_for_a_cloud_target() {
     println!(
         "kit: door Cloud Ok, rows {n}, vani_agreed 0, vocab {}, max_seq_len {}, total_tokens {}, \
          corpus_rev {}, exclusions_sha256 {}, batches (seeds 6-8, epoch 0) {batches}, shard_hash {}",
+        h.vocab_size,
+        h.max_seq_len,
+        h.total_tokens,
+        h.corpus_rev,
+        h.exclusions_sha256,
+        h.shard_hash().expect("shard_hash")
+    );
+}
+
+/// Opt-in proof for the BUILT real train set of registration 1 (lead ruling R10), run by hand on
+/// the Mac after the real-row export: `QD_R1_SET=<dir holding train.json and shards/>
+/// QD_R1_SET_REV=<the export's code_commit>`. The door's own reading of the built manifest: it
+/// holds vani-agreed entries, so the training door (`open_training_manifest`) refuses it for a
+/// cloud target and opens it on the Mac, and `ShardReader` does the same. It then checks the
+/// header's vocab, the train window and every planned batch's width at the registered batch size
+/// for seeds 6, 7 and 8. It prints counts, hashes and the refusal's class only, never a row or the
+/// refusal's text.
+#[test]
+#[ignore = "opt-in: QD_R1_SET and QD_R1_SET_REV name a built real train set (Mac only)"]
+fn a_built_real_train_set_is_refused_for_a_cloud_target_and_opens_on_the_mac() {
+    let set = PathBuf::from(std::env::var("QD_R1_SET").expect("QD_R1_SET names the set dir"));
+    let rev = std::env::var("QD_R1_SET_REV").expect("QD_R1_SET_REV names the corpus rev");
+    let manifest = set.join("train.json");
+    let shards = set.join("shards");
+    let m = doc(&manifest);
+    let found = scan_manifest(&m).expect("pool_policy reads the set's manifest");
+    assert!(
+        found.vani_agreed.count > 0,
+        "the real set holds vani-agreed entries"
+    );
+    assert_eq!(
+        parse_visibility(m.get("adapter_visibility")).expect("visibility"),
+        Visibility::Private,
+        "a manifest with real entries names a private adapter"
+    );
+    let door = |t: &RunTarget| {
+        qd_train::held_out::open_training_manifest(
+            &manifest,
+            &DataConfig::default(),
+            &set,
+            false,
+            t,
+            &qd_train::files::OsFiles,
+        )
+    };
+    let refusal = match door(&RunTarget::Cloud) {
+        Ok(_) => panic!("the training door opened the real set for a cloud target"),
+        Err(e) => e.to_string(),
+    };
+    let class =
+        if refusal.contains("train only on the Mac") && refusal.contains("no exception path") {
+            "pool_rule check_mac_only: vani-agreed rows off the Mac"
+        } else {
+            panic!(
+                "the cloud refusal is not the Mac-only rule (class unknown, {} bytes)",
+                refusal.len()
+            )
+        };
+    let n = door(&RunTarget::Mac)
+        .unwrap_or_else(|_| panic!("the training door refuses the real set on the Mac"))
+        .n_rows();
+    let open_for = |t: RunTarget| {
+        let mut opts = ShardOpen::new(
+            DataConfig::default(),
+            set.clone(),
+            here().join("../../python/qd_data"),
+            t,
+        );
+        opts.expect_rev = Some(rev.clone());
+        ShardReader::open(&shards, &manifest, &opts)
+    };
+    assert!(
+        open_for(RunTarget::Cloud).is_err(),
+        "the shard reader opened the real set for a cloud target"
+    );
+    let mac = open_for(RunTarget::Mac)
+        .unwrap_or_else(|_| panic!("the shard reader refuses the real set on the Mac"));
+    assert_eq!(mac.len(), n);
+    let h = mac.header();
+    assert_eq!(h.vocab_size, KIT_VOCAB_SIZE);
+    assert_eq!(h.corpus_rev, rev);
+    assert!(
+        h.max_seq_len <= KIT_TRAIN_WINDOW,
+        "max_seq_len {}",
+        h.max_seq_len
+    );
+    assert!(mac.lengths().iter().all(|&l| l <= KIT_TRAIN_WINDOW));
+    let mut batches = 0usize;
+    let mut widest = 0u64;
+    for seed in [6, 7, 8] {
+        let plans = mac.plan(KIT_BATCH_TOKENS, seed, 0).expect("plan");
+        for p in &plans {
+            widest = widest.max(p.width as u64);
+        }
+        batches += plans.len();
+    }
+    assert!(widest <= KIT_TRAIN_WINDOW, "widest batch {widest}");
+    println!(
+        "real set: door Cloud refused ({class}), door Mac Ok, shard reader Cloud refused, Mac Ok, \
+         rows {n}, vani_agreed entries {}, vocab {}, max_seq_len {}, total_tokens {}, corpus_rev \
+         {}, exclusions_sha256 {}, batches (seeds 6-8, epoch 0) {batches}, widest {widest}, \
+         shard_hash {}",
+        found.vani_agreed.count,
         h.vocab_size,
         h.max_seq_len,
         h.total_tokens,
