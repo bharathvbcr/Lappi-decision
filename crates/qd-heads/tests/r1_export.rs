@@ -4,10 +4,14 @@
 #![cfg(target_os = "macos")]
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
 
 use qd_heads::j5_export::{self, PoolPaths, Rows};
-use qd_heads::r1_export::{self, FLOOR_POSTING_KEY, FORMAT, Inputs, ROW_KEYS, RUN_TARGET, Summary};
+use qd_heads::r1_export::{
+    self, FLOOR_POSTING_KEY, FORMAT, Inputs, ROW_KEYS, RUN_TARGET, Rows as R1Rows, Summary,
+};
 use qd_preflight::pool_policy::{
     J5_EXCEPTION_ID, QUICK2_EXCEPTION_ID, STOPPED_EXCEPTIONS, check_cloud_train_rows,
 };
@@ -138,16 +142,26 @@ fn entry_for_floor(n: usize) -> Value {
            "reason": "a stated reason"})
 }
 
+/// A train export of the world's pool and floor less `exclusions`. The registration is first
+/// rewritten to pin exactly that list's sha256, as a registration in force does, so the pin check
+/// passes and each test reads the refusal it is about.
 fn export(w: &World, out: &str, exclusions: &Path) -> Result<Summary, String> {
+    if let Ok(bytes) = std::fs::read(exclusions) {
+        let mut reg = registration_json(w);
+        reg["rows"]["train_export"] = json!({"exclusions": {"sha256": sha256_hex(&bytes)}});
+        std::fs::write(&w.registration, reg.to_string()).unwrap();
+    }
     r1_export::run(&Inputs {
         registration: &w.registration,
         tokenizer: &w.tokenizer,
-        pool: PoolPaths {
-            report: &w.report,
-            agreed_rows: &w.agreed,
+        rows: R1Rows::Train {
+            pool: PoolPaths {
+                report: &w.report,
+                agreed_rows: &w.agreed,
+            },
+            exclusions,
         },
         floor_rows: &w.floor,
-        exclusions,
         out: &w.root.join(out),
         code_commit: COMMIT,
     })
@@ -385,7 +399,8 @@ fn listed_pool_and_floor_rows_leave_and_the_manifest_pins_the_list() {
     assert_eq!(
         m["exclusions"],
         json!({"sha256": sha256_hex(&std::fs::read(&path).unwrap()), "entries": 3,
-               "rows_excluded": 3, "by_ruling_item": {"DC-1a": 1, "DC-1b": 1, "DC-3": 1}})
+               "rows_excluded": 3, "by_ruling_item": {"DC-1a": 1, "DC-1b": 1, "DC-3": 1},
+               "list": "read", "registration_pin": "matched"})
     );
     let text = std::fs::read_to_string(w.root.join("out/manifest.json")).unwrap();
     assert!(!text.contains("a stated reason"));
@@ -569,4 +584,277 @@ fn an_existing_index_is_refused_before_anything_is_written() {
     let e = export(&w, "out", &empty(&w)).expect_err("an existing index");
     assert!(e.contains("exists"), "{e}");
     assert!(!w.root.join("out").exists());
+}
+
+/// The world's registration as JSON, to edit before committing a copy.
+fn registration_json(w: &World) -> Value {
+    serde_json::from_slice(&std::fs::read(&w.registration).unwrap()).unwrap()
+}
+
+/// `reg` committed alone at `campaign/registration.json` in a new git repository under the world's
+/// root, as the binary's code-commit rule requires; returns the registration's path.
+fn committed(w: &World, tag: &str, reg: &Value) -> PathBuf {
+    let repo = w.root.join(format!("repo-{tag}"));
+    std::fs::create_dir_all(repo.join("campaign")).unwrap();
+    let path = repo.join("campaign/registration.json");
+    std::fs::write(&path, reg.to_string()).unwrap();
+    let steps: [&[&str]; 3] = [
+        &["init", "-q"],
+        &["add", "campaign/registration.json"],
+        &["commit", "-q", "-m", "registration"],
+    ];
+    for args in steps {
+        let out = Command::new("git")
+            .current_dir(&repo)
+            .args([
+                "-c",
+                "user.name=r1-export",
+                "-c",
+                "user.email=r1-export",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    path
+}
+
+/// `qd-heads r1-export` with the world's tokenizer and floor, into `<root>/<out>`, plus `extra`.
+fn cli(w: &World, registration: &Path, out: &str, extra: &[&OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_qd-heads"))
+        .arg("r1-export")
+        .arg("--registration")
+        .arg(registration)
+        .arg("--tokenizer")
+        .arg(&w.tokenizer)
+        .arg("--floor-rows")
+        .arg(&w.floor)
+        .arg("--out")
+        .arg(w.root.join(out))
+        .args(extra)
+        .output()
+        .unwrap()
+}
+
+/// The train export's own inputs: the pool, its report and `exclusions`.
+fn train_args<'a>(w: &'a World, exclusions: &'a Path) -> [&'a OsStr; 6] {
+    [
+        "--pool-report".as_ref(),
+        w.report.as_os_str(),
+        "--agreed-rows".as_ref(),
+        w.agreed.as_os_str(),
+        "--exclusions".as_ref(),
+        exclusions.as_os_str(),
+    ]
+}
+
+fn stderr(out: &Output) -> String {
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+/// A registration whose exclusion-list pin is `pin` (`None` removes it) and whose `status` is
+/// `status` (`None` leaves the key out).
+fn with_pin(w: &World, pin: Option<&str>, status: Option<&str>) -> Value {
+    let mut reg = registration_json(w);
+    match pin {
+        Some(p) => reg["rows"]["train_export"] = json!({"exclusions": {"sha256": p}}),
+        None => {
+            reg["rows"].as_object_mut().unwrap().remove("train_export");
+        }
+    }
+    if let Some(s) = status {
+        reg["status"] = json!(s);
+    }
+    reg
+}
+
+/// Lead ruling R10 (kit): `--synthetic-only` writes the floor rows alone. Neither pool file exists
+/// here, so the export opens neither; the manifest counts no real row, holds no pool pin, and
+/// says that no exclusion list was read (with the value the shard writer is given for it).
+#[test]
+fn the_cli_exports_the_floor_alone_under_synthetic_only_and_opens_no_pool_file() {
+    let w = world("cli-synthetic");
+    let reg = registration_json(&w);
+    std::fs::remove_file(&w.agreed).unwrap();
+    std::fs::remove_file(&w.report).unwrap();
+    let path = committed(&w, "synthetic", &reg);
+    let out = cli(&w, &path, "syn", &["--synthetic-only".as_ref()]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("r1-export (synthetic-only): 8 rows (0 real, 8 synthetic"),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    let dir = w.root.join("syn");
+    let rows = rows_of(&dir);
+    assert_eq!(rows.len(), 8);
+    for r in &rows {
+        assert_eq!(r["source"], "synthetic");
+        assert!(r["row_id"].as_str().unwrap().starts_with("floor:"), "{r}");
+    }
+    let m = manifest(&dir);
+    assert_eq!(m["format"], FORMAT);
+    assert_eq!(m["run_target"], RUN_TARGET);
+    assert_eq!(m["rows_scope"], "synthetic-only");
+    assert_eq!(m["counts"]["by_source"], json!({"real": 0, "synthetic": 8}));
+    assert_eq!(m["pins"]["agreed_rows_sha256"], Value::Null);
+    assert_eq!(m["pins"]["pool_report_sha256"], Value::Null);
+    assert_eq!(
+        m["pins"]["floor_rows_sha256"],
+        reg["rows"]["train_synthetic"]["rows_sha256"]
+    );
+    let x = &m["exclusions"];
+    assert_eq!(x["list"], "none");
+    assert_eq!(x["registration_pin"], "not compared");
+    assert_eq!(x["sha256"], sha256_hex(b"").as_str());
+    assert_eq!(
+        (x["entries"].as_u64(), x["rows_excluded"].as_u64()),
+        (Some(0), Some(0))
+    );
+}
+
+/// `--synthetic-only` takes no pool file and no exclusion list: each of the three beside it is
+/// refused by name, before anything is written. A train export without its three inputs is
+/// refused the same way.
+#[test]
+fn the_cli_refuses_a_pool_file_or_an_exclusion_list_beside_synthetic_only_by_name() {
+    let w = world("cli-refusals");
+    let path = committed(&w, "refusals", &registration_json(&w));
+    let empty = empty(&w);
+    for (flag, value) in [
+        ("--pool-report", w.report.as_os_str()),
+        ("--agreed-rows", w.agreed.as_os_str()),
+        ("--exclusions", empty.as_os_str()),
+    ] {
+        let out = cli(
+            &w,
+            &path,
+            "out",
+            &["--synthetic-only".as_ref(), flag.as_ref(), value],
+        );
+        assert_eq!(out.status.code(), Some(2), "{flag}");
+        let err = stderr(&out);
+        assert!(
+            err.contains(&format!(
+                "--synthetic-only opens no pool file and reads no exclusion list: drop {flag}"
+            )),
+            "{flag}: {err}"
+        );
+        assert!(!w.root.join("out").exists());
+    }
+    let out = cli(&w, &path, "out", &[]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert!(
+        err.contains("a train export needs --pool-report, --agreed-rows and --exclusions"),
+        "{err}"
+    );
+    assert!(!w.root.join("out").exists());
+}
+
+/// Under `--synthetic-only` the floor is still held to the registration's `train_synthetic` pin.
+#[test]
+fn synthetic_only_still_holds_the_floor_to_its_registered_pin() {
+    let w = world("cli-floor-pin");
+    let mut reg = registration_json(&w);
+    reg["rows"]["train_synthetic"]["rows_sha256"] = json!(BASE_PIN);
+    let path = committed(&w, "floor-pin", &reg);
+    let out = cli(&w, &path, "out", &["--synthetic-only".as_ref()]);
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert!(err.contains("not its registered pin"), "{err}");
+    assert!(err.contains(BASE_PIN), "{err}");
+    assert!(!w.root.join("out").exists());
+}
+
+/// Review finding on PR #4, ruled in R10: the list's sha256 is compared with the registration's
+/// `rows.train_export.exclusions.sha256`. A hash pin that differs refuses and names both; the
+/// equal pin exports and the manifest says it matched.
+#[test]
+fn an_exclusion_list_that_is_not_the_registrations_pin_is_refused_naming_both() {
+    let w = world("cli-pin-differs");
+    let one = list(&w, "one.jsonl", &[entry_for_agreed(0, "DC-1a")]);
+    let got = sha256_hex(&std::fs::read(&one).unwrap());
+    let pin = sha256_hex(b"");
+    let path = committed(&w, "differs", &with_pin(&w, Some(&pin), None));
+    let out = cli(&w, &path, "out", &train_args(&w, &one));
+    assert_eq!(out.status.code(), Some(2));
+    let err = stderr(&out);
+    assert!(err.contains(&got) && err.contains(&pin), "{err}");
+    assert!(!w.root.join("out").exists());
+
+    let path = committed(&w, "matches", &with_pin(&w, Some(&got), None));
+    let out = cli(&w, &path, "same", &train_args(&w, &one));
+    assert!(out.status.success(), "{}", stderr(&out));
+    let x = &manifest(&w.root.join("same"))["exclusions"];
+    assert_eq!(x["list"], "read");
+    assert_eq!(x["registration_pin"], "matched");
+    assert_eq!(x["sha256"], got.as_str());
+    assert_eq!(manifest(&w.root.join("same"))["rows_scope"], "train");
+}
+
+/// A PENDING pin is allowed only when the registration is a draft (its `status` begins
+/// `DRAFT`); the manifest then records that the pin was pending. Any other registration with a
+/// PENDING pin is refused.
+#[test]
+fn a_pending_exclusions_pin_exports_only_from_a_draft_and_is_recorded_as_pending() {
+    let w = world("cli-pending");
+    let empty = empty(&w);
+    let pending = "PENDING: filled by the pins amendment";
+    for (tag, status) in [("no-status", None), ("in-force", Some("in force"))] {
+        let path = committed(&w, tag, &with_pin(&w, Some(pending), status));
+        let out = cli(&w, &path, "out", &train_args(&w, &empty));
+        assert_eq!(out.status.code(), Some(2), "{tag}");
+        let err = stderr(&out);
+        assert!(
+            err.contains("PENDING") && err.contains("not a draft"),
+            "{tag}: {err}"
+        );
+        assert!(!w.root.join("out").exists());
+    }
+    let path = committed(
+        &w,
+        "draft",
+        &with_pin(&w, Some(pending), Some("DRAFT for the lead. Not in force.")),
+    );
+    let out = cli(&w, &path, "draft-out", &train_args(&w, &empty));
+    assert!(out.status.success(), "{}", stderr(&out));
+    let x = &manifest(&w.root.join("draft-out"))["exclusions"];
+    assert_eq!(x["registration_pin"], "pending");
+    assert_eq!(x["sha256"], sha256_hex(b"").as_str());
+}
+
+/// A registration that states no exclusion-list pin, or a pin that is neither a lowercase sha256
+/// nor PENDING, is refused: an absent pin is never read as "no list".
+#[test]
+fn an_exclusions_pin_that_is_absent_or_malformed_is_refused() {
+    let w = world("cli-pin-absent");
+    let empty = empty(&w);
+    for (tag, pin, needle) in [
+        (
+            "absent",
+            None,
+            "states no exclusion-list pin at /rows/train_export/exclusions/sha256",
+        ),
+        (
+            "upper",
+            Some("E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"),
+            "neither a lowercase sha256 nor PENDING",
+        ),
+    ] {
+        let path = committed(&w, tag, &with_pin(&w, pin, Some("DRAFT")));
+        let out = cli(&w, &path, "out", &train_args(&w, &empty));
+        assert_eq!(out.status.code(), Some(2), "{tag}");
+        let err = stderr(&out);
+        assert!(err.contains(needle), "{tag}: {err}");
+        assert!(!w.root.join("out").exists());
+    }
 }

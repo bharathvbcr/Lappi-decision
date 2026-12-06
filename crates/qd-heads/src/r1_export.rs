@@ -1,9 +1,17 @@
 //! `qd-heads r1-export`: registration 1's training rows as TEXT, for lane T's window pre-pass
 //! (`qd-window-rows --path train`) and the shard writer after it (ruling DC-2 of 2026-12-05).
 //!
-//! **Mac-local only.** The manifest's format is [`FORMAT`], it names no exception, and its
-//! `run_target` is [`RUN_TARGET`]; there is no cloud or other off-Mac variant, and nothing here calls the
-//! cloud-train-rows door. A transfer off the Mac is designed only when the owner's line exists.
+//! **Mac-local.** The manifest's format is [`FORMAT`], it names no exception, and its `run_target` is
+//! [`RUN_TARGET`] whatever the rows; there is no cloud or other off-Mac variant, and nothing here calls
+//! the cloud-train-rows door. A transfer of real rows off the Mac is designed only when the owner's
+//! line exists.
+//!
+//! **Two scopes** ([`Rows`], the manifest's `rows_scope`). `train` is the agreed train rows (the
+//! pool, held to the registration's `rows.train_real` pins) and the floor, less the exclusion list.
+//! `synthetic-only` (lead ruling R10, the synthetic kit) is the floor alone: no pool file and no
+//! exclusion list is opened, the floor is still held to `rows.train_synthetic`, the manifest carries
+//! no pool pin and counts no real row, and the shard set built from it holds no `vani-agreed`
+//! entry, so the training door's Mac-only rule has nothing to refuse on any host.
 //!
 //! **One reader, one renderer.** Rows are selected exactly as `j5_export` selects them
 //! (`j5_export::for_each_pool_row`, `j5_export::for_each_floor_row`, the same pins, screens and
@@ -12,13 +20,17 @@
 //! rendered and encoded once by [`zero_shot::build_prompt_from_context`] so its screens run on the
 //! same prompt text j5-export screens.
 //!
-//! **The exclusion list** (ruling DC items 1 and 3). A JSONL file, required (an empty file is the
-//! whole pool and floor): each line exactly `id`, `posting_key`, `slot`, `ruling_item`, `reason`, all
-//! non-empty, each `id` once. An agreed row's `id` is its pool id; a floor row's is
+//! **The exclusion list** (ruling DC items 1 and 3). A JSONL file, required for `train` (an empty
+//! file is the whole pool and floor) and refused for `synthetic-only`: each line exactly `id`,
+//! `posting_key`, `slot`, `ruling_item`, `reason`, all non-empty, each `id` once. An agreed row's `id` is its pool id; a floor row's is
 //! `floor:<context_sha256>` with posting key [`FLOOR_POSTING_KEY`]. An entry whose id names no row, or
 //! whose posting key or slot disagrees with the row, refuses the export. The manifest pins the
 //! list's sha256, its entry count, the rows it removed and the count per ruling item; it never
-//! carries a key or a reason.
+//! carries a key or a reason. The list's sha256 is compared with the registration's
+//! [`EXCLUSIONS_PIN`] first (R10): a lowercase sha256 must be equal; a `PENDING` pin is accepted only
+//! from a draft (`status` beginning `DRAFT`), and the manifest records it as pending; an absent or
+//! other pin refuses. A synthetic-only manifest says no list was read (`list` `none`) and records
+//! the sha256 of no bytes as the value the shard writer's `--exclusions-sha256` takes.
 //!
 //! **Row ids** (ruling DC-3, format v2). A real row is [`real_row_id`]: its line in the pinned pool
 //! file and its slot, nothing derived from the posting key. A floor row is `floor:<context_sha256>`.
@@ -65,6 +77,8 @@ pub const ROW_KEYS: [&str; 7] = [
 pub const EXCLUSION_KEYS: [&str; 5] = ["id", "posting_key", "reason", "ruling_item", "slot"];
 /// The posting key an exclusion entry for a floor row states.
 pub const FLOOR_POSTING_KEY: &str = "synthetic-floor";
+/// Where a registration pins the exclusion list's sha256 (lead ruling R10).
+pub const EXCLUSIONS_PIN: &str = "/rows/train_export/exclusions/sha256";
 
 const MAX_LIST_BYTES: u64 = 16 << 20;
 const MAX_TOKENIZER_BYTES: u64 = 64 << 20;
@@ -72,15 +86,36 @@ const MAX_RQ_BYTES: u64 = 1 << 30;
 /// lane C's loss_weight range: (0, 64].
 const MAX_LOSS_WEIGHT: f64 = 64.0;
 
+/// Which rows an export holds. Only `Train` opens a pool file or an exclusion list.
+pub enum Rows<'a> {
+    /// The agreed train rows, then the floor, less the exclusion list.
+    Train {
+        pool: PoolPaths<'a>,
+        exclusions: &'a Path,
+    },
+    /// The floor alone (the synthetic kit).
+    SyntheticOnly,
+}
+
+impl Rows<'_> {
+    /// The manifest's `rows_scope`.
+    pub fn scope(&self) -> &'static str {
+        match self {
+            Rows::Train { .. } => "train",
+            Rows::SyntheticOnly => "synthetic-only",
+        }
+    }
+}
+
 /// What one export reads and writes.
 pub struct Inputs<'a> {
     /// A `lappi-job-preregistration.v1` file whose row pins (`rows.train_real`,
-    /// `rows.train_synthetic`, `base`) hold the pool and floor; no exception in it is read.
+    /// `rows.train_synthetic`, `base`) hold the pool and floor and whose [`EXCLUSIONS_PIN`] holds the
+    /// exclusion list; no exception in it is read.
     pub registration: &'a Path,
     pub tokenizer: &'a Path,
-    pub pool: PoolPaths<'a>,
+    pub rows: Rows<'a>,
     pub floor_rows: &'a Path,
-    pub exclusions: &'a Path,
     pub out: &'a Path,
     pub code_commit: &'a str,
 }
@@ -105,6 +140,72 @@ struct List {
     entries: BTreeMap<String, Entry>,
     by_item: BTreeMap<String, u64>,
     sha256: String,
+}
+
+/// How the exclusion list stands against the registration's [`EXCLUSIONS_PIN`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ListPin {
+    /// The pin is a lowercase sha256 and the list hashes to it.
+    Matched,
+    /// The pin is `PENDING` and the registration is a draft.
+    PendingInDraft,
+}
+
+impl ListPin {
+    /// The manifest's `exclusions.registration_pin`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ListPin::Matched => "matched",
+            ListPin::PendingInDraft => "pending",
+        }
+    }
+}
+
+fn is_lower_sha256(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Compare an exclusion list's sha256 with the registration's [`EXCLUSIONS_PIN`] (lead ruling
+/// R10). A lowercase sha256 pin must equal `list_sha256`; a pin beginning `PENDING` is accepted only
+/// when the registration's `status` begins `DRAFT`; anything else, an absent pin included, refuses.
+pub fn check_list_pin(registration: &Value, list_sha256: &str) -> Result<ListPin, String> {
+    let pin = registration
+        .pointer(EXCLUSIONS_PIN)
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            format!("the registration states no exclusion-list pin at {EXCLUSIONS_PIN}")
+        })?;
+    if is_lower_sha256(pin) {
+        return if pin == list_sha256 {
+            Ok(ListPin::Matched)
+        } else {
+            Err(format!(
+                "the exclusion list hashes to {list_sha256}, not the registration's pin {pin} at \
+                 {EXCLUSIONS_PIN}"
+            ))
+        };
+    }
+    if pin.starts_with("PENDING") {
+        let draft = registration
+            .get("status")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.starts_with("DRAFT"));
+        return if draft {
+            Ok(ListPin::PendingInDraft)
+        } else {
+            Err(format!(
+                "the registration's exclusion-list pin at {EXCLUSIONS_PIN} is PENDING, but the \
+                 registration is not a draft (its status does not begin DRAFT); a registration in \
+                 force pins the list's sha256"
+            ))
+        };
+    }
+    Err(format!(
+        "the registration's exclusion-list pin at {EXCLUSIONS_PIN} is neither a lowercase sha256 nor \
+         PENDING"
+    ))
 }
 
 fn read_list(path: &Path) -> Result<List, String> {
@@ -213,7 +314,7 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             index.display()
         ));
     }
-    let (pins, registration_sha256) = registration_row_pins(io.registration)?;
+    let (pins, registration_sha256, reg) = registration_row_pins(io.registration)?;
     let tok_bytes = read(io.tokenizer, MAX_TOKENIZER_BYTES, "the tokenizer")?;
     let tokenizer_sha256 = sha256_hex(&tok_bytes);
     let tok = tokenizers::Tokenizer::from_bytes(&tok_bytes)
@@ -221,7 +322,21 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
     let letters = zero_shot::letter_ids(&tok)?;
     let added = zero_shot::added_ids(&tok);
     let specs = synth_career::fixture()?;
-    let list = read_list(io.exclusions)?;
+    let (list, pin_state) = match &io.rows {
+        Rows::Train { exclusions, .. } => {
+            let list = read_list(exclusions)?;
+            let state = check_list_pin(&reg, &list.sha256)?;
+            (list, state.as_str())
+        }
+        Rows::SyntheticOnly => (
+            List {
+                entries: BTreeMap::new(),
+                by_item: BTreeMap::new(),
+                sha256: sha256_hex(b""),
+            },
+            "not compared",
+        ),
+    };
 
     let mut lines: Vec<String> = Vec::new();
     let mut index_lines: Vec<String> = Vec::new();
@@ -269,31 +384,33 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         );
         Ok(())
     };
-    for_each_pool_row(&io.pool, &pins, &specs, |r| {
-        // Exclusion matches on the pool id and posting key; neither enters the row.
-        let pool_id = text_of(&r.v, "id", &r.at)?;
-        let posting_key = text_of(&r.v, "posting_key", &r.at)?;
-        let slot = slot_of_family(&r.family)?;
-        if listed(&list, &pool_id, &posting_key, slot, &r.at)? {
-            matched.insert(pool_id);
-            return Ok(());
-        }
-        let weight = loss_weight(&r.v, &r.at)?;
-        real += 1;
-        emit(
-            real_row_id(r.line, &r.family),
-            &pool_id,
-            &posting_key,
-            &r.family,
-            r.spec,
-            &r.context,
-            r.byte_cut,
-            r.label,
-            "real",
-            weight,
-            &r.at,
-        )
-    })?;
+    if let Rows::Train { pool, .. } = &io.rows {
+        for_each_pool_row(pool, &pins, &specs, |r| {
+            // Exclusion matches on the pool id and posting key; neither enters the row.
+            let pool_id = text_of(&r.v, "id", &r.at)?;
+            let posting_key = text_of(&r.v, "posting_key", &r.at)?;
+            let slot = slot_of_family(&r.family)?;
+            if listed(&list, &pool_id, &posting_key, slot, &r.at)? {
+                matched.insert(pool_id);
+                return Ok(());
+            }
+            let weight = loss_weight(&r.v, &r.at)?;
+            real += 1;
+            emit(
+                real_row_id(r.line, &r.family),
+                &pool_id,
+                &posting_key,
+                &r.family,
+                r.spec,
+                &r.context,
+                r.byte_cut,
+                r.label,
+                "real",
+                weight,
+                &r.at,
+            )
+        })?;
+    }
     let floor = j5_export::floor_text(io.floor_rows, &pins)?;
     for_each_floor_row(&floor, "floor", &specs, |r| {
         let sha = sha256_hex(r.context.as_bytes());
@@ -348,21 +465,31 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         .file_name()
         .and_then(|n| n.to_str())
         .ok_or("the registration path has no file name")?;
+    let (pool_rows_pin, pool_report_pin) = match io.rows {
+        Rows::Train { .. } => (Value::from(pins.agreed_rows), Value::from(pins.pool_report)),
+        Rows::SyntheticOnly => (Value::Null, Value::Null),
+    };
     let manifest = json!({
         "format": FORMAT,
         "run_target": RUN_TARGET,
+        "rows_scope": io.rows.scope(),
         "split": "train",
         "redacted": true,
         "registration": registration,
         "registration_sha256": registration_sha256,
         "pins": {
-            "agreed_rows_sha256": pins.agreed_rows,
-            "pool_report_sha256": pins.pool_report,
+            "agreed_rows_sha256": pool_rows_pin,
+            "pool_report_sha256": pool_report_pin,
             "floor_rows_sha256": pins.floor_rows,
             "base_safetensors_sha256": pins.base_safetensors,
             "tokenizer_json_sha256": tokenizer_sha256,
         },
         "exclusions": {
+            "list": match io.rows {
+                Rows::Train { .. } => "read",
+                Rows::SyntheticOnly => "none",
+            },
+            "registration_pin": pin_state,
             "sha256": list.sha256,
             "entries": list.entries.len(),
             "rows_excluded": excluded,

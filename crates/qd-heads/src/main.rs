@@ -270,24 +270,32 @@ enum Cmd {
         out: PathBuf,
     },
     /// Registration 1's training rows as text for `qd-window-rows` (ruling DC-2): the agreed
-    /// train rows and the floor, less the exclusion list, as `row_id` + wire `request` lines.
-    /// Mac-local: no exception, no cloud or other off-Mac target. Prints counts only.
+    /// train rows and the floor, less the exclusion list, as `row_id` + wire `request` lines; or,
+    /// with --synthetic-only, the floor alone (lead ruling R10, the synthetic kit). Mac-local: no
+    /// exception, no cloud or other off-Mac target. Prints counts only.
     R1Export {
-        /// A lappi-job-preregistration.v1 file whose row pins hold the pool and floor, inside the
-        /// repo whose clean HEAD the manifest names.
+        /// A lappi-job-preregistration.v1 file whose row pins hold the pool and floor and whose
+        /// rows.train_export.exclusions.sha256 pins the exclusion list, inside the repo whose
+        /// clean HEAD the manifest names.
         #[arg(long)]
         registration: PathBuf,
         #[arg(long)]
         tokenizer: PathBuf,
+        /// The pool-v2 report.json (a train export).
         #[arg(long)]
-        pool_report: PathBuf,
+        pool_report: Option<PathBuf>,
+        /// The pool-v2 agreed/rows.jsonl (a train export).
         #[arg(long)]
-        agreed_rows: PathBuf,
+        agreed_rows: Option<PathBuf>,
         #[arg(long)]
         floor_rows: PathBuf,
-        /// JSONL: id, posting_key, slot, ruling_item, reason per line; an empty file is no row.
+        /// JSONL: id, posting_key, slot, ruling_item, reason per line; an empty file is no row (a
+        /// train export; its sha256 is held to the registration's pin).
         #[arg(long)]
-        exclusions: PathBuf,
+        exclusions: Option<PathBuf>,
+        /// The floor rows alone: no pool file and no exclusion list is opened.
+        #[arg(long)]
+        synthetic_only: bool,
         /// A new directory: rows.jsonl and manifest.json.
         #[arg(long)]
         out: PathBuf,
@@ -1541,26 +1549,62 @@ fn main() -> ExitCode {
             agreed_rows,
             floor_rows,
             exclusions,
+            synthetic_only,
             out,
-        } => repo_commit(&registration).and_then(|code_commit| {
-            let s = qd_heads::r1_export::run(&qd_heads::r1_export::Inputs {
-                registration: &registration,
-                tokenizer: &tokenizer,
-                pool: qd_heads::j5_export::PoolPaths {
-                    report: &pool_report,
-                    agreed_rows: &agreed_rows,
-                },
-                floor_rows: &floor_rows,
-                exclusions: &exclusions,
-                out: &out,
-                code_commit: &code_commit,
-            })?;
-            println!(
-                "r1-export: {} rows ({} real, {} synthetic, {} excluded); rows.jsonl sha256 {}",
-                s.rows, s.real, s.synthetic, s.excluded, s.rows_sha256
-            );
-            Ok(())
-        }),
+        } => {
+            use qd_heads::j5_export::PoolPaths;
+            use qd_heads::r1_export::Rows;
+            let rows = if synthetic_only {
+                let given: Vec<&str> = [
+                    ("--pool-report", pool_report.is_some()),
+                    ("--agreed-rows", agreed_rows.is_some()),
+                    ("--exclusions", exclusions.is_some()),
+                ]
+                .into_iter()
+                .filter_map(|(flag, given)| given.then_some(flag))
+                .collect();
+                if given.is_empty() {
+                    Ok(Rows::SyntheticOnly)
+                } else {
+                    Err(format!(
+                        "--synthetic-only opens no pool file and reads no exclusion list: drop {}",
+                        given.join(" and ")
+                    ))
+                }
+            } else {
+                match (&pool_report, &agreed_rows, &exclusions) {
+                    (Some(report), Some(agreed_rows), Some(exclusions)) => Ok(Rows::Train {
+                        pool: PoolPaths {
+                            report,
+                            agreed_rows,
+                        },
+                        exclusions,
+                    }),
+                    _ => Err(
+                        "a train export needs --pool-report, --agreed-rows and --exclusions \
+                              (or --synthetic-only)"
+                            .to_owned(),
+                    ),
+                }
+            };
+            rows.and_then(|rows| {
+                let scope = rows.scope();
+                let code_commit = repo_commit(&registration)?;
+                let s = qd_heads::r1_export::run(&qd_heads::r1_export::Inputs {
+                    registration: &registration,
+                    tokenizer: &tokenizer,
+                    rows,
+                    floor_rows: &floor_rows,
+                    out: &out,
+                    code_commit: &code_commit,
+                })?;
+                println!(
+                    "r1-export ({scope}): {} rows ({} real, {} synthetic, {} excluded); rows.jsonl sha256 {}",
+                    s.rows, s.real, s.synthetic, s.excluded, s.rows_sha256
+                );
+                Ok(())
+            })
+        }
         #[cfg(target_os = "macos")]
         Cmd::R1EvalExport {
             registration,

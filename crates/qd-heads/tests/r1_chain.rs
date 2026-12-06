@@ -8,14 +8,16 @@
 //! pool rows stand in for real `vani-agreed` rows so the v2 id path is exercised), qd-metal's
 //! window fixture tokenizer (extended in the test with the fixture contexts' words) and
 //! registration, and qd-prep's window-shards oracle corpus rev. No real pool, row or label is read.
-//! The last test reads registration 1's committed DRAFT (`campaign/lappi-d-r1-preregistered.draft.json`)
-//! through every reader of a registration, with only its row pins pointed at those fixtures.
+//! The draft test reads registration 1's committed DRAFT (`campaign/lappi-d-r1-preregistered.draft.json`)
+//! through every reader of a registration, with only its row pins pointed at those fixtures. The
+//! synthetic-only tests drive `r1-export --synthetic-only` through the chain and, by hand, read a
+//! built kit through the training door for a cloud target (lead ruling R10).
 #![cfg(target_os = "macos")]
 
 use std::path::{Path, PathBuf};
 
 use qd_heads::j5_export::{self, PoolPaths};
-use qd_heads::r1_export::{self, Inputs};
+use qd_heads::r1_export::{self, Inputs, Rows};
 use qd_metal::window::{RowsInputs, run_rows};
 use qd_preflight::pool_policy::{
     J5_EXCEPTION_ID, RunTarget, Visibility, parse_visibility, scan_manifest,
@@ -139,7 +141,8 @@ struct Chain {
 
 /// The chain's synthetic inputs under `root`: the pool and its report, the floor, an empty
 /// exclusion list, the fixture tokenizer extended with the contexts' words, and the registration's
-/// row pins over exactly those files (written by the caller, where its test needs it).
+/// row pins and exclusion-list pin over exactly those files (written by the caller, where its test
+/// needs it).
 struct Setup {
     report: PathBuf,
     agreed: PathBuf,
@@ -186,6 +189,7 @@ fn setup(root: &Path) -> Setup {
             "train_real": {"rows_sha256": agreed_sha,
                            "pool_report_sha256": sha256_hex(report_body.as_bytes())},
             "train_synthetic": {"rows_sha256": sha256_hex(floor_body.as_bytes())},
+            "train_export": {"exclusions": {"sha256": sha256_hex(b"")}},
         },
     });
     let exclusions = root.join("exclusions.jsonl");
@@ -223,39 +227,35 @@ fn chain(tag: &str) -> Chain {
     let s = setup(&root);
     let registration = root.join("registration.json");
     std::fs::write(&registration, s.reg.to_string()).expect("registration");
-    let Setup {
-        report,
-        agreed,
-        floor,
-        exclusions,
-        tokenizer,
-        answer_ids,
-        vocab_size,
-        ..
-    } = s;
 
     // Stage 1: r1-export, its own output.
     let export = root.join("export");
     r1_export::run(&Inputs {
         registration: &registration,
-        tokenizer: &tokenizer,
-        pool: PoolPaths {
-            report: &report,
-            agreed_rows: &agreed,
+        tokenizer: &s.tokenizer,
+        rows: Rows::Train {
+            pool: PoolPaths {
+                report: &s.report,
+                agreed_rows: &s.agreed,
+            },
+            exclusions: &s.exclusions,
         },
-        floor_rows: &floor,
-        exclusions: &exclusions,
+        floor_rows: &s.floor,
         out: &export,
         code_commit: COMMIT,
     })
     .expect("stage 1: r1-export writes the export");
+    chain_from_export(root, export, &s)
+}
 
+/// Stages 2 to 4 over an export r1-export already wrote under `root`.
+fn chain_from_export(root: PathBuf, export: PathBuf, s: &Setup) -> Chain {
     // Stage 2: qd-window-rows --path train over the export's rows.jsonl.
     let prepass = root.join("prepass");
     run_rows(&RowsInputs {
         registration: &window_fixtures().join("registration.json"),
         path: WindowPath::Train,
-        tokenizer: &tokenizer,
+        tokenizer: &s.tokenizer,
         rows: &export.join("rows.jsonl"),
         out: &prepass,
     })
@@ -282,8 +282,8 @@ fn chain(tag: &str) -> Chain {
         config: &DataConfig::default(),
         repo_root: &root,
         allow_not_run_snapshot: false,
-        answer_ids,
-        vocab_size,
+        answer_ids: s.answer_ids,
+        vocab_size: s.vocab_size,
         families: &FAMILIES,
         content_binding: ContentBinding::PrepassRowLine,
         code_fingerprint: qd_train::shards::shard_code_fingerprint(
@@ -415,6 +415,40 @@ fn run_bin(bin: &Path, args: &[&std::ffi::OsStr]) -> std::process::Output {
         .unwrap_or_else(|e| panic!("{}: {e}", bin.display()))
 }
 
+/// `bytes` committed alone at `rel` (`campaign/<file>`) in a new git repository at `repo`, as
+/// r1-export's code-commit rule requires of the binary; returns the registration's path.
+fn commit_registration(repo: &Path, rel: &str, bytes: &str) -> PathBuf {
+    let registration = repo.join(rel);
+    std::fs::create_dir_all(registration.parent().expect("campaign dir")).expect("repo");
+    std::fs::write(&registration, bytes).expect("registration");
+    let steps: [&[&str]; 3] = [
+        &["init", "-q"],
+        &["add", rel],
+        &["commit", "-q", "-m", "registration"],
+    ];
+    for args in steps {
+        let out = std::process::Command::new("git")
+            .current_dir(repo)
+            .args([
+                "-c",
+                "user.name=r1-chain",
+                "-c",
+                "user.email=r1-chain",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .output()
+            .expect("git");
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    registration
+}
+
 /// `qd-window-rows`, built beside `qd-heads` in the same target directory. It is qd-metal's binary,
 /// so Cargo names no `CARGO_BIN_EXE_` for it here; `cargo test --workspace` builds it. Absent, the
 /// test fails and says so rather than skipping.
@@ -439,40 +473,15 @@ fn window_rows_bin() -> PathBuf {
 fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binaries() {
     let root = scratch_root("one-registration");
     let s = setup(&root);
-    let repo = root.join("repo");
-    std::fs::create_dir_all(repo.join("campaign")).expect("repo");
     let mut reg = s.reg.clone();
     reg["window"] = json!({
         "train": {"tokens": 2048},
         "eval": {"tokens": 4096},
         "serve": {"tokens": 4096},
     });
-    let registration = repo.join("campaign/registration.json");
     let reg_bytes = reg.to_string();
-    std::fs::write(&registration, &reg_bytes).expect("registration");
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args([
-                "-c",
-                "user.name=r1-chain",
-                "-c",
-                "user.email=r1-chain",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-q"]);
-    git(&["add", "campaign/registration.json"]);
-    git(&["commit", "-q", "-m", "registration"]);
+    let registration =
+        commit_registration(&root.join("repo"), "campaign/registration.json", &reg_bytes);
 
     let export = root.join("export");
     let out = run_bin(
@@ -649,34 +658,8 @@ fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stay
     for p in ROW_PIN_POINTERS {
         *reg.pointer_mut(p).expect("pin") = s.reg.pointer(p).expect("fixture pin").clone();
     }
-    let repo = root.join("repo");
-    std::fs::create_dir_all(repo.join("campaign")).expect("repo");
-    let registration = repo.join(DRAFT_REL);
     let reg_bytes = serde_json::to_string_pretty(&reg).expect("json");
-    std::fs::write(&registration, &reg_bytes).expect("registration");
-    let git = |args: &[&str]| {
-        let out = std::process::Command::new("git")
-            .current_dir(&repo)
-            .args([
-                "-c",
-                "user.name=r1-chain",
-                "-c",
-                "user.email=r1-chain",
-                "-c",
-                "commit.gpgsign=false",
-            ])
-            .args(args)
-            .output()
-            .expect("git");
-        assert!(
-            out.status.success(),
-            "git {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-    };
-    git(&["init", "-q"]);
-    git(&["add", DRAFT_REL]);
-    git(&["commit", "-q", "-m", "draft registration 1"]);
+    let registration = commit_registration(&root.join("repo"), DRAFT_REL, &reg_bytes);
 
     let export = root.join("export");
     let out = run_bin(
@@ -705,10 +688,10 @@ fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stay
         String::from_utf8_lossy(&out.stderr)
     );
     let reg_sha = sha256_hex(reg_bytes.as_bytes());
-    assert_eq!(
-        doc(&export.join("manifest.json"))["registration_sha256"],
-        reg_sha.as_str()
-    );
+    let export_manifest = doc(&export.join("manifest.json"));
+    assert_eq!(export_manifest["registration_sha256"], reg_sha.as_str());
+    // The draft's exclusion-list pin is PENDING, so the export records it as pending (R10).
+    assert_eq!(export_manifest["exclusions"]["registration_pin"], "pending");
     let window_rows = window_rows_bin();
     for (path, tokens) in [("train", 2048), ("eval", 4096)] {
         let prepass = root.join(format!("prepass-{path}"));
@@ -774,5 +757,150 @@ fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stay
     assert!(
         exception_status.starts_with("named, not in force"),
         "{exception_status:?}"
+    );
+}
+
+/// Lead ruling R10 (kit): `qd-heads r1-export --synthetic-only`, through the binary and with
+/// neither pool file on disk, feeds the whole train chain (qd-window-rows --path train,
+/// shards-manifest, the shard writer), and the built set opens through the training door for the
+/// Mac and for a cloud target alike: no entry is real, so the Mac-only rule has nothing to refuse.
+/// The other half, a refusal off the Mac once real entries are present, is
+/// [`the_chain_from_r1_export_opens_on_the_mac_and_is_refused_off_it`] (r1-export's own real rows),
+/// and a single `vani-agreed` entry is refused for every non-Mac target by qd-train's
+/// `the_rule_refuses_every_non_mac_target_and_a_public_adapter_for_vani_rows`.
+#[test]
+fn a_synthetic_only_export_runs_the_chain_and_its_set_opens_for_a_cloud_target() {
+    let root = scratch_root("synthetic-only");
+    let s = setup(&root);
+    std::fs::remove_file(&s.agreed).expect("no pool rows");
+    std::fs::remove_file(&s.report).expect("no pool report");
+    let registration = commit_registration(
+        &root.join("repo"),
+        "campaign/registration.json",
+        &s.reg.to_string(),
+    );
+    let export = root.join("export");
+    let out = run_bin(
+        Path::new(env!("CARGO_BIN_EXE_qd-heads")),
+        &[
+            "r1-export".as_ref(),
+            "--registration".as_ref(),
+            registration.as_os_str(),
+            "--tokenizer".as_ref(),
+            s.tokenizer.as_os_str(),
+            "--floor-rows".as_ref(),
+            s.floor.as_os_str(),
+            "--synthetic-only".as_ref(),
+            "--out".as_ref(),
+            export.as_os_str(),
+        ],
+    );
+    assert!(
+        out.status.success(),
+        "qd-heads r1-export --synthetic-only: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let export_manifest = doc(&export.join("manifest.json"));
+    assert_eq!(export_manifest["counts"]["by_source"]["real"], 0);
+    let rows = export_manifest["counts"]["rows"].as_u64().expect("rows");
+    assert!(rows > 0);
+
+    let c = chain_from_export(root, export, &s);
+    let m = doc(&c.manifest);
+    assert_eq!(m["n_rows"].as_u64(), Some(rows));
+    assert!(
+        m.get("adapter_visibility").is_none(),
+        "no real entry, so no private visibility"
+    );
+    let found = scan_manifest(&m).expect("pool_policy reads the produced manifest");
+    assert_eq!(found.vani_agreed.count, 0);
+    for e in m["entries"].as_array().expect("entries") {
+        assert_eq!(e["source_id"], window_manifest::SYNTH_CAREER_SOURCE);
+        assert_eq!(e["licence_id"], window_manifest::SYNTH_LICENCE);
+    }
+    for t in [RunTarget::Mac, RunTarget::Cloud] {
+        let rendered = t.render();
+        let reader = open(&c, t).unwrap_or_else(|e| panic!("{rendered}: {e}"));
+        assert_eq!(reader.len() as u64, rows, "{rendered}");
+    }
+}
+
+/// The registered vocab size of the base (the snapshot's config; the identity remap's width).
+const KIT_VOCAB_SIZE: u64 = 248_320;
+/// window.train.tokens of registration 1.
+const KIT_TRAIN_WINDOW: u64 = 2048;
+/// The registered batch: at most 16,384 tokens per optimizer step.
+const KIT_BATCH_TOKENS: u64 = 16_384;
+
+/// Opt-in proof for a BUILT synthetic kit (lead ruling R10), run by hand after the kit build:
+/// `QD_R1_KIT=<kit dir holding train.json and shards/> QD_R1_KIT_REV=<the export's code_commit>`.
+/// It reads the built manifest with the door's own functions for a cloud target: the training
+/// door (`open_training_manifest`, what the trainer calls with `RunTarget::this_host()`, which is
+/// Cloud off macOS) and pool_policy's scan; then opens the shard set with `ShardReader` for the
+/// cloud target and for the Mac, and checks the header's vocab, the train window and every
+/// planned batch's width at the registered batch size for seeds 6, 7 and 8.
+#[test]
+#[ignore = "opt-in: QD_R1_KIT and QD_R1_KIT_REV name a built kit"]
+fn a_built_synthetic_kit_opens_through_the_training_door_for_a_cloud_target() {
+    let kit = PathBuf::from(std::env::var("QD_R1_KIT").expect("QD_R1_KIT names the kit dir"));
+    let rev = std::env::var("QD_R1_KIT_REV").expect("QD_R1_KIT_REV names the corpus rev");
+    let manifest = kit.join("train.json");
+    let shards = kit.join("shards");
+    let m = doc(&manifest);
+    let found = scan_manifest(&m).expect("pool_policy reads the kit manifest");
+    assert_eq!(
+        found.vani_agreed.count, 0,
+        "the kit holds no vani-agreed entry"
+    );
+    assert!(m.get("adapter_visibility").is_none());
+    let opened = qd_train::held_out::open_training_manifest(
+        &manifest,
+        &DataConfig::default(),
+        &kit,
+        false,
+        &RunTarget::Cloud,
+        &qd_train::files::OsFiles,
+    )
+    .unwrap_or_else(|e| panic!("the training door refuses the kit for a cloud target: {e}"));
+    let n = opened.n_rows();
+    let open_for = |t: RunTarget| {
+        let rendered = t.render();
+        let mut opts = ShardOpen::new(
+            DataConfig::default(),
+            kit.clone(),
+            here().join("../../python/qd_data"),
+            t,
+        );
+        opts.expect_rev = Some(rev.clone());
+        ShardReader::open(&shards, &manifest, &opts)
+            .unwrap_or_else(|e| panic!("{rendered}: the shard reader refuses the kit: {e}"))
+    };
+    let cloud = open_for(RunTarget::Cloud);
+    let mac = open_for(RunTarget::Mac);
+    assert_eq!((cloud.len(), mac.len()), (n, n));
+    let h = cloud.header();
+    assert_eq!(h.vocab_size, KIT_VOCAB_SIZE);
+    assert_eq!(h.corpus_rev, rev);
+    assert!(
+        h.max_seq_len <= KIT_TRAIN_WINDOW,
+        "max_seq_len {}",
+        h.max_seq_len
+    );
+    assert!(cloud.lengths().iter().all(|&l| l <= KIT_TRAIN_WINDOW));
+    let mut batches = 0usize;
+    for seed in [6, 7, 8] {
+        let plans = cloud.plan(KIT_BATCH_TOKENS, seed, 0).expect("plan");
+        assert!(plans.iter().all(|p| p.width as u64 <= KIT_TRAIN_WINDOW));
+        batches += plans.len();
+    }
+    println!(
+        "kit: door Cloud Ok, rows {n}, vani_agreed 0, vocab {}, max_seq_len {}, total_tokens {}, \
+         corpus_rev {}, exclusions_sha256 {}, batches (seeds 6-8, epoch 0) {batches}, shard_hash {}",
+        h.vocab_size,
+        h.max_seq_len,
+        h.total_tokens,
+        h.corpus_rev,
+        h.exclusions_sha256,
+        h.shard_hash().expect("shard_hash")
     );
 }

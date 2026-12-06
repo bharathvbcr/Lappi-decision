@@ -291,10 +291,12 @@ fn row_pins(reg: &Value) -> Result<Pins, String> {
 }
 
 /// The row and base pins of a registration, with no exception binding read or implied: for an
-/// export that never leaves the Mac (`r1_export`). Returns the pins and the file's sha256.
-pub(crate) fn registration_row_pins(path: &Path) -> Result<(Pins, String), String> {
+/// export that never leaves the Mac (`r1_export`). Returns the pins, the file's sha256 and the
+/// parsed file (for the pins only that export reads, such as its exclusion-list pin).
+pub(crate) fn registration_row_pins(path: &Path) -> Result<(Pins, String, Value), String> {
     let (reg, sha) = load_registration(path)?;
-    Ok((row_pins(&reg)?, sha))
+    let pins = row_pins(&reg)?;
+    Ok((pins, sha, reg))
 }
 
 fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
