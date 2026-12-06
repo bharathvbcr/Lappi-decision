@@ -107,10 +107,80 @@
   },
   "data": {
     "train_shard": {
-      "shard_hash": "PENDING: the shard_hash in header.json of this registration's train shard set, which qd-prep shards writes from the train pre-pass; filled by the pins amendment, after the train shard build on the Mac",
-      "rows": "PENDING: row count of the shard set; filled by the pins amendment",
-      "tokens": "PENDING: token count per epoch of the shard set; filled by the pins amendment",
-      "width_histogram": "PENDING: the D17-render width histogram of the shard set (count-only); filled by the pins amendment",
+      "shard_hash": "f20890d79de6f29b37c7b95e5060a03cf68e2d78adc0cb4067606db12b0ca3e7",
+      "rows": 12035,
+      "tokens": 8488445,
+      "width_histogram": {
+        "bucket_widths": [
+          207,
+          217,
+          230,
+          251,
+          267,
+          434,
+          513,
+          564,
+          610,
+          652,
+          690,
+          731,
+          772,
+          816,
+          858,
+          896,
+          933,
+          965,
+          997,
+          1035,
+          1078,
+          1123,
+          1165,
+          1224,
+          1278,
+          1333,
+          1414,
+          1513,
+          1602,
+          1689,
+          1850,
+          2048
+        ],
+        "rows": [
+          1116,
+          951,
+          606,
+          863,
+          505,
+          118,
+          219,
+          280,
+          357,
+          368,
+          378,
+          380,
+          444,
+          422,
+          478,
+          426,
+          419,
+          396,
+          344,
+          368,
+          351,
+          308,
+          319,
+          306,
+          231,
+          201,
+          234,
+          194,
+          126,
+          88,
+          94,
+          145
+        ],
+        "rule": "each sequence (kept prompt tokens plus the answer token) in the smallest bucket at least as wide; widths from the shard header"
+      },
       "built_by": "qd-heads r1-export -> qd-window-rows --path train -> qd-prep shards-manifest -> qd-prep shards, all Rust and Mac-local (rulings D5, DC-2; crates/qd-heads/tests/r1_chain.rs drives the chain on synthetic rows). qd-prereg-bind holds a run to data.train_shard.shard_hash; while it is PENDING the bind is NOT_RUN.",
       "writer_inputs": {
         "answer_ids": [
@@ -138,7 +208,30 @@
         "corpus_rev": "the r1-export manifest's code_commit (40 hex): the clean HEAD the export ran at, read from that manifest and given to the trainer as its expected rev",
         "exclusions_sha256": "the r1-export manifest's exclusions.sha256, read from that manifest and never retyped; equal to rows.train_export.exclusions.sha256 once pinned (a synthetic-only kit reads no list and records the sha256 of no bytes)"
       },
-      "noul_rows": 0
+      "noul_rows": 0,
+      "tokens_note": "per epoch: prompt tokens kept after the 2,048 cut plus one answer token per row (8,496,699 uncut prompt tokens - 20,289 cut + 12,035)",
+      "max_seq_len": 2048,
+      "label_histogram": {
+        "A": 1532,
+        "B": 1990,
+        "C": 2271,
+        "D": 5216,
+        "E": 1026,
+        "F": 0,
+        "G": 0,
+        "H": 0,
+        "I": 0,
+        "J": 0,
+        "K": 0,
+        "L": 0,
+        "M": 0,
+        "N": 0,
+        "O": 0,
+        "P": 0,
+        "Z": 0
+      },
+      "data_snapshot_hash": "2e7794481c1a113ab822eae88fe837544426ef677fb2f9fa013e53ec0c935892",
+      "manifest_sha256": "4d1ceba102357f51b35fcd3155ab1144db31787dad8a1955acb44b00fc929c9a"
     }
   },
   "rows": {
@@ -165,15 +258,43 @@
         },
         "sha256": "a56b48b7ff0e5c1c867499fdd2f1a8bbeed9612acd021660913144890e9a8cd6"
       },
-      "rows_sha256": "PENDING: rows.jsonl sha256 of r1-export at this registration's code commit; filled by the Mac-only r1-export run of the pins step",
-      "manifest_sha256": "PENDING: manifest.json sha256 of that export; filled by the same run",
-      "counts": "PENDING: rows, real, synthetic and by-slot counts of that export (an earlier run at a working commit reported 12,035 = 7,994 real + 4,041 synthetic); filled by the same run",
-      "parity": "with an empty exclusion list the export equals the quick2 train set by position and token ids (DC-2); re-run at the pins step"
+      "rows_sha256": "7c261695f8159b92c80826fabc1a132c0e1a3cf3727ef1e58f578ca8b8bee638",
+      "manifest_sha256": "c2e82234fffcad5ab46ccdc7d9d6de72d0bd312f392583750e9a06e0eec4cbab",
+      "counts": {
+        "rows": 12035,
+        "real": 7994,
+        "synthetic": 4041,
+        "excluded": 42,
+        "by_slot": {
+          "career.jd_role_fit": 2984,
+          "career.jd_seniority": 3094,
+          "career.jd_sponsorship": 3268,
+          "career.jd_work_mode": 2689
+        }
+      },
+      "parity": "with an empty exclusion list the export equals the quick2 train set by position and token ids (DC-2); re-run at the pins step",
+      "code_commit": "311336c46fa5ef3ef7685c241bc6a5b3c22cba8e",
+      "pre_amendment_registration_sha256": "4095d980bd00acc65021d8bd0b45e53ce348fc5bf7cd667586d648c4f40a9dea",
+      "pre_amendment_rule": "the sha256 of this file as it stood when the export and the train pre-pass ran (the draft at code_commit), which both recorded as registration_sha256; qd-heads r1-amendment-check refuses an export manifest or pre-pass summary that records another (ruling R10, binding order)"
     },
     "train_prepass": {
       "tool": "qd-window-rows --registration <this file> --path train",
-      "summary_sha256": "PENDING: summary.json and window.jsonl sha256 of the train pre-pass over train_export; filled by the pins step on the Mac",
-      "train_cut_counts": "PENDING: truncated_rows and tokens_cut_total of that pre-pass, read against window.truncation_bound.train; filled by the same run"
+      "summary_sha256": "77b00f4e29885f697adea84e315a3dc8b8d1188f77616824fabb7df65d164cfc",
+      "train_cut_counts": {
+        "window_tokens": 2048,
+        "rows": 12035,
+        "truncated_rows": 95,
+        "tokens_cut_total": 20289,
+        "max_kept_tokens": 2047,
+        "real_rows": 7994,
+        "real_truncated_rows": 95,
+        "synthetic_truncated_rows": 0,
+        "share_all_rows": "95 of 12,035 (0.79%)",
+        "share_real_rows": "95 of 7,994 (1.19%)",
+        "against_bound": "both under window.truncation_bound.train (2.0% of (a) all and (b) real train rows)"
+      },
+      "window_jsonl_sha256": "3bda57ab2632f2f4a69df4b6d6ee70e0cf133fcf9f52ca4a7c5cd32434f14f6e",
+      "rows_out_sha256": "da0588a333d4931816f6ee15fee0bc66c0134b5b702627006edf36f82238d514"
     },
     "eval_export": "val, test_employer and test_time as label-free text rows (qd-heads r1-eval-export, written under a held-out path segment; no exclusion list applies), fitted by qd-window-rows --path eval at window.eval.tokens. Val is exported at the pins step. The test sets are exported only at the scoring step, after the frozen row, except the count-only test_time width pass (pending_pins test_time_over_4096).",
     "width_reference": {
@@ -182,7 +303,65 @@
       "manifest_json_sha256": "c6f8c0924e1d10b18183c9fe481b4fa3e82ab4677c6687333595e52d9251b35f",
       "counts": "12,077 rows (real 8,036, synthetic 4,041); 8,540,531 tokens; max_len 2,638; by slot role_fit 2,992, seniority 3,106, sponsorship 3,280, work_mode 2,699"
     },
-    "per_class_support": "every macro-F1 is reported with per-class support. Classes with under 30 real train rows are named in every report: role_fit strong_fit (28), seniority staff_plus (13), sponsorship citizenship_or_clearance_required (8) (ruling DC item 6, counts before the 42-row exclusion; recounted at the pins step).",
+    "per_class_support": {
+      "rule": "every macro-F1 is reported with per-class support. Classes with under 30 real train rows are named in every report: role_fit strong_fit (28), seniority staff_plus (13), sponsorship citizenship_or_clearance_required (8) (ruling DC item 6; recounted over the train export after the 42-row exclusion, unchanged).",
+      "real": {
+        "role_fit": {
+          "strong_fit": 28,
+          "partial_fit": 93,
+          "adjacent": 293,
+          "mismatch_domain": 899,
+          "mismatch_seniority": 549
+        },
+        "seniority": {
+          "intern_or_new_grad": 385,
+          "mid": 707,
+          "senior": 851,
+          "staff_plus": 13,
+          "manager": 38
+        },
+        "sponsorship": {
+          "sponsors_visa": 89,
+          "no_sponsorship": 51,
+          "citizenship_or_clearance_required": 8,
+          "not_stated": 2156
+        },
+        "work_mode": {
+          "remote": 156,
+          "hybrid": 204,
+          "onsite": 267,
+          "not_stated": 1207
+        }
+      },
+      "all": {
+        "role_fit": {
+          "strong_fit": 253,
+          "partial_fit": 317,
+          "adjacent": 518,
+          "mismatch_domain": 1124,
+          "mismatch_seniority": 772
+        },
+        "seniority": {
+          "intern_or_new_grad": 609,
+          "mid": 928,
+          "senior": 1067,
+          "staff_plus": 236,
+          "manager": 254
+        },
+        "sponsorship": {
+          "sponsors_visa": 313,
+          "no_sponsorship": 321,
+          "citizenship_or_clearance_required": 209,
+          "not_stated": 2425
+        },
+        "work_mode": {
+          "remote": 357,
+          "hybrid": 424,
+          "onsite": 477,
+          "not_stated": 1431
+        }
+      }
+    },
     "limitations": [
       "salaries in about 895 real train rows (heuristic count) are redacted as [PHONE] while serve text is raw (Vani's jdtriage render calls no redactor); changing the redactor is the owner's (DC item 10)",
       "the synthetic floor's five-fold template leak probe is underpowered, not passed; no row changes on it and the split is not re-drawn (DC-2 results)",
@@ -304,34 +483,9 @@
   },
   "pending_pins": [
     {
-      "pin": "rows.train_export.exclusions.sha256",
-      "filled_by": "the pins step: hash the 42-entry exclusion list r1-export reads (r1-export refuses a list that differs from a hash pin)",
-      "needs": "Mac only; the rebuild (R1-EXCL-1) reads held-out split placements (keys, no row text) and is accepted only if it reproduces the recorded sha256"
-    },
-    {
-      "pin": "rows.train_export.rows_sha256, manifest_sha256, counts",
-      "filled_by": "qd-heads r1-export over the pinned pool, floor and exclusion list at this registration's code commit",
-      "needs": "Mac-only export over real rows (not run when this draft was written)"
-    },
-    {
-      "pin": "rows.train_prepass.summary_sha256, train_cut_counts",
-      "filled_by": "qd-window-rows --path train over that export",
-      "needs": "Mac-only, over real rows"
-    },
-    {
-      "pin": "data.train_shard.shard_hash, rows, tokens, width_histogram",
-      "filled_by": "qd-prep shards-manifest then qd-prep shards over the train pre-pass",
-      "needs": "Mac-only, over real rows"
-    },
-    {
       "pin": "window.truncation_bound.eval_serve (test_time cut count at 4,096)",
       "filled_by": "R1-HO-COUNT-1, a fixed count-only script: qd-heads r1-eval-export --split test_time, then qd-window-rows --path eval; prints rows and truncated_rows only (plus the count of full_tokens > 4,096 as a number)",
       "needs": "Mac-only count over a held-out set, scheduled by the lead; never assumed 0"
-    },
-    {
-      "pin": "rows.per_class_support recount",
-      "filled_by": "count over the train export",
-      "needs": "Mac-only"
     },
     {
       "pin": "window.reported_not_gating latency_4096",
