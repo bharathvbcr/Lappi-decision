@@ -300,6 +300,21 @@ enum Cmd {
         #[arg(long)]
         out: PathBuf,
     },
+    /// Hold registration 1's pins amendment to the export and the train pre-pass it was filled
+    /// from (lead ruling R10, "Binding order"): both must have recorded the pre-amendment sha256
+    /// the amendment records at rows.train_export.pre_amendment_registration_sha256, and the
+    /// amendment must hash differently. Reads the three JSON files only; prints that sha256.
+    R1AmendmentCheck {
+        /// The amended registration.
+        #[arg(long)]
+        registration: PathBuf,
+        /// The export's manifest.json.
+        #[arg(long)]
+        export_manifest: PathBuf,
+        /// The train pre-pass's summary.json.
+        #[arg(long)]
+        prepass_summary: PathBuf,
+    },
     /// One eval split (val, test_employer, test_time) as label-free text rows for
     /// `qd-window-rows --path eval`: the same wire request as r1-export, Mac-local, never off the
     /// Mac, written under a held-out path segment. No exclusion list applies. Prints counts only.
@@ -1606,6 +1621,22 @@ fn main() -> ExitCode {
             })
         }
         #[cfg(target_os = "macos")]
+        Cmd::R1AmendmentCheck {
+            registration,
+            export_manifest,
+            prepass_summary,
+        } => qd_heads::r1_export::check_amendment_files(
+            &registration,
+            &export_manifest,
+            &prepass_summary,
+        )
+        .map(|pre| {
+            println!(
+                "r1-amendment-check: the export and the train pre-pass ran on the pre-amendment \
+                 registration {pre}"
+            );
+        }),
+        #[cfg(target_os = "macos")]
         Cmd::R1EvalExport {
             registration,
             tokenizer,
@@ -1815,6 +1846,7 @@ fn main() -> ExitCode {
         Cmd::ZeroShot { .. }
         | Cmd::J5Export { .. }
         | Cmd::R1Export { .. }
+        | Cmd::R1AmendmentCheck { .. }
         | Cmd::R1EvalExport { .. }
         | Cmd::R1Check { .. }
         | Cmd::ZeroShotFreeze { .. }

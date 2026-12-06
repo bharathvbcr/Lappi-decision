@@ -467,7 +467,8 @@ fn window_rows_bin() -> PathBuf {
 /// --registration R --path train` reads its `window.train.tokens`, both record R's sha256, and
 /// the export's families are the table `qd-prep shards-manifest` is given ([`FAMILIES`]). The
 /// registration sits at `campaign/` in a scratch git repository with a clean HEAD, as r1-export's
-/// code-commit rule requires. A flat `window.tokens` block (no per-path keys) is refused by
+/// code-commit rule requires. `qd-heads r1-amendment-check` then holds a pins amendment to both
+/// records (R10, "Binding order"). A flat `window.tokens` block (no per-path keys) is refused by
 /// qd-window-rows: the reader wants `window.<train|eval|serve>.tokens`.
 #[test]
 fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binaries() {
@@ -545,6 +546,41 @@ fn one_registration_file_serves_r1_export_and_qd_window_rows_through_their_binar
     assert_eq!(summary["window_path"], "train");
     assert_eq!(summary["window_tokens"], 2048);
 
+    // R10 "Binding order", checked after the fact: `qd-heads r1-amendment-check` holds an
+    // amendment recording this file's sha256 to both records, and refuses one recording another,
+    // naming both.
+    let amendment_check = |pre: &str| -> std::process::Output {
+        let mut amended = reg.clone();
+        amended["rows"]["train_export"]["pre_amendment_registration_sha256"] = json!(pre);
+        let path = root.join("amended-registration.json");
+        std::fs::write(&path, amended.to_string()).expect("amended");
+        run_bin(
+            Path::new(env!("CARGO_BIN_EXE_qd-heads")),
+            &[
+                "r1-amendment-check".as_ref(),
+                "--registration".as_ref(),
+                path.as_os_str(),
+                "--export-manifest".as_ref(),
+                export.join("manifest.json").as_os_str(),
+                "--prepass-summary".as_ref(),
+                prepass.join("summary.json").as_os_str(),
+            ],
+        )
+    };
+    let out = amendment_check(&reg_sha);
+    assert!(
+        out.status.success() && String::from_utf8_lossy(&out.stdout).contains(&reg_sha),
+        "r1-amendment-check on the recorded sha256: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let other = sha256_hex(b"another registration");
+    let out = amendment_check(&other);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !out.status.success() && err.contains(&other) && err.contains(&reg_sha),
+        "an amendment recording another sha256 must be refused naming both: {err}"
+    );
+
     // The export's families are exactly the table shards-manifest is given, and it accepts them.
     let by_slot: std::collections::BTreeSet<&str> = m["counts"]["by_slot"]
         .as_object()
@@ -604,8 +640,10 @@ fn is_sha256(v: Option<&Value>) -> bool {
 /// * Read as committed: `qd-window-rows`' and the trainers' `window.train.tokens` (2,048), the
 ///   letter-logits harness's and the D3 gate's scoring window (`window.eval.tokens`, 4,096, equal
 ///   to `window.serve.tokens`), `qd serve`'s `window.serve.tokens`, and `qd-prereg-bind`'s
-///   `data.train_shard.shard_hash`, which is present and PENDING, so the bind is NOT_RUN for that
-///   reason and never for a missing key.
+///   `data.train_shard.shard_hash`, which the pins amendment filled with a sha256, so binding it to
+///   a directory with no shard set is NOT_RUN for the missing header and never for a missing key;
+///   the amendment also records the pre-amendment sha256 `qd-heads r1-amendment-check` holds the
+///   export and the pre-pass to.
 /// * Through the binaries: the draft with only its four row and base pins and its exclusion-list
 ///   pin replaced by the synthetic fixtures' pins (each pointer must already hold a sha256 in the
 ///   draft, so a pin under another name fails here; the list pin is the 42-entry list R1-EXCL-1
@@ -643,13 +681,21 @@ fn the_draft_registration_1_is_read_by_every_reader_and_its_forge_exception_stay
     assert_eq!(serve.tokens(), 4096);
     let root = scratch_root("draft-registration-1");
     std::fs::create_dir_all(&root).expect("root");
+    assert!(
+        is_sha256(draft.pointer("/data/train_shard/shard_hash")),
+        "the pins amendment filled data.train_shard.shard_hash"
+    );
     match check_shard_hash(&draft, &root.join("no-shard-set")) {
         TriState::NotRun { reason } => assert!(
-            reason.contains("is not a sha256") && reason.contains("PENDING"),
-            "data.train_shard.shard_hash must be present and PENDING: {reason}"
+            reason.contains("header could not be read"),
+            "binding to a directory with no shard set: {reason}"
         ),
-        other => panic!("qd-prereg-bind on a draft must be NOT_RUN: {other:?}"),
+        other => panic!("qd-prereg-bind with no shard set must be NOT_RUN: {other:?}"),
     }
+    assert!(
+        is_sha256(draft.pointer(r1_export::PRE_AMENDMENT_PIN)),
+        "the pins amendment records the pre-amendment sha256"
+    );
     for p in ROW_PIN_POINTERS {
         assert!(
             is_sha256(draft.pointer(p)),

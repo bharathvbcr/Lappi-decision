@@ -858,3 +858,59 @@ fn an_exclusions_pin_that_is_absent_or_malformed_is_refused() {
         assert!(!w.root.join("out").exists());
     }
 }
+
+/// An amended registration recording `pre` at the pre-amendment pointer.
+fn amendment(pre: &str) -> Value {
+    json!({"status": "DRAFT", "rows": {"train_export": {"pre_amendment_registration_sha256": pre}}})
+}
+
+/// R10 "Binding order", checked after the fact: the pins amendment records the sha256 of the draft
+/// the export and the pre-pass ran on, and both records must carry exactly that sha256.
+#[test]
+fn a_pins_amendment_is_held_to_the_registration_sha256_its_export_and_prepass_recorded() {
+    let pre = sha256_hex(b"the pre-amendment draft");
+    let amended = amendment(&pre);
+    let amended_sha = sha256_hex(amended.to_string().as_bytes());
+    let ran_on_pre = json!({"registration_sha256": pre});
+    assert_eq!(
+        r1_export::check_amendment_binding(&amended, &amended_sha, &ran_on_pre, &ran_on_pre),
+        Ok(pre.clone())
+    );
+    let other = sha256_hex(b"another registration");
+    let ran_on_other = json!({"registration_sha256": other});
+    for (manifest, summary, what) in [
+        (&ran_on_other, &ran_on_pre, "the export manifest"),
+        (&ran_on_pre, &ran_on_other, "the train pre-pass summary"),
+    ] {
+        let e = r1_export::check_amendment_binding(&amended, &amended_sha, manifest, summary)
+            .unwrap_err();
+        assert!(
+            e.contains(what) && e.contains(&other) && e.contains(&pre),
+            "{e}"
+        );
+    }
+    let e = r1_export::check_amendment_binding(&amended, &amended_sha, &json!({}), &ran_on_pre)
+        .unwrap_err();
+    assert!(
+        e.contains("no registration_sha256") && e.contains(&pre),
+        "{e}"
+    );
+}
+
+#[test]
+fn an_amendment_without_a_pre_amendment_sha256_or_hashing_to_it_is_refused() {
+    let pre = sha256_hex(b"the pre-amendment draft");
+    let ran_on_pre = json!({"registration_sha256": pre});
+    for amended in [
+        json!({"rows": {"train_export": {}}}),
+        amendment("PENDING"),
+        amendment(&pre.to_uppercase()),
+    ] {
+        let e = r1_export::check_amendment_binding(&amended, "0", &ran_on_pre, &ran_on_pre)
+            .unwrap_err();
+        assert!(e.contains(r1_export::PRE_AMENDMENT_PIN), "{e}");
+    }
+    let e = r1_export::check_amendment_binding(&amendment(&pre), &pre, &ran_on_pre, &ran_on_pre)
+        .unwrap_err();
+    assert!(e.contains("same sha256") && e.contains(&pre), "{e}");
+}
