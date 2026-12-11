@@ -174,6 +174,7 @@ fn open_config(
         prefix: snapshot.config.tower_prefix.clone(),
         base_path,
         base_id,
+        base_file: None,
         linears: dtype,
         table: dtype,
         widest,
