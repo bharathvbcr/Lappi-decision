@@ -277,6 +277,7 @@ impl Tape {
             spec,
             prefix: self.snapshot.config.tower_prefix.clone(),
             base_path: path.clone(),
+            base_file: None,
             base_id: BaseIdentity {
                 file_name: "model.safetensors".to_string(),
                 sha256: hex(sha256_file(&path).unwrap()),
