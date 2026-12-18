@@ -259,7 +259,12 @@ def main(argv: list[str] | None = None) -> int:
         defect_noul=args.defect_noul,
     )
     targets, unrenderable = target_texts(splits)
-    reader = ShardReader(args.replay_shards, config=config, repo_root=args.out)
+    reader = ShardReader(
+        args.replay_shards,
+        manifest=args.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=args.out,
+    )
     identity_of: dict[str, str] | None = None
     if args.hits_out is not None:
         # Read before anything is compared or written, so a missing or foreign manifest

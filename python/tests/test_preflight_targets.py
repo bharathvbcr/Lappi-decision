@@ -35,8 +35,9 @@ def _make(*args: str) -> subprocess.CompletedProcess[str]:
 def _light(**overrides: str) -> list[str]:
     """Every heavy check replaced with `exit 0`, then the given ones overridden."""
     cmds = {
-        "GATES_VIA_MAKE_CMD": GATES_OK, "BASE_FRESH_CMD": OK, "TRAIN_DATA_CMD": OK,
-        "PREREG_BIND_CMD": OK, "RELEASE_CHECK_CMD": OK, "CITE_CMD": OK, "GPU_PINS_CMD": OK,
+        "GATES_VIA_MAKE_CMD": GATES_OK, "BASE_FRESH_CMD": OK, "PREFLIGHT_HW_CMD": OK,
+        "TRAIN_DATA_CMD": OK, "PREREG_BIND_CMD": OK, "RELEASE_CHECK_CMD": OK,
+        "CITE_CMD": OK, "GPU_PINS_CMD": OK,
     }
     cmds.update(overrides)
     return [f"{k}={v}" for k, v in cmds.items()]
@@ -60,10 +61,25 @@ def test_preflight_train_without_arguments_is_notrun_naming_each_missing_one():
     assert proc.returncode != 0, "preflight-train with no arguments exited 0"
     assert _result(proc).startswith("RESULT: NotRun"), proc.stdout
     assert "not a pass" in proc.stdout, proc.stdout
-    for name in ("TRAIN_SHARDS", "PREREG"):
+    for name in ("PREFLIGHT_ARTIFACTS", "TRAIN_SHARDS", "PREREG"):
         assert f"{name} is not set" in proc.stdout, (name, proc.stdout)
+    assert "preflight-hw       NotRun" in proc.stdout, proc.stdout
     assert "train-data         NotRun" in proc.stdout, proc.stdout
     assert "prereg-bind        NotRun" in proc.stdout, proc.stdout
+
+
+def test_preflight_hw_is_notrun_without_required_arguments_and_invokes_qd_preflight():
+    proc = _make("preflight-hw")
+    assert proc.returncode != 0
+    assert "NotRun: qd-preflight - PREFLIGHT_ARTIFACTS is not set" in proc.stdout, proc.stdout
+    proc2 = _make("preflight-hw", "PREFLIGHT_ARTIFACTS=/tmp/a.json")
+    assert proc2.returncode != 0
+    assert (
+        "NotRun: qd-preflight - PREFLIGHT_MIN_MEMORY_GIB is not set" in proc2.stdout
+    ), proc2.stdout
+    recipe = _make("-n", "preflight-hw", "PREFLIGHT_ARTIFACTS=/tmp/a.json",
+                   "PREFLIGHT_MIN_MEMORY_GIB=40").stdout
+    assert "--bin qd-preflight -- --require-all" in recipe, recipe
 
 
 def test_preflight_release_without_arguments_is_notrun_and_names_the_missing_argument():
