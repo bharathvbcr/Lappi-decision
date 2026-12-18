@@ -1728,10 +1728,15 @@ class GeneralLoad:
 def fetch_record_entries(record: Path) -> tuple[bytes, list[dict[str, Any]]]:
     """``(raw bytes, entries)`` of a fetch record, bounded and shape-checked, nothing read.
 
-    Every entry must be an object naming one of :data:`GENERAL_DATASETS`. The one parser of
-    the record's outer shape: :func:`general_rows` reads the caches through it, and
-    ``real_ft_run`` asks it which datasets a record supplies before a rebuild starts.
+    Every entry must be an object naming one of :data:`GENERAL_DATASETS` or
+    ``qd_data.sources.BENCHMARK_TARGET_SPLITS``. The one parser of the record's outer shape:
+    :func:`general_rows` reads the caches through it, ``containment_scan.benchmark_target_sets``
+    reads benchmark target splits through it, and ``real_ft_run`` asks it which datasets a
+    record supplies before a rebuild starts.
     """
+    from qd_data.sources import BENCHMARK_TARGET_SPLITS
+
+    allowed = set(GENERAL_DATASETS) | set(BENCHMARK_TARGET_SPLITS)
     raw_bytes = record.read_bytes()
     if len(raw_bytes) > MAX_FETCH_RECORD_BYTES:
         raise SystemExit(f"{record}: {len(raw_bytes)} bytes is not a fetch record")
@@ -1742,9 +1747,9 @@ def fetch_record_entries(record: Path) -> tuple[bytes, list[dict[str, Any]]]:
         if not isinstance(entry, dict):
             raise SystemExit(f"{record}: every fetch record entry is a JSON object")
         dataset = str(entry.get("dataset"))
-        if dataset not in GENERAL_DATASETS:
+        if dataset not in allowed:
             raise SystemExit(
-                f"{record}: dataset {dataset!r} is not one of {sorted(GENERAL_DATASETS)}"
+                f"{record}: dataset {dataset!r} is not one of {sorted(allowed)}"
             )
     return raw_bytes, entries
 
@@ -1766,6 +1771,10 @@ def general_rows(record: Path, *, max_rows_per_file: int = DEFAULT_GENERAL_MAX_R
     refused_reads: dict[str, str] = {}
     for entry in entries:
         dataset = str(entry["dataset"])
+        if dataset not in GENERAL_DATASETS:
+            # Held-out-only code/security benchmark targets in the fetch record are never read
+            # as training rows; containment_scan.benchmark_target_sets reads and verifies them.
+            continue
         path = Path(str(entry["jsonl"])).resolve()
         if not path.is_relative_to(root):
             raise SystemExit(f"{record}: {path} is outside the cache root {root}")
@@ -3699,18 +3708,20 @@ def exclusions_then_contrast(
     corpus: Mapping[str, object],
     defect_noul: Path | None,
     config: DataConfig,
+    purpose: str = "train",
 ) -> PostSplit:
     """The two steps between ``split`` and ``split_off_replay``, in their one order.
 
     Fable's v5 rule first (``qd_train.exclusions.apply_exclusions``: the listed train rows
-    leave), then v5's contrast rows (``qd_train.contrast.apply_contrast``: derived from the
-    train twins that survived, and only when a list was applied). ``tools/real_ft_run.py``'s
-    ``ft_splits`` takes the same two calls with the same arguments, in the same order;
-    ``python/tests/test_contrast_rows.py`` fails if this function and that sequence derive
-    different rows from one split. Without either flag the split comes back untouched.
+    leave, failing closed when ``exclude_identity_keys is None`` unless ``purpose`` is an
+    explicit non-training purpose such as ``"parity"``), then v5's contrast rows
+    (``qd_train.contrast.apply_contrast``: derived from the train twins that survived, and
+    only when a list was applied). ``tools/real_ft_run.py``'s ``ft_splits`` takes the same
+    two calls with the same arguments, in the same order; ``python/tests/test_contrast_rows.py``
+    fails if this function and that sequence derive different rows from one split.
     """
     report, exclusions, excluded = apply_exclusions(
-        split_report, exclude_identity_keys, corpus=corpus
+        split_report, exclude_identity_keys, corpus=corpus, purpose=purpose
     )
     report, contrast, status = apply_contrast(
         report, defect_noul=defect_noul, exclusions_applied=exclude_identity_keys is not None,
@@ -4345,10 +4356,12 @@ def run(
     print(f"  split status: {json.dumps(split_report.status.to_json(), sort_keys=True)[:400]}")
 
     # Fable's v5 rule, then v5's contrast rows: once each, after the split and before the
-    # replay draw. Without either flag this returns split_report itself.
+    # replay draw. Training builds fail closed if --exclude-identity-keys is omitted; only an
+    # explicit non-training purpose (e.g. parity) may bypass exclusions, and stamps the
+    # output manifest as uncertified.
     post = exclusions_then_contrast(
         split_report, exclude_identity_keys=exclude_identity_keys, corpus=containment,
-        defect_noul=defect_noul, config=config,
+        defect_noul=defect_noul, config=config, purpose=purpose,
     )
     pre_exclusion_split = split_report
     split_report, exclusions, excluded_rows = post.report, post.exclusions, post.excluded_rows
@@ -4395,6 +4408,7 @@ def run(
             detail=f"{V6_EMPTY_TRAIN_FAMILY} train rows under the v6 data rules (Fable R2: zero)",
         )
     exclusions_sha256 = "" if exclusions is None else exclusions.sha256
+    manifest_provenance: dict[str, str] | None = None
     if exclusions is not None:
         extra_metrics["decontam_exclusion"] = Ran(
             passed=True, value=len(excluded_rows), n=len(excluded_rows),
@@ -4407,6 +4421,17 @@ def run(
         )
         print(f"  decontamination exclusion: {len(excluded_rows)} train row(s), "
               f"{len(exclusions.keys)} key(s), exclusions sha256 {exclusions.sha256}")
+    else:
+        reason = (
+            f"exclusions bypassed for non-training purpose {purpose!r}; "
+            "output manifest stamped uncertified"
+        )
+        extra_metrics["decontam_exclusion"] = NotRun(reason=reason)
+        manifest_provenance = {
+            "certification": "uncertified",
+            "uncertified_reason": reason,
+        }
+        print(f"  decontamination exclusion: BYPASSED (uncertified, purpose={purpose!r})")
 
     replay_report: SplitReport | None = None
     if replay_shards:
@@ -4432,7 +4457,7 @@ def run(
         print(f"  replay partition: {partition.counts()}")
     manifests = build_manifests(
         config=config, mixture=mixture, dedupe_report=report, split_report=split_report,
-        adapter_visibility=adapter_visibility,
+        provenance=manifest_provenance, adapter_visibility=adapter_visibility,
     )
     without_train = manifests["train"].val_without_train
     if without_train and without_train["count"]:
@@ -4460,7 +4485,8 @@ def run(
         paths["replay"] = out / "data" / "pool" / "train-replay.json"
         build_manifests(
             config=config, mixture=mixture, dedupe_report=report,
-            split_report=replay_report, adapter_visibility=adapter_visibility,
+            split_report=replay_report, provenance=manifest_provenance,
+            adapter_visibility=adapter_visibility,
         )["train"].write(paths["replay"], allow_not_run=not_run_snapshot)
         print(f"  replay manifest: {paths['replay']} ({len(replay_rows)} entries)")
     train_rows = list(split_report.rows_by_split.get("train", ()))

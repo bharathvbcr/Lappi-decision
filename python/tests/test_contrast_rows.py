@@ -49,7 +49,13 @@ from qd_train.contrast import (
     contrast_rows_sha256,
     derive_contrast_rows,
 )
-from qd_train.exclusions import ATTESTATION_NAME, EXCLUSIONS_NAME, apply_exclusions
+from qd_train.exclusions import (
+    ATTESTATION_NAME,
+    EXACT_SHORT_RULE_NAME,
+    EXCLUSIONS_NAME,
+    NORMALIZATION_VERSION,
+    apply_exclusions,
+)
 from qd_train.shards import write_shards
 from qd_train.tristate import NotRun, Ran
 
@@ -222,7 +228,9 @@ def _crafted_exclusions(tmp: Path, keys: list[str], corpus: dict[str, object]) -
         "export": {"template_strip": {
             "applied": True, "version": STRIP_VERSION, "rule": STRIP_RULE,
         }},
-        "exact_short": {"rule": "exact-short-v2: fixture"},
+        "exact_short": {"rule": f"{EXACT_SHORT_RULE_NAME}: fixture"},
+        "normalization": {"version": NORMALIZATION_VERSION, "rule": "fixture"},
+        "enforced_targets": ["val"],
     }), encoding="utf-8")
     return d / EXCLUSIONS_NAME
 

@@ -307,6 +307,7 @@ fn positive_control(
         if hit.len() != checkable {
             let not_hit: Vec<&str> = request.sets[1]
                 .iter()
+                .filter(|r| !crate::exact_short::code_tokens(r.text).is_empty())
                 .map(|r| r.key)
                 .filter(|k| !hit.contains(k))
                 .take(CONTROL_MISSES_NAMED)
@@ -576,6 +577,44 @@ mod tests {
             json!({"state": "passed", "planted": 2, "checkable": 2, "ngram_indexed": 1,
                    "too_short": 1, "excluded": 2})
         );
+    }
+
+    #[test]
+    fn pool_decontaminate_excludes_candidate_matching_short_target() {
+        let rows = vec![
+            cand(
+                "short-leak",
+                "Set a timer for TEN minutes!",
+                Gold::Option(0),
+                "train",
+            ),
+            cand(
+                "clean",
+                "an entirely unrelated sentence about compilers and parsers and grammars here",
+                Gold::Option(1),
+                "val",
+            ),
+        ];
+        let targets: Vec<TargetSet> = vec![(
+            "t".to_owned(),
+            vec![
+                (
+                    "t-long".to_owned(),
+                    "the quick brown fox jumps over the lazy dog near the river bank today"
+                        .to_owned(),
+                ),
+                (
+                    "t-short".to_owned(),
+                    "Set a timer for ten minutes".to_owned(),
+                ),
+            ],
+        )];
+        let s = decontaminate(8, 0.5, &json!({}), "rows", &rows, &targets, 1).unwrap();
+        let ids: Vec<&str> = s.clean.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["clean"]);
+        assert_eq!(s.report["excluded_total"], 1);
+        assert_eq!(s.report["positive_control"]["t"]["checkable"], 2);
+        assert_eq!(s.report["positive_control"]["t"]["excluded"], 2);
     }
 
     #[test]

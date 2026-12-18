@@ -4574,6 +4574,7 @@ def ft_splits(
     exclude_identity_keys: Path | None = None,
     decisions_pool: Path | None = None,
     pre_dedupe_drops: Path | None = None,
+    purpose: str = "train",
 ) -> dict[str, list[DataRow]]:
     """Every split of the corpus this tool's shard sets were built from, by split name.
 
@@ -4649,7 +4650,7 @@ def ft_splits(
     ), config=config) if exclude_identity_keys is not None else {}
     split_report = pipeline.exclusions_then_contrast(
         split_report, exclude_identity_keys=exclude_identity_keys, corpus=corpus,
-        defect_noul=defect_noul, config=config,
+        defect_noul=defect_noul, config=config, purpose=purpose,
     ).report
     if replay_partition:
         split_report, _replay, _partition = pipeline.split_off_replay(
