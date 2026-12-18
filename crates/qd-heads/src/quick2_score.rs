@@ -29,6 +29,7 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::Instant;
 
 use qd_prep::files;
 use qd_prep::sha256::sha256_hex;
@@ -54,6 +55,7 @@ pub const READINGS_AMENDMENT: &str =
 /// The J1 key that admits this arm to one held-out read per test set.
 pub const J1_KEY: &str = "amendment_2026_11_19_lora_quick2_supplement";
 pub const ROWS_FORMAT: &str = "qd-quick2-eval-rows.v1";
+pub const SHARDS_FORMAT: &str = "qd-quick2-eval-shards.v1";
 pub const LOGITS_FORMAT: &str = "qd-quick2-letter-logits.v1";
 pub const VAL_REPORT_FORMAT: &str = "qd-quick2-val-report.v1";
 pub const TRAIN_KIND: &str = "job-model-lora-quick2-train";
@@ -68,9 +70,17 @@ pub const NOT_RUN_KIND: &str = "job-model-lora-quick2-heldout-not-run";
 /// The ruling behind the held-out departure: Fable's choice B under the owner's "Ask fable".
 pub const HELDOUT_RULING: &str =
     "AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md";
-/// The wall-clock cap the door passes for test_employer only: the pinned scorer's own maximum
-/// (`tools/job_lora_score.py` MAX_CAP_S). test_time's argv is unchanged.
-pub const TEST_EMPLOYER_CAP_S: u64 = 14_400;
+/// The per-shard wall-clock cap the door passes: the pinned scorer's maximum
+/// (`tools/job_lora_score.py` MAX_CAP_S = 14,400 s).
+pub const PER_SHARD_CAP_S: u64 = 14_400;
+/// Alias preserved for compatibility with earlier references.
+pub const TEST_EMPLOYER_CAP_S: u64 = PER_SHARD_CAP_S;
+/// Registered total-wall-time budget for `test_time` (72 h across all three adapters).
+pub const TEST_TIME_BUDGET_S: u64 = 72 * 3600;
+/// Registered total-wall-time budget for `test_employer` (10 h across all three adapters).
+pub const TEST_EMPLOYER_BUDGET_S: u64 = 10 * 3600;
+/// Default contiguous fixed-size ordinal shard size (rows per shard).
+pub const DEFAULT_SHARD_ROWS: usize = 4_000;
 pub const SEEDS: [u64; 3] = [0, 1, 2];
 pub const EPOCHS: [u64; 3] = [1, 2, 3];
 /// A held-out read whose forward died twice is not made a third time: the arm is val-only.
@@ -204,20 +214,46 @@ pub struct RenderInputs<'a> {
     pub source_sha256: &'a str,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShardInfo {
+    pub index: usize,
+    pub start: usize,
+    pub end: usize,
+    pub rows: usize,
+    pub dir: PathBuf,
+    pub manifest_sha256: String,
+    pub rows_sha256: String,
+}
+
 pub struct Rendered {
     pub dir: PathBuf,
     pub manifest_sha256: String,
     pub rows: usize,
     pub by_slot: BTreeMap<String, usize>,
+    pub shards: Vec<ShardInfo>,
 }
 
 /// Render `inp.lines` into `out` (a set directory under a held-out segment, which must not exist),
 /// through a sibling `.partial` renamed once. Every eval line with a reading for a slot gets that
 /// slot's bare prompt; a refused prompt refuses the render.
 pub fn render(inp: &RenderInputs<'_>, out: &Path) -> Result<Rendered, String> {
+    render_sharded(inp, out, None)
+}
+
+/// Render `inp.lines` into `out`, optionally also emitting contiguous fixed-size ordinal shards
+/// under `out/shards/shard-XXXX/`, each re-based to 0-based ordinals with its own `manifest.json`
+/// and `rows.jsonl` (label-free, `EVAL_ROW_KEYS` only) so every shard passes `admit_eval_rows`.
+pub fn render_sharded(
+    inp: &RenderInputs<'_>,
+    out: &Path,
+    shard_rows: Option<usize>,
+) -> Result<Rendered, String> {
     // The positive predicate: a marker segment and no '..' (refuse_training_input reads any error
     // as held-out, and 'heldout/../plain' would pass it).
     qd_prep::heldout::check_held_out_path(out).map_err(|e| format!("the rows directory: {e}"))?;
+    if let Some(0) = shard_rows {
+        return Err("shard_rows must be positive".into());
+    }
     if out.exists() {
         return Err(format!("{} exists: rendered once", out.display()));
     }
@@ -228,10 +264,15 @@ pub fn render(inp: &RenderInputs<'_>, out: &Path) -> Result<Rendered, String> {
             partial.display()
         ));
     }
-    let rendered = render_into(inp, &partial);
+    let rendered = render_into(inp, &partial, shard_rows);
     match rendered {
         Ok(mut r) => {
             std::fs::rename(&partial, out).map_err(|e| format!("{}: {e}", out.display()))?;
+            for s in &mut r.shards {
+                if let Ok(rel) = s.dir.strip_prefix(&partial) {
+                    s.dir = out.join(rel);
+                }
+            }
             r.dir = out.to_path_buf();
             Ok(r)
         }
@@ -242,7 +283,19 @@ pub fn render(inp: &RenderInputs<'_>, out: &Path) -> Result<Rendered, String> {
     }
 }
 
-fn render_into(inp: &RenderInputs<'_>, dir: &Path) -> Result<Rendered, String> {
+struct PromptRow {
+    slot_name: String,
+    task: String,
+    ids: Vec<u32>,
+    k: usize,
+    letters: Vec<u32>,
+}
+
+fn render_into(
+    inp: &RenderInputs<'_>,
+    dir: &Path,
+    shard_rows: Option<usize>,
+) -> Result<Rendered, String> {
     let letters = letter_ids(inp.tok)?;
     let added = added_ids(inp.tok);
     let mut rows = String::new();
@@ -250,6 +303,7 @@ fn render_into(inp: &RenderInputs<'_>, dir: &Path) -> Result<Rendered, String> {
     let mut by_slot = BTreeMap::new();
     let mut max_len = 0usize;
     let mut n = 0usize;
+    let mut prompt_rows: Vec<PromptRow> = Vec::new();
     for spec in inp.specs {
         let k = spec.options.len();
         // The bare prompt: summary "" (the registered render; arm d's rows were summary-verified).
@@ -267,6 +321,15 @@ fn render_into(inp: &RenderInputs<'_>, dir: &Path) -> Result<Rendered, String> {
                 .to_string(),
             );
             index.push('\n');
+            if shard_rows.is_some() {
+                prompt_rows.push(PromptRow {
+                    slot_name: spec.slot.clone(),
+                    task: spec.task.clone(),
+                    ids: p.ids,
+                    k,
+                    letters: letters[..k].to_vec(),
+                });
+            }
             n += 1;
         }
         by_slot.insert(spec.slot.clone(), counts.rows);
@@ -287,18 +350,191 @@ fn render_into(inp: &RenderInputs<'_>, dir: &Path) -> Result<Rendered, String> {
             "files": [{"name": "rows.jsonl", "sha256": sha256_hex(rows.as_bytes()),
                        "bytes": rows.len()}]})
     );
+    let manifest_sha256 = sha256_hex(manifest.as_bytes());
     let rows_dir = dir.join("rows");
     std::fs::create_dir_all(&rows_dir).map_err(|e| format!("{}: {e}", rows_dir.display()))?;
     write_new(&rows_dir.join("rows.jsonl"), rows.as_bytes(), 0o444)?;
     write_new(&rows_dir.join("manifest.json"), manifest.as_bytes(), 0o444)?;
     // Mac-only: the join key from ordinals to places. It carries no label.
     write_new(&dir.join("index.jsonl"), index.as_bytes(), 0o400)?;
+    let mut shards = Vec::new();
+    if let Some(sr) = shard_rows {
+        let shards_root = dir.join("shards");
+        qd_prep::heldout::check_held_out_path(&shards_root)
+            .map_err(|e| format!("the shards directory: {e}"))?;
+        std::fs::create_dir_all(&shards_root)
+            .map_err(|e| format!("{}: {e}", shards_root.display()))?;
+        let total_shards = n.div_ceil(sr);
+        let mut plan_entries = Vec::with_capacity(total_shards);
+        for (shard_idx, chunk) in prompt_rows.chunks(sr).enumerate() {
+            let start = shard_idx * sr;
+            let end = start + chunk.len();
+            let shard_dir = shards_root.join(format!("shard-{shard_idx:04}"));
+            qd_prep::heldout::check_held_out_path(&shard_dir)
+                .map_err(|e| format!("shard {shard_idx} directory: {e}"))?;
+            std::fs::create_dir_all(&shard_dir)
+                .map_err(|e| format!("{}: {e}", shard_dir.display()))?;
+            let mut shard_rows_body = String::new();
+            let mut shard_by_slot: BTreeMap<String, usize> = BTreeMap::new();
+            let mut shard_max_len = 0usize;
+            for (local_i, pr) in chunk.iter().enumerate() {
+                shard_max_len = shard_max_len.max(pr.ids.len());
+                *shard_by_slot.entry(pr.slot_name.clone()).or_default() += 1;
+                shard_rows_body.push_str(
+                    &json!({"i": local_i, "slot": pr.task, "ids": pr.ids,
+                            "k": pr.k, "letters": pr.letters})
+                    .to_string(),
+                );
+                shard_rows_body.push('\n');
+            }
+            let shard_rows_sha = sha256_hex(shard_rows_body.as_bytes());
+            let shard_manifest = format!(
+                "{}\n",
+                json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
+                    "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+                    "prompt": "bare: empty target summary, as registered",
+                    "text": "raw eval descriptions (train rows were redacted)",
+                    "pins": {"base_safetensors_sha256": inp.base_safetensors_sha256,
+                             "tokenizer_json_sha256": inp.tokenizer_json_sha256},
+                    "source_sha256": inp.source_sha256,
+                    "shard": {"index": shard_idx, "of": total_shards, "start": start, "end": end,
+                              "parent_manifest_sha256": manifest_sha256},
+                    "counts": {"rows": chunk.len(), "by_slot": shard_by_slot, "max_len": shard_max_len},
+                    "files": [{"name": "rows.jsonl", "sha256": shard_rows_sha,
+                               "bytes": shard_rows_body.len()}]})
+            );
+            let shard_manifest_sha = sha256_hex(shard_manifest.as_bytes());
+            write_new(
+                &shard_dir.join("rows.jsonl"),
+                shard_rows_body.as_bytes(),
+                0o444,
+            )?;
+            write_new(
+                &shard_dir.join("manifest.json"),
+                shard_manifest.as_bytes(),
+                0o444,
+            )?;
+            plan_entries.push(json!({
+                "index": shard_idx,
+                "start": start,
+                "end": end,
+                "rows": chunk.len(),
+                "manifest_sha256": shard_manifest_sha,
+                "rows_sha256": shard_rows_sha,
+            }));
+            shards.push(ShardInfo {
+                index: shard_idx,
+                start,
+                end,
+                rows: chunk.len(),
+                dir: shard_dir,
+                manifest_sha256: shard_manifest_sha,
+                rows_sha256: shard_rows_sha,
+            });
+        }
+        let plan = format!(
+            "{}\n",
+            json!({
+                "format": SHARDS_FORMAT,
+                "set": inp.set,
+                "parent_manifest_sha256": manifest_sha256,
+                "shard_rows": sr,
+                "total_rows": n,
+                "shards": plan_entries,
+            })
+        );
+        write_new(&shards_root.join("shards.json"), plan.as_bytes(), 0o444)?;
+    }
     Ok(Rendered {
         dir: dir.to_path_buf(),
-        manifest_sha256: sha256_hex(manifest.as_bytes()),
+        manifest_sha256,
         rows: n,
         by_slot,
+        shards,
     })
+}
+
+/// Read and verify an existing sharded render directory (used on resume).
+pub fn read_shards_plan(
+    dir: &Path,
+    expected_parent_manifest_sha256: &str,
+    expected_total_rows: usize,
+    expected_shard_rows: usize,
+) -> Result<Vec<ShardInfo>, String> {
+    let shards_root = dir.join("shards");
+    let plan_path = shards_root.join("shards.json");
+    let body = files::read_bounded(&plan_path, MAX_SMALL_BYTES, "shards plan")?;
+    let v: Value = serde_json::from_slice(&body)
+        .map_err(|e| format!("{}: not JSON: {e}", plan_path.display()))?;
+    if v["format"] != SHARDS_FORMAT {
+        return Err(format!(
+            "{}: format is not {SHARDS_FORMAT}",
+            plan_path.display()
+        ));
+    }
+    if v["parent_manifest_sha256"] != expected_parent_manifest_sha256 {
+        return Err("shards plan parent_manifest_sha256 does not match rows manifest".into());
+    }
+    if v["total_rows"] != expected_total_rows {
+        return Err("shards plan total_rows does not match rendered rows".into());
+    }
+    if v["shard_rows"] != expected_shard_rows {
+        return Err("shards plan shard_rows does not match policy".into());
+    }
+    let arr = v["shards"]
+        .as_array()
+        .ok_or("shards plan lists no shards")?;
+    if arr.is_empty() {
+        return Err("shards plan is empty".into());
+    }
+    let mut shards = Vec::with_capacity(arr.len());
+    let mut cursor = 0usize;
+    for (idx, item) in arr.iter().enumerate() {
+        let s_idx = item["index"].as_u64().ok_or("shard entry missing index")? as usize;
+        let start = item["start"].as_u64().ok_or("shard entry missing start")? as usize;
+        let end = item["end"].as_u64().ok_or("shard entry missing end")? as usize;
+        let rows = item["rows"].as_u64().ok_or("shard entry missing rows")? as usize;
+        let man_sha = item["manifest_sha256"]
+            .as_str()
+            .filter(|s| is_sha(s))
+            .ok_or("shard entry missing manifest_sha256")?
+            .to_owned();
+        let rows_sha = item["rows_sha256"]
+            .as_str()
+            .filter(|s| is_sha(s))
+            .ok_or("shard entry missing rows_sha256")?
+            .to_owned();
+        if s_idx != idx || start != cursor || end <= start || end - start != rows {
+            return Err(format!(
+                "shard {idx}: non-contiguous ordinal range {start}..{end}"
+            ));
+        }
+        let shard_dir = shards_root.join(format!("shard-{idx:04}"));
+        let got_man = file_sha256(&shard_dir.join("manifest.json"))?;
+        if got_man != man_sha {
+            return Err(format!("shard {idx}: manifest.json digest mismatch"));
+        }
+        let got_rows = file_sha256(&shard_dir.join("rows.jsonl"))?;
+        if got_rows != rows_sha {
+            return Err(format!("shard {idx}: rows.jsonl digest mismatch"));
+        }
+        cursor = end;
+        shards.push(ShardInfo {
+            index: idx,
+            start,
+            end,
+            rows,
+            dir: shard_dir,
+            manifest_sha256: man_sha,
+            rows_sha256: rows_sha,
+        });
+    }
+    if cursor != expected_total_rows {
+        return Err(format!(
+            "shards plan covers {cursor} rows, not {expected_total_rows}"
+        ));
+    }
+    Ok(shards)
 }
 
 pub fn read_index(dir: &Path) -> Result<Vec<IndexEntry>, String> {
@@ -439,6 +675,204 @@ pub fn read_logits(
         env_sha256: sha256_hex(&env_body),
         env,
     })
+}
+
+/// Summary of comparing sharded vs unsharded logits on the same eval set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ParitySummary {
+    pub rows: usize,
+    pub argmax_flips: usize,
+    pub max_abs_diff: f64,
+}
+
+/// Compare two `Logits` structs row-by-row over each row's first `k` options, counting argmax
+/// flips and computing the maximum absolute logit difference.
+pub fn compare_logits_parity(
+    baseline: &Logits,
+    candidate: &Logits,
+) -> Result<ParitySummary, String> {
+    if baseline.rows.len() != candidate.rows.len() {
+        return Err(format!(
+            "parity row count mismatch: {} vs {}",
+            baseline.rows.len(),
+            candidate.rows.len()
+        ));
+    }
+    let mut argmax_flips = 0usize;
+    let mut max_abs_diff = 0.0f64;
+    for (i, (b, c)) in baseline.rows.iter().zip(&candidate.rows).enumerate() {
+        if b.len() != c.len() {
+            return Err(format!(
+                "parity row {i}: k mismatch ({} vs {})",
+                b.len(),
+                c.len()
+            ));
+        }
+        if argmax(b) != argmax(c) {
+            argmax_flips += 1;
+        }
+        for (&bv, &cv) in b.iter().zip(c) {
+            let diff = (bv - cv).abs();
+            if diff > max_abs_diff {
+                max_abs_diff = diff;
+            }
+        }
+    }
+    Ok(ParitySummary {
+        rows: baseline.rows.len(),
+        argmax_flips,
+        max_abs_diff,
+    })
+}
+
+/// Re-base a slice of the canonical index to 0-based contiguous ordinals for one shard.
+fn rebased_shard_index(slice: &[IndexEntry]) -> Vec<IndexEntry> {
+    slice
+        .iter()
+        .enumerate()
+        .map(|(local_i, e)| IndexEntry {
+            i: local_i,
+            source: e.source.clone(),
+            line: e.line,
+            slot: e.slot.clone(),
+        })
+        .collect()
+}
+
+fn read_forward_wall_s(dir: &Path, fallback_s: f64) -> Result<f64, String> {
+    let meta: Value = serde_json::from_slice(&files::read_bounded(
+        &dir.join("index.json"),
+        MAX_SMALL_BYTES,
+        "logits index",
+    )?)
+    .map_err(|e| format!("{}: {e}", dir.display()))?;
+    Ok(meta["forward_wall_s"]
+        .as_f64()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(fallback_s))
+}
+
+/// Stitch verified per-shard outputs under `seed_dir/shards/shard-XXXX/` into the canonical
+/// `qd-quick2-letter-logits.v1` layout (`logits.f32`, `index.json`, `env.json`) directly under
+/// `seed_dir`, and re-verify the stitched result with `read_logits`.
+#[allow(clippy::too_many_arguments)]
+pub fn stitch_seed_logits(
+    seed_dir: &Path,
+    shards: &[ShardInfo],
+    canonical_rows_manifest_sha256: &str,
+    adapter_sha256: &str,
+    seed: u64,
+    index: &[IndexEntry],
+    specs: &[Spec],
+    expected_env_sha256: &str,
+    seed_forward_wall_s: f64,
+) -> Result<Logits, String> {
+    if shards.is_empty() {
+        return Err("cannot stitch zero shards".into());
+    }
+    let ks: Vec<usize> = index
+        .iter()
+        .map(|e| slot_of(specs, &e.slot).map(|s| s.options.len()))
+        .collect::<Result<_, _>>()?;
+    let tasks: Vec<String> = index
+        .iter()
+        .map(|e| slot_of(specs, &e.slot).map(|s| s.task.clone()))
+        .collect::<Result<_, _>>()?;
+    let n = index.len();
+    let global_kmax = ks.iter().copied().max().unwrap_or(0);
+    let mut stitched_bytes = Vec::with_capacity(n * global_kmax * 4);
+    let mut env_bytes: Option<Vec<u8>> = None;
+    let mut shard_manifest_shas = Vec::with_capacity(shards.len());
+    let mut shard_logits_shas = Vec::with_capacity(shards.len());
+    let mut cursor = 0usize;
+
+    for shard in shards {
+        if shard.start != cursor || shard.end > n || shard.end - shard.start != shard.rows {
+            return Err(format!(
+                "shard {}: invalid ordinal range {}..{} for {n} rows",
+                shard.index, shard.start, shard.end
+            ));
+        }
+        let shard_out = seed_dir
+            .join("shards")
+            .join(format!("shard-{:04}", shard.index));
+        let shard_idx = rebased_shard_index(&index[shard.start..shard.end]);
+        let l = read_logits(
+            &shard_out,
+            &shard.manifest_sha256,
+            adapter_sha256,
+            seed,
+            &shard_idx,
+            specs,
+        )?;
+        if l.env_sha256 != expected_env_sha256 {
+            return Err(format!(
+                "seed {seed} shard {}: the forward's environment is not the frozen row's",
+                shard.index
+            ));
+        }
+        if env_bytes.is_none() {
+            env_bytes = Some(files::read_bounded(
+                &shard_out.join("env.json"),
+                MAX_SMALL_BYTES,
+                "shard scorer env",
+            )?);
+        }
+        let shard_ks = &ks[shard.start..shard.end];
+        let shard_kmax = shard_ks.iter().copied().max().unwrap_or(0);
+        let raw = files::read_bounded(
+            &shard_out.join("logits.f32"),
+            MAX_RECORDS_BYTES,
+            "shard letter logits",
+        )?;
+        for (local_i, &k) in shard_ks.iter().enumerate() {
+            let row_off = local_i * shard_kmax * 4;
+            stitched_bytes.extend_from_slice(&raw[row_off..row_off + k * 4]);
+            for _ in k..global_kmax {
+                stitched_bytes.extend_from_slice(&f32::NEG_INFINITY.to_le_bytes());
+            }
+        }
+        shard_manifest_shas.push(shard.manifest_sha256.clone());
+        shard_logits_shas.push(l.logits_sha256);
+        cursor = shard.end;
+    }
+    if cursor != n {
+        return Err(format!("stitched {cursor} rows, expected {n}"));
+    }
+    let env_bytes = env_bytes.ok_or("no shard env.json")?;
+    let meta = json!({
+        "format": LOGITS_FORMAT,
+        "n": n,
+        "kmax": global_kmax,
+        "k": ks,
+        "slots": tasks,
+        "ordinals": (0..n).collect::<Vec<_>>(),
+        "rows_manifest_sha256": canonical_rows_manifest_sha256,
+        "adapter_sha256": adapter_sha256,
+        "seed": seed,
+        "dtype": "bf16",
+        "device": "mps",
+        "forward_wall_s": seed_forward_wall_s,
+        "sharded": true,
+        "shard_count": shards.len(),
+        "shard_manifest_sha256s": shard_manifest_shas,
+        "shard_logits_sha256s": shard_logits_shas,
+    });
+    write_new(&seed_dir.join("logits.f32"), &stitched_bytes, 0o444)?;
+    write_new(
+        &seed_dir.join("index.json"),
+        meta.to_string().as_bytes(),
+        0o444,
+    )?;
+    write_new(&seed_dir.join("env.json"), &env_bytes, 0o444)?;
+    read_logits(
+        seed_dir,
+        canonical_rows_manifest_sha256,
+        adapter_sha256,
+        seed,
+        index,
+        specs,
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -892,26 +1326,72 @@ pub struct ScoreRequest<'a> {
     pub wall_clock_cap_s: Option<u64>,
 }
 
-/// The cap the door passes per held-out set (the 2026-11-22 ruling): test_employer only.
-fn heldout_cap(set: &str) -> Option<u64> {
-    (set == "test_employer").then_some(TEST_EMPLOYER_CAP_S)
+/// Per-set sharding and wall-clock policy enforced by the held-out door.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldoutPolicy {
+    pub shard_rows: usize,
+    pub per_shard_cap_s: u64,
+    pub total_wall_budget_s: u64,
 }
 
-/// The departure text on a row forwarded under a cap the registration did not name.
-fn departure(cap: Option<u64>) -> Option<String> {
-    cap.map(|c| {
-        format!(
-            "departure: {HELDOUT_RULING} (Fable under the owner's 'Ask fable'): the door passed --wall-clock-cap-s {c}; scorer and driver byte-identical to the frozen pins; not the registered identical retry"
-        )
-    })
+/// Options for `heldout_pass_with_options`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldoutOptions {
+    pub policy: HeldoutPolicy,
+    pub resume: bool,
 }
 
-/// Adds the cap (null when uncapped) and, when capped, the departure to a row.
-fn disclose_cap(row: &mut Value, cap: Option<u64>) {
-    row["wall_clock_cap_s"] = json!(cap);
-    if let Some(d) = departure(cap) {
-        row["departure"] = json!(d);
+/// Per-set shard and wall-clock policy: 14,400 s per-shard cap and registered total-wall-time
+/// budget (72 h for `test_time`, 10 h for `test_employer`).
+pub fn heldout_policy(set: &str) -> Result<HeldoutPolicy, String> {
+    match set_name(set)? {
+        "test_time" => Ok(HeldoutPolicy {
+            shard_rows: DEFAULT_SHARD_ROWS,
+            per_shard_cap_s: PER_SHARD_CAP_S,
+            total_wall_budget_s: TEST_TIME_BUDGET_S,
+        }),
+        "test_employer" => Ok(HeldoutPolicy {
+            shard_rows: DEFAULT_SHARD_ROWS,
+            per_shard_cap_s: PER_SHARD_CAP_S,
+            total_wall_budget_s: TEST_EMPLOYER_BUDGET_S,
+        }),
+        other => Err(format!("unexpected test set {other:?}")),
     }
+}
+
+/// Project total forward wall time across all `num_seeds` adapters from seed 0 shard 0's runtime:
+/// `P = num_seeds * first_shard_wall_s * total_rows / first_shard_rows`.
+pub fn project_total_wall_s(
+    first_shard_wall_s: f64,
+    first_shard_rows: usize,
+    total_rows: usize,
+    num_seeds: usize,
+) -> Result<f64, String> {
+    if !first_shard_wall_s.is_finite() || first_shard_wall_s < 0.0 {
+        return Err(format!("invalid first_shard_wall_s: {first_shard_wall_s}"));
+    }
+    if first_shard_rows == 0 || total_rows < first_shard_rows || num_seeds == 0 {
+        return Err(format!(
+            "invalid projection counts: first_shard_rows={first_shard_rows}, total_rows={total_rows}, num_seeds={num_seeds}"
+        ));
+    }
+    Ok((num_seeds as f64) * first_shard_wall_s * (total_rows as f64) / (first_shard_rows as f64))
+}
+
+/// The departure text on a row forwarded under the sharded per-set policy.
+fn departure(policy: &HeldoutPolicy) -> String {
+    format!(
+        "departure: {HELDOUT_RULING} (Fable under the owner's 'Ask fable'): the door passed --wall-clock-cap-s {} per shard (shard_rows={}, total_wall_budget_s={}); scorer and driver byte-identical to the frozen pins; not the registered identical retry",
+        policy.per_shard_cap_s, policy.shard_rows, policy.total_wall_budget_s
+    )
+}
+
+/// Adds the per-shard cap, total budget, and departure disclosure to a row.
+fn disclose_policy(row: &mut Value, policy: &HeldoutPolicy) {
+    row["wall_clock_cap_s"] = json!(policy.per_shard_cap_s);
+    row["total_wall_budget_s"] = json!(policy.total_wall_budget_s);
+    row["shard_rows"] = json!(policy.shard_rows);
+    row["departure"] = json!(departure(policy));
 }
 
 /// The forward, behind a trait so every refusal and the all-or-nothing rule run without a model.
@@ -993,6 +1473,36 @@ fn deaths(q2: &[LedgerLine], set: &str) -> usize {
 /// death makes the arm val-only for this set.
 pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Value, String> {
     let set = set_name(inp.set)?;
+    let policy = heldout_policy(set)?;
+    heldout_pass_with_options(
+        inp,
+        scorer,
+        HeldoutOptions {
+            policy,
+            resume: false,
+        },
+    )
+}
+
+/// Sharded and optionally resumable held-out pass with explicit `HeldoutOptions`.
+pub fn heldout_pass_with_options(
+    inp: &HeldoutInputs<'_>,
+    scorer: &dyn Scorer,
+    opts: HeldoutOptions,
+) -> Result<Value, String> {
+    let set = set_name(inp.set)?;
+    let policy = opts.policy;
+    if policy.shard_rows == 0 {
+        return Err("policy shard_rows must be positive".into());
+    }
+    if policy.per_shard_cap_s == 0 || policy.per_shard_cap_s > PER_SHARD_CAP_S {
+        return Err(format!(
+            "policy per_shard_cap_s must be in 1..={PER_SHARD_CAP_S}"
+        ));
+    }
+    if policy.total_wall_budget_s == 0 {
+        return Err("policy total_wall_budget_s must be positive".into());
+    }
     j1_key_present(inp.j1)?;
     let reg = load_registration(inp.registration)?;
     let j4 = ledger_lines(inp.j4_ledger)?;
@@ -1050,13 +1560,12 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
             "{set} is declared not run (a {NOT_RUN_KIND} row exists): it is not read"
         ));
     }
-    let cap = heldout_cap(set);
     let out = set_dir(inp.build_root, set);
     let partial = sibling(&out, ".partial");
     if out.exists() {
         return Err(format!("{} exists: one read per test set", out.display()));
     }
-    if partial.exists() {
+    if partial.exists() && !opts.resume {
         return Err(format!(
             "{} exists from an interrupted read; inspect and move it aside by hand",
             partial.display()
@@ -1091,70 +1600,208 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
     let tok = tokenizers::Tokenizer::from_file(&inp.snapshot.tokenizer)
         .map_err(|_| "the tokenizer does not load".to_owned())?;
     let (lines, source_sha256) = test_lines(inp.build_root, inp.j2_ledger, set, &specs)?;
-    let rendered = render(
-        &RenderInputs {
-            set,
-            lines: &lines,
-            specs: &specs,
-            tok: &tok,
-            registration: &reg,
-            base_safetensors_sha256: &weights,
-            tokenizer_json_sha256: &tok_sha,
-            source_sha256: &source_sha256,
-        },
-        &partial,
-    )
-    .map_err(|e| format!("render: {e}"))?;
+    let rendered = if partial.exists() && opts.resume {
+        let man_bytes = files::read_bounded(
+            &partial.join("rows").join("manifest.json"),
+            MAX_SMALL_BYTES,
+            "resumed rows manifest",
+        )?;
+        let man_v: Value = serde_json::from_slice(&man_bytes)
+            .map_err(|e| format!("resumed rows manifest: {e}"))?;
+        if man_v["set"] != set
+            || man_v["registration_sha256"] != reg.sha256.as_str()
+            || man_v["source_sha256"] != source_sha256.as_str()
+            || man_v["pins"]["base_safetensors_sha256"] != weights.as_str()
+            || man_v["pins"]["tokenizer_json_sha256"] != tok_sha.as_str()
+        {
+            return Err("resumed partial directory does not match current set and pins".into());
+        }
+        let manifest_sha256 = sha256_hex(&man_bytes);
+        let rows_count = man_v["counts"]["rows"]
+            .as_u64()
+            .ok_or("resumed rows manifest has no counts.rows")? as usize;
+        let by_slot: BTreeMap<String, usize> = man_v["counts"]["by_slot"]
+            .as_object()
+            .ok_or("resumed rows manifest has no counts.by_slot")?
+            .iter()
+            .map(|(k, v)| {
+                Ok((
+                    k.clone(),
+                    v.as_u64().ok_or("resumed by_slot count not u64")? as usize,
+                ))
+            })
+            .collect::<Result<_, String>>()?;
+        let shards = read_shards_plan(&partial, &manifest_sha256, rows_count, policy.shard_rows)?;
+        Rendered {
+            dir: partial.clone(),
+            manifest_sha256,
+            rows: rows_count,
+            by_slot,
+            shards,
+        }
+    } else {
+        render_sharded(
+            &RenderInputs {
+                set,
+                lines: &lines,
+                specs: &specs,
+                tok: &tok,
+                registration: &reg,
+                base_safetensors_sha256: &weights,
+                tokenizer_json_sha256: &tok_sha,
+                source_sha256: &source_sha256,
+            },
+            &partial,
+            Some(policy.shard_rows),
+        )
+        .map_err(|e| format!("render: {e}"))?
+    };
+    let frozen_env_sha = frozen.row["env_sha256"].as_str().unwrap_or("");
+    let mut projected_total_wall_s: Option<f64> = None;
+    let mut total_forward_wall_s: f64 = 0.0;
     let forwards = (|| -> Result<Vec<Value>, String> {
         let index = read_index(&partial)?;
         let mut done = Vec::new();
         for pin in &selected {
-            let dir = partial.join("logits").join(format!("seed{}", pin.seed));
-            scorer.score(&ScoreRequest {
-                rows_dir: &partial.join("rows"),
-                adapter: &pin.path,
-                adapter_sha256: &pin.sha256,
-                seed: pin.seed,
-                out: &dir,
-                wall_clock_cap_s: cap,
-            })?;
-            let l = read_logits(
-                &dir,
-                &rendered.manifest_sha256,
-                &pin.sha256,
-                pin.seed,
-                &index,
-                &specs,
-            )?;
-            if l.env_sha256 != frozen.row["env_sha256"].as_str().unwrap_or("") {
-                return Err(format!(
-                    "seed {}: the forward's environment is not the frozen row's",
-                    pin.seed
-                ));
+            let seed_dir = partial.join("logits").join(format!("seed{}", pin.seed));
+            let mut seed_wall_s = 0.0f64;
+            for shard in &rendered.shards {
+                let shard_out = seed_dir
+                    .join("shards")
+                    .join(format!("shard-{:04}", shard.index));
+                let shard_idx = rebased_shard_index(&index[shard.start..shard.end]);
+                let shard_wall_s = if opts.resume && shard_out.exists() {
+                    let l = read_logits(
+                        &shard_out,
+                        &shard.manifest_sha256,
+                        &pin.sha256,
+                        pin.seed,
+                        &shard_idx,
+                        &specs,
+                    )?;
+                    if l.env_sha256 != frozen_env_sha {
+                        return Err(format!(
+                            "seed {} shard {}: the forward's environment is not the frozen row's",
+                            pin.seed, shard.index
+                        ));
+                    }
+                    read_forward_wall_s(&shard_out, 0.0)?
+                } else {
+                    let t0 = Instant::now();
+                    scorer.score(&ScoreRequest {
+                        rows_dir: &shard.dir,
+                        adapter: &pin.path,
+                        adapter_sha256: &pin.sha256,
+                        seed: pin.seed,
+                        out: &shard_out,
+                        wall_clock_cap_s: Some(policy.per_shard_cap_s),
+                    })?;
+                    let measured = t0.elapsed().as_secs_f64();
+                    let l = read_logits(
+                        &shard_out,
+                        &shard.manifest_sha256,
+                        &pin.sha256,
+                        pin.seed,
+                        &shard_idx,
+                        &specs,
+                    )?;
+                    if l.env_sha256 != frozen_env_sha {
+                        return Err(format!(
+                            "seed {} shard {}: the forward's environment is not the frozen row's",
+                            pin.seed, shard.index
+                        ));
+                    }
+                    read_forward_wall_s(&shard_out, measured)?
+                };
+                seed_wall_s += shard_wall_s;
+                total_forward_wall_s += shard_wall_s;
+                if pin.seed == SEEDS[0] && shard.index == 0 {
+                    let proj =
+                        project_total_wall_s(shard_wall_s, shard.rows, rendered.rows, SEEDS.len())?;
+                    projected_total_wall_s = Some(proj);
+                    if proj > policy.total_wall_budget_s as f64 {
+                        return Err(format!(
+                            "projected total wall time {proj:.1}s exceeds registered budget {}s (seed 0 shard 0: {shard_wall_s:.1}s for {}/{} rows)",
+                            policy.total_wall_budget_s, shard.rows, rendered.rows
+                        ));
+                    }
+                }
+                if total_forward_wall_s > policy.total_wall_budget_s as f64 {
+                    return Err(format!(
+                        "total forward wall time {total_forward_wall_s:.1}s exceeds registered budget {}s",
+                        policy.total_wall_budget_s
+                    ));
+                }
             }
-            done.push(
-                json!({"seed": pin.seed, "epoch": pin.epoch, "adapter_sha256": pin.sha256,
-                "logits_sha256": l.logits_sha256, "env_sha256": l.env_sha256}),
-            );
+            let l = if opts.resume && seed_dir.join("logits.f32").exists() {
+                let existing = read_logits(
+                    &seed_dir,
+                    &rendered.manifest_sha256,
+                    &pin.sha256,
+                    pin.seed,
+                    &index,
+                    &specs,
+                )?;
+                if existing.env_sha256 != frozen_env_sha {
+                    return Err(format!(
+                        "seed {}: the forward's environment is not the frozen row's",
+                        pin.seed
+                    ));
+                }
+                existing
+            } else {
+                stitch_seed_logits(
+                    &seed_dir,
+                    &rendered.shards,
+                    &rendered.manifest_sha256,
+                    &pin.sha256,
+                    pin.seed,
+                    &index,
+                    &specs,
+                    frozen_env_sha,
+                    seed_wall_s,
+                )?
+            };
+            done.push(json!({
+                "seed": pin.seed,
+                "epoch": pin.epoch,
+                "adapter_sha256": pin.sha256,
+                "logits_sha256": l.logits_sha256,
+                "env_sha256": l.env_sha256,
+                "forward_wall_s": seed_wall_s,
+            }));
         }
         Ok(done)
     })();
+    let shard_manifest_shas: Vec<String> = rendered
+        .shards
+        .iter()
+        .map(|s| s.manifest_sha256.clone())
+        .collect();
     let forwards = match forwards {
         Ok(f) => f,
         Err(e) => {
             let aside = sibling(&out, &format!(".dead-{}", died + 1));
             std::fs::rename(&partial, &aside)
                 .map_err(|re| format!("{e}; and moving the partial aside failed: {re}"))?;
-            let mut row = json!({"kind": DEATH_KIND, "arm": ARM, "set": set, "death": died + 1,
-            "of": MAX_DEATHS, "error": e, "moved_to": aside,
-            "frozen_line_sha256": frozen.sha256, "scorer_sha256": inp.scorer_sha256,
-            "label": frozen.row["label"],
-            "note": if cap.is_some() {
-                "a death is not a read; at the departure's cap there is no retry (declare the set not run); from any other cause one identical retry, then val-only"
-            } else {
-                "a death is not a read; one identical retry, then val-only"
-            }});
-            disclose_cap(&mut row, cap);
+            let mut row = json!({
+                "kind": DEATH_KIND,
+                "arm": ARM,
+                "set": set,
+                "death": died + 1,
+                "of": MAX_DEATHS,
+                "error": e,
+                "moved_to": aside,
+                "frozen_line_sha256": frozen.sha256,
+                "scorer_sha256": inp.scorer_sha256,
+                "label": frozen.row["label"],
+                "shard_count": rendered.shards.len(),
+                "shard_manifest_sha256s": shard_manifest_shas,
+                "projected_total_wall_s": projected_total_wall_s,
+                "total_forward_wall_s": total_forward_wall_s,
+                "note": "a death is not a read; at the departure's cap there is no retry (declare the set not run); from any other cause one identical retry, then val-only",
+            });
+            disclose_policy(&mut row, &policy);
             append_row(inp.q2_ledger, &row)?;
             return Err(format!(
                 "forward died ({} of {MAX_DEATHS}); the partial is at {}: {e}",
@@ -1165,15 +1812,33 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
     };
     let index_sha256 = file_sha256(&partial.join("index.jsonl"))?;
     std::fs::rename(&partial, &out).map_err(|e| format!("{}: {e}", out.display()))?;
-    let mut row = json!({"kind": HELDOUT_KIND, "arm": ARM, "quick": true, "set": set, "format": LOGITS_FORMAT,
-        "dir": out, "rows": rendered.rows, "by_slot": rendered.by_slot,
-        "rows_manifest_sha256": rendered.manifest_sha256, "index_sha256": index_sha256,
-        "forwards": forwards, "epoch": epoch, "frozen_line_sha256": frozen.sha256,
-        "supplement_line_sha256": supplement.sha256, "manifest_line_sha256": man.sha256,
-        "scorer_sha256": inp.scorer_sha256, "binary_sha256": inp.exe_sha256,
-        "code_commit": inp.code_commit, "label": frozen.row["label"],
-        "note": "counts and sha256 only; logits mode as written under heldout/quick2/, never committed, printed or copied off the Mac"});
-    disclose_cap(&mut row, cap);
+    let mut row = json!({
+        "kind": HELDOUT_KIND,
+        "arm": ARM,
+        "quick": true,
+        "set": set,
+        "format": LOGITS_FORMAT,
+        "dir": out,
+        "rows": rendered.rows,
+        "by_slot": rendered.by_slot,
+        "rows_manifest_sha256": rendered.manifest_sha256,
+        "index_sha256": index_sha256,
+        "shard_count": rendered.shards.len(),
+        "shard_manifest_sha256s": shard_manifest_shas,
+        "projected_total_wall_s": projected_total_wall_s,
+        "total_forward_wall_s": total_forward_wall_s,
+        "forwards": forwards,
+        "epoch": epoch,
+        "frozen_line_sha256": frozen.sha256,
+        "supplement_line_sha256": supplement.sha256,
+        "manifest_line_sha256": man.sha256,
+        "scorer_sha256": inp.scorer_sha256,
+        "binary_sha256": inp.exe_sha256,
+        "code_commit": inp.code_commit,
+        "label": frozen.row["label"],
+        "note": "counts and sha256 only; logits mode as written under heldout/quick2/, never committed, printed or copied off the Mac",
+    });
+    disclose_policy(&mut row, &policy);
     append_row(inp.q2_ledger, &row)?;
     Ok(row)
 }
@@ -1665,6 +2330,15 @@ pub enum Cmd {
         scorer: PathBuf,
         #[arg(long)]
         python: PathBuf,
+        /// Optional override for contiguous shard size (defaults to policy DEFAULT_SHARD_ROWS).
+        #[arg(long)]
+        shard_rows: Option<usize>,
+        /// Optional override for total forward wall-clock budget in seconds.
+        #[arg(long)]
+        total_wall_budget_s: Option<u64>,
+        /// Resume from an existing verified `.partial` directory, skipping completed shards.
+        #[arg(long, default_value_t = false)]
+        resume: bool,
     },
     /// Join one test set's logits to arm c's records, once.
     Records {
@@ -1805,10 +2479,20 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
             snapshot,
             scorer,
             python,
+            shard_rows,
+            total_wall_budget_s,
+            resume,
         } => {
             let snap = Snapshot::in_dir(&snapshot);
             let scorer_sha256 = file_sha256(&scorer)?;
-            let row = heldout_pass(
+            let mut policy = heldout_policy(&set)?;
+            if let Some(sr) = shard_rows {
+                policy.shard_rows = sr;
+            }
+            if let Some(budget) = total_wall_budget_s {
+                policy.total_wall_budget_s = budget;
+            }
+            let row = heldout_pass_with_options(
                 &HeldoutInputs {
                     build_root: &c.build_root,
                     j4_ledger: &c.j4_ledger,
@@ -1829,8 +2513,12 @@ pub fn run(cmd: Cmd) -> Result<(), String> {
                     registration: c.registration.clone(),
                     base: snapshot,
                 },
+                HeldoutOptions { policy, resume },
             )?;
-            println!("read {}: {} rows, {} forwards", row["set"], row["rows"], 3);
+            println!(
+                "read {}: {} rows, {} shards, {} forwards",
+                row["set"], row["rows"], row["shard_count"], 3
+            );
             Ok(())
         }
         Cmd::Records { c, set } => {
