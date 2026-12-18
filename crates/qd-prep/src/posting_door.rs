@@ -547,4 +547,20 @@ mod tests {
             "8e55d0f35df37ecc6c88a45abe67073d30bbeaa952233d987e67d8336efe711d"
         );
     }
+
+    /// Cross-repo Unicode parity vector shared with Vani (`internal/eval/doorprint_test.go`),
+    /// exercising accented Latin words (Montréal, Zürich, résumé) and Greek capital sigma U+03A3
+    /// in both final (ΟΔΟΣ -> οδος) and non-final (ΣΥΣΤΗΜΑ -> συστημα) contexts.
+    #[test]
+    fn unicode_signature_matches_vani_parity_vector() {
+        let text = "Senior engineer in Montréal and Zürich reviewing résumé drafts for ΟΔΟΣ and ΣΥΣΤΗΜΑ teams";
+        let door = PostingDoor::build(20260919, &[("held-unicode-1".into(), text.into())]).unwrap();
+        let v = door.to_json();
+        assert_eq!(v["entries"][0]["n_ngrams"], 7);
+        assert_eq!(v["entries"][0]["signature"][0], "038f698ac8a89232");
+        assert_eq!(
+            v["digest"],
+            "9a6bbdc80e7079d555a69895ce306c0b4a8f78d9f119d7cfd2279186e0a88df1"
+        );
+    }
 }
