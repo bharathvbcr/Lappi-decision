@@ -158,8 +158,13 @@ def _candidate_world(tmp_path, monkeypatch, *, policy="refuse-gold", remap=None,
         **(probe_over or {}),
     }
     (set_out / "probe.json").write_text(json.dumps(probe))
-    built = ShardReader(set_out / "shards" / "train", config=config, repo_root=set_out,
-                        expect_rev=REV)
+    built = ShardReader(
+        set_out / "shards" / "train",
+        manifest=set_out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=set_out,
+        expect_rev=REV,
+    )
     row = {
         "row_id": BUILD_ROW, "run_kind": "smoke", "status": "completed",
         "recipe": {
@@ -177,7 +182,13 @@ def _candidate_world(tmp_path, monkeypatch, *, policy="refuse-gold", remap=None,
         "qd_data.defect_class.load_defect_rows",
         lambda *a, **k: SimpleNamespace(rows=defect[: len(defect) - drop_ids]),
     )
-    train = ShardReader(out / "shards" / "train", config=config, repo_root=out, expect_rev=REV)
+    train = ShardReader(
+        out / "shards" / "train",
+        manifest=out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=out,
+        expect_rev=REV,
+    )
     return CandidateWorld(tmp_path, train, set_out, corpus, ledger, defect, config)
 
 

@@ -465,10 +465,10 @@ pub struct EvalLine {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum EvalRedactionPolicy {
     /// Legacy behaviour: pass raw eval descriptions unchanged (preserves frozen replays).
-    #[default]
     None,
-    /// Apply `qd_prep::redact::redact` to every eval description so train and eval share the
-    /// exact same PII/identifier redaction transform.
+    /// Apply `qd_prep::vani_pool::screen_eval_text` (`qd_prep::redact::redact`) to every eval
+    /// description so train and eval share the exact same PII/identifier redaction transform.
+    #[default]
     UnifiedWithTrain,
 }
 
@@ -539,9 +539,11 @@ pub fn verify_prompt_alignment(
 }
 
 /// The eval lines of one file: uniform-sample `career.jd_triage` lines; per slot, only lines with
-/// a Sonnet teacher reading (the heads' eval rows, load.rs). Errors name the line, never a value.
+/// a Sonnet teacher reading (the heads' eval rows, load.rs). Descriptions are screened with
+/// `qd_prep::vani_pool::screen_eval_text` (`EvalRedactionPolicy::UnifiedWithTrain`) to match
+/// training. Errors name the line, never a value.
 pub fn eval_lines(rel: &str, body: &[u8], specs: &[Spec]) -> Result<Vec<EvalLine>, String> {
-    eval_lines_with_redaction(rel, body, specs, EvalRedactionPolicy::None)
+    eval_lines_with_redaction(rel, body, specs, EvalRedactionPolicy::UnifiedWithTrain)
 }
 
 /// [`eval_lines`] with an explicit [`EvalRedactionPolicy`]. Under
@@ -590,7 +592,9 @@ pub fn eval_lines_with_redaction(
         let raw_description = field("description")?;
         let description = match redaction {
             EvalRedactionPolicy::None => raw_description,
-            EvalRedactionPolicy::UnifiedWithTrain => qd_prep::redact::redact(&raw_description).text,
+            EvalRedactionPolicy::UnifiedWithTrain => {
+                qd_prep::vani_pool::screen_eval_text(&raw_description).text
+            }
         };
         out.push(EvalLine {
             source: rel.to_owned(),

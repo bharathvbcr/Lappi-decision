@@ -80,13 +80,20 @@ from qd_data.loaders import MmluRow
 from qd_data.render import render
 from qd_data.rows import DataRow
 from qd_data.split import HELD_OUT, SplitReport
+from qd_data.target_manifest import (
+    DEFAULT_TARGET_MANIFEST,
+    TARGET_MANIFEST_SCHEMA,
+    extract_target_rows,
+    load_target_manifest,
+)
 from qd_train.containment_strip import PartsRow, slot_parts, strip_template
 from qd_train.exclusions import ATTESTATION_NAME, EXCLUSIONS_NAME
 from qd_train.replay import DEFAULT_N, DEFAULT_THRESHOLD
 from qd_train.tristate import NotRun, Ran, TriState
 
 REPO = Path(__file__).resolve().parents[1]
-REQUEST_MAGIC: Final[bytes] = b"QDPCTIN1"
+REQUEST_MAGIC: Final[bytes] = b"QDPCTIN2"
+DEFAULT_CODE_K: Final[int] = 3
 TOOL: Final[str] = "tools/containment_scan.py"
 #: The sets, by name. The task-holdout families get one set each, so the attestation counts
 #: their overlap per family and enforces none of it.
@@ -286,6 +293,94 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
     if sorted(t.name for t in out) != want:
         raise SystemExit(f"{record} supplies targets {sorted(t.name for t in out)}, not {want}")
     return out
+
+
+def load_manifest_target_sets(
+    manifest_path: Path, *, target_dir: Path | None = None,
+) -> list[TargetSet]:
+    """Load and SHA-256 verify every required benchmark target set declared in ``manifest_path``.
+
+    Fails closed (``SystemExit``) if the manifest is invalid, missing any required suite, or if
+    any pinned target JSONL file is missing, unreadable, malformed, or fails SHA-256 verification.
+    """
+    try:
+        manifest = load_target_manifest(manifest_path, require_all_suites=True)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    base_dir = (target_dir if target_dir is not None else manifest_path.parent).resolve()
+    out: list[TargetSet] = []
+    for entry in manifest.required_entries():
+        raw_path = Path(entry.file)
+        resolved = raw_path.resolve() if raw_path.is_absolute() else (base_dir / raw_path).resolve()
+        if not raw_path.is_absolute() and not resolved.is_relative_to(base_dir):
+            raise SystemExit(
+                f"{manifest_path}: target {entry.name!r} path {entry.file!r} escapes {base_dir}"
+            )
+        if not resolved.is_file():
+            raise SystemExit(
+                f"{manifest_path}: required target {entry.name!r} (suite {entry.suite}) "
+                f"is missing at {resolved}"
+            )
+        tset = read_target_file(entry.name, resolved)
+        if tset.sha256 != entry.sha256:
+            raise SystemExit(
+                f"{manifest_path}: target {entry.name!r} ({resolved}) sha256 {tset.sha256} "
+                f"does not match pinned {entry.sha256}"
+            )
+        out.append(TargetSet(
+            name=tset.name,
+            rows=tset.rows,
+            sha256=tset.sha256,
+            source=f"{entry.source_id} ({entry.acquisition_origin}; {resolved})",
+            raw_fallback=0,
+        ))
+    return out
+
+
+def normalize_raw_target_file(
+    profile: str, path: Path, *, name: str, split_name: str = "",
+) -> tuple[list[tuple[str, str]], int]:
+    """Normalize a raw JSONL benchmark file into ``[(id, text), ...]`` according to ``profile``."""
+    from qd_data.loaders import parse_mmlu
+
+    if not path.is_file():
+        raise SystemExit(f"target {name!r}: raw source file does not exist: {path}")
+    rows: list[tuple[str, str]] = []
+    seen: set[str] = set()
+    raw_fallback = 0
+    with path.open("r", encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, start=1):
+            if not line.strip():
+                continue
+            try:
+                obj = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise SystemExit(f"{path}:{lineno}: invalid JSON ({exc})") from exc
+            if not isinstance(obj, dict):
+                raise SystemExit(f"{path}:{lineno}: expected JSON object")
+            default_id = f"{split_name or name}-{len(rows)}"
+            if profile == "mmlu_prompt_choices" and "answer" in obj and "subject" in obj:
+                text, fell_back = mmlu_target_text(
+                    parse_mmlu(obj, index=len(rows), split_name=split_name or "test")
+                )
+                row_id = str(obj.get("id")) if isinstance(obj.get("id"), str) else default_id
+                raw_fallback += int(fell_back)
+                extracted = [(row_id, text)]
+            else:
+                try:
+                    extracted = extract_target_rows(
+                        profile, obj, default_id=default_id, split_name=split_name,
+                    )
+                except ValueError as exc:
+                    raise SystemExit(f"{path}:{lineno}: {exc}") from exc
+            for row_id, text in extracted:
+                if row_id in seen:
+                    row_id = f"{row_id}#{len(rows)}"
+                seen.add(row_id)
+                rows.append((row_id, text))
+    if not rows:
+        raise SystemExit(f"{path}: target {name!r} produced no rows")
+    return rows, raw_fallback
 
 
 def _rendered(rows: Iterable[DataRow]) -> tuple[list[PartsRow], dict[str, str]]:
@@ -503,9 +598,10 @@ def write_request(
     fh: BinaryIO, sets: Sequence[ScanSet], scans: Sequence[ScanSpec], *,
     corpus: Mapping[str, object], export: Mapping[str, object],
     checks: Sequence[tuple[str, int, str]], n: int = DEFAULT_N,
+    code_k: int = DEFAULT_CODE_K,
     threshold: float = DEFAULT_THRESHOLD,
 ) -> int:
-    """The ``QDPCTIN1`` request, streamed to ``fh``; the bytes written."""
+    """The ``QDPCTIN2`` request, streamed to ``fh``; the bytes written."""
     names = [s.name for s in sets]
     if len(set(names)) != len(names):
         raise SystemExit(f"set names repeat: {names}")
@@ -514,10 +610,11 @@ def write_request(
         if len(s.rows) > MAX_ROWS_PER_SET:
             raise SystemExit(f"set {s.name!r}: {len(s.rows)} rows; the bound is "
                              f"{MAX_ROWS_PER_SET}")
+    eff_code_k = min(max(1, code_k), max(1, n))
     fh.write(REQUEST_MAGIC)
-    fh.write(struct.pack("<I", n))
+    fh.write(struct.pack("<II", n, eff_code_k))
     fh.write(struct.pack("<d", threshold))
-    size = len(REQUEST_MAGIC) + 12
+    size = len(REQUEST_MAGIC) + 16
     size += _str(fh, json.dumps(dict(corpus), sort_keys=True), "corpus")
     size += _str(fh, json.dumps(dict(export), sort_keys=True), "export")
     fh.write(struct.pack("<I", len(checks)))
@@ -611,6 +708,16 @@ def main(argv: list[str] | None = None) -> int:
              "pairs that qd-prep decisions --target jevjudge=FILE reads are one",
     )
     parser.add_argument(
+        "--target-manifest", type=Path, default=DEFAULT_TARGET_MANIFEST,
+        help="versioned JSON benchmark target manifest enforced under default v6 rules "
+             f"(default: {DEFAULT_TARGET_MANIFEST})",
+    )
+    parser.add_argument(
+        "--target-dir", type=Path, default=None,
+        help="optional directory resolving relative target JSONL paths from --target-manifest "
+             "(default: the manifest's directory)",
+    )
+    parser.add_argument(
         "--legacy-v5-data-rules", action="store_true",
         help="rebuild under v5's data rules, ONLY to scan an already-pinned v5 set. Without it "
              "the rebuild is under v6's (the default since the human's 2026-10-17 ruling), "
@@ -650,12 +757,20 @@ def main(argv: list[str] | None = None) -> int:
         targets.append(read_target_file(name, Path(file)))
     v6 = not args.legacy_v5_data_rules
     if v6:
-        if args.general_record is None:
-            raise SystemExit("v6 data rules (the default) scan the benchmark splits (MMLU "
-                             "test/dev, CLINC test) as targets, read from --general-record; "
-                             "without it there is nothing to scan against. Give it, or "
-                             "--legacy-v5-data-rules to scan an already-pinned v5 set")
-        targets.extend(benchmark_target_sets(args.general_record))
+        manifest_targets = load_manifest_target_sets(
+            args.target_manifest, target_dir=args.target_dir
+        )
+        seen_names = {t.name for t in targets}
+        for mt in manifest_targets:
+            if mt.name in seen_names:
+                raise SystemExit(f"target {mt.name!r} supplied by both --target and manifest")
+            targets.append(mt)
+            seen_names.add(mt.name)
+        if args.general_record is not None:
+            for bt in benchmark_target_sets(args.general_record):
+                if bt.name not in seen_names:
+                    targets.append(bt)
+                    seen_names.add(bt.name)
 
     from real_ft_run import ft_split_report, replay_corpus_identity
     from real_tokenizer_pipeline import data_rules
@@ -672,7 +787,7 @@ def main(argv: list[str] | None = None) -> int:
         pre_dedupe_drops=args.pre_dedupe_drops,
     )
     built = time.monotonic()
-    if v6:
+    if v6 and args.general_record is not None:
         check_benchmark_sources_built(report, args.general_record)
     sets, strip = scan_sets(report, config=config, template_strip=args.template_strip,
                             targets=targets)
@@ -719,32 +834,156 @@ def main(argv: list[str] | None = None) -> int:
     return 0 if attestation["clean"] is True else 1
 
 
-def export_benchmark_targets(record: Path, out_dir: Path) -> int:
-    """Write the v6 benchmark target sets of a fetch record as ``NAME.jsonl`` (``{"id", "text"}``
-    per line, :func:`read_target_file`'s format), and print each file's sha256. These are the
-    files ``qd-train-data --target NAME=FILE`` reads, so the guard and this scan name the same
-    targets. Refuses an existing ``out_dir``."""
+def export_benchmark_targets(
+    record: Path | None,
+    out_dir: Path,
+    *,
+    manifest_path: Path | None = None,
+    sources: Mapping[str, Path] | None = None,
+    write_manifest: Path | None = None,
+    verify_pins: bool = False,
+) -> int:
+    """Write benchmark target sets as ``NAME.jsonl`` (``{"id", "text"}`` per line,
+    :func:`read_target_file`'s format), and print each file's sha256.
+
+    When ``manifest_path`` is supplied, reads the versioned manifest, normalizes every target
+    entry from ``sources`` (or ``record`` for MMLU/CLINC entries) according to its
+    ``extraction_profile``, verifies each exported file against its pinned sha256 when
+    ``verify_pins`` is true, and optionally writes an updated pinned manifest to
+    ``write_manifest``. Refuses an existing ``out_dir``.
+    """
     if out_dir.exists():
         raise SystemExit(f"{out_dir} already exists; refusing to overwrite it")
-    sets = benchmark_target_sets(record)
-    out_dir.mkdir(parents=True)
-    for target in sets:
+    if manifest_path is None:
+        if record is None:
+            raise SystemExit("export-benchmark-targets needs --general-record or --manifest")
+        sets = benchmark_target_sets(record)
+        out_dir.mkdir(parents=True)
+        for target in sets:
+            body = "".join(
+                json.dumps({"id": i, "text": t}, ensure_ascii=False) + "\n"
+                for i, t in target.rows
+            ).encode("utf-8")
+            path = out_dir / f"{target.name}.jsonl"
+            path.write_bytes(body)
+            print(f"{path} rows={len(target.rows)} sha256 {hashlib.sha256(body).hexdigest()} "
+                  f"source_sha256 {target.sha256} raw_fallback={target.raw_fallback}")
+        return 0
+
+    try:
+        manifest = load_target_manifest(manifest_path, require_all_suites=True)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+
+    source_map = dict(sources or {})
+    record_targets: dict[str, TargetSet] = {}
+    if record is not None:
+        record_targets = {t.name: t for t in benchmark_target_sets(record)}
+
+    exported_entries: list[dict[str, object]] = []
+    pending_writes: list[tuple[Path, bytes, str, str, int, str]] = []
+    for entry in manifest.targets:
+        if entry.name in source_map:
+            raw_path = source_map[entry.name]
+            rows, raw_fallback = normalize_raw_target_file(
+                entry.extraction_profile, raw_path, name=entry.name, split_name=entry.split,
+            )
+            source_sha = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+        elif entry.name in record_targets:
+            rt = record_targets[entry.name]
+            rows = list(rt.rows)
+            raw_fallback = rt.raw_fallback
+            source_sha = rt.sha256
+        else:
+            raise SystemExit(
+                f"{manifest_path}: no raw source supplied for required target {entry.name!r} "
+                f"(suite {entry.suite}); pass --source {entry.name}=FILE"
+            )
         body = "".join(
-            json.dumps({"id": i, "text": t}, ensure_ascii=False) + "\n" for i, t in target.rows
+            json.dumps({"id": i, "text": t}, ensure_ascii=False) + "\n" for i, t in rows
         ).encode("utf-8")
-        path = out_dir / f"{target.name}.jsonl"
-        path.write_bytes(body)
-        print(f"{path} rows={len(target.rows)} sha256 {hashlib.sha256(body).hexdigest()} "
-              f"source_sha256 {target.sha256} raw_fallback={target.raw_fallback}")
+        digest = hashlib.sha256(body).hexdigest()
+        if verify_pins and digest != entry.sha256:
+            raise SystemExit(
+                f"{manifest_path}: exported target {entry.name!r} sha256 {digest} "
+                f"does not match pinned {entry.sha256}"
+            )
+        rel_file = Path(entry.file)
+        if rel_file.is_absolute() or ".." in rel_file.parts:
+            raise SystemExit(
+                f"{manifest_path}: target {entry.name!r} file {entry.file!r} must be relative"
+            )
+        pending_writes.append(
+            (out_dir / rel_file, body, digest, source_sha, raw_fallback, f"rows={len(rows)}")
+        )
+        exported_entries.append({
+            "name": entry.name,
+            "suite": entry.suite,
+            "category": entry.category,
+            "source_id": entry.source_id,
+            "split": entry.split,
+            "acquisition_origin": entry.acquisition_origin,
+            "extraction_profile": entry.extraction_profile,
+            "file": entry.file,
+            "sha256": digest,
+            "required": entry.required,
+        })
+
+    out_dir.mkdir(parents=True)
+    for dest, body, digest, source_sha, raw_fallback, rows_label in pending_writes:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_bytes(body)
+        print(f"{dest} {rows_label} sha256 {digest} "
+              f"source_sha256 {source_sha} raw_fallback={raw_fallback}")
+
+    if write_manifest is not None:
+        write_manifest.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "schema": TARGET_MANIFEST_SCHEMA,
+            "version": manifest.version,
+            "targets": exported_entries,
+        }
+        write_manifest.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return 0
 
 
 def main_export(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="containment_scan.py export-benchmark-targets")
-    parser.add_argument("--general-record", type=Path, required=True)
+    parser.add_argument("--general-record", type=Path, default=None)
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument(
+        "--source", action="append", default=[], metavar="NAME=FILE",
+        help="raw JSONL source file for a manifest target (repeat per suite)",
+    )
     parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument(
+        "--write-manifest", type=Path, default=None,
+        help="write a pinned versioned manifest with computed SHA-256 digests",
+    )
+    parser.add_argument(
+        "--verify-pins", action="store_true",
+        help="fail closed if any exported target SHA-256 differs from --manifest",
+    )
     args = parser.parse_args(argv)
-    return export_benchmark_targets(args.general_record, args.out_dir)
+    sources: dict[str, Path] = {}
+    for spec in args.source:
+        name, sep, file = spec.partition("=")
+        if not sep or not name or not file:
+            raise SystemExit(f"--source {spec!r}: expected NAME=FILE")
+        if name in sources:
+            raise SystemExit(f"--source {name!r}: named twice")
+        sources[name] = Path(file)
+    manifest_path = args.manifest
+    if manifest_path is None and sources:
+        manifest_path = DEFAULT_TARGET_MANIFEST
+    return export_benchmark_targets(
+        args.general_record,
+        args.out_dir,
+        manifest_path=manifest_path,
+        sources=sources,
+        write_manifest=args.write_manifest,
+        verify_pins=args.verify_pins,
+    )
 
 
 if __name__ == "__main__":

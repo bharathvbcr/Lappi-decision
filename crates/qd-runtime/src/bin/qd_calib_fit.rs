@@ -592,7 +592,9 @@ fn load_head_thresholds(path: &Path, target: f64) -> Result<HeadThresholds> {
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
                 .or_else(|| c["option"].as_u64().map(|o| o.to_string()))
-                .ok_or_else(|| "--head-thresholds: class entry missing `value` and `option`".to_string())?;
+                .ok_or_else(|| {
+                    "--head-thresholds: class entry missing `value` and `option`".to_string()
+                })?;
             out.insert(key, t);
         }
         return Ok(HeadThresholds::FlatChoice(out));
@@ -1170,7 +1172,8 @@ fn run(args: &Args) -> Result<Outputs> {
             (&mut table_b, fit.fold_b.as_ref()),
         ] {
             if let Some(entry) = entry {
-                *table = std::mem::replace(table, CalibrationTable::new("")).with_span(entry.clone());
+                *table =
+                    std::mem::replace(table, CalibrationTable::new("")).with_span(entry.clone());
             }
         }
     }

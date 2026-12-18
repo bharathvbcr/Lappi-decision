@@ -108,9 +108,9 @@ fn load_licence_cache(path: &Path) -> Result<BTreeMap<String, (String, Option<St
     let bytes = read_bounded(path, MAX_AUX_BYTES, "licence cache")?;
     let val: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("parsing licence cache: {e}"))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| "licence cache must be a JSON object keyed by project_url or owner/repo".to_string())?;
+    let obj = val.as_object().ok_or_else(|| {
+        "licence cache must be a JSON object keyed by project_url or owner/repo".to_string()
+    })?;
     let mut out = BTreeMap::new();
     for (k, v) in obj {
         let status = v
@@ -131,8 +131,8 @@ fn load_licence_cache(path: &Path) -> Result<BTreeMap<String, (String, Option<St
 
 fn load_train_repos(path: &Path) -> Result<HashSet<String>, String> {
     let bytes = read_bounded(path, MAX_AUX_BYTES, "train repos")?;
-    let text = std::str::from_utf8(&bytes)
-        .map_err(|e| format!("train repos file is not UTF-8: {e}"))?;
+    let text =
+        std::str::from_utf8(&bytes).map_err(|e| format!("train repos file is not UTF-8: {e}"))?;
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Ok(HashSet::new());
@@ -151,7 +151,8 @@ fn load_train_repos(path: &Path) -> Result<HashSet<String>, String> {
 }
 
 fn load_train_ngrams(path: &Path, hasher: &Keyed) -> Result<HashSet<u64>, String> {
-    let file = File::open(path).map_err(|e| format!("opening train texts {}: {e}", path.display()))?;
+    let file =
+        File::open(path).map_err(|e| format!("opening train texts {}: {e}", path.display()))?;
     let reader = BufReader::new(file);
     let mut grams = HashSet::new();
     for (idx, line) in reader.lines().enumerate() {
@@ -306,7 +307,8 @@ fn process_line(
     }
 
     // Step 5: One row per project (smallest sha256 of "{seed}|{project}|{commit_sha}|{file_path}").
-    let selection_hash = sha256_hex(format!("{seed}|{project}|{commit_sha}|{file_path}").as_bytes());
+    let selection_hash =
+        sha256_hex(format!("{seed}|{project}|{commit_sha}|{file_path}").as_bytes());
     let cand = Candidate {
         project: project.to_string(),
         project_url: project_url.to_string(),
@@ -498,7 +500,10 @@ pub fn run(inputs: &Inputs<'_>) -> Result<String, String> {
             (rank, c)
         })
         .collect();
-    ranked.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.project_url.cmp(&b.1.project_url)));
+    ranked.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.project_url.cmp(&b.1.project_url))
+    });
 
     if ranked.len() > inputs.limit {
         counts.step6_rank_cap = ranked.len() - inputs.limit;
@@ -564,8 +569,7 @@ pub fn run(inputs: &Inputs<'_>) -> Result<String, String> {
             "Project licence is today's detected default-branch licence, not the licence at commit time.",
         ],
     });
-    let mut manifest_bytes =
-        serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+    let mut manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
     manifest_bytes.push(b'\n');
 
     let out_dir: PathBuf = inputs.out_dir.to_path_buf();
@@ -849,10 +853,9 @@ mod tests {
         .expect("builder succeeds");
         assert!(summary.contains("2 rows from 2 projects"), "{summary}");
 
-        let manifest: Value = serde_json::from_str(
-            &std::fs::read_to_string(out_dir.join("manifest.json")).unwrap(),
-        )
-        .unwrap();
+        let manifest: Value =
+            serde_json::from_str(&std::fs::read_to_string(out_dir.join("manifest.json")).unwrap())
+                .unwrap();
         assert_eq!(manifest["split"], "heldout");
         assert_eq!(manifest["selected_rows"], 2);
         assert_eq!(manifest["distinct_projects"], 2);
@@ -860,7 +863,10 @@ mod tests {
             manifest["counts_removed"]["step1_row_filter"]["comodified_true"],
             1
         );
-        assert_eq!(manifest["counts_removed"]["step2_language"]["non_python"], 1);
+        assert_eq!(
+            manifest["counts_removed"]["step2_language"]["non_python"],
+            1
+        );
         assert_eq!(
             manifest["counts_removed"]["step4_decontamination"]["train_repo_overlap"],
             1

@@ -200,7 +200,10 @@ fn digit(c: char) -> Option<u32> {
 }
 
 fn is_phone_sep(c: char) -> bool {
-    matches!(c, ' ' | '-' | '.' | '/' | '(' | ')' | '\u{2013}' | '\u{2014}' | '\u{2011}' | '\u{a0}')
+    matches!(
+        c,
+        ' ' | '-' | '.' | '/' | '(' | ')' | '\u{2013}' | '\u{2014}' | '\u{2011}' | '\u{a0}'
+    )
 }
 
 fn is_dash(c: char) -> bool {
@@ -208,7 +211,16 @@ fn is_dash(c: char) -> bool {
 }
 
 const PHONE_KEYWORDS: [&str; 10] = [
-    "tel", "telephone", "phone", "call", "cell", "mobile", "fax", "whatsapp", "text", "contact",
+    "tel",
+    "telephone",
+    "phone",
+    "call",
+    "cell",
+    "mobile",
+    "fax",
+    "whatsapp",
+    "text",
+    "contact",
 ];
 
 /// A keyword as a whole word in the 20 characters before `start` ("context" is not "text").
@@ -254,17 +266,29 @@ fn is_phone(chars: &[char], start: usize, run: &[char]) -> bool {
     if keyword_before(chars, start) {
         return true;
     }
-    let seps = run.iter().filter(|c| digit(**c).is_none() && !matches!(c, '+')).count();
+    let seps = run
+        .iter()
+        .filter(|c| digit(**c).is_none() && !matches!(c, '+'))
+        .count();
     let leading = run.first().copied();
     if matches!(leading, Some('+' | '(')) {
         return true;
     }
-    let only_dashes = run.iter().filter(|c| digit(**c).is_none()).all(|c| is_dash(*c));
+    let only_dashes = run
+        .iter()
+        .filter(|c| digit(**c).is_none())
+        .all(|c| is_dash(*c));
     let hyphen_pair = g.len() == 2 && seps == 1 && only_dashes;
     let date_shape = matches!(g.as_slice(), [4, 2, 2] | [2, 2, 4])
-        && run.iter().filter(|c| digit(**c).is_none()).all(|c| matches!(c, '-' | '/' | '.'));
+        && run
+            .iter()
+            .filter(|c| digit(**c).is_none())
+            .all(|c| matches!(c, '-' | '/' | '.'));
     let year_range = g.iter().all(|n| *n == 4) && only_dashes;
-    let version = run.iter().filter(|c| digit(**c).is_none()).all(|c| *c == '.')
+    let version = run
+        .iter()
+        .filter(|c| digit(**c).is_none())
+        .all(|c| *c == '.')
         && g.iter().all(|n| *n <= 2);
     if date_shape || year_range || version {
         return false;
@@ -284,7 +308,10 @@ fn phone_spans(chars: &[char]) -> Vec<(usize, usize)> {
     while i < chars.len() {
         let c = chars[i];
         let starts = digit(c).is_some()
-            || (c == '+' && chars.get(i + 1).is_some_and(|n| digit(*n).is_some() || *n == ' ' || *n == '('))
+            || (c == '+'
+                && chars
+                    .get(i + 1)
+                    .is_some_and(|n| digit(*n).is_some() || *n == ' ' || *n == '('))
             || (c == '(' && chars.get(i + 1).is_some_and(|n| digit(*n).is_some()));
         let bounded = i == 0 || !chars[i - 1].is_alphanumeric();
         if !starts || !bounded {
@@ -292,7 +319,10 @@ fn phone_spans(chars: &[char]) -> Vec<(usize, usize)> {
             continue;
         }
         let mut j = i + 1;
-        while j < chars.len() && j - i < MAX_PHONE_RUN && (digit(chars[j]).is_some() || is_phone_sep(chars[j])) {
+        while j < chars.len()
+            && j - i < MAX_PHONE_RUN
+            && (digit(chars[j]).is_some() || is_phone_sep(chars[j]))
+        {
             j += 1;
         }
         // Trim trailing separators: a number ends on a digit or a closing parenthesis.
@@ -312,21 +342,49 @@ fn phone_spans(chars: &[char]) -> Vec<(usize, usize)> {
 }
 
 const SIGN_OFFS: [&str; 19] = [
-    "best", "best regards", "regards", "kind regards", "warm regards", "best wishes", "sincerely",
-    "yours sincerely", "yours faithfully", "yours truly", "thanks", "thank you", "many thanks",
-    "thanks and regards", "cheers", "respectfully", "with thanks", "all the best", "warmly",
+    "best",
+    "best regards",
+    "regards",
+    "kind regards",
+    "warm regards",
+    "best wishes",
+    "sincerely",
+    "yours sincerely",
+    "yours faithfully",
+    "yours truly",
+    "thanks",
+    "thank you",
+    "many thanks",
+    "thanks and regards",
+    "cheers",
+    "respectfully",
+    "with thanks",
+    "all the best",
+    "warmly",
 ];
 
 const NAME_LABELS: [&str; 12] = [
-    "recruiter", "hiring manager", "contact", "posted by", "sent by", "recruiting contact",
-    "talent partner", "reach out to", "point of contact", "your recruiter", "hiring contact", "from",
+    "recruiter",
+    "hiring manager",
+    "contact",
+    "posted by",
+    "sent by",
+    "recruiting contact",
+    "talent partner",
+    "reach out to",
+    "point of contact",
+    "your recruiter",
+    "hiring contact",
+    "from",
 ];
 
 /// One token of a name: a capital, then letters, `-`, `'` (or a typographic apostrophe), or an
 /// initial with a dot.
 fn name_token(tok: &str) -> bool {
     let mut chars = tok.chars();
-    let Some(first) = chars.next() else { return false };
+    let Some(first) = chars.next() else {
+        return false;
+    };
     // A capital, or a letter of a script with no case (a Chinese or Korean name has no capital to
     // find, and a name that cannot be found is a name that stays).
     if !(first.is_uppercase() || (first.is_alphabetic() && !first.is_lowercase())) {
@@ -339,7 +397,8 @@ fn name_token(tok: &str) -> bool {
     if rest == ['.'] {
         return true;
     }
-    rest.iter().all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'))
+    rest.iter()
+        .all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'))
 }
 
 /// Whether `s` (trimmed) is one to four name tokens, and nothing else.
@@ -523,7 +582,10 @@ mod tests {
 
     #[test]
     fn plain_unicode_and_obfuscated_emails_are_removed() {
-        assert_eq!(red("write to jane.doe+jobs@example.co.uk now"), "write to [EMAIL] now");
+        assert_eq!(
+            red("write to jane.doe+jobs@example.co.uk now"),
+            "write to [EMAIL] now"
+        );
         assert_eq!(red("mail josé@exämple.com today"), "mail [EMAIL] today");
         assert_eq!(red("mail jane\u{ff20}example.com"), "mail [EMAIL]");
         assert_eq!(red("jane [at] example [dot] com"), "[EMAIL]");
@@ -541,7 +603,10 @@ mod tests {
         assert!(residual_identifier("gh:acme:4012345678").is_empty());
         assert!(residual_identifier("lever:acme:9876543210123").is_empty());
         // Formatted numbers, emails and at signs still count.
-        assert_eq!(residual_identifier("gh:acme:+1 415 555 1234"), vec!["phone"]);
+        assert_eq!(
+            residual_identifier("gh:acme:+1 415 555 1234"),
+            vec!["phone"]
+        );
         assert_eq!(residual_identifier("gh:acme:415-555-1234"), vec!["phone"]);
         assert_eq!(residual_identifier("gh:acme:(415)5551234"), vec!["phone"]);
         assert_eq!(residual_identifier("gh:jobs@acme.com:1"), vec!["email"]);
@@ -568,8 +633,16 @@ mod tests {
         ] {
             assert_eq!(red(&format!("call {s} today")), "call [PHONE] today", "{s}");
         }
-        assert_eq!(red("\u{ff14}\u{ff11}\u{ff15}-\u{ff15}\u{ff15}\u{ff15}-\u{ff11}\u{ff12}\u{ff13}\u{ff14}"), "[PHONE]");
-        assert_eq!(red("\u{966}\u{967}\u{968}\u{969}\u{96a}\u{96b}\u{96c}\u{96d}\u{96e}\u{96f}"), "[PHONE]");
+        assert_eq!(
+            red(
+                "\u{ff14}\u{ff11}\u{ff15}-\u{ff15}\u{ff15}\u{ff15}-\u{ff11}\u{ff12}\u{ff13}\u{ff14}"
+            ),
+            "[PHONE]"
+        );
+        assert_eq!(
+            red("\u{966}\u{967}\u{968}\u{969}\u{96a}\u{96b}\u{96c}\u{96d}\u{96e}\u{96f}"),
+            "[PHONE]"
+        );
     }
 
     #[test]
@@ -599,11 +672,17 @@ mod tests {
             red("Please apply.\n\nBest regards,\nJane Doe\nSenior Recruiter\nAcme"),
             "Please apply.\n\nBest regards,\n[NAME]\nSenior Recruiter\nAcme"
         );
-        assert_eq!(red("Thanks,\n\nJos\u{e9} O'Neil-Smith\nTalent"), "Thanks,\n\n[NAME]\nTalent");
+        assert_eq!(
+            red("Thanks,\n\nJos\u{e9} O'Neil-Smith\nTalent"),
+            "Thanks,\n\n[NAME]\nTalent"
+        );
         assert_eq!(red("Regards, Jane Doe"), "Regards, [NAME]");
         assert_eq!(red("Recruiter: Jane Doe"), "Recruiter: [NAME]");
         assert_eq!(red("Posted by J. Smith"), "Posted by [NAME]");
-        assert_eq!(red("Hiring manager - \u{5f20}\u{4f1f}"), "Hiring manager - [NAME]");
+        assert_eq!(
+            red("Hiring manager - \u{5f20}\u{4f1f}"),
+            "Hiring manager - [NAME]"
+        );
     }
 
     #[test]
@@ -612,7 +691,10 @@ mod tests {
             red("Write to us or ring the clinic. Thanks,\n\nJos\u{e9} O'Neil"),
             "Write to us or ring the clinic. Thanks,\n\n[NAME]"
         );
-        assert_eq!(red("Apply today! Best regards\nJane Doe"), "Apply today! Best regards\n[NAME]");
+        assert_eq!(
+            red("Apply today! Best regards\nJane Doe"),
+            "Apply today! Best regards\n[NAME]"
+        );
         // Only the last sentence counts, and it must be the whole sign-off.
         for s in [
             "Say thanks to the team.\nJane Doe",
@@ -625,7 +707,11 @@ mod tests {
 
     #[test]
     fn a_sentence_that_starts_with_a_sign_off_word_is_kept() {
-        for s in ["Best of luck to every applicant", "Thanks for your interest in this role", "Contact us for details"] {
+        for s in [
+            "Best of luck to every applicant",
+            "Thanks for your interest in this role",
+            "Contact us for details",
+        ] {
             assert_eq!(red(s), s);
         }
     }

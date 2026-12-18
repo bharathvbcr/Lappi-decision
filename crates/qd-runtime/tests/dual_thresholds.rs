@@ -217,8 +217,7 @@ fn dual_thresholds_and_class_thresholds_json_roundtrip_bit_exact() {
 
 #[test]
 fn generic_choice_route_enforces_dual_threshold_abstention_band() {
-    let entry =
-        CalibrationEntry::new(1.0, 0.1, 0.0).with_dual_thresholds(Some(0.45), Some(0.85));
+    let entry = CalibrationEntry::new(1.0, 0.1, 0.0).with_dual_thresholds(Some(0.45), Some(0.85));
     let table =
         CalibrationTable::new("dual-choice").with_letters(SlotKind::Choice, 3, entry.clone());
     let req = choice_request(&["approve", "reject"]);
@@ -320,7 +319,13 @@ fn generic_choice_route_enforces_per_class_operating_point() {
     sponsors.insert("no_sponsorship".to_string(), 0.0);
     sponsors.insert("citizenship_or_clearance_required".to_string(), -5.0);
     let rt_sponsors = Runtime::with_backend(
-        Arc::new(FixedBackend::new(table.hash(), sponsors, -5.0, -5.0, vec![])),
+        Arc::new(FixedBackend::new(
+            table.hash(),
+            sponsors,
+            -5.0,
+            -5.0,
+            vec![],
+        )),
         table,
         HeadRegistry::new(),
         RenderCaps::DEFAULT,

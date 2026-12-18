@@ -39,11 +39,7 @@ const V5_PROMPT_FORMAT: u64 = 2;
 /// The ensemble's table, fitted on the mean decode; not the reference table.
 fn ensemble_table() -> CalibrationTable {
     CalibrationTable::new("ensemble-under-test")
-        .with_letters(
-            SlotKind::Choice,
-            5,
-            CalibrationEntry::new(1.21, 0.09, 0.02),
-        )
+        .with_letters(SlotKind::Choice, 5, CalibrationEntry::new(1.21, 0.09, 0.02))
         .with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
 }
 
@@ -798,7 +794,10 @@ fn set_trained_families(release: &Path, families: Value) -> String {
         .map(|family| {
             let name = family.as_str().expect("a family id is a string");
             let kept = recorded.get(name).cloned();
-            (name.to_string(), kept.unwrap_or_else(|| fixture_shapes.clone()))
+            (
+                name.to_string(),
+                kept.unwrap_or_else(|| fixture_shapes.clone()),
+            )
         })
         .collect();
     doc["trained_families"] = families;

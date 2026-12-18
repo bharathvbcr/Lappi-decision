@@ -1792,12 +1792,8 @@ fn the_process_scorer_passes_the_four_hour_cap_for_test_employer_only() {
             .map(str::to_owned)
             .collect();
         let at = args.iter().position(|a| a == "--wall-clock-cap-s");
-        if set == "test_employer" {
-            let at = at.unwrap_or_else(|| panic!("no cap flag for test_employer: {args:?}"));
-            assert_eq!(args[at + 1], "14400", "{args:?}");
-        } else {
-            assert!(at.is_none(), "test_time's argv is unchanged: {args:?}");
-        }
+        let at = at.unwrap_or_else(|| panic!("no cap flag for {set}: {args:?}"));
+        assert_eq!(args[at + 1], "14400", "{args:?}");
     }
 }
 
@@ -1806,6 +1802,11 @@ fn held_out_and_death_rows_record_the_cap_and_the_departure() {
     let w = ready("cap-rows");
     let emp = door(&w, "test_employer", &steady()).unwrap();
     assert_eq!(emp["wall_clock_cap_s"], 14400, "{emp}");
+    assert_eq!(
+        emp["total_wall_budget_s"],
+        q2::TEST_EMPLOYER_BUDGET_S,
+        "{emp}"
+    );
     assert!(
         emp["departure"]
             .as_str()
@@ -1813,8 +1814,18 @@ fn held_out_and_death_rows_record_the_cap_and_the_departure() {
         "{emp}"
     );
     let time = door(&w, "test_time", &steady()).unwrap();
-    assert!(time["wall_clock_cap_s"].is_null(), "{time}");
-    assert!(time.get("departure").is_none(), "{time}");
+    assert_eq!(time["wall_clock_cap_s"], 14400, "{time}");
+    assert_eq!(
+        time["total_wall_budget_s"],
+        q2::TEST_TIME_BUDGET_S,
+        "{time}"
+    );
+    assert!(
+        time["departure"]
+            .as_str()
+            .is_some_and(|d| d.contains(RULING)),
+        "{time}"
+    );
 
     let w = ready("cap-death");
     die_once(&w, "test_employer");
@@ -1953,9 +1964,18 @@ fn a_death_from_another_cause_or_at_the_unregistered_default_keeps_the_registere
     let w = ready("cap-other-cause");
     die_once(&w, "test_employer");
     door(&w, "test_employer", &steady()).unwrap();
-    // test_time, uncapped, dying at the scorer's own default: the registered rule is untouched.
+    // test_time, capped, dying for another reason: the one identical retry stands.
+    let w = ready("time-other-cause");
+    die_once(&w, "test_time");
+    door(&w, "test_time", &steady()).unwrap();
+    // test_time with a prior unregistered-default death row (wall_clock_cap_s null): retry stands.
     let w = ready("default-cap");
-    door_dyn(&w, "test_time", &CapDeath(RefCell::new(Vec::new()))).unwrap_err();
+    append_row(
+        &w.q2,
+        &json!({"kind": DEATH_KIND, "set": "test_time", "death": 1, "of": 2,
+                "wall_clock_cap_s": null, "error": "refused: wall-clock cap 7200.0s reached"}),
+    )
+    .unwrap();
     door(&w, "test_time", &steady()).unwrap();
 }
 
@@ -1991,4 +2011,528 @@ fn the_report_names_a_set_with_two_not_run_rows() {
         e.contains("2 job-model-lora-quick2-heldout-not-run rows for test_time"),
         "{e}"
     );
+}
+
+// --- sharded, resumable, and budget-projected scoring -------------------------------------------
+
+fn door_opts(
+    w: &World,
+    set: &str,
+    s: &dyn Scorer,
+    opts: q2::HeldoutOptions,
+) -> Result<Value, String> {
+    q2::heldout_pass_with_options(
+        &HeldoutInputs {
+            build_root: &w.build,
+            j4_ledger: &w.j4,
+            j2_ledger: &w.j2,
+            q2_ledger: &w.q2,
+            registration: &w.reg,
+            j1: &w.j1,
+            adapters_dir: &w.adapters,
+            snapshot: &w.snap,
+            set,
+            scorer_sha256: SCORER_SHA,
+            exe_sha256: EXE,
+            code_commit: COMMIT,
+        },
+        s,
+        opts,
+    )
+}
+
+/// A shard-aware fake scorer that records every (seed, rows_dir) call, optionally injects a
+/// deterministic `forward_wall_s` or a mismatched `env.json` on a chosen shard, and computes
+/// logits using the global ordinal (start + local_i) so sharded and unsharded outputs match.
+struct ShardedFakeScorer {
+    calls: RefCell<Vec<(u64, String)>>,
+    wall_s_per_shard: f64,
+    bad_env_on: Option<(u64, usize)>,
+}
+
+impl ShardedFakeScorer {
+    fn new(wall_s_per_shard: f64) -> Self {
+        Self {
+            calls: RefCell::new(Vec::new()),
+            wall_s_per_shard,
+            bad_env_on: None,
+        }
+    }
+}
+
+impl Scorer for ShardedFakeScorer {
+    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+        let dir_name = req
+            .rows_dir
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        self.calls.borrow_mut().push((req.seed, dir_name));
+        let manifest_bytes = std::fs::read(req.rows_dir.join("manifest.json")).unwrap();
+        let manifest_v: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+        let start = manifest_v["shard"]["start"].as_u64().unwrap_or(0) as usize;
+        let shard_idx = manifest_v["shard"]["index"].as_u64().unwrap_or(0) as usize;
+        let rows: Vec<Value> = std::fs::read_to_string(req.rows_dir.join("rows.jsonl"))
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let ks: Vec<usize> = rows
+            .iter()
+            .map(|r| r["k"].as_u64().unwrap() as usize)
+            .collect();
+        let slots: Vec<String> = rows
+            .iter()
+            .map(|r| r["slot"].as_str().unwrap().to_owned())
+            .collect();
+        let kmax = *ks.iter().max().unwrap();
+        let mut bytes = Vec::new();
+        for (local_i, &k) in ks.iter().enumerate() {
+            let global_i = start + local_i;
+            let mut z: Vec<f32> = (0..k)
+                .map(|j| {
+                    (((global_i as u64 + 2 * req.seed + 3 * j as u64) % 7) as f32) * 0.5
+                        + j as f32 * 0.01
+                })
+                .collect();
+            z.resize(kmax, f32::NEG_INFINITY);
+            for v in z {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        std::fs::create_dir_all(req.out).unwrap();
+        std::fs::write(req.out.join("logits.f32"), &bytes).unwrap();
+        std::fs::write(
+            req.out.join("index.json"),
+            json!({
+                "format": q2::LOGITS_FORMAT,
+                "n": rows.len(),
+                "kmax": kmax,
+                "k": ks,
+                "slots": slots,
+                "ordinals": (0..rows.len()).collect::<Vec<_>>(),
+                "rows_manifest_sha256": sha256_hex(&manifest_bytes),
+                "adapter_sha256": req.adapter_sha256,
+                "seed": req.seed,
+                "dtype": "bf16",
+                "device": "mps",
+                "forward_wall_s": self.wall_s_per_shard,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let torch_ver = if self.bad_env_on == Some((req.seed, shard_idx)) {
+            "2.13.0-mismatch"
+        } else {
+            "2.12.1"
+        };
+        std::fs::write(
+            req.out.join("env.json"),
+            json!({
+                "format": "qd-quick2-score-env.v1",
+                "device": "mps",
+                "dtype": "bf16",
+                "fp32_fallback": false,
+                "scorer_sha256": SCORER_SHA,
+                "torch": torch_ver,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        Ok(())
+    }
+}
+
+#[test]
+fn sharded_render_rebases_ordinals_preserves_label_isolation_and_verifies_hashes() {
+    let w = world("shard-render", &|_, _| true);
+    let reg = q2::load_registration(&w.reg).unwrap();
+    let specs = specs();
+    let (lines, src) = q2::val_lines(&w.build, &w.j2, &specs).unwrap();
+    let tok = tokenizers::Tokenizer::from_file(&w.snap.tokenizer).unwrap();
+    let out = q2::set_dir(&w.build, "val-sharded");
+    let r = q2::render_sharded(
+        &RenderInputs {
+            set: "val",
+            lines: &lines,
+            specs: &specs,
+            tok: &tok,
+            registration: &reg,
+            base_safetensors_sha256: &sha(&w.snap.weights),
+            tokenizer_json_sha256: &sha(&w.snap.tokenizer),
+            source_sha256: &src,
+        },
+        &out,
+        Some(10),
+    )
+    .unwrap();
+    // 12 lines x 4 slots = 48 rows -> 5 shards: 10, 10, 10, 10, 8.
+    assert_eq!(r.rows, 48);
+    assert_eq!(r.shards.len(), 5);
+    assert_eq!(
+        r.shards
+            .iter()
+            .map(|s| (s.start, s.end, s.rows))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, 10, 10),
+            (10, 20, 10),
+            (20, 30, 10),
+            (30, 40, 10),
+            (40, 48, 8)
+        ]
+    );
+    for s in &r.shards {
+        assert!(s.dir.to_string_lossy().contains("/heldout/"));
+        let on_disk: Vec<String> = {
+            let mut v: Vec<String> = std::fs::read_dir(&s.dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(on_disk, vec!["manifest.json", "rows.jsonl"]);
+        assert_eq!(sha(&s.dir.join("manifest.json")), s.manifest_sha256);
+        assert_eq!(sha(&s.dir.join("rows.jsonl")), s.rows_sha256);
+        let text = std::fs::read_to_string(s.dir.join("rows.jsonl")).unwrap();
+        assert!(!text.contains("label") && !text.contains("reference"));
+        for (local_i, line) in text.lines().enumerate() {
+            let v: Value = serde_json::from_str(line).unwrap();
+            let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
+            keys.sort_unstable();
+            assert_eq!(keys, ["i", "ids", "k", "letters", "slot"]);
+            assert_eq!(
+                v["i"], local_i,
+                "0-based re-based ordinal in shard {}",
+                s.index
+            );
+        }
+    }
+    // read_shards_plan verifies cleanly, then refuses if a shard file is tampered with.
+    let plan = q2::read_shards_plan(&out, &r.manifest_sha256, r.rows, 10).unwrap();
+    assert_eq!(plan.len(), 5);
+    let tampered = r.shards[2].dir.join("rows.jsonl");
+    std::fs::set_permissions(&tampered, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::write(&tampered, b"corrupted\n").unwrap();
+    let e = q2::read_shards_plan(&out, &r.manifest_sha256, r.rows, 10).unwrap_err();
+    assert!(e.contains("rows.jsonl digest mismatch"), "{e}");
+}
+
+#[test]
+fn sharded_heldout_stitches_varying_kmax_records_metadata_and_refuses_env_mismatch() {
+    // 12 lines x 4 slots = 48 rows; shard_rows = 10 splits across slot boundaries (varying kmax).
+    let w = ready("shard-stitch");
+    let policy = q2::HeldoutPolicy {
+        shard_rows: 10,
+        per_shard_cap_s: q2::PER_SHARD_CAP_S,
+        total_wall_budget_s: q2::TEST_TIME_BUDGET_S,
+    };
+    let s = ShardedFakeScorer::new(12.5);
+    let row = door_opts(
+        &w,
+        "test_time",
+        &s,
+        q2::HeldoutOptions {
+            policy,
+            resume: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(row["kind"], HELDOUT_KIND);
+    assert_eq!(row["shard_count"], 5);
+    assert_eq!(row["shard_rows"], 10);
+    assert_eq!(row["shard_manifest_sha256s"].as_array().unwrap().len(), 5);
+    // 3 seeds x 5 shards = 15 calls, 12.5s each = 187.5s total forward wall time.
+    assert_eq!(s.calls.borrow().len(), 15);
+    assert!((row["total_forward_wall_s"].as_f64().unwrap() - 187.5).abs() < 1e-6);
+    assert!((row["projected_total_wall_s"].as_f64().unwrap() - 180.0).abs() < 1e-6);
+
+    // Stitched logits match unsharded baseline bit-for-bit and pass records_pass unchanged.
+    let dir = q2::set_dir(&w.build, "test_time");
+    let index = q2::read_index(&dir).unwrap();
+    let specs = specs();
+    let frozen = q2_lines(&w)
+        .into_iter()
+        .find(|l| l.row["kind"] == FROZEN_KIND)
+        .unwrap();
+    for seed in q2::SEEDS {
+        let adapter_sha = frozen.row["adapters"][seed as usize]["sha256"]
+            .as_str()
+            .unwrap();
+        let l = q2::read_logits(
+            &dir.join("logits").join(format!("seed{seed}")),
+            row["rows_manifest_sha256"].as_str().unwrap(),
+            adapter_sha,
+            seed,
+            &index,
+            &specs,
+        )
+        .unwrap();
+        assert_eq!(l.rows.len(), 48);
+    }
+    records(&w, "test_time").unwrap();
+
+    // Mismatched env_sha256 on shard 2 of seed 1 is refused as a death, not a read.
+    let w2 = ready("shard-env-mismatch");
+    let mut bad = ShardedFakeScorer::new(5.0);
+    bad.bad_env_on = Some((1, 2));
+    let e = door_opts(
+        &w2,
+        "test_time",
+        &bad,
+        q2::HeldoutOptions {
+            policy,
+            resume: false,
+        },
+    )
+    .unwrap_err();
+    assert!(e.contains("environment is not the frozen row's"), "{e}");
+    assert_eq!((kinds(&w2, DEATH_KIND), kinds(&w2, HELDOUT_KIND)), (1, 0));
+}
+
+#[test]
+fn first_shard_projection_abort_halts_early_and_writes_death_row() {
+    let proj = q2::project_total_wall_s(100.0, 10, 48, 3).unwrap();
+    assert!((proj - 1440.0).abs() < 1e-9);
+    assert!(q2::project_total_wall_s(-1.0, 10, 48, 3).is_err());
+    assert!(q2::project_total_wall_s(10.0, 0, 48, 3).is_err());
+
+    let w = ready("proj-abort");
+    let policy = q2::HeldoutPolicy {
+        shard_rows: 10,
+        per_shard_cap_s: q2::PER_SHARD_CAP_S,
+        total_wall_budget_s: 1_000, // 1,000 s budget; 100s on 10/48 rows projects 1,440 s > 1,000 s.
+    };
+    let s = ShardedFakeScorer::new(100.0);
+    let e = door_opts(
+        &w,
+        "test_time",
+        &s,
+        q2::HeldoutOptions {
+            policy,
+            resume: false,
+        },
+    )
+    .unwrap_err();
+    assert!(e.contains("projected total wall time"), "{e}");
+    assert_eq!(
+        s.calls.borrow().len(),
+        1,
+        "halted immediately after seed 0 shard 0"
+    );
+    assert_eq!((kinds(&w, DEATH_KIND), kinds(&w, HELDOUT_KIND)), (1, 0));
+    let death = q2_lines(&w)
+        .into_iter()
+        .find(|l| l.row["kind"] == DEATH_KIND)
+        .unwrap()
+        .row;
+    assert!((death["projected_total_wall_s"].as_f64().unwrap() - 1440.0).abs() < 1e-6);
+    assert_eq!(death["total_wall_budget_s"], 1_000);
+}
+
+#[test]
+fn resumed_sharded_heldout_skips_verified_shards_and_completes() {
+    let w = ready("shard-resume");
+    let policy = q2::HeldoutPolicy {
+        shard_rows: 10,
+        per_shard_cap_s: q2::PER_SHARD_CAP_S,
+        total_wall_budget_s: q2::TEST_TIME_BUDGET_S,
+    };
+    // Simulate an interrupted run by rendering into test_time.partial and scoring seed 0 shards 0..2.
+    let partial = q2::set_dir(&w.build, "test_time").with_file_name("test_time.partial");
+    let reg = q2::load_registration(&w.reg).unwrap();
+    let specs = specs();
+    let (lines, src) = q2::test_lines(&w.build, &w.j2, "test_time", &specs).unwrap();
+    let tok = tokenizers::Tokenizer::from_file(&w.snap.tokenizer).unwrap();
+    let rendered = q2::render_sharded(
+        &RenderInputs {
+            set: "test_time",
+            lines: &lines,
+            specs: &specs,
+            tok: &tok,
+            registration: &reg,
+            base_safetensors_sha256: &sha(&w.snap.weights),
+            tokenizer_json_sha256: &sha(&w.snap.tokenizer),
+            source_sha256: &src,
+        },
+        &partial,
+        Some(policy.shard_rows),
+    )
+    .unwrap();
+    let frozen = q2_lines(&w)
+        .into_iter()
+        .find(|l| l.row["kind"] == FROZEN_KIND)
+        .unwrap();
+    let seed0_sha = frozen.row["adapters"][0]["sha256"].as_str().unwrap();
+    let pre = ShardedFakeScorer::new(10.0);
+    for shard in &rendered.shards[..2] {
+        pre.score(&ScoreRequest {
+            rows_dir: &shard.dir,
+            adapter: &w.adapters.join("seed0/adapter-epoch3.safetensors"),
+            adapter_sha256: seed0_sha,
+            seed: 0,
+            out: &partial
+                .join("logits/seed0/shards")
+                .join(format!("shard-{:04}", shard.index)),
+            wall_clock_cap_s: Some(policy.per_shard_cap_s),
+        })
+        .unwrap();
+    }
+
+    // Resume: must skip the 2 already-verified shards and only score the remaining 13 shards.
+    let resumed_scorer = ShardedFakeScorer::new(10.0);
+    let row = door_opts(
+        &w,
+        "test_time",
+        &resumed_scorer,
+        q2::HeldoutOptions {
+            policy,
+            resume: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(row["kind"], HELDOUT_KIND);
+    assert_eq!(resumed_scorer.calls.borrow().len(), 13);
+    assert!(
+        !resumed_scorer
+            .calls
+            .borrow()
+            .contains(&(0, "shard-0000".into()))
+            && !resumed_scorer
+                .calls
+                .borrow()
+                .contains(&(0, "shard-0001".into()))
+    );
+    // Total forward wall time includes the 2 resumed shards + 13 newly scored shards = 150 s.
+    assert!((row["total_forward_wall_s"].as_f64().unwrap() - 150.0).abs() < 1e-6);
+}
+
+#[test]
+fn sharded_val_364_rows_parity_and_full_32_comparison_report() {
+    // 91 lines x 4 slots = 364 val rows (matching production val size).
+    let w_val = world_n("val-parity-364", &|_, _| true, 91);
+    let reg = q2::load_registration(&w_val.reg).unwrap();
+    let specs = specs();
+    let (lines, src) = q2::val_lines(&w_val.build, &w_val.j2, &specs).unwrap();
+    let tok = tokenizers::Tokenizer::from_file(&w_val.snap.tokenizer).unwrap();
+    let base_out = q2::set_dir(&w_val.build, "val-base");
+    let base_r = q2::render(
+        &RenderInputs {
+            set: "val",
+            lines: &lines,
+            specs: &specs,
+            tok: &tok,
+            registration: &reg,
+            base_safetensors_sha256: &sha(&w_val.snap.weights),
+            tokenizer_json_sha256: &sha(&w_val.snap.tokenizer),
+            source_sha256: &src,
+        },
+        &base_out,
+    )
+    .unwrap();
+    assert_eq!(base_r.rows, 364);
+    let shard_out = q2::set_dir(&w_val.build, "val-sharded");
+    let shard_r = q2::render_sharded(
+        &RenderInputs {
+            set: "val",
+            lines: &lines,
+            specs: &specs,
+            tok: &tok,
+            registration: &reg,
+            base_safetensors_sha256: &sha(&w_val.snap.weights),
+            tokenizer_json_sha256: &sha(&w_val.snap.tokenizer),
+            source_sha256: &src,
+        },
+        &shard_out,
+        Some(100),
+    )
+    .unwrap();
+    assert_eq!(shard_r.shards.len(), 4);
+    let adapter_sha = "11".repeat(32);
+    let scorer = ShardedFakeScorer::new(1.0);
+    let base_logits_dir = base_out.join("logits/seed0");
+    scorer
+        .score(&ScoreRequest {
+            rows_dir: &base_out.join("rows"),
+            adapter: &w_val.adapters.join("seed0/adapter-epoch3.safetensors"),
+            adapter_sha256: &adapter_sha,
+            seed: 0,
+            out: &base_logits_dir,
+            wall_clock_cap_s: Some(q2::PER_SHARD_CAP_S),
+        })
+        .unwrap();
+    let base_idx = q2::read_index(&base_out).unwrap();
+    let baseline = q2::read_logits(
+        &base_logits_dir,
+        &base_r.manifest_sha256,
+        &adapter_sha,
+        0,
+        &base_idx,
+        &specs,
+    )
+    .unwrap();
+
+    let stitched_seed_dir = shard_out.join("logits/seed0");
+    for s in &shard_r.shards {
+        scorer
+            .score(&ScoreRequest {
+                rows_dir: &s.dir,
+                adapter: &w_val.adapters.join("seed0/adapter-epoch3.safetensors"),
+                adapter_sha256: &adapter_sha,
+                seed: 0,
+                out: &stitched_seed_dir
+                    .join("shards")
+                    .join(format!("shard-{:04}", s.index)),
+                wall_clock_cap_s: Some(q2::PER_SHARD_CAP_S),
+            })
+            .unwrap();
+    }
+    let shard_idx = q2::read_index(&shard_out).unwrap();
+    let stitched = q2::stitch_seed_logits(
+        &stitched_seed_dir,
+        &shard_r.shards,
+        &shard_r.manifest_sha256,
+        &adapter_sha,
+        0,
+        &shard_idx,
+        &specs,
+        &baseline.env_sha256,
+        4.0,
+    )
+    .unwrap();
+    let parity = q2::compare_logits_parity(&baseline, &stitched).unwrap();
+    assert_eq!(parity.rows, 364);
+    assert_eq!(parity.argmax_flips, 0);
+    assert_eq!(parity.max_abs_diff, 0.0);
+
+    // End-to-end: multi-shard test_time + test_employer -> records_pass -> report_row (32 comparisons).
+    let plan = all_slots_plan(&[(3, &["role_fit", "sponsorship", "work_mode", "seniority"])]);
+    let w_rep = ready_n("report-sharded-32", &|_, _| true, &plan, J4_LINES, &|w| {
+        install_j4_world(w, &|label| if label == "2b/c" { 3 } else { 5 })
+    });
+    for set in ["test_time", "test_employer"] {
+        let mut pol = q2::heldout_policy(set).unwrap();
+        pol.shard_rows = 35; // 160 rows -> 5 shards per set
+        door_opts(
+            &w_rep,
+            set,
+            &ShardedFakeScorer::new(2.0),
+            q2::HeldoutOptions {
+                policy: pol,
+                resume: false,
+            },
+        )
+        .unwrap();
+        records(&w_rep, set).unwrap();
+    }
+    let rep = q2::report_row(&w_rep.j4, &w_rep.q2, &w_rep.build, EXE, COMMIT).unwrap();
+    let primary = rep["primary"].as_array().unwrap();
+    assert_eq!(
+        primary.len(),
+        32,
+        "all 32 comparisons across test_time and test_employer"
+    );
+    assert!(rep["not_run"].as_array().unwrap().is_empty());
 }

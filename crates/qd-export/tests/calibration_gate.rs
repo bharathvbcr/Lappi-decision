@@ -353,7 +353,8 @@ fn a_shape_no_request_can_produce_is_refused_though_the_table_has_the_entry() {
         true,
         ECE_THRESHOLD,
     );
-    let shapes = json!({"code.defect_class": [["choice:0", "span"]], "devcouncil.verdict": [["choice:0"]]});
+    let shapes =
+        json!({"code.defect_class": [["choice:0", "span"]], "devcouncil.verdict": [["choice:0"]]});
     let out = run(&c, Some(&r), Some(&shapes), &[]);
     refused(&c, &out, "choice:0");
 }

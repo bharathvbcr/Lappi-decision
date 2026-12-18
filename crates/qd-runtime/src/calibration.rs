@@ -191,7 +191,9 @@ impl CalibrationEntry {
         }
         for (class_key, &thr) in &self.class_thresholds {
             if class_key.is_empty() {
-                return Err(format!("{key}: class_thresholds contains an empty class key"));
+                return Err(format!(
+                    "{key}: class_thresholds contains an empty class key"
+                ));
             }
             if !(thr.is_finite() && (0.0..=1.0).contains(&thr)) {
                 return Err(format!(

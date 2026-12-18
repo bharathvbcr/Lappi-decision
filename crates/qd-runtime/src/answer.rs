@@ -392,10 +392,12 @@ fn job_choice_answer(
             expected: plan.rows,
             actual: cal.top,
         })?;
-    if plan
-        .entry
-        .should_abstain(cal.probs[cal.top], cal.margin, Some(value.as_str()), cal.top)
-    {
+    if plan.entry.should_abstain(
+        cal.probs[cal.top],
+        cal.margin,
+        Some(value.as_str()),
+        cal.top,
+    ) {
         return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
     }
     let set: Vec<String> = cal
@@ -635,10 +637,12 @@ fn answer_registered(
                     expected: plan.rows,
                     actual: cal.top,
                 })?;
-            if plan
-                .entry
-                .should_abstain(cal.probs[cal.top], cal.margin, Some(value.as_str()), cal.top)
-            {
+            if plan.entry.should_abstain(
+                cal.probs[cal.top],
+                cal.margin,
+                Some(value.as_str()),
+                cal.top,
+            ) {
                 return Ok(SlotAnswer::abstained(cal.margin, false));
             }
             let set: Vec<String> = cal

@@ -552,9 +552,11 @@ fn calib_fit_exports_class_thresholds_dual_thresholds_and_head_thresholds() {
     assert!(entry.t_low.is_some() && entry.t_high.is_some());
     assert!(entry.t_low.unwrap() <= entry.t_high.unwrap());
     assert_eq!(entry.class_thresholds.get("no_sponsorship"), Some(&0.88));
-    assert!(!entry
-        .class_thresholds
-        .contains_key("citizenship_or_clearance_required"));
+    assert!(
+        !entry
+            .class_thresholds
+            .contains_key("citizenship_or_clearance_required")
+    );
     assert!(
         report["entries"]["choice:5"]["fit"]["class_thresholds"]["no_sponsorship"] == json!(0.88)
     );

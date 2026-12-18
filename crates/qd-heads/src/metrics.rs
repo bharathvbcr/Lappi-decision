@@ -321,7 +321,9 @@ pub fn export_class_thresholds_from_report(
     let classes = report
         .as_array()
         .or_else(|| report.get("classes").and_then(Value::as_array))
-        .ok_or_else(|| "threshold report must be an array or an object with `classes`".to_owned())?;
+        .ok_or_else(|| {
+            "threshold report must be an array or an object with `classes`".to_owned()
+        })?;
     export_class_thresholds(classes, target, option_names)
 }
 

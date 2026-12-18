@@ -742,11 +742,7 @@ pub fn assign_with_coverage(
         }
         let bucket = employer_bucket(&freeze.salt, &posting.company);
         splits.push(initial_with_coverage(
-            posting,
-            &freeze,
-            owner_keys,
-            bucket,
-            coverage,
+            posting, &freeze, owner_keys, bucket, coverage,
         ));
     }
     let signer = OwnedSigner::from_seed(door_seed)?;
@@ -1179,7 +1175,13 @@ mod coverage_tests {
             description_sha256: "a".repeat(64),
         };
         assert_eq!(
-            initial_with_coverage(&owner_post, &freeze, &owners, 0, SplitCoverageConfig::EXPANDED),
+            initial_with_coverage(
+                &owner_post,
+                &freeze,
+                &owners,
+                0,
+                SplitCoverageConfig::EXPANDED
+            ),
             "heldout_owner"
         );
 
@@ -1197,15 +1199,39 @@ mod coverage_tests {
             "val"
         );
         assert_eq!(
-            initial_with_coverage(&old_post, &freeze, &owners, 1, SplitCoverageConfig::EXPANDED),
+            initial_with_coverage(
+                &old_post,
+                &freeze,
+                &owners,
+                1,
+                SplitCoverageConfig::EXPANDED
+            ),
             "test_employer"
         );
         // Bucket 2 becomes `val` under EXPANDED.
         assert_eq!(
-            initial_with_coverage(&old_post, &freeze, &owners, 2, SplitCoverageConfig::EXPANDED),
+            initial_with_coverage(
+                &old_post,
+                &freeze,
+                &owners,
+                2,
+                SplitCoverageConfig::EXPANDED
+            ),
             "val"
         );
-        assert!(SplitCoverageConfig { test_employer_buckets: 0 }.validate().is_err());
-        assert!(SplitCoverageConfig { test_employer_buckets: 6 }.validate().is_err());
+        assert!(
+            SplitCoverageConfig {
+                test_employer_buckets: 0
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            SplitCoverageConfig {
+                test_employer_buckets: 6
+            }
+            .validate()
+            .is_err()
+        );
     }
 }

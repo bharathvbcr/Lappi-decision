@@ -318,8 +318,8 @@ impl PoolOut {
     }
 }
 
-/// The two pair readings J2 named for `slot`, checked: two distinct models, one Claude-tier, each
-/// with a value for the slot.
+/// The two pair readings J2 named for `slot`, checked: two distinct models, each with a value
+/// for the slot. Ruling 9 Claude-tier validation is enforced by [`vani_pool::agree`].
 fn named_pair(line: &Line, slot: &str, models: &[String]) -> Result<Pair, String> {
     let [m1, m2] = models else {
         return Err(format!(
@@ -329,11 +329,6 @@ fn named_pair(line: &Line, slot: &str, models: &[String]) -> Result<Pair, String
     };
     if m1.eq_ignore_ascii_case(m2) {
         return Err(format!("a line's {slot} pair names one model twice"));
-    }
-    if !Tier::of(m1).is_claude() && !Tier::of(m2).is_claude() {
-        return Err(format!(
-            "a line's {slot} pair has no Claude-tier reader (ruling 9)"
-        ));
     }
     let value_of = |m: &str| {
         line.readers
@@ -374,7 +369,13 @@ fn pool_line(
         // Arm c: the pair J2 chose, checked against the line's own agreed flag.
         if let Some((models, agreed_flag)) = line.pairs.get(slot) {
             let pair = named_pair(line, slot, models)?;
-            let agreed = vani_pool::agree(&pair).is_ok();
+            let agree_res = vani_pool::agree(&pair);
+            if matches!(agree_res, Err(Refusal::NoClaudeTeacher { .. })) {
+                return Err(format!(
+                    "a line's {slot} pair has no Claude-tier reader (ruling 9)"
+                ));
+            }
+            let agreed = agree_res.is_ok();
             if agreed != *agreed_flag {
                 return Err(format!(
                     "a line's {slot} agreed flag is {agreed_flag}, but its pair readings say {agreed}"
@@ -444,18 +445,22 @@ fn pinned_report(path: &Path, want: &str, format: &str, what: &str) -> Result<Va
 }
 
 /// The door: `signatures.json` beside the pinned split report, hashing to what that report
-/// records.
-fn pinned_door(io: &Inputs<'_>) -> Result<(PostingDoor, String), String> {
+/// records. Shared with `qd-prep job-floor` so both real and synthetic pools enforce the same
+/// fail-closed held-out door contract.
+pub(crate) fn pinned_door(
+    split_dir: &Path,
+    split_report_sha256: &str,
+) -> Result<(PostingDoor, String), String> {
     let report = pinned_report(
-        &io.split_dir.join("report.json"),
-        io.split_report_sha256,
+        &split_dir.join("report.json"),
+        split_report_sha256,
         SPLIT_FORMAT,
         "the split report",
     )?;
     let want = report["inputs"]["signatures_sha256"]
         .as_str()
         .ok_or("the split report records no signatures_sha256")?;
-    let path = io.split_dir.join("signatures.json");
+    let path = split_dir.join("signatures.json");
     let got = sha256_hex(&files::read_bounded(
         &path,
         MAX_SIGNATURES_BYTES,
@@ -478,7 +483,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         ));
     }
     // The door first: with no usable door no row is judged.
-    let (door, signatures_sha) = pinned_door(io)?;
+    let (door, signatures_sha) = pinned_door(io.split_dir, io.split_report_sha256)?;
     let report = pinned_report(
         &io.pairs_dir.join("report.json"),
         io.pairs_report_sha256,
@@ -595,6 +600,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             },
             "title_location_refused_lines": render_refused,
             "title_location_refused_by_field_kind": render_by_field_kind,
+            "text_mode": vani_pool::TEXT_SCREEN_MODE,
             "loss_weight": LOSS_WEIGHT,
             "pools": pools,
             "stops": stops,
