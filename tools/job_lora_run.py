@@ -1494,6 +1494,70 @@ class RunConfig:
     adapter_sha256: str | None = None
     reference_vec: Path | None = None
     prior_ledger: Path | None = None
+    shard_dir: Path | None = None
+    train_manifest: Path | None = None
+    preflight_targets: tuple[str, ...] = ()
+    prereg: Path | None = None
+    train_data_bin: Path | None = None
+    preflight_bin: Path | None = None
+    prereg_bind_bin: Path | None = None
+
+
+def admit_training_inputs(cfg: RunConfig) -> None:
+    """Enforce shard admission (``open_training_data`` + ``assert_shard_trainable``) and the
+    shared training preflight gate (``qd-train-data`` + ``qd-preflight`` + ``qd-prereg-bind``)
+    before reading training rows or loading any model/GPU.
+    """
+    from qd_data.config import DataConfig
+    from qd_data.errors import HeldOutViolation
+    from qd_train.artifacts import ShardContractViolation
+    from qd_train.data_access import (
+        PreflightRefusal,
+        admit_shard_directory,
+        run_training_preflight,
+    )
+    from qd_train.pool_rule import this_host
+
+    config = DataConfig()
+    # Never read a raw shard directory directly: if --shard-dir is given, or if --rows-dir
+    # itself contains a shard header.json, route it through open_training_data and
+    # assert_shard_trainable (failing closed on held-out, tampered, or manifest-less shards).
+    effective_shard_dir = cfg.shard_dir
+    if effective_shard_dir is None and (Path(cfg.rows_dir) / "header.json").is_file():
+        effective_shard_dir = Path(cfg.rows_dir)
+    if effective_shard_dir is not None or cfg.train_manifest is not None:
+        target_shard_dir = (
+            effective_shard_dir if effective_shard_dir is not None else Path(cfg.rows_dir)
+        )
+        try:
+            admit_shard_directory(
+                target_shard_dir,
+                manifest=cfg.train_manifest,
+                config=config,
+                repo_root=REPO,
+                run_target=this_host(),
+            )
+        except (HeldOutViolation, ShardContractViolation) as exc:
+            raise JobLoraRefusal(str(exc)) from exc
+
+    prereg_path = cfg.prereg
+    if prereg_path is None and effective_shard_dir is not None:
+        prereg_path = cfg.registration
+    try:
+        run_training_preflight(
+            train_shards=effective_shard_dir if effective_shard_dir is not None else cfg.rows_dir,
+            benchmark_targets=cfg.preflight_targets,
+            repo_root=REPO,
+            run_target=this_host(),
+            manifest=cfg.train_manifest,
+            prereg=prereg_path,
+            shard_dir=effective_shard_dir,
+            train_data_bin=cfg.train_data_bin,
+            preflight_bin=cfg.preflight_bin,
+            prereg_bind_bin=cfg.prereg_bind_bin,
+        )
+    except PreflightRefusal as exc:
+        raise JobLoraRefusal(str(exc)) from exc
 
 
 def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[str]:
@@ -1840,6 +1904,7 @@ def run(
     """Admit, then run one mode. Returns the terminal row."""
     if cfg.mode == "train":
         refuse_held_out_paths(cfg.rows_dir, cfg.out, *(p for p in [cfg.prior_ledger] if p))
+        admit_training_inputs(cfg)
     reg = load_registration(cfg.registration)
     adm = admit_rows(cfg.rows_dir, reg)
     departures = check_config(cfg, reg, adm)
@@ -2092,6 +2157,25 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--prior-ledger", type=Path, default=None,
         help="quick2 seeds 1 and 2: the ledger holding the prior seeds and the projection",
     )
+    p.add_argument(
+        "--shard-dir", type=Path, default=None,
+        help="optional shard directory admitted via open_training_data and assert_shard_trainable",
+    )
+    p.add_argument(
+        "--train-manifest", type=Path, default=None,
+        help="train manifest paired with --shard-dir (required when reading shards)",
+    )
+    p.add_argument(
+        "--preflight-target", action="append", default=[], metavar="NAME=FILE",
+        help="benchmark target passed to qd-train-data --target NAME=FILE (repeatable)",
+    )
+    p.add_argument(
+        "--prereg", type=Path, default=None,
+        help="preregistration JSON bound via qd-prereg-bind before training",
+    )
+    p.add_argument("--train-data-bin", type=Path, default=None)
+    p.add_argument("--preflight-bin", type=Path, default=None)
+    p.add_argument("--prereg-bind-bin", type=Path, default=None)
     return p.parse_args(argv)
 
 
@@ -2150,6 +2234,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         adapter_sha256=a.adapter_sha256,
         reference_vec=a.reference_vec,
         prior_ledger=a.prior_ledger,
+        shard_dir=a.shard_dir,
+        train_manifest=a.train_manifest,
+        preflight_targets=tuple(a.preflight_target),
+        prereg=a.prereg,
+        train_data_bin=a.train_data_bin,
+        preflight_bin=a.preflight_bin,
+        prereg_bind_bin=a.prereg_bind_bin,
     )
     row = run(cfg)
     print(json.dumps(row, indent=2, sort_keys=True))

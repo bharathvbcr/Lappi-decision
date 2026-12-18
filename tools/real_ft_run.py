@@ -205,6 +205,7 @@ from qd_train.artifacts import (
     ShardHeader,
 )
 from qd_train.calibration_fit import ece_gate, letters_key
+from qd_train.data_access import PreflightRefusal, run_training_preflight
 from qd_train.eval_harness import (
     degenerate_head_check,
     permutation_consistency_state,
@@ -5138,6 +5139,23 @@ def corpus_facts(
         train_manifest_sha256=manifest_sha256,
         val_without_train=raw.get("val_without_train"),
     )
+
+
+def check_allow_not_run_snapshot_allowed(
+    *, allow_not_run_snapshot: bool, quick: bool
+) -> None:
+    """Refuse ``--allow-not-run-snapshot`` on any promotable (non-``--quick``) run.
+
+    Non-promotable ``--quick`` runs may pass ``--allow-not-run-snapshot`` for the manifest
+    snapshot check, but they still cannot bypass ``run_training_preflight`` (``qd-train-data``
+    hygiene tiers, ``qd-preflight``, and ``qd-prereg-bind``).
+    """
+    if allow_not_run_snapshot and not quick:
+        raise PreflightRefusal(
+            "REFUSED: --allow-not-run-snapshot is forbidden on promotable runs (runs without "
+            "--quick). Pass --quick for a non-promotable diagnostic run, or rebuild a verified "
+            "data snapshot. Even with --quick, qd-train-data hygiene tiers cannot be bypassed."
+        )
 
 
 def check_snapshot_admitted(
@@ -11389,11 +11407,33 @@ def main(argv: list[str] | None = None) -> int:
         "--allow-not-run-snapshot", action="store_true",
         help=(
             "train on a shard set whose train manifest's snapshot status is not_run (for example a "
-            "near-duplicate search that hit its bound). Refused without this flag, as by "
-            "qd_train.data_access.open_training_data and Rust's open_training_manifest; with it, "
-            "the reason is a quick reason in the row. A snapshot that ran and failed is refused "
-            "whatever this says"
+            "near-duplicate search that hit its bound). Refused on promotable runs (requires "
+            "--quick), and never bypasses the shared qd-train-data / qd-preflight gate. A "
+            "snapshot that ran and failed is refused whatever this says"
         ),
+    )
+    parser.add_argument(
+        "--preflight-target", action="append", default=[], metavar="NAME=FILE",
+        help=(
+            "benchmark target passed to qd-train-data --target NAME=FILE before training "
+            "(repeatable; required for training runs)"
+        ),
+    )
+    parser.add_argument(
+        "--prereg", type=Path, default=None,
+        help="preregistration JSON bound via qd-prereg-bind before training",
+    )
+    parser.add_argument(
+        "--train-data-bin", type=Path, default=None,
+        help="optional override path to the qd-train-data binary",
+    )
+    parser.add_argument(
+        "--preflight-bin", type=Path, default=None,
+        help="optional override path to the qd-preflight binary",
+    )
+    parser.add_argument(
+        "--prereg-bind-bin", type=Path, default=None,
+        help="optional override path to the qd-prereg-bind binary",
     )
     parser.add_argument(
         "--exclude-identity-keys", type=Path, default=None,
@@ -12282,6 +12322,34 @@ def main(argv: list[str] | None = None) -> int:
     # set's rows follows the run's data rules (below).
     config = DataConfig.legacy_v5()
     shard_dir = args.out / "shards" / "train"
+    # Restrict --allow-not-run-snapshot to non-promotable (--quick) runs before opening any
+    # shards or initializing the GPU, and always run the shared preflight gate on training runs
+    # (never bypassed by --allow-not-run-snapshot).
+    check_allow_not_run_snapshot_allowed(
+        allow_not_run_snapshot=args.allow_not_run_snapshot,
+        quick=args.quick,
+    )
+    is_training_run = (
+        args.needle_predictions_out is None
+        and args.score_checkpoint is None
+        and args.score_plan is None
+    )
+    if is_training_run:
+        from qd_train.pool_rule import this_host
+
+        train_manifest_path = args.out / "data" / "pool" / "train.json"
+        run_training_preflight(
+            train_shards=shard_dir,
+            benchmark_targets=args.preflight_target,
+            repo_root=REPO,
+            run_target=this_host(),
+            manifest=train_manifest_path if train_manifest_path.is_file() else None,
+            prereg=args.prereg,
+            shard_dir=shard_dir,
+            train_data_bin=args.train_data_bin,
+            preflight_bin=args.preflight_bin,
+            prereg_bind_bin=args.prereg_bind_bin,
+        )
     # Resolved once, and the same string is used for both halves below. --rev is what this
     # tool RECONSTRUCTS its labels at, so it is exactly the revision the shard set has to
     # have been built from -- and the two would silently disagree if one of them peeled a
