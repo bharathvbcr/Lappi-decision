@@ -53,19 +53,49 @@ pub const READINGS: [&str; 6] = [
 
 /// High-confidence credential prefixes. A backstop, not a redactor: the app redacts before it
 /// writes, and a line that still carries one of these is refused whole.
-const SECRET_PREFIXES: [&str; 12] = [
+const SECRET_PREFIXES: [&str; 24] = [
     "sk-ant-",
     "sk-proj-",
+    "sk-svcacct-",
     "ghp_",
     "gho_",
     "ghs_",
+    "ghu_",
+    "ghr_",
     "github_pat_",
     "glpat-",
     "xoxb-",
     "xoxp-",
+    "xapp-",
     "AKIA",
+    "ASIA",
     "AIza",
+    "sk_live_",
+    "rk_live_",
+    "whsec_",
+    "hf_",
+    "npm_",
+    "pypi-",
+    "SG.",
     "-----BEGIN",
+];
+
+/// Database and broker URL schemes screened for embedded passwords.
+const DB_URL_SCHEMES: [&str; 14] = [
+    "postgres",
+    "postgresql",
+    "mysql",
+    "mariadb",
+    "mongodb",
+    "mongodb+srv",
+    "redis",
+    "rediss",
+    "amqp",
+    "amqps",
+    "mssql",
+    "sqlserver",
+    "cockroachdb",
+    "clickhouse",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -423,13 +453,21 @@ fn check_lappi(lappi: &Map<String, Value>) -> Result<String, RecordError> {
     Ok(reading.to_string())
 }
 
-/// The first credential-shaped prefix in `s`: one of [`SECRET_PREFIXES`] at a word boundary (a
-/// prefix inside a word, `TASKAKIA`, is not a credential's start) followed by at least twelve
-/// token characters (a PEM header needs none). Every occurrence is considered, so a benign
-/// first hit does not hide a real later one. The one screen: `qd-prep commit-type` screens commit
-/// diffs with this function rather than carrying a second pattern set.
+/// The first credential-shaped prefix or structured secret category in `s`:
+///
+/// 1. One of [`SECRET_PREFIXES`] at a word boundary (a prefix inside a word, `TASKAKIA`, is not a
+///    credential's start) followed by at least twelve token characters (a PEM header needs none;
+///    dotted prefixes such as `SG.` allow dots in their body).
+/// 2. Pure-`std` structured detectors returning static category labels (`"jwt"`, `"bearer"`,
+///    `"db-url-cred"`, `"kv-secret"`) with placeholder guards so template configs do not trigger
+///    false drops.
+///
+/// Every occurrence is considered, so a benign or placeholder first hit does not hide a real later
+/// one. The one screen: `qd-prep commit-type` and the job-posting pools screen text with this
+/// function rather than carrying a second pattern set.
 pub fn secret_like_prefix(s: &str) -> Option<&'static str> {
     for prefix in SECRET_PREFIXES {
+        let allow_dot = prefix.contains('.');
         for (at, _) in s.match_indices(prefix) {
             let boundary = at == 0
                 || !s[..at]
@@ -440,12 +478,440 @@ pub fn secret_like_prefix(s: &str) -> Option<&'static str> {
             let long_enough = prefix.starts_with("-----")
                 || body
                     .chars()
-                    .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+                    .take_while(|c| {
+                        c.is_ascii_alphanumeric()
+                            || *c == '_'
+                            || *c == '-'
+                            || (allow_dot && *c == '.')
+                    })
                     .count()
                     >= 12;
             if boundary && long_enough {
                 return Some(prefix);
             }
+        }
+    }
+    if let Some(kind) = detect_jwt(s) {
+        return Some(kind);
+    }
+    if let Some(kind) = detect_bearer(s) {
+        return Some(kind);
+    }
+    if let Some(kind) = detect_db_url_cred(s) {
+        return Some(kind);
+    }
+    detect_kv_secret(s)
+}
+
+fn is_word_boundary_before(s: &str, at: usize) -> bool {
+    at == 0
+        || !s[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric())
+}
+
+fn is_base64url_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '-' || c == '_'
+}
+
+fn is_placeholder(val: &str) -> bool {
+    if val.is_empty() {
+        return true;
+    }
+    if (val.starts_with('<') && val.ends_with('>'))
+        || (val.starts_with("{{") && val.ends_with("}}"))
+        || (val.starts_with("${") && val.ends_with('}'))
+    {
+        return true;
+    }
+    if let Some(rest) = val.strip_prefix('$') {
+        let mut chars = rest.chars();
+        if matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            return true;
+        }
+    }
+    let bytes = val.as_bytes();
+    if bytes.len() >= 3 && bytes.iter().all(|&b| b == bytes[0]) {
+        return true;
+    }
+    let lower = val.to_ascii_lowercase();
+    if lower.contains("redacted")
+        || lower.contains("changeme")
+        || lower.contains("change_me")
+        || lower.contains("change-me")
+        || lower.contains("placeholder")
+        || lower.starts_with("your_")
+        || lower.starts_with("your-")
+        || lower.starts_with("replace_")
+        || lower.starts_with("replace-")
+        || lower.starts_with("insert_")
+        || lower.starts_with("insert-")
+    {
+        return true;
+    }
+    let trimmed = lower.trim_matches(|c| matches!(c, '[' | ']' | '<' | '>'));
+    matches!(
+        trimmed,
+        "pass"
+            | "password"
+            | "pwd"
+            | "secret"
+            | "token"
+            | "key"
+            | "apikey"
+            | "api_key"
+            | "api-key"
+            | "example"
+            | "sample"
+            | "dummy"
+            | "fake"
+            | "test"
+            | "none"
+            | "null"
+            | "todo"
+            | "tbd"
+            | "fixme"
+            | "xxx"
+            | "xxxx"
+    )
+}
+
+/// Three-segment base64url JWT starting with `eyJ` at a word boundary.
+fn detect_jwt(s: &str) -> Option<&'static str> {
+    const MIN_SEGMENT_LEN: usize = 10;
+    for (at, _) in s.match_indices("eyJ") {
+        if !is_word_boundary_before(s, at) {
+            continue;
+        }
+        let rest = &s[at..];
+        let seg1_len = rest
+            .char_indices()
+            .take_while(|&(_, c)| is_base64url_char(c))
+            .map(|(i, c)| i + c.len_utf8())
+            .last()
+            .unwrap_or(0);
+        if seg1_len < MIN_SEGMENT_LEN {
+            continue;
+        }
+        let Some(after_dot1) = rest[seg1_len..].strip_prefix('.') else {
+            continue;
+        };
+        let seg2_len = after_dot1
+            .char_indices()
+            .take_while(|&(_, c)| is_base64url_char(c))
+            .map(|(i, c)| i + c.len_utf8())
+            .last()
+            .unwrap_or(0);
+        if seg2_len < MIN_SEGMENT_LEN {
+            continue;
+        }
+        let Some(after_dot2) = after_dot1[seg2_len..].strip_prefix('.') else {
+            continue;
+        };
+        let seg3_len = after_dot2
+            .char_indices()
+            .take_while(|&(_, c)| is_base64url_char(c))
+            .map(|(i, c)| i + c.len_utf8())
+            .last()
+            .unwrap_or(0);
+        if seg3_len < MIN_SEGMENT_LEN {
+            continue;
+        }
+        let seg1 = &rest[..seg1_len];
+        let seg2 = &after_dot1[..seg2_len];
+        let seg3 = &after_dot2[..seg3_len];
+        if !is_placeholder(seg1) && !is_placeholder(seg2) && !is_placeholder(seg3) {
+            return Some("jwt");
+        }
+    }
+    None
+}
+
+/// Extracts an unquoted token starting at the beginning of `s`, keeping balanced `{...}` intact
+/// so `${VAR}` and `{{TEMPLATE}}` placeholders are passed whole to [`is_placeholder`].
+fn extract_unquoted_token(s: &str) -> &str {
+    let mut brace_depth = 0usize;
+    let mut end = s.len();
+    for (i, c) in s.char_indices() {
+        if c == '{' {
+            brace_depth += 1;
+            continue;
+        }
+        if c == '}' {
+            if brace_depth > 0 {
+                brace_depth -= 1;
+                continue;
+            }
+            end = i;
+            break;
+        }
+        if c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ',' | ';' | ')' | ']' | '#') {
+            end = i;
+            break;
+        }
+    }
+    &s[..end]
+}
+
+/// Case-insensitive `Authorization: Bearer <token>` header (including quoted JSON/JS forms).
+fn detect_bearer(s: &str) -> Option<&'static str> {
+    const AUTH: &[u8] = b"authorization";
+    const BEARER: &[u8] = b"bearer";
+    const MIN_TOKEN_CHARS: usize = 16;
+
+    let bytes = s.as_bytes();
+    if bytes.len() < AUTH.len() + BEARER.len() + 2 {
+        return None;
+    }
+    for i in 0..=bytes.len() - AUTH.len() {
+        if !bytes[i..i + AUTH.len()].eq_ignore_ascii_case(AUTH) {
+            continue;
+        }
+        if !is_word_boundary_before(s, i) {
+            continue;
+        }
+        let mut p = i + AUTH.len();
+        if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+            p += 1;
+        }
+        while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+            p += 1;
+        }
+        if p >= bytes.len() || !matches!(bytes[p], b':' | b'=') {
+            continue;
+        }
+        p += 1;
+        while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+            p += 1;
+        }
+        if p < bytes.len() && matches!(bytes[p], b'"' | b'\'') {
+            p += 1;
+        }
+        if p + BEARER.len() > bytes.len()
+            || !bytes[p..p + BEARER.len()].eq_ignore_ascii_case(BEARER)
+        {
+            continue;
+        }
+        p += BEARER.len();
+        let ws_start = p;
+        while p < bytes.len() && matches!(bytes[p], b' ' | b'\t') {
+            p += 1;
+        }
+        if p == ws_start {
+            continue;
+        }
+        let token = extract_unquoted_token(&s[p..]);
+        if token.chars().count() >= MIN_TOKEN_CHARS && !is_placeholder(token) {
+            return Some("bearer");
+        }
+    }
+    None
+}
+
+/// Database or broker URL with an embedded non-empty, non-placeholder password.
+fn detect_db_url_cred(s: &str) -> Option<&'static str> {
+    let bytes = s.as_bytes();
+    for (at, _) in s.match_indices("://") {
+        let mut scheme_start = at;
+        while scheme_start > 0 {
+            let b = bytes[scheme_start - 1];
+            if b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.') {
+                scheme_start -= 1;
+            } else {
+                break;
+            }
+        }
+        if scheme_start == at || !is_word_boundary_before(s, scheme_start) {
+            continue;
+        }
+        let scheme = &s[scheme_start..at];
+        if !DB_URL_SCHEMES
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+        {
+            continue;
+        }
+        let after = &s[at + 3..];
+        let auth_end = after
+            .char_indices()
+            .find(|&(_, c)| {
+                c.is_whitespace() || matches!(c, '/' | '?' | '#' | '"' | '\'' | '`' | ',' | ';')
+            })
+            .map(|(i, _)| i)
+            .unwrap_or(after.len());
+        let authority = &after[..auth_end];
+        let Some((userinfo, host)) = authority.rsplit_once('@') else {
+            continue;
+        };
+        if host.is_empty() {
+            continue;
+        }
+        let Some((_, pass)) = userinfo.split_once(':') else {
+            continue;
+        };
+        if !pass.is_empty() && !is_placeholder(pass) {
+            return Some("db-url-cred");
+        }
+    }
+    None
+}
+
+fn is_sensitive_key(key: &str) -> bool {
+    if key.is_empty() {
+        return false;
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for c in key.chars() {
+        if c == '_' || c == '-' {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            prev_lower = false;
+            continue;
+        }
+        if prev_lower && c.is_ascii_uppercase() && !cur.is_empty() {
+            words.push(std::mem::take(&mut cur));
+        }
+        cur.push(c.to_ascii_lowercase());
+        prev_lower = c.is_ascii_lowercase();
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    let Some(last) = words.last().map(String::as_str) else {
+        return false;
+    };
+    if matches!(last, "password" | "passwd" | "secret" | "token") {
+        return true;
+    }
+    if last == "key"
+        && words.len() >= 2
+        && matches!(
+            words[words.len() - 2].as_str(),
+            "api"
+                | "secret"
+                | "access"
+                | "private"
+                | "signing"
+                | "encryption"
+                | "master"
+                | "auth"
+                | "client"
+                | "service"
+        )
+    {
+        return true;
+    }
+    matches!(
+        last,
+        "apikey"
+            | "apisecret"
+            | "secretkey"
+            | "accesskey"
+            | "privatekey"
+            | "clientsecret"
+            | "authtoken"
+            | "accesstoken"
+            | "refreshtoken"
+            | "apitoken"
+            | "bearertoken"
+            | "secrettoken"
+            | "dbpassword"
+    )
+}
+
+fn is_non_secret_code_expr(val: &str) -> bool {
+    val.contains('(')
+        || val.starts_with("http://")
+        || val.starts_with("https://")
+        || val.starts_with("process.env.")
+        || val.starts_with("os.environ")
+        || val.starts_with("std::env")
+        || val.starts_with("./")
+        || val.starts_with("../")
+}
+
+/// Sensitive key-value assignments (`=`, `:`, `:=`) with at least 16 non-whitespace value chars.
+fn detect_kv_secret(s: &str) -> Option<&'static str> {
+    const MIN_VALUE_CHARS: usize = 16;
+    let bytes = s.as_bytes();
+    for (i, &b) in bytes.iter().enumerate() {
+        let sep_start = match b {
+            b'=' => {
+                if (i > 0 && matches!(bytes[i - 1], b'=' | b'!' | b'<' | b'>'))
+                    || (i + 1 < bytes.len() && matches!(bytes[i + 1], b'=' | b'>'))
+                {
+                    continue;
+                }
+                if i > 0 && bytes[i - 1] == b':' {
+                    i - 1
+                } else {
+                    i
+                }
+            }
+            b':' => {
+                if (i > 0 && bytes[i - 1] == b':')
+                    || (i + 1 < bytes.len() && matches!(bytes[i + 1], b':' | b'/' | b'='))
+                {
+                    continue;
+                }
+                i
+            }
+            _ => continue,
+        };
+
+        let mut left = sep_start;
+        while left > 0 && matches!(bytes[left - 1], b' ' | b'\t') {
+            left -= 1;
+        }
+        if left > 0 && matches!(bytes[left - 1], b'"' | b'\'') {
+            left -= 1;
+        }
+        let key_end = left;
+        while left > 0
+            && (bytes[left - 1].is_ascii_alphanumeric() || matches!(bytes[left - 1], b'_' | b'-'))
+        {
+            left -= 1;
+        }
+        let key = &s[left..key_end];
+        if !is_sensitive_key(key) {
+            continue;
+        }
+
+        let mut right = i + 1;
+        while right < bytes.len() && matches!(bytes[right], b' ' | b'\t') {
+            right += 1;
+        }
+        if right >= bytes.len() {
+            continue;
+        }
+
+        let val = if matches!(bytes[right], b'"' | b'\'' | b'`') {
+            let quote = bytes[right] as char;
+            let inner = &s[right + 1..];
+            let Some(close) = inner.find(quote) else {
+                continue;
+            };
+            let quoted = &inner[..close];
+            if quoted.chars().any(char::is_whitespace) {
+                continue;
+            }
+            quoted
+        } else {
+            let unquoted = extract_unquoted_token(&s[right..]);
+            if is_non_secret_code_expr(unquoted) {
+                continue;
+            }
+            unquoted
+        };
+
+        if val.chars().count() >= MIN_VALUE_CHARS && !is_placeholder(val) {
+            return Some("kv-secret");
         }
     }
     None
