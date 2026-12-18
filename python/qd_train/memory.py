@@ -369,29 +369,39 @@ class ModelSpec:
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("a model spec must name the model it describes")
-        for field_name in (
+        if self.n_full_attention_layers < 0 or self.n_linear_attention_layers < 0:
+            raise ValueError("layer counts must be non-negative")
+        if self.n_full_attention_layers + self.n_linear_attention_layers == 0:
+            raise ValueError("a model with no layers has no step to estimate")
+        positive_fields = [
             "hidden_size",
             "intermediate_size",
             "q_heads",
             "kv_heads",
             "head_dim",
+            "vocab_size",
+            "params_total",
+            "params_embedding",
+        ]
+        linear_fields = (
             "linear_heads",
             "linear_head_dim",
             "linear_value_heads",
             "linear_value_head_dim",
-            "vocab_size",
-            "params_total",
-            "params_embedding",
             "recurrent_state_bytes",
-        ):
+        )
+        if self.n_linear_attention_layers > 0:
+            positive_fields.extend(linear_fields)
+        for field_name in positive_fields:
             value = getattr(self, field_name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{field_name} must be a positive int, got {value!r}")
-        if self.n_full_attention_layers < 0 or self.n_linear_attention_layers < 0:
-            raise ValueError("layer counts must be non-negative")
-        if self.n_full_attention_layers + self.n_linear_attention_layers == 0:
-            raise ValueError("a model with no layers has no step to estimate")
-        if self.linear_value_heads % self.linear_heads:
+        if self.n_linear_attention_layers == 0:
+            for field_name in linear_fields:
+                value = getattr(self, field_name)
+                if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                    raise ValueError(f"{field_name} must be a non-negative int, got {value!r}")
+        elif self.linear_value_heads % self.linear_heads:
             # transformers repeats q and k across the value heads (num_v // num_k); a ratio
             # that is not whole is a layer no kernel here runs.
             raise ValueError(
@@ -421,9 +431,17 @@ class ModelSpec:
         if not isinstance(vocab_size, int) or isinstance(vocab_size, bool) or vocab_size <= 0:
             raise ValueError(f"vocab_size must be a positive int, got {vocab_size!r}")
         if not self.tied_embedding:
-            # An untied head is a second [V, H] matrix the remap would have to cut too, and
-            # nothing here cuts it: load_text_tower refuses an untied checkpoint. Budgeting
-            # one cut would describe a run nobody can launch.
+            if self.n_linear_attention_layers == 0:
+                # Pure dense untied checkpoints (e.g. Qwen3-8B) carry both embed_tokens
+                # and lm_head, so remapping slices both [V, H] matrices together.
+                return (
+                    self.params_total
+                    - 2 * self.params_embedding
+                    + 2 * vocab_size * self.hidden_size
+                )
+            # An untied hybrid head is a second [V, H] matrix the remap would have to cut too,
+            # and nothing here cuts it: load_text_tower refuses an untied Qwen 3.5 checkpoint.
+            # Budgeting one cut would describe a run nobody can launch.
             raise ValueError(
                 f"{self.name} has an untied output head; a remapped vocabulary is budgeted "
                 "only for a tied embedding, the only kind the trainer loads"
@@ -471,6 +489,9 @@ QWEN3_5_2B_TEXT: Final[ModelSpec] = ModelSpec(
 #: ``model.language_model.`` (320), ``model.visual.`` (297) and ``mtp.`` (15) partition all
 #: 632 tensors with nothing left over. ``qd_train.backbone`` loads exactly this prefix.
 TEXT_PREFIX: Final[str] = "model.language_model."
+
+#: The prefix for pure dense Qwen 3 checkpoints (`Qwen3ForCausalLM` / `Qwen3Model`).
+DENSE_TEXT_PREFIX: Final[str] = "model."
 
 #: Where a checkpoint stores an output head of its own -- only when it is untied.
 _HEAD_PREFIX: Final[str] = "lm_head."
@@ -819,11 +840,235 @@ def head_is_tied(config: Mapping[str, Any], tensor_names: Iterable[str], *, wher
     )
 
 
-def _config_field(text: Mapping[str, Any], key: str, kind: type, *, where: str) -> Any:
+#: Fail-closed key allowlists mirroring `ojas/ojas-qwen35/src/config.rs::refuse_unknown_keys`.
+#: Any key outside these sets (including sparse MoE keys such as `num_experts`,
+#: `moe_intermediate_size`, `decoder_sparse_step`, `num_experts_per_tok`) is refused.
+_QWEN35_ROOT_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "architectures",
+        "dtype",
+        "image_token_id",
+        "model_type",
+        "text_config",
+        "tie_word_embeddings",
+        "torch_dtype",
+        "transformers_version",
+        "video_token_id",
+        "vision_config",
+        "vision_end_token_id",
+        "vision_start_token_id",
+    }
+)
+
+_QWEN35_TEXT_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "architectures",
+        "attention_bias",
+        "attention_dropout",
+        "attn_output_gate",
+        "bos_token_id",
+        "dtype",
+        "eos_token_id",
+        "full_attention_interval",
+        "head_dim",
+        "hidden_act",
+        "hidden_size",
+        "initializer_range",
+        "intermediate_size",
+        "layer_types",
+        "linear_conv_kernel_dim",
+        "linear_key_head_dim",
+        "linear_num_key_heads",
+        "linear_num_value_heads",
+        "linear_value_head_dim",
+        "mamba_ssm_dtype",
+        "max_position_embeddings",
+        "mlp_only_layers",
+        "model_type",
+        "mtp_num_hidden_layers",
+        "mtp_use_dedicated_embeddings",
+        "num_attention_heads",
+        "num_hidden_layers",
+        "num_key_value_heads",
+        "pad_token_id",
+        "partial_rotary_factor",
+        "rms_norm_eps",
+        "rope_parameters",
+        "rope_scaling",
+        "rope_theta",
+        "rope_type",
+        "tie_word_embeddings",
+        "torch_dtype",
+        "transformers_version",
+        "use_cache",
+        "vocab_size",
+    }
+)
+
+_QWEN3_DENSE_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "architectures",
+        "attention_bias",
+        "attention_dropout",
+        "attn_output_gate",
+        "bos_token_id",
+        "dtype",
+        "eos_token_id",
+        "head_dim",
+        "hidden_act",
+        "hidden_size",
+        "id2label",
+        "initializer_range",
+        "intermediate_size",
+        "label2id",
+        "layer_types",
+        "max_position_embeddings",
+        "max_window_layers",
+        "mlp_bias",
+        "mlp_only_layers",
+        "model_max_length",
+        "model_type",
+        "num_attention_heads",
+        "num_hidden_layers",
+        "num_key_value_heads",
+        "num_labels",
+        "output_attentions",
+        "output_hidden_states",
+        "pad_token_id",
+        "pretraining_tp",
+        "return_dict",
+        "rms_norm_eps",
+        "rope_parameters",
+        "rope_scaling",
+        "rope_theta",
+        "sliding_window",
+        "tie_word_embeddings",
+        "torch_dtype",
+        "transformers_version",
+        "use_cache",
+        "use_sliding_window",
+        "vocab_size",
+        "_name_or_path",
+    }
+)
+
+_ROPE_PARAMS_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "mrope_interleaved",
+        "mrope_section",
+        "partial_rotary_factor",
+        "rope_theta",
+        "rope_type",
+    }
+)
+
+
+def _refuse_unknown_keys(
+    obj: Mapping[str, Any], allowed: frozenset[str], *, where: str, scope: str
+) -> None:
+    """Fail-closed key allowlist check matching `ojas-qwen35/src/config.rs::refuse_unknown_keys`."""
+    unknown = sorted(k for k in obj if k not in allowed)
+    if unknown:
+        raise CheckpointRefused(
+            f"{where}: {scope}.{unknown[0]} is an unrecognized or unsupported config key "
+            f"(all unknown: {unknown[:8]}); refusing rather than ignoring it"
+        )
+
+
+def validate_config_keys(config: Mapping[str, Any], *, where: str) -> str:
+    """Validate `config.json` fail-closed and return ``"qwen3"`` or ``"qwen3_5"``.
+
+    Refuses unknown keys and sparse MoE keys (`num_experts`, `moe_intermediate_size`,
+    `decoder_sparse_step`, `num_experts_per_tok`, etc.) at every object level before any
+    weights are read or allocated.
+    """
+    if not isinstance(config, Mapping):
+        raise CheckpointRefused(f"{where}: config.json root is not an object")
+
+    text_cfg = config.get("text_config")
+    model_type = config.get("model_type")
+
+    if text_cfg is not None:
+        if not isinstance(text_cfg, Mapping):
+            raise CheckpointRefused(f"{where}: config.text_config is not an object")
+        _refuse_unknown_keys(config, _QWEN35_ROOT_ALLOWED, where=where, scope="config")
+        if model_type is not None and model_type != "qwen3_5":
+            raise CheckpointRefused(
+                f"{where}: config.model_type is {model_type!r}; expected 'qwen3_5' with text_config"
+            )
+        _refuse_unknown_keys(text_cfg, _QWEN35_TEXT_ALLOWED, where=where, scope="text_config")
+        text_model_type = text_cfg.get("model_type")
+        if text_model_type is not None and text_model_type != "qwen3_5_text":
+            raise CheckpointRefused(
+                f"{where}: text_config.model_type is {text_model_type!r}; expected 'qwen3_5_text'"
+            )
+        rope_params = text_cfg.get("rope_parameters")
+        if isinstance(rope_params, Mapping):
+            _refuse_unknown_keys(
+                rope_params, _ROPE_PARAMS_ALLOWED, where=where, scope="text_config.rope_parameters"
+            )
+        return "qwen3_5"
+
+    if model_type == "qwen3":
+        _refuse_unknown_keys(config, _QWEN3_DENSE_ALLOWED, where=where, scope="config")
+        archs = config.get("architectures")
+        if archs is not None and (
+            not isinstance(archs, list)
+            or not all(
+                isinstance(a, str) and a in ("Qwen3ForCausalLM", "Qwen3Model") for a in archs
+            )
+        ):
+            raise CheckpointRefused(
+                f"{where}: config.architectures {archs!r} is not supported for qwen3 dense; "
+                "expected ['Qwen3ForCausalLM'] or ['Qwen3Model']"
+            )
+        if config.get("attn_output_gate") is True:
+            raise CheckpointRefused(
+                f"{where}: config.attn_output_gate=true is not supported for qwen3 dense"
+            )
+        if config.get("attention_bias") is True:
+            raise CheckpointRefused(
+                f"{where}: config.attention_bias=true is not supported for qwen3 dense"
+            )
+        if config.get("mlp_bias") is True:
+            raise CheckpointRefused(
+                f"{where}: config.mlp_bias=true is not supported for qwen3 dense"
+            )
+        hidden_act = config.get("hidden_act")
+        if hidden_act is not None and hidden_act != "silu":
+            raise CheckpointRefused(
+                f"{where}: config.hidden_act={hidden_act!r} is not supported; expected 'silu'"
+            )
+        if config.get("use_sliding_window") is True or config.get("sliding_window") is not None:
+            raise CheckpointRefused(
+                f"{where}: sliding window attention is not supported for qwen3 dense"
+            )
+        mlp_only = config.get("mlp_only_layers")
+        if mlp_only:
+            raise CheckpointRefused(
+                f"{where}: non-empty mlp_only_layers is not supported for qwen3 dense"
+            )
+        rope_params = config.get("rope_parameters")
+        if isinstance(rope_params, Mapping):
+            _refuse_unknown_keys(
+                rope_params, _ROPE_PARAMS_ALLOWED, where=where, scope="config.rope_parameters"
+            )
+        return "qwen3"
+
+    raise CheckpointRefused(
+        f"{where}: config.json has no text_config object and model_type is {model_type!r}. "
+        "Expected a Qwen3.5 conditional-generation checkpoint ('qwen3_5' with text_config) "
+        "or a pure dense Qwen 3 checkpoint ('qwen3')."
+    )
+
+
+def _config_field(
+    text: Mapping[str, Any], key: str, kind: type, *, where: str, scope: str = "text_config"
+) -> Any:
     value = text.get(key)
     if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
         raise CheckpointRefused(
-            f"{where}: text_config.{key} is {value!r}, not a {kind.__name__}. A spec built "
+            f"{where}: {scope}.{key} is {value!r}, not a {kind.__name__}. A spec built "
             "on a default here would describe a model nobody read."
         )
     return value
@@ -833,14 +1078,9 @@ def spec_from_checkpoint(snapshot: Path) -> ModelSpec:
     """A [`ModelSpec`] measured from a checkpoint on disk rather than taken from a constant.
 
     The parameter count is summed over the text tower's tensors and, when the head is untied,
-    the head's -- read off the safetensors headers, not derived from the config. The
-    architecture is read from ``config.json``'s ``text_config``, and every field is required:
-    nothing here falls back to a default, because a defaulted head count or tie is exactly
-    how a 2B-shaped budget gets applied to a 4B. ``tests/test_memory.py`` checks that the 2B
-    snapshot reproduces [`QWEN3_5_2B_TEXT`] field for field.
-
-    It describes an untied head too (the 9B's), so a budget can be computed for it; loading
-    one is ``qd_train.backbone``'s refusal, not this function's.
+    the head's -- read off the safetensors headers, not derived from the config. Supports both
+    Qwen 3.5 hybrid (`text_config`, `model.language_model.`) and pure dense Qwen 3
+    (`model_type == "qwen3"`, `model.`), refusing unknown or sparse MoE keys fail-closed.
     """
     snapshot = Path(snapshot)
     where = str(snapshot)
@@ -848,13 +1088,84 @@ def spec_from_checkpoint(snapshot: Path) -> ModelSpec:
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CheckpointRefused(f"{where}: config.json is unreadable: {exc}") from exc
-    text = config.get("text_config") if isinstance(config, dict) else None
-    if not isinstance(text, dict):
-        raise CheckpointRefused(
-            f"{where}: config.json has no text_config object. This describes the text tower "
-            "of a Qwen3.5 conditional-generation checkpoint."
-        )
+
+    family = validate_config_keys(config, where=where)
     index = checkpoint_tensor_index(snapshot)
+    model_dir = snapshot.parent.parent.name
+
+    if family == "qwen3":
+        known_dense = (DENSE_TEXT_PREFIX, _HEAD_PREFIX)
+        unknown = sorted(name for name in index if not name.startswith(known_dense))
+        if unknown:
+            raise CheckpointRefused(
+                f"{where}: {len(unknown)} tensor(s) under a prefix this module has not seen "
+                f"({unknown[:4]}). Counting them or dropping them would be a guess."
+            )
+        tied = head_is_tied(config, index, where=where)
+
+        def need_dense_int(key: str) -> int:
+            return int(_config_field(config, key, int, where=where, scope="config"))
+
+        vocab, hidden = need_dense_int("vocab_size"), need_dense_int("hidden_size")
+        embedding_name = DENSE_TEXT_PREFIX + "embed_tokens.weight"
+        embedding_shape = index[embedding_name][1] if embedding_name in index else None
+        if embedding_shape != (vocab, hidden):
+            raise CheckpointRefused(
+                f"{where}: {embedding_name} is {embedding_shape}, "
+                f"and config says ({vocab}, {hidden})"
+            )
+        if not tied:
+            head_name = _HEAD_PREFIX + "weight"
+            head_shape = index[head_name][1] if head_name in index else None
+            if head_shape != (vocab, hidden):
+                raise CheckpointRefused(
+                    f"{where}: {head_name} is {head_shape}, and config says ({vocab}, {hidden})"
+                )
+        n_layers = need_dense_int("num_hidden_layers")
+        layer_types = config.get("layer_types")
+        if layer_types is not None:
+            if not isinstance(layer_types, list) or len(layer_types) != n_layers:
+                raise CheckpointRefused(
+                    f"{where}: config.layer_types must have {n_layers} entries, got {layer_types!r}"
+                )
+            if not all(t == "full_attention" for t in layer_types):
+                raise CheckpointRefused(
+                    f"{where}: config.layer_types names a non-full_attention layer in qwen3 dense: "
+                    f"{sorted(set(layer_types))}"
+                )
+        q_heads = need_dense_int("num_attention_heads")
+        kv_heads = need_dense_int("num_key_value_heads")
+        head_dim = (
+            need_dense_int("head_dim")
+            if config.get("head_dim") is not None
+            else hidden // q_heads
+        )
+        return ModelSpec(
+            name=f"{model_dir.removeprefix('models--').replace('--', '/')} (dense)",
+            hidden_size=hidden,
+            intermediate_size=need_dense_int("intermediate_size"),
+            n_full_attention_layers=n_layers,
+            n_linear_attention_layers=0,
+            q_heads=q_heads,
+            kv_heads=kv_heads,
+            head_dim=head_dim,
+            attn_output_gate=False,
+            linear_heads=0,
+            linear_head_dim=0,
+            linear_value_heads=0,
+            linear_value_head_dim=0,
+            vocab_size=vocab,
+            params_total=sum(
+                math.prod(shape)
+                for name, (_shard, shape) in index.items()
+                if name.startswith((DENSE_TEXT_PREFIX, _HEAD_PREFIX))
+            ),
+            params_embedding=vocab * hidden,
+            tied_embedding=tied,
+            recurrent_state_bytes=0,
+        )
+
+    text = config["text_config"]
     known = (TEXT_PREFIX, _HEAD_PREFIX, *_DROPPED_PREFIXES)
     unknown = sorted(name for name in index if not name.startswith(known))
     if unknown:
@@ -887,7 +1198,6 @@ def spec_from_checkpoint(snapshot: Path) -> ModelSpec:
             f"{where}: text_config.mamba_ssm_dtype {state_dtype!r} is not one of "
             f"{sorted(_STATE_DTYPE_BYTES)}"
         )
-    model_dir = snapshot.parent.parent.name
     return ModelSpec(
         name=f"{model_dir.removeprefix('models--').replace('--', '/')} (text tower)",
         hidden_size=hidden,
@@ -1034,7 +1344,11 @@ class ActivationModel:
         # Per-layer checkpointing: one boundary tensor per layer plus the model's output,
         # and one layer's activations live at a time while backward recomputes it.
         boundaries = (m.n_layers + 1) * m.hidden_size
-        peak = max(self.linear_layer_elements(m), self.full_layer_elements(m))
+        peak = (
+            max(self.linear_layer_elements(m), self.full_layer_elements(m))
+            if m.n_linear_attention_layers > 0
+            else self.full_layer_elements(m)
+        )
         # Selective: every retained layer keeps its whole set, all at once. Its boundary is
         # already counted above, so this over-counts by one hidden vector per retained
         # layer -- on the side that refuses a run that would have fit, never the other.

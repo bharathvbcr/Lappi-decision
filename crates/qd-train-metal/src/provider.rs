@@ -25,12 +25,11 @@
 use std::path::{Path, PathBuf};
 
 use ojas_core::{Budget, DType, Tensor};
-use ojas_io::SafeTensors;
-use ojas_io::sha256::open_sha256_hex;
+use ojas_io::CheckpointView;
 use ojas_metal::MetalBackend;
 use ojas_model::lora::{LoraConfig, LoraSite};
 use ojas_model::preflight::{Calibration, Point};
-use ojas_model::qwen35::adapters::BaseIdentity;
+use ojas_model::qwen35::adapters::{BaseIdentity, ShardDigest};
 use ojas_model::qwen35::{
     DeviceHooks, LORA_KINDS, LoraInit, LoraTarget, OpenConfig, Qwen35Lora, TapeStepProvider,
     lora_targets,
@@ -105,42 +104,40 @@ fn backend_err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> StepError 
     move |e| StepError::Backend(format!("{what}: {e}"))
 }
 
-/// The one `.safetensors` file of `snapshot`: the Tape loads a single-file base (adapter layout
-/// 1 names one file by its sha256). A sharded snapshot is refused.
+/// The base weights path of `snapshot`: a single `.safetensors` file or a multi-shard
+/// `model.safetensors.index.json` whose referenced shards are all present and readable.
 pub fn base_weights_file(snapshot: &Snapshot) -> Result<PathBuf, StepError> {
-    let w = &snapshot.weights_path;
-    if w.extension().is_none_or(|e| e != "json") {
-        return Ok(w.clone());
-    }
-    let dir = w
-        .parent()
-        .ok_or_else(|| contract(format!("{} has no directory", w.display())))?;
-    let shards: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| StepError::Io(format!("{}: {e}", dir.display())))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "safetensors"))
-        .collect();
-    match shards.as_slice() {
-        [one] => Ok(one.clone()),
-        _ => Err(contract(format!(
-            "{} names {} safetensors files; the Tape provider loads a single-file base",
-            w.display(),
-            shards.len()
-        ))),
-    }
+    let verified = crate::base_shards::resolve_and_verify_base(&snapshot.weights_path)?;
+    Ok(verified.path)
 }
 
-/// The base's identity: its file name and the sha256 of its bytes, hashed here (never taken from
-/// a cache's blob name), so a corrupted file is refused at load.
+/// The base's identity: its file name and the sha256 of its bytes (and, for a multi-shard
+/// `model.safetensors.index.json` checkpoint, the deterministically sorted SHA-256 digest of
+/// every shard file), hashed here so any missing or corrupted shard is refused at load.
 pub fn base_identity(path: &Path) -> Result<BaseIdentity, StepError> {
-    let (_, sha256) =
-        open_sha256_hex(path).map_err(|e| StepError::Io(format!("{}: {e}", path.display())))?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| contract(format!("{} has no file name", path.display())))?
-        .to_owned();
-    Ok(BaseIdentity::single(file_name, sha256, None))
+    let verified = crate::base_shards::resolve_and_verify_base(path)?;
+    if verified.shards.is_empty() {
+        Ok(BaseIdentity::single(
+            verified.file_name,
+            verified.sha256,
+            None,
+        ))
+    } else {
+        let shards = verified
+            .shards
+            .into_iter()
+            .map(|s| ShardDigest {
+                file_name: s.file_name,
+                sha256: s.sha256,
+            })
+            .collect();
+        Ok(BaseIdentity::sharded(
+            verified.file_name,
+            verified.sha256,
+            shards,
+            None,
+        ))
+    }
 }
 
 /// The base storage `operands` names: bf16 linears and table, or f32.
@@ -265,8 +262,8 @@ pub fn open_lora(
     );
     let host = Budget::new(HOST_BUDGET_BYTES);
     let targets = {
-        let file = SafeTensors::open(&base_path).map_err(backend_err("the base"))?;
-        lora_targets(&cfg.spec, &file, &cfg.prefix, &LORA_KINDS)
+        let view = CheckpointView::open(&base_path).map_err(backend_err("the base"))?;
+        lora_targets(&cfg.spec, &view, &cfg.prefix, &LORA_KINDS)
             .map_err(backend_err("the LoRA targets"))?
     };
     let (adapters, drawn) = lora_adapters(&cfg.spec, &targets, seed, &host)?;

@@ -104,10 +104,17 @@ from typing import TYPE_CHECKING, Any, Final
 import numpy as np
 
 from .artifacts import Batch, RemapTable
-from .fused_ce import fused_linear_cross_entropy
-from .heads import SpanPointerHead, plan_span_batch
+
+try:
+    from .fused_ce import fused_linear_cross_entropy
+    from .heads import SpanPointerHead, plan_span_batch
+except ModuleNotFoundError:  # pragma: no cover - torch-free config/index inspection only
+    fused_linear_cross_entropy = None  # type: ignore[assignment]
+    SpanPointerHead = None  # type: ignore[assignment,misc]
+    plan_span_batch = None  # type: ignore[assignment]
 from .memory import (
     BYTES_PER_ELEMENT,
+    DENSE_TEXT_PREFIX,
     QWEN3_5_2B_TEXT,
     TEXT_PREFIX,
     ActivationModel,
@@ -119,6 +126,7 @@ from .memory import (
     estimate_scoring,
     estimate_step,
     head_is_tied,
+    validate_config_keys,
 )
 from .optim import DEFAULT_BETA2, apply_lr, build_optimizer, layerwise_param_groups
 from .remap import RemapApplication, apply_remap_to_model
@@ -128,6 +136,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import torch
 
 __all__ = [
+    "DENSE_TEXT_PREFIX",
     "MAX_TEXT_TENSORS",
     "TEXT_PREFIX",
     "BackboneContractViolation",
@@ -142,6 +151,7 @@ __all__ = [
     "revive_tensors",
     "saved_activation_bytes",
     "text_tensor_index",
+    "validate_backbone_config",
 ]
 
 #: A bound on the header scan. The real checkpoint has 320 text tensors; anything an order
@@ -173,37 +183,66 @@ def _checkpoint_index(snapshot: Path) -> dict[str, tuple[Path, tuple[int, ...]]]
         raise BackboneContractViolation(str(exc)) from exc
 
 
-def text_tensor_index(snapshot: Path) -> dict[str, tuple[Path, tuple[int, ...]]]:
-    """Every text-tower tensor in ``snapshot``, keyed by its name with [`TEXT_PREFIX`] gone.
+def validate_backbone_config(snapshot: Path) -> tuple[str, dict[str, Any]]:
+    """Read and validate ``snapshot / 'config.json'`` fail-closed before loading weights.
+
+    Returns ``(family, raw_config)`` where ``family`` is ``"qwen3"`` or ``"qwen3_5"``.
+    Raises :class:`BackboneContractViolation` on unknown keys, sparse MoE keys
+    (``num_experts``, ``moe_intermediate_size``, ``decoder_sparse_step``), or unsupported
+    architectures.
+    """
+    snapshot = Path(snapshot)
+    try:
+        raw_config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
+        family = validate_config_keys(raw_config, where=str(snapshot))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, CheckpointRefused) as exc:
+        raise BackboneContractViolation(str(exc)) from exc
+    return family, raw_config
+
+
+def text_tensor_index(
+    snapshot: Path, *, prefix: str | None = None
+) -> dict[str, tuple[Path, tuple[int, ...]]]:
+    """Every text-tower tensor in ``snapshot``, keyed by its name with its prefix gone.
 
     The value carries the shard it lives in and its shape, so a caller can check the shape
     the file states against the shape the model wants without loading either.
 
-    Names are returned *without* the prefix because that is the form
-    ``Qwen3_5TextModel.state_dict()`` uses; keeping the raw name would make every comparison
-    downstream restate the prefix, and a restated constant is one that can drift.
+    When ``prefix`` is omitted, inspects ``config.json`` (if present) to select
+    [`DENSE_TEXT_PREFIX`] (``"model."``) for pure dense ``"qwen3"`` checkpoints and
+    [`TEXT_PREFIX`] (``"model.language_model."``) for Qwen 3.5 hybrid checkpoints.
     """
     snapshot = Path(snapshot)
-    return _text_tensors(_checkpoint_index(snapshot), snapshot)
+    if prefix is None:
+        config_path = snapshot / "config.json"
+        if config_path.is_file():
+            family, _ = validate_backbone_config(snapshot)
+            prefix = DENSE_TEXT_PREFIX if family == "qwen3" else TEXT_PREFIX
+        else:
+            prefix = TEXT_PREFIX
+    return _text_tensors(_checkpoint_index(snapshot), snapshot, prefix=prefix)
 
 
 def _text_tensors(
-    full: Mapping[str, tuple[Path, tuple[int, ...]]], snapshot: Path
+    full: Mapping[str, tuple[Path, tuple[int, ...]]],
+    snapshot: Path,
+    *,
+    prefix: str = TEXT_PREFIX,
 ) -> dict[str, tuple[Path, tuple[int, ...]]]:
     index: dict[str, tuple[Path, tuple[int, ...]]] = {}
     for name, (shard, shape) in full.items():
-        if not name.startswith(TEXT_PREFIX):
+        if not name.startswith(prefix):
             continue
         if len(index) >= MAX_TEXT_TENSORS:
             raise BackboneContractViolation(
-                f"{snapshot}: more than {MAX_TEXT_TENSORS} tensors under {TEXT_PREFIX!r}. "
+                f"{snapshot}: more than {MAX_TEXT_TENSORS} tensors under {prefix!r}. "
                 "The real checkpoint has 320; this is a different model."
             )
-        index[name[len(TEXT_PREFIX) :]] = (shard, shape)
+        index[name[len(prefix) :]] = (shard, shape)
     if not index:
         raise BackboneContractViolation(
-            f"{snapshot}: no tensor is named {TEXT_PREFIX!r}*. Either this is not a "
-            "Qwen3.5 conditional-generation checkpoint, or the text tower is stored under a "
+            f"{snapshot}: no tensor is named {prefix!r}*. Either this is not a "
+            "supported Qwen checkpoint, or the text tower is stored under a "
             "prefix this module has not seen. Refusing rather than loading nothing."
         )
     return index
@@ -252,14 +291,19 @@ class TextTower:
     #: builds no optimizer. ``optimizer`` is still validated at load, and still names the
     #: recipe the weights were trained under; it is never built.
     training: bool = True
+    #: Untied ``lm_head.weight`` parameter for pure dense Qwen 3 checkpoints with
+    #: ``tie_word_embeddings=false`` (e.g. Qwen3-8B). ``None`` for tied models.
+    untied_lm_head: Any = None
 
     @property
     def lm_head_weight(self) -> torch.Tensor:
-        """``[V, H]`` -- the tied embedding, which *is* the output head.
+        """``[V, H]`` -- the untied ``lm_head.weight`` when present, else the tied embedding.
 
         Handed straight to [`qd_train.fused_ce.fused_linear_cross_entropy`] as its
-        ``weight``. There is no second tensor, by design; see the module docstring.
+        ``weight``.
         """
+        if self.untied_lm_head is not None:
+            return self.untied_lm_head
         return self.model.get_input_embeddings().weight
 
     def to_json(self) -> dict[str, Any]:
@@ -397,10 +441,18 @@ def _verify_spec_describes(spec: ModelSpec, *, model: Any, config: Any, tied: bo
     ``ModelSpec`` documents it as measured from the checkpoint, and recomputing it would be
     the second opinion that module deliberately refuses to hold.
     """
-    layer_types = list(getattr(config, "layer_types", []) or [])
+    raw_layer_types = getattr(config, "layer_types", None)
+    if raw_layer_types:
+        layer_types = list(raw_layer_types)
+    elif getattr(config, "model_type", None) == "qwen3":
+        layer_types = ["full_attention"] * int(config.num_hidden_layers)
+    else:
+        layer_types = []
     n_full = sum(1 for t in layer_types if t == "full_attention")
     n_linear = sum(1 for t in layer_types if t == "linear_attention")
-    q_heads, head_dim = int(config.num_attention_heads), int(config.head_dim)
+    q_heads = int(config.num_attention_heads)
+    raw_head_dim = getattr(config, "head_dim", None)
+    head_dim = int(raw_head_dim) if raw_head_dim is not None else int(config.hidden_size) // q_heads
     observed: dict[str, object] = {
         "hidden_size": int(config.hidden_size),
         "intermediate_size": int(config.intermediate_size),
@@ -410,10 +462,10 @@ def _verify_spec_describes(spec: ModelSpec, *, model: Any, config: Any, tied: bo
         "q_heads": q_heads,
         "kv_heads": int(config.num_key_value_heads),
         "head_dim": head_dim,
-        "linear_heads": int(config.linear_num_key_heads),
-        "linear_head_dim": int(config.linear_key_head_dim),
-        "linear_value_heads": int(config.linear_num_value_heads),
-        "linear_value_head_dim": int(config.linear_value_head_dim),
+        "linear_heads": int(config.linear_num_key_heads) if n_linear else 0,
+        "linear_head_dim": int(config.linear_key_head_dim) if n_linear else 0,
+        "linear_value_heads": int(config.linear_num_value_heads) if n_linear else 0,
+        "linear_value_head_dim": int(config.linear_value_head_dim) if n_linear else 0,
         "tied_embedding": tied,
     }
     if n_full:
@@ -545,20 +597,22 @@ def load_text_tower(
                 "inherit, which is why nothing here picks it for you."
             )
 
+    snapshot = Path(snapshot)
+    if not snapshot.is_dir():
+        raise BackboneContractViolation(f"{snapshot} is not a directory")
+
+    # Fail-closed config validation BEFORE importing torch or reading any weights.
+    family, raw_config = validate_backbone_config(snapshot)
+
     try:
         import torch
         from safetensors import safe_open
         from transformers import AutoConfig
-        from transformers.models.qwen3_5 import Qwen3_5TextModel
     except ImportError as exc:  # pragma: no cover - exercised only in a torch-free env
         raise RuntimeError(
             "load_text_tower needs torch, transformers and safetensors, which are the "
             f"optional `mac` extra (pip install -e '.[mac]'): {exc}"
         ) from exc
-
-    snapshot = Path(snapshot)
-    if not snapshot.is_dir():
-        raise BackboneContractViolation(f"{snapshot} is not a directory")
 
     torch_dtype = {
         "bf16": torch.bfloat16,
@@ -572,13 +626,25 @@ def load_text_tower(
         )
 
     full_config = AutoConfig.from_pretrained(snapshot)
-    text_config = getattr(full_config, "text_config", None)
-    if text_config is None:
-        raise BackboneContractViolation(
-            f"{snapshot}: the config has no `text_config`. This module builds the text tower "
-            f"of a conditional-generation checkpoint; {type(full_config).__name__} does not "
-            "carry one, so which sub-config is the language model is not decided here."
-        )
+    if family == "qwen3":
+        from transformers.models.qwen3 import Qwen3Model
+
+        text_config = full_config
+        tower_prefix = DENSE_TEXT_PREFIX
+        model_cls: Any = Qwen3Model
+    else:
+        from transformers.models.qwen3_5 import Qwen3_5TextModel
+
+        text_config = getattr(full_config, "text_config", None)
+        if text_config is None:
+            raise BackboneContractViolation(
+                f"{snapshot}: the config has no `text_config`. This module builds the text tower "
+                f"of a conditional-generation checkpoint; {type(full_config).__name__} does not "
+                "carry one, so which sub-config is the language model is not decided here."
+            )
+        tower_prefix = TEXT_PREFIX
+        model_cls = Qwen3_5TextModel
+
     for key, value in (config_overrides or {}).items():
         setattr(text_config, key, value)
     # Before either construction below, so the skeleton whose state_dict is compared against
@@ -587,25 +653,30 @@ def load_text_tower(
     text_config._attn_implementation = attn_implementation
 
     full_index = _checkpoint_index(snapshot)
-    index = _text_tensors(full_index, snapshot)
-    # The head is the embedding (``lm_head_weight``); this module never builds a second one.
-    # A checkpoint whose head is a tensor of its own -- Qwen3.5-9B-Base's -- would otherwise
-    # load with that tensor dropped (it is outside TEXT_PREFIX) and train with the embedding
-    # in its place: a different model, with nothing reporting it. Read off the raw config,
-    # where an absent flag is distinguishable from a false one, and off the storage.
+    index = _text_tensors(full_index, snapshot, prefix=tower_prefix)
     try:
-        raw_config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
         tied = head_is_tied(raw_config, full_index, where=str(snapshot))
-    except (OSError, json.JSONDecodeError, CheckpointRefused) as exc:
+    except CheckpointRefused as exc:
         raise BackboneContractViolation(str(exc)) from exc
-    if not tied:
+    if not tied and family != "qwen3":
         raise BackboneContractViolation(
             f"{snapshot}: the output head is untied from the embedding (config and storage "
             "agree). This module trains the embedding as the head and has no untied head to "
             "load the checkpoint's into; loading it would silently replace that head."
         )
+    if not tied and family == "qwen3":
+        if "lm_head.weight" not in full_index:
+            raise BackboneContractViolation(
+                f"{snapshot}: untied qwen3 checkpoint is missing 'lm_head.weight'"
+            )
+        head_shape = full_index["lm_head.weight"][1]
+        expected_head = (int(text_config.vocab_size), int(text_config.hidden_size))
+        if head_shape != expected_head:
+            raise BackboneContractViolation(
+                f"{snapshot}: lm_head.weight has shape {head_shape}, expected {expected_head}"
+            )
     with torch.device("meta"):
-        skeleton = Qwen3_5TextModel(text_config)
+        skeleton = model_cls(text_config)
     wanted = {name: tuple(t.shape) for name, t in skeleton.state_dict().items()}
 
     missing = sorted(set(wanted) - set(index))
@@ -617,7 +688,7 @@ def load_text_tower(
     ]
     if missing or extra or mismatched:
         raise BackboneContractViolation(
-            f"{snapshot}: the checkpoint's {TEXT_PREFIX!r} tensors and "
+            f"{snapshot}: the checkpoint's {tower_prefix!r} tensors and "
             f"{type(skeleton).__name__}'s state_dict are not the same set.\n"
             f"  wanted by the model, absent from the checkpoint ({len(missing)}): "
             f"{missing[:8]}\n"
@@ -634,7 +705,7 @@ def load_text_tower(
             f"{snapshot}: keep_stored_dtype names tensors the checkpoint does not hold: "
             f"{unknown_kept[:8]}"
         )
-    model = Qwen3_5TextModel(text_config).to(dtype=torch_dtype)
+    model = model_cls(text_config).to(dtype=torch_dtype)
     state: dict[str, torch.Tensor] = {}
     by_shard: dict[Path, list[str]] = {}
     for short, (shard, _shape) in index.items():
@@ -642,8 +713,14 @@ def load_text_tower(
     for shard, names in by_shard.items():
         with safe_open(shard, framework="pt", device="cpu") as handle:
             for short in names:
-                stored = handle.get_tensor(TEXT_PREFIX + short)
+                stored = handle.get_tensor(tower_prefix + short)
                 state[short] = stored if short in kept else stored.to(torch_dtype)
+    untied_lm_head: Any = None
+    if not tied:
+        head_shard, _ = full_index["lm_head.weight"]
+        with safe_open(head_shard, framework="pt", device="cpu") as handle:
+            head_tensor = handle.get_tensor("lm_head.weight").to(dtype=torch_dtype, device=device)
+        untied_lm_head = torch.nn.Parameter(head_tensor)
     # load_state_dict copies into the parameter's existing dtype, so a kept tensor needs its
     # parameter re-typed first or the copy would cast it straight back.
     for short in kept:
@@ -674,7 +751,13 @@ def load_text_tower(
             GradientCheckpointingDisabled,
             stacklevel=2,
         )
-    skip_layers = uncheckpointed_layers(checkpoint_skip_layers, list(text_config.layer_types))
+    raw_layer_types = getattr(text_config, "layer_types", None)
+    layer_types = (
+        list(raw_layer_types)
+        if raw_layer_types
+        else ["full_attention"] * int(text_config.num_hidden_layers)
+    )
+    skip_layers = uncheckpointed_layers(checkpoint_skip_layers, layer_types)
     if skip_layers and not gradient_checkpointing:
         raise BackboneContractViolation(
             f"checkpoint_skip_layers={checkpoint_skip_layers} needs gradient_checkpointing "
@@ -690,7 +773,6 @@ def load_text_tower(
 
     embedding = model.get_input_embeddings().weight
     _verify_spec_describes(spec, model=model, config=text_config, tied=tied)
-    layer_types = list(text_config.layer_types)
     footprint = _footprint(
         spec,
         rows=rows,
@@ -709,7 +791,7 @@ def load_text_tower(
         model=model,
         snapshot=snapshot,
         spec=spec,
-        n_tensors_loaded=len(state),
+        n_tensors_loaded=len(state) + (1 if untied_lm_head is not None else 0),
         vocab_size=int(embedding.shape[0]),
         hidden_size=int(embedding.shape[1]),
         gradient_checkpointing=gradient_checkpointing,
@@ -723,6 +805,7 @@ def load_text_tower(
         checkpoint_skip_layers=skip_layers,
         linear_attention_kernels=linear_attention_kernels(model),
         training=training,
+        untied_lm_head=untied_lm_head,
     )
 
 
@@ -903,6 +986,12 @@ def remap_text_tower(tower: TextTower, remap: RemapTable) -> TextTower:
             "have drifted."
         )
 
+    new_untied_head = tower.untied_lm_head
+    if tower.untied_lm_head is not None:
+        orig_head = tower.untied_lm_head.detach().clone()
+        sliced_head = orig_head.index_select(0, new_to_old.to(orig_head.device))
+        new_untied_head = torch.nn.Parameter(sliced_head)
+
     footprint = footprint_at(
         tower, rows=tower.footprint.rows, width=tower.footprint.width,
         vocab_size=application.new_vocab_size,
@@ -915,6 +1004,7 @@ def remap_text_tower(tower: TextTower, remap: RemapTable) -> TextTower:
         vocab_size=application.new_vocab_size,
         footprint=footprint,
         remap=application,
+        untied_lm_head=new_untied_head,
     )
 
 
@@ -1262,7 +1352,10 @@ class QwenDecisionStep:
         self.noul_weighted_positions = 0
 
     def parameters(self) -> list[torch.nn.Parameter]:
-        return [*self.tower.model.parameters(), *self.span_head.parameters()]
+        params = [*self.tower.model.parameters(), *self.span_head.parameters()]
+        if self.tower.untied_lm_head is not None:
+            params.append(self.tower.untied_lm_head)
+        return params
 
     def _require_optimizer(self, what: str) -> None:
         """Refuse ``what`` on a scoring step, which has weights to load and nothing to train."""

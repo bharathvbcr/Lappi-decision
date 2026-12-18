@@ -867,3 +867,132 @@ def test_a_shape_that_is_not_a_list_of_dimensions_is_refused(tmp_path):
     (snap / "m.safetensors").write_bytes(struct.pack("<Q", len(raw)) + raw)
     with pytest.raises(CheckpointRefused, match="valid shape"):
         checkpoint_tensor_index(snap)
+
+
+# --- Qwen 3 pure dense (8B) and fail-closed config key validation ----------------------------
+
+QWEN3_8B_CONFIG: dict[str, object] = {
+    "architectures": ["Qwen3ForCausalLM"],
+    "attention_bias": False,
+    "attention_dropout": 0.0,
+    "bos_token_id": 151643,
+    "eos_token_id": 151645,
+    "head_dim": 128,
+    "hidden_act": "silu",
+    "hidden_size": 4096,
+    "initializer_range": 0.02,
+    "intermediate_size": 12288,
+    "max_position_embeddings": 40960,
+    "max_window_layers": 36,
+    "model_type": "qwen3",
+    "num_attention_heads": 32,
+    "num_hidden_layers": 36,
+    "num_key_value_heads": 8,
+    "rms_norm_eps": 1e-6,
+    "rope_scaling": None,
+    "rope_theta": 1000000,
+    "sliding_window": None,
+    "tie_word_embeddings": False,
+    "torch_dtype": "bfloat16",
+    "transformers_version": "4.51.0",
+    "use_cache": True,
+    "use_sliding_window": False,
+    "vocab_size": 151936,
+}
+
+
+def _qwen3_8b_snapshot(
+    tmp_path: Path,
+    *,
+    config_overrides: dict[str, object] | None = None,
+    extra_tensors: dict[str, list[int]] | None = None,
+) -> Path:
+    cfg = dict(QWEN3_8B_CONFIG)
+    if config_overrides:
+        cfg.update(config_overrides)
+    snap = tmp_path / "models--Qwen--Qwen3-8B" / "snapshots" / "dense8b"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    tensors: dict[str, list[int]] = {
+        "model.embed_tokens.weight": [151_936, 4096],
+        "model.layers.0.self_attn.q_proj.weight": [4096, 4096],
+        "model.layers.0.self_attn.k_proj.weight": [1024, 4096],
+        "model.layers.0.self_attn.v_proj.weight": [1024, 4096],
+        "model.layers.0.self_attn.o_proj.weight": [4096, 4096],
+        "model.layers.0.self_attn.q_norm.weight": [128],
+        "model.layers.0.self_attn.k_norm.weight": [128],
+        "model.norm.weight": [4096],
+        "lm_head.weight": [151_936, 4096],
+        **(extra_tensors or {}),
+    }
+    _write_header_only(snap / "model.safetensors", tensors)
+    return snap
+
+
+def test_qwen3_8b_dense_checkpoint_is_budgeted_without_gdn_or_output_gate(tmp_path):
+    from qd_train.memory import spec_from_checkpoint
+
+    snap = _qwen3_8b_snapshot(tmp_path)
+    spec = spec_from_checkpoint(snap)
+    assert spec.name == "Qwen/Qwen3-8B (dense)"
+    assert spec.hidden_size == 4096
+    assert spec.intermediate_size == 12288
+    assert spec.n_full_attention_layers == 36
+    assert spec.n_linear_attention_layers == 0
+    assert (spec.q_heads, spec.kv_heads, spec.head_dim) == (32, 8, 128)
+    assert spec.attn_output_gate is False
+    assert spec.tied_embedding is False
+    assert spec.recurrent_state_bytes == 0
+    assert spec.params_embedding == 151_936 * 4096
+
+    # Remap on an untied dense model replaces both embed_tokens and lm_head.
+    full = spec.trainable_params()
+    remapped = spec.trainable_params(vocab_size=REMAP_VOCAB)
+    assert full - remapped == 2 * (151_936 - REMAP_VOCAB) * 4096
+
+    fp = estimate_step(
+        spec,
+        rows=1,
+        width=2048,
+        vocab_size=REMAP_VOCAB,
+        activations=ActivationModel(recompute="full"),
+        optimizer=ADAMW_BF16,
+        **BF16,
+    )
+    assert fp.recurrent_state_bytes == 0
+    assert fp.activation_bytes > 0
+    assert fp.total_bytes > fp.static_bytes
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("num_experts", 128),
+        ("moe_intermediate_size", 768),
+        ("decoder_sparse_step", 1),
+        ("unknown_future_knob", 42),
+    ],
+)
+def test_memory_refuses_moe_and_unknown_keys_fail_closed(tmp_path, key, value):
+    from qd_train.memory import CheckpointRefused, spec_from_checkpoint
+
+    # Qwen 3 dense config
+    dense_snap = _qwen3_8b_snapshot(tmp_path / "dense", config_overrides={key: value})
+    with pytest.raises(CheckpointRefused, match=key):
+        spec_from_checkpoint(dense_snap)
+
+    # Qwen 3.5 hybrid text_config
+    text = {**FOUR_B_TEXT, key: value}
+    hybrid_text_snap = _snapshot(tmp_path / "hybrid_text", text=text)
+    with pytest.raises(CheckpointRefused, match=key):
+        spec_from_checkpoint(hybrid_text_snap)
+
+    # Qwen 3.5 hybrid top-level config
+    hybrid_top_snap = _snapshot(tmp_path / "hybrid_top")
+    cfg_path = hybrid_top_snap / "config.json"
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+    cfg[key] = value
+    cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
+    with pytest.raises(CheckpointRefused, match=key):
+        spec_from_checkpoint(hybrid_top_snap)
+
