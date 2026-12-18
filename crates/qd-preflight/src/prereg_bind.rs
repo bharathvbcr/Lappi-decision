@@ -26,6 +26,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use crate::model_config::check_dense_model_config;
 use crate::tristate::{TriState, aggregate};
 
 /// Directories whose files a registration cites as decision records.
@@ -42,6 +43,9 @@ pub struct BindInputs {
     pub shard_dir: PathBuf,
     /// The git commit the run will execute at; `None` is the checkout's `HEAD`.
     pub head: Option<String>,
+    /// Checkpoint `config.json` (or snapshot directory) to validate as dense-only (non-MoE).
+    /// `None` reports `NotRun` rather than passing by default.
+    pub model_config: Option<PathBuf>,
 }
 
 fn is_path_char(c: char) -> bool {
@@ -261,10 +265,12 @@ pub fn bind(inputs: &BindInputs) -> (Vec<(String, TriState)>, TriState) {
         &files,
     );
     let ancestor = check_ancestor(&inputs.repo, &rel_s, inputs.head.as_deref());
+    let model_cfg = check_dense_model_config(inputs.model_config.as_deref());
     let checks = vec![
         ("shard_hash".to_owned(), shard),
         ("committed_clean".to_owned(), clean),
         ("ancestor".to_owned(), ancestor),
+        ("model_config".to_owned(), model_cfg),
     ];
     let parts: Vec<(&str, TriState)> = checks
         .iter()
@@ -302,8 +308,9 @@ fn describe(t: &TriState) -> (&'static str, String) {
 /// The command line: returns the report (ending in the `RESULT:` line) and the exit code.
 /// A bad command line is exit 2 with no `RESULT:` line, since nothing was checked.
 pub fn run(args: &[String]) -> (String, u8) {
-    let usage = "usage: qd-prereg-bind --prereg FILE --shard-dir DIR [--repo DIR] [--head SHA]";
-    let (mut prereg, mut shard, mut repo, mut head) = (None, None, None, None);
+    let usage = "usage: qd-prereg-bind --prereg FILE --shard-dir DIR [--repo DIR] [--head SHA] [--model-config FILE]";
+    let (mut prereg, mut shard, mut repo, mut head, mut model_config) =
+        (None, None, None, None, None);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let Some(value) = it.next() else {
@@ -317,6 +324,7 @@ pub fn run(args: &[String]) -> (String, u8) {
             "--shard-dir" => shard = Some(PathBuf::from(value)),
             "--repo" => repo = Some(PathBuf::from(value)),
             "--head" => head = Some(value.clone()),
+            "--model-config" => model_config = Some(PathBuf::from(value)),
             other => {
                 return (
                     format!("qd-prereg-bind: unknown argument {other:?}\n{usage}\n"),
@@ -342,6 +350,7 @@ pub fn run(args: &[String]) -> (String, u8) {
         repo,
         shard_dir,
         head,
+        model_config,
     });
     let mut out = String::new();
     for (name, t) in &checks {
@@ -432,10 +441,16 @@ mod tests {
             "header.json",
             &format!(r#"{{"shard_hash": "{HASH}"}}"#),
         );
+        write(
+            shards.path(),
+            "config.json",
+            r#"{"model_type":"qwen3","architectures":["Qwen3ForCausalLM"],"hidden_size":4096,"num_hidden_layers":36,"tie_word_embeddings":false}"#,
+        );
         (repo, shards, c)
     }
 
     fn args(repo: &Scratch, shards: &Scratch, extra: &[&str]) -> Vec<String> {
+        let cfg = shards.path().join("config.json");
         let mut a: Vec<String> = [
             "--prereg",
             "campaign/p.json",
@@ -443,6 +458,8 @@ mod tests {
             shards.path().to_str().unwrap(),
             "--repo",
             repo.path().to_str().unwrap(),
+            "--model-config",
+            cfg.to_str().unwrap(),
         ]
         .iter()
         .map(|s| (*s).to_owned())
@@ -586,5 +603,43 @@ mod tests {
         assert_eq!(code, 2);
         assert!(!out.contains("RESULT:"));
         assert_eq!(run(&[]).1, 2);
+    }
+
+    #[test]
+    fn absent_model_config_is_not_run_not_a_pass() {
+        let (repo, shards, _) = fixture();
+        let a: Vec<String> = [
+            "--prereg",
+            "campaign/p.json",
+            "--shard-dir",
+            shards.path().to_str().unwrap(),
+            "--repo",
+            repo.path().to_str().unwrap(),
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let (out, code) = run(&a);
+        assert_eq!(code, 3, "{out}");
+        assert!(
+            out.contains("NOT_RUN  model_config") && out.ends_with("RESULT: NOT_RUN\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn moe_model_config_fails_prereg_bind() {
+        let (repo, shards, _) = fixture();
+        write(
+            shards.path(),
+            "config.json",
+            r#"{"model_type":"qwen3_moe","architectures":["Qwen3MoeForCausalLM"],"num_experts":128,"num_experts_per_tok":8,"moe_intermediate_size":768,"decoder_sparse_step":1}"#,
+        );
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAILED   model_config") && out.ends_with("RESULT: FAILED\n"),
+            "{out}"
+        );
     }
 }
