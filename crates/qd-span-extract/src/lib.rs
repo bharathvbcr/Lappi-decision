@@ -20,6 +20,7 @@
 
 pub mod cache;
 pub mod compare;
+pub mod config;
 pub mod heads;
 pub mod plan;
 pub mod posting;

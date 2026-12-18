@@ -26,9 +26,13 @@ use serde_json::Value;
 
 use crate::refusal::{Refusal, RefusalKind, Result};
 
-/// The loader's prefix for the text tower (`qd-metal/src/weights.rs:26`; the real checkpoint's
-/// name, `python/qd_train/backbone.py:139`).
+/// The loader's prefix for the Qwen3.5 hybrid text tower (`qd-metal/src/weights.rs:26`; the real
+/// checkpoint's name, `python/qd_train/backbone.py:139`).
 pub const TEXT_PREFIX: &str = "model.language_model.";
+/// The loader's prefix for a pure dense Qwen 3 causal-LM tower (`model.embed_tokens.weight`, etc.).
+pub const DENSE_TEXT_PREFIX: &str = "model.";
+/// The untied output head tensor name in Hugging Face checkpoints.
+pub const LM_HEAD_TENSOR: &str = "lm_head.weight";
 /// The averaged checkpoint's prefix for the tower (`tools/ckpt_average.py:56`, `:168`).
 pub const TOWER_PREFIX: &str = "tower.";
 /// The averaged checkpoint's prefix for the span pointer head.
@@ -43,6 +47,212 @@ pub const D17_TENSOR: &str = "delta";
 /// `qd_runtime::render::OPTION_LETTERS` plus `NOUL_LETTER` (AUDIT/lora-2b-2026-10-09, D2).
 pub const D17_ROWS: usize = 17;
 
+/// The two supported model families under the dual-family dense-only contract.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelFamily {
+    /// Hybrid Gated DeltaNet + full attention (Qwen3.5).
+    Qwen3_5Hybrid,
+    /// Pure dense Qwen 3 causal LM (zero linear-attention layers, flat config).
+    Qwen3Dense,
+}
+
+impl ModelFamily {
+    /// Canonical string identifier shared across Python and Rust.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Qwen3_5Hybrid => "qwen3_5_hybrid",
+            Self::Qwen3Dense => "qwen3_dense",
+        }
+    }
+
+    /// Tensor prefix used in `model.safetensors` for this family's text tower.
+    pub fn tensor_prefix(self) -> &'static str {
+        match self {
+            Self::Qwen3_5Hybrid => TEXT_PREFIX,
+            Self::Qwen3Dense => DENSE_TEXT_PREFIX,
+        }
+    }
+}
+
+fn contains_disallowed_arch_token(s: &str) -> Option<&'static str> {
+    let lower = s.to_ascii_lowercase();
+    if lower.contains("moe") {
+        Some("moe")
+    } else if lower.contains("sparse") {
+        Some("sparse")
+    } else {
+        None
+    }
+}
+
+fn check_dense_fields_in_object(obj: &serde_json::Map<String, Value>, scope: &str) -> std::result::Result<(), String> {
+    let prefix = if scope.is_empty() {
+        String::new()
+    } else {
+        format!("{scope}.")
+    };
+
+    if let Some(v) = obj.get("model_type") {
+        let Some(mt) = v.as_str() else {
+            return Err(format!(
+                "{prefix}model_type is {v}; expected a string naming a supported dense Qwen family"
+            ));
+        };
+        if let Some(tok) = contains_disallowed_arch_token(mt) {
+            return Err(format!(
+                "dense-only gate rejected {prefix}model_type={mt:?} (contains disallowed {tok:?} indicator)"
+            ));
+        }
+    }
+
+    if let Some(v) = obj.get("architectures")
+        && !v.is_null()
+    {
+        let Some(arr) = v.as_array() else {
+            return Err(format!(
+                "{prefix}architectures is {v}; expected a JSON array of architecture names"
+            ));
+        };
+        for item in arr {
+            let Some(arch) = item.as_str() else {
+                return Err(format!(
+                    "{prefix}architectures contains non-string entry {item}"
+                ));
+            };
+            if let Some(tok) = contains_disallowed_arch_token(arch) {
+                return Err(format!(
+                    "dense-only gate rejected {prefix}architectures entry {arch:?} (contains disallowed {tok:?} indicator)"
+                ));
+            }
+        }
+    }
+
+    if let Some(v) = obj.get("num_experts")
+        && !v.is_null()
+    {
+        match v.as_i64() {
+            Some(n) if n <= 1 => {}
+            Some(n) => {
+                return Err(format!(
+                    "dense-only gate rejected {prefix}num_experts={n} (MoE checkpoint; only dense models are permitted)"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "dense-only gate rejected non-integer {prefix}num_experts={v}"
+                ));
+            }
+        }
+    }
+
+    if let Some(v) = obj.get("num_experts_per_tok")
+        && !v.is_null()
+    {
+        match v.as_i64() {
+            Some(0) => {}
+            Some(n) => {
+                return Err(format!(
+                    "dense-only gate rejected {prefix}num_experts_per_tok={n} (MoE routing field must be absent or 0)"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "dense-only gate rejected non-integer {prefix}num_experts_per_tok={v}"
+                ));
+            }
+        }
+    }
+
+    if let Some(v) = obj.get("moe_intermediate_size")
+        && !v.is_null()
+    {
+        match v.as_i64() {
+            Some(0) => {}
+            Some(n) => {
+                return Err(format!(
+                    "dense-only gate rejected {prefix}moe_intermediate_size={n} (MoE intermediate size is disallowed)"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "dense-only gate rejected non-integer {prefix}moe_intermediate_size={v}"
+                ));
+            }
+        }
+    }
+
+    if let Some(v) = obj.get("decoder_sparse_step")
+        && !v.is_null()
+    {
+        match v.as_i64() {
+            Some(0) => {}
+            Some(n) => {
+                return Err(format!(
+                    "dense-only gate rejected {prefix}decoder_sparse_step={n} (sparse decoder schedule is disallowed)"
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "dense-only gate rejected non-integer {prefix}decoder_sparse_step={v}"
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// Fail-closed dense-only architecture gate over a parsed `config.json`.
+///
+/// Inspects both the top-level object and nested `text_config` (when present) for `model_type`,
+/// `architectures`, `num_experts`, `num_experts_per_tok`, `moe_intermediate_size`, and
+/// `decoder_sparse_step`, and dispatches to the validated [`ModelFamily`].
+pub fn validate_dense_config_value(root: &Value) -> std::result::Result<ModelFamily, String> {
+    let Some(obj) = root.as_object() else {
+        return Err("config.json root must be a JSON object".to_string());
+    };
+    check_dense_fields_in_object(obj, "")?;
+    if let Some(tc) = obj.get("text_config")
+        && !tc.is_null()
+    {
+        let Some(tc_obj) = tc.as_object() else {
+            return Err("text_config is not a JSON object".to_string());
+        };
+        check_dense_fields_in_object(tc_obj, "text_config")?;
+    }
+
+    let top_mt = obj.get("model_type").and_then(Value::as_str);
+    let tc_mt = obj
+        .get("text_config")
+        .and_then(Value::as_object)
+        .and_then(|m| m.get("model_type"))
+        .and_then(Value::as_str);
+
+    match (top_mt, tc_mt) {
+        (Some("qwen3"), None) => Ok(ModelFamily::Qwen3Dense),
+        (Some("qwen3"), Some(other)) => Err(format!(
+            "qwen3 dense config must not carry nested text_config.model_type={other:?}"
+        )),
+        (Some("qwen3_5"), Some("qwen3_5_text") | None) | (Some("qwen3_5_text"), None) => {
+            Ok(ModelFamily::Qwen3_5Hybrid)
+        }
+        (None, Some("qwen3_5_text")) => Ok(ModelFamily::Qwen3_5Hybrid),
+        (Some(mt), _) => Err(format!(
+            "unsupported model_type={mt:?}; supported dense families are \"qwen3\" (pure dense) \
+             and \"qwen3_5\" / \"qwen3_5_text\" (hybrid)"
+        )),
+        (None, Some(mt)) => Err(format!(
+            "unsupported text_config.model_type={mt:?}; supported dense families are \"qwen3\" \
+             and \"qwen3_5\" / \"qwen3_5_text\""
+        )),
+        (None, None) => Err(
+            "config.json is missing model_type; fail-closed dense gate requires an explicit \
+             supported model_type (\"qwen3\", \"qwen3_5\", or \"qwen3_5_text\")"
+                .to_string(),
+        ),
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerKind {
     /// `linear_attention`: the gated delta net.
@@ -54,10 +264,13 @@ pub enum LayerKind {
 /// The shapes the config implies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
+    pub family: ModelFamily,
     pub hidden: usize,
     pub intermediate: usize,
     pub vocab: usize,
     pub layer_kinds: Vec<LayerKind>,
+    pub tie_word_embeddings: bool,
+    pub attn_output_gate: bool,
     pub gdn_k_heads: usize,
     pub gdn_v_heads: usize,
     pub gdn_k_dim: usize,
@@ -101,12 +314,25 @@ fn mul(a: usize, b: usize, what: &str) -> Result<usize> {
 }
 
 impl Layout {
-    /// Parse and validate. The top level may be the conditional-generation config (with a
-    /// `text_config`) or a text config itself, as qd-metal accepts (`config.rs:94-102`).
+    /// Parse and validate. Accepts both Qwen3.5 hybrid configs (conditional-generation with
+    /// `text_config`, or flat `qwen3_5_text`) and pure dense Qwen 3 flat causal-LM configs
+    /// (`model_type == "qwen3"`). Enforces the fail-closed dense-only gate before reading layout
+    /// dimensions.
     pub fn from_config_json(text: &str) -> Result<Self> {
         let root: Value = serde_json::from_str(text)
             .map_err(|e| config_err(format!("config.json is not JSON: {e}")))?;
-        let tc = root.get("text_config").unwrap_or(&root);
+        let family = validate_dense_config_value(&root).map_err(config_err)?;
+        let tc = match family {
+            ModelFamily::Qwen3_5Hybrid => root.get("text_config").unwrap_or(&root),
+            ModelFamily::Qwen3Dense => {
+                if root.get("text_config").is_some_and(|v| !v.is_null()) {
+                    return Err(config_err(
+                        "qwen3 dense config must be a flat causal-LM config without text_config",
+                    ));
+                }
+                &root
+            }
+        };
         if !tc.is_object() {
             return Err(config_err("text_config is not an object"));
         }
@@ -114,48 +340,107 @@ impl Layout {
         let intermediate = positive(tc, "intermediate_size")?;
         let vocab = positive(tc, "vocab_size")?;
         let n_layers = positive(tc, "num_hidden_layers")?;
-        let types = tc
-            .get("layer_types")
-            .ok_or_else(|| config_err("text_config.layer_types is missing"))?
-            .as_array()
-            .ok_or_else(|| config_err("text_config.layer_types is not an array"))?;
-        if types.len() != n_layers {
-            return Err(config_err(format!(
-                "text_config.layer_types has {} entries for {n_layers} layers",
-                types.len()
-            )));
-        }
-        let layer_kinds = types
-            .iter()
-            .enumerate()
-            .map(|(i, t)| match t.as_str() {
-                Some("linear_attention") => Ok(LayerKind::Gdn),
-                Some("full_attention") => Ok(LayerKind::Attention),
-                other => Err(config_err(format!(
-                    "text_config.layer_types[{i}] is {other:?}, not linear_attention/full_attention"
-                ))),
-            })
-            .collect::<Result<Vec<_>>>()?;
 
-        require_bool(
-            root.get("tie_word_embeddings")
-                .or_else(|| tc.get("tie_word_embeddings")),
-            "tie_word_embeddings",
-            true,
-            "the head is embed_tokens; there is no lm_head tensor to write",
-        )?;
-        require_bool(
-            tc.get("attention_bias"),
-            "text_config.attention_bias",
-            false,
-            "no bias tensors",
-        )?;
-        require_bool(
-            tc.get("attn_output_gate"),
-            "text_config.attn_output_gate",
-            true,
-            "q_proj carries the output gate, 2 x num_attention_heads x head_dim rows",
-        )?;
+        let (layer_kinds, tie_word_embeddings, attn_output_gate) = match family {
+            ModelFamily::Qwen3_5Hybrid => {
+                let types = tc
+                    .get("layer_types")
+                    .ok_or_else(|| config_err("text_config.layer_types is missing"))?
+                    .as_array()
+                    .ok_or_else(|| config_err("text_config.layer_types is not an array"))?;
+                if types.len() != n_layers {
+                    return Err(config_err(format!(
+                        "text_config.layer_types has {} entries for {n_layers} layers",
+                        types.len()
+                    )));
+                }
+                let kinds = types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| match t.as_str() {
+                        Some("linear_attention") => Ok(LayerKind::Gdn),
+                        Some("full_attention") => Ok(LayerKind::Attention),
+                        other => Err(config_err(format!(
+                            "text_config.layer_types[{i}] is {other:?}, not linear_attention/full_attention"
+                        ))),
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+
+                require_bool(
+                    root.get("tie_word_embeddings")
+                        .or_else(|| tc.get("tie_word_embeddings")),
+                    "tie_word_embeddings",
+                    true,
+                    "the head is embed_tokens; there is no lm_head tensor to write",
+                )?;
+                require_bool(
+                    tc.get("attention_bias"),
+                    "text_config.attention_bias",
+                    false,
+                    "no bias tensors",
+                )?;
+                require_bool(
+                    tc.get("attn_output_gate"),
+                    "text_config.attn_output_gate",
+                    true,
+                    "q_proj carries the output gate, 2 x num_attention_heads x head_dim rows",
+                )?;
+                (kinds, true, true)
+            }
+            ModelFamily::Qwen3Dense => {
+                let kinds = match tc.get("layer_types") {
+                    None | Some(Value::Null) => vec![LayerKind::Attention; n_layers],
+                    Some(v) => {
+                        let types = v
+                            .as_array()
+                            .ok_or_else(|| config_err("layer_types is not an array"))?;
+                        if types.len() != n_layers {
+                            return Err(config_err(format!(
+                                "layer_types has {} entries for {n_layers} layers",
+                                types.len()
+                            )));
+                        }
+                        types
+                            .iter()
+                            .enumerate()
+                            .map(|(i, t)| match t.as_str() {
+                                Some("full_attention") => Ok(LayerKind::Attention),
+                                other => Err(config_err(format!(
+                                    "qwen3 dense layer_types[{i}] is {other:?}; pure dense Qwen 3 \
+                                     only permits full_attention"
+                                ))),
+                            })
+                            .collect::<Result<Vec<_>>>()?
+                    }
+                };
+                let tie = tc
+                    .get("tie_word_embeddings")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| {
+                        config_err(
+                            "tie_word_embeddings is missing or not a boolean in qwen3 dense config",
+                        )
+                    })?;
+                if let Some(bias) = tc.get("attention_bias")
+                    && !bias.is_null()
+                {
+                    require_bool(Some(bias), "attention_bias", false, "no bias tensors")?;
+                }
+                let gate = match tc.get("attn_output_gate") {
+                    None | Some(Value::Null) => false,
+                    Some(v) => {
+                        require_bool(
+                            Some(v),
+                            "attn_output_gate",
+                            false,
+                            "pure dense Qwen 3 has no attention output gate",
+                        )?;
+                        false
+                    }
+                };
+                (kinds, tie, gate)
+            }
+        };
         let mlp_only = tc
             .get("mlp_only_layers")
             .map(|v| v.as_array().map(Vec::len));
@@ -184,19 +469,32 @@ impl Layout {
             (0, 0, 0, 0, 0)
         };
         let (q_heads, kv_heads, head_dim) = if n_attn > 0 {
-            (
-                positive(tc, "num_attention_heads")?,
-                positive(tc, "num_key_value_heads")?,
-                positive(tc, "head_dim")?,
-            )
+            let qh = positive(tc, "num_attention_heads")?;
+            let kvh = positive(tc, "num_key_value_heads")?;
+            let hd = match tc.get("head_dim") {
+                Some(_) => positive(tc, "head_dim")?,
+                None if family == ModelFamily::Qwen3Dense => {
+                    if hidden % qh != 0 {
+                        return Err(config_err(format!(
+                            "hidden_size ({hidden}) is not divisible by num_attention_heads ({qh})"
+                        )));
+                    }
+                    hidden / qh
+                }
+                None => return Err(config_err("text_config.head_dim is missing")),
+            };
+            (qh, kvh, hd)
         } else {
             (0, 0, 0)
         };
         let layout = Self {
+            family,
             hidden,
             intermediate,
             vocab,
             layer_kinds,
+            tie_word_embeddings,
+            attn_output_gate,
             gdn_k_heads,
             gdn_v_heads,
             gdn_k_dim,
@@ -211,11 +509,25 @@ impl Layout {
         Ok(layout)
     }
 
-    /// Every text tensor the loader reads, **without** [`TEXT_PREFIX`], with its shape.
+    /// Tensor prefix used in `model.safetensors` for this layout's text tower.
+    pub fn tensor_prefix(&self) -> &'static str {
+        self.family.tensor_prefix()
+    }
+
+    /// Expected shape of the untied output head (`lm_head.weight`), or `None` when tied.
+    pub fn lm_head_shape(&self) -> Option<Vec<usize>> {
+        if self.tie_word_embeddings {
+            None
+        } else {
+            Some(vec![self.vocab, self.hidden])
+        }
+    }
+
+    /// Every text tensor the loader reads, **without** [`Self::tensor_prefix`], with its shape.
     ///
     /// The arithmetic is `weights.rs:143-186` and `model.rs:328-341`: a GDN layer's conv runs
     /// over `q | k | v` (`2 * key + value` channels, tessl `GdnProjLayout::conv_dim`), and an
-    /// attention layer's `q_proj` holds a query and a gate per head.
+    /// attention layer's `q_proj` holds a query and (when `attn_output_gate` is true) a gate per head.
     pub fn text_tensors(&self) -> Result<BTreeMap<String, Vec<usize>>> {
         let (h, i) = (self.hidden, self.intermediate);
         let mut out = BTreeMap::new();
@@ -249,12 +561,14 @@ impl Layout {
                 }
                 LayerKind::Attention => {
                     let q = mul(self.q_heads, self.head_dim, "attention width")?;
+                    let q_rows = if self.attn_output_gate {
+                        mul(2, q, "q_proj rows")?
+                    } else {
+                        q
+                    };
                     let kv = mul(self.kv_heads, self.head_dim, "attention kv width")?;
                     let m = format!("{p}self_attn.");
-                    out.insert(
-                        format!("{m}q_proj.weight"),
-                        vec![mul(2, q, "q_proj rows")?, h],
-                    );
+                    out.insert(format!("{m}q_proj.weight"), vec![q_rows, h]);
                     out.insert(format!("{m}k_proj.weight"), vec![kv, h]);
                     out.insert(format!("{m}v_proj.weight"), vec![kv, h]);
                     out.insert(format!("{m}o_proj.weight"), vec![h, q]);

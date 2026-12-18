@@ -113,9 +113,9 @@ from qd_data.schema import NOUL_LETTER, ChoiceSlot, ScoreSlot, Slot, SpanSlot
 
 from .artifacts import (
     NO_SPAN,
+    SHARD_PURPOSES,
     SLOT_CHOICE,
     SLOT_SCORE,
-    SHARD_PURPOSES,
     SLOT_SPAN,
     SPAN_ABSTAIN,
     TOKEN_DTYPE,
@@ -1473,6 +1473,7 @@ def write_shards(
     exclusions_sha256: str = "",
     contrast_rows: ContrastRows | None = None,
     purpose: str = "",
+    model_architecture: str = "",
 ) -> ShardHeader:
     """Tokenize a cleared corpus into a shard set and return its header.
 
@@ -1842,6 +1843,8 @@ def write_shards(
         prompt_format=PROMPT_FORMAT,
         # Empty for a training set, so every set written without a purpose is what it was.
         purpose=purpose,
+        # Empty for legacy/default Qwen3.5 hybrid sets, preserving existing hashes unchanged.
+        model_architecture=model_architecture,
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)

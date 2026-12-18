@@ -21,9 +21,12 @@ use ojas_model::qwen35::{Qwen35Params, Qwen35Spec, Qwen35Tables, forward_hidden,
 use ojas_model::{ActivationCheckpoint, Eval, Graph};
 use ojas_qwen35::Qwen35TextConfig;
 
+use crate::config::{ModelFamily, TowerConfig};
+
 /// A loaded tower and the tables it reads, on one Metal device.
 pub struct Tower {
     backend: MetalBackend,
+    family: ModelFamily,
     spec: Qwen35Spec,
     params: Qwen35Params<Tensor>,
     tables: Qwen35Tables,
@@ -39,6 +42,9 @@ impl Tower {
     /// The tower of `weights` under `prefix`, shaped by the snapshot's `config.json`, with
     /// position tables `widest` long. `device_bytes` caps the Metal device's allocations and
     /// `host_bytes` the host tensors the load stages.
+    ///
+    /// Validates `config.json` through the fail-closed dual-family dense-only gate before
+    /// allocating any Metal device memory.
     pub fn load(
         config: &Path,
         weights: &Path,
@@ -47,40 +53,61 @@ impl Tower {
         device_bytes: u64,
         host_bytes: u64,
     ) -> Result<Self, String> {
-        let spec = Qwen35TextConfig::from_file(config)
-            .map_err(e(&config.display().to_string()))?
-            .tape_spec();
-        spec.validate().map_err(e("the config's spec"))?;
-        if let Some(max) = spec.max_positions
-            && widest > max
-        {
-            return Err(format!(
-                "tables {widest} wide pass max_position_embeddings {max}"
-            ));
+        let validated = TowerConfig::from_file(config)?;
+        match validated.family() {
+            ModelFamily::Qwen3_5Hybrid => {
+                let spec = Qwen35TextConfig::from_file(config)
+                    .map_err(e(&config.display().to_string()))?
+                    .tape_spec();
+                spec.validate().map_err(e("the config's spec"))?;
+                if let Some(max) = spec.max_positions
+                    && widest > max
+                {
+                    return Err(format!(
+                        "tables {widest} wide pass max_position_embeddings {max}"
+                    ));
+                }
+                let host = Budget::new(host_bytes);
+                let backend = MetalBackend::new(Budget::new(device_bytes))
+                    .map_err(e("MetalBackend::new"))?;
+                let params = {
+                    let file = SafeTensors::open(weights)
+                        .map_err(e(&weights.display().to_string()))?;
+                    let staged = load_hf(&spec, &file, prefix, DType::F32, DType::F32, &host)
+                        .map_err(e("load_hf"))?;
+                    staged
+                        .try_map(&mut |t: &Tensor| backend.upload(t))
+                        .map_err(e("upload"))?
+                };
+                let tables = Qwen35Tables::new(&spec, widest, &host)
+                    .and_then(|t| t.upload(&backend))
+                    .map_err(e("tables"))?;
+                backend.sync().map_err(e("sync after load"))?;
+                Ok(Self {
+                    backend,
+                    family: ModelFamily::Qwen3_5Hybrid,
+                    spec,
+                    params,
+                    tables,
+                    widest,
+                    host,
+                })
+            }
+            ModelFamily::Qwen3Dense => Err(format!(
+                "{}: validated pure dense Qwen 3 layout (hidden={}, vocab={}, {} layers, \
+                 tie_word_embeddings={}); ojas-model Metal forward currently only implements \
+                 qwen3_5_hybrid layers",
+                config.display(),
+                validated.hidden(),
+                validated.vocab(),
+                validated.layout.layer_kinds.len(),
+                validated.layout.tie_word_embeddings,
+            )),
         }
-        let host = Budget::new(host_bytes);
-        let backend =
-            MetalBackend::new(Budget::new(device_bytes)).map_err(e("MetalBackend::new"))?;
-        let params = {
-            let file = SafeTensors::open(weights).map_err(e(&weights.display().to_string()))?;
-            let staged = load_hf(&spec, &file, prefix, DType::F32, DType::F32, &host)
-                .map_err(e("load_hf"))?;
-            staged
-                .try_map(&mut |t: &Tensor| backend.upload(t))
-                .map_err(e("upload"))?
-        };
-        let tables = Qwen35Tables::new(&spec, widest, &host)
-            .and_then(|t| t.upload(&backend))
-            .map_err(e("tables"))?;
-        backend.sync().map_err(e("sync after load"))?;
-        Ok(Self {
-            backend,
-            spec,
-            params,
-            tables,
-            widest,
-            host,
-        })
+    }
+
+    pub fn family(&self) -> ModelFamily {
+        self.family
     }
 
     pub fn hidden(&self) -> usize {

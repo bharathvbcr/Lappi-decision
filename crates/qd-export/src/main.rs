@@ -35,7 +35,8 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     source_manifest: Option<PathBuf>,
 
-    /// The Qwen3.5-2B-Base snapshot: config.json and the four tokenizer files are copied from it.
+    /// The base model snapshot (Qwen3.5 hybrid or pure dense Qwen 3): config.json and the four
+    /// tokenizer files are copied from it after passing the dense-only architecture gate.
     #[arg(long, value_name = "DIR")]
     base_snapshot: PathBuf,
 
@@ -45,7 +46,7 @@ struct Cli {
     tokenizer_sha256: String,
 
     /// The vocabulary the release must have: config.json, the embedding and the source manifest
-    /// must all say it. 248320 for the Qwen3.5-2B checkpoint.
+    /// must all say it (e.g. 248320 for Qwen3.5-2B-Base, 151936 for Qwen3-8B).
     #[arg(long, value_name = "ROWS")]
     expect_vocab_size: usize,
 

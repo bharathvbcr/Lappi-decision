@@ -79,6 +79,7 @@ from .tristate import NotRun, Ran, TriState
 
 __all__ = [
     "DROPPED",
+    "MODEL_ARCHITECTURES",
     "NO_SPAN",
     "REMAP_FORMAT",
     "SHARD_FORMAT",
@@ -144,6 +145,11 @@ TOKEN_DTYPE: Final[str] = "uint32"
 #: mixture's R1 bound, so no run that keeps weights may read it. A closed vocabulary: a header
 #: naming another purpose is refused, as an unknown ``span_collapse_policy`` is.
 SHARD_PURPOSES: Final[tuple[str, ...]] = ("", "parity")
+
+#: Supported model architecture families recorded on a shard set. ``""`` is legacy
+#: (pre-dual-family Qwen3.5 hybrid), ``"qwen3_5_hybrid"`` is explicit Qwen3.5 hybrid GDN,
+#: and ``"qwen3_dense"`` is pure dense Qwen 3 (which permits ``packed=True``).
+MODEL_ARCHITECTURES: Final[tuple[str, ...]] = ("", "qwen3_5_hybrid", "qwen3_dense")
 
 #: A shard's padding waste gate. `docs/...` S4: "Padding waste <= 15% measured over one epoch
 #: of the mixture." Read-only here; rule 2 puts moving it out of an agent's reach.
@@ -466,6 +472,24 @@ class ShardHeader:
     #: :func:`assert_shard_trainable` refuses a marked set unless the reader admits that
     #: purpose, and refuses an unmarked set to a reader that admits one.
     purpose: str = ""
+    #: Model architecture family (:data:`MODEL_ARCHITECTURES`). **Empty means legacy
+    #: ``qwen3_5_hybrid``** (written before this field existed): it is serialised and hashed
+    #: only when non-empty so every legacy shard header verifies with an identical hash.
+    model_architecture: str = ""
+
+    def require_model_architecture(self, expected: str, *, where: str) -> None:
+        """Refuse a shard set whose architecture family disagrees with ``expected``."""
+        if expected not in ("qwen3_5_hybrid", "qwen3_dense"):
+            raise ShardContractViolation(
+                f"{where}: expected model_architecture {expected!r} is not a supported dense family"
+            )
+        effective = self.model_architecture or "qwen3_5_hybrid"
+        if effective != expected:
+            raise ShardContractViolation(
+                f"{where}: shard set model_architecture is {self.model_architecture!r} "
+                f"(effective {effective!r}), but target model is {expected!r}; "
+                "refusing cross-architecture training"
+            )
 
     def require_gate_population(self, *, where: str) -> None:
         """Refuse a set that is not a gate population: report-only, any span rule but
@@ -511,7 +535,15 @@ class ShardHeader:
             )
         if self.format != SHARD_FORMAT:
             raise ShardContractViolation(f"format {self.format!r}, expected {SHARD_FORMAT!r}")
-        if self.packed:
+        if (
+            not isinstance(self.model_architecture, str)
+            or self.model_architecture not in MODEL_ARCHITECTURES
+        ):
+            raise ShardContractViolation(
+                f"model_architecture {self.model_architecture!r} is not one of "
+                f"{list(MODEL_ARCHITECTURES)}"
+            )
+        if self.packed and self.model_architecture != "qwen3_dense":
             raise ShardContractViolation(
                 "packed=True is refused. docs/plan-corrections.md SAFETY-2: packing is "
                 "unsupported for the hybrid — a GDN layer carries recurrent state along the "
@@ -671,6 +703,13 @@ class ShardHeader:
             # Same contract, tagged and last: a training set (empty) hashes to nothing, so
             # every header written before the field still verifies.
             *((b"purpose:" + self.purpose.encode(),) if self.purpose else ()),
+            # Same contract, tagged and last: legacy headers without model_architecture hash
+            # to nothing, preserving every existing shard_hash unchanged.
+            *(
+                (b"model_architecture:" + self.model_architecture.encode(),)
+                if self.model_architecture
+                else ()
+            ),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -707,6 +746,8 @@ class ShardHeader:
             out["code_fingerprint_version"] = self.code_fingerprint_version
         if self.purpose:
             out["purpose"] = self.purpose
+        if self.model_architecture:
+            out["model_architecture"] = self.model_architecture
         out["shard_hash"] = self.shard_hash()
         return out
 
@@ -734,6 +775,11 @@ class ShardHeader:
             # one that does.
             raise ShardContractViolation(
                 f"purpose is {purpose!r}; a header states it as a JSON string"
+            )
+        model_architecture = raw.get("model_architecture", "")
+        if not isinstance(model_architecture, str):
+            raise ShardContractViolation(
+                f"model_architecture is {model_architecture!r}; a header states it as a JSON string"
             )
         header = cls(
             split=raw["split"],
@@ -763,6 +809,7 @@ class ShardHeader:
             prompt_format=prompt_format,
             code_fingerprint_version=fp_version,
             purpose=purpose,
+            model_architecture=model_architecture,
         )
         if "shard_hash" in raw and raw["shard_hash"] != header.shard_hash():
             raise ShardContractViolation(
@@ -1395,6 +1442,7 @@ def assert_shard_trainable(
     expect_rev: str | None = None,
     allow_rev_mismatch: bool = False,
     admit_purpose: str | None = None,
+    expect_model_architecture: str | None = None,
 ) -> dict[str, TriState]:
     """Rule 3 at the shard boundary. Refuses a held-out split, loudly.
 
@@ -1469,6 +1517,8 @@ def assert_shard_trainable(
             f"{path}: this reader admits only purpose {admit_purpose!r} sets, and this is a "
             "training set (no purpose); a purpose run does not read the training set"
         )
+    if expect_model_architecture is not None:
+        header.require_model_architecture(expect_model_architecture, where=str(path))
     return {
         "shard_purpose_admitted": Ran(
             passed=True,
@@ -1492,9 +1542,13 @@ def assert_shard_trainable(
         ),
         "shard_not_packed": Ran(
             passed=True,
-            value=False,
-            detail="SAFETY-2: packing is unsupported for the hybrid; the header cannot be "
-            "constructed with packed=True",
+            value=header.packed,
+            detail=(
+                "packed=True admitted for dense qwen3_dense architecture"
+                if header.packed
+                else "SAFETY-2: packing is unsupported for the hybrid; the header cannot be "
+                "constructed with packed=True"
+            ),
         ),
         "held_out_families_configured": Ran(
             passed=True, value=len(config.held_out_families),

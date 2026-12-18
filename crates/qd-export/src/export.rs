@@ -14,7 +14,7 @@ use qd_runtime::hex;
 
 use crate::bf16::{BadValue, FloatSource, check_finite_f32, to_bf16};
 use crate::layout::{
-    D17_PREFIX, D17_ROWS, D17_TENSOR, Layout, SPAN_PREFIX, TEXT_PREFIX, TOWER_PREFIX,
+    D17_PREFIX, D17_ROWS, D17_TENSOR, LM_HEAD_TENSOR, Layout, SPAN_PREFIX, TOWER_PREFIX,
 };
 use crate::refusal::{Refusal, RefusalKind, Result};
 use crate::safetensors::{
@@ -1346,9 +1346,11 @@ fn plan(req: &ExportRequest, src: &SafeTensorsFile) -> Result<Plan> {
 
     // Classify every source tensor.
     let want_text = layout.text_tensors()?;
+    let want_lm_head = layout.lm_head_shape();
     let want_head = layout.span_head_tensors();
     let want_d17 = layout.d17_tensors();
     let mut tower: BTreeMap<String, &TensorInfo> = BTreeMap::new();
+    let mut lm_head: Option<(&str, &TensorInfo)> = None;
     let mut head: BTreeMap<String, &TensorInfo> = BTreeMap::new();
     let mut d17: BTreeMap<String, &TensorInfo> = BTreeMap::new();
     let mut extras: Vec<&str> = Vec::new();
@@ -1357,6 +1359,19 @@ fn plan(req: &ExportRequest, src: &SafeTensorsFile) -> Result<Plan> {
             && want_text.contains_key(short)
         {
             tower.insert(short.to_string(), info);
+        } else if want_lm_head.is_some()
+            && (name == LM_HEAD_TENSOR
+                || name.strip_prefix(TOWER_PREFIX) == Some(LM_HEAD_TENSOR))
+        {
+            if let Some((prev, _)) = lm_head {
+                return Err(refuse(
+                    RefusalKind::ExtraTensor,
+                    format!(
+                        "source holds two untied output heads ({prev} and {name}); only one is permitted"
+                    ),
+                ));
+            }
+            lm_head = Some((name.as_str(), info));
         } else if let Some(short) = name.strip_prefix(SPAN_PREFIX)
             && want_head.contains_key(short)
         {
@@ -1375,6 +1390,9 @@ fn plan(req: &ExportRequest, src: &SafeTensorsFile) -> Result<Plan> {
         .filter(|k| !tower.contains_key(*k))
         .map(|k| format!("{TOWER_PREFIX}{k}"))
         .collect();
+    if want_lm_head.is_some() && lm_head.is_none() {
+        missing.push(LM_HEAD_TENSOR.to_string());
+    }
     missing.extend(
         want_head
             .keys()
@@ -1454,6 +1472,14 @@ fn plan(req: &ExportRequest, src: &SafeTensorsFile) -> Result<Plan> {
             ));
         }
     }
+    if let (Some(want_shape), Some((src_name, info))) = (&want_lm_head, lm_head)
+        && &info.shape != want_shape
+    {
+        bad_shapes.push(format!(
+            "{src_name}: {:?}, config implies {want_shape:?}",
+            info.shape
+        ));
+    }
     for (short, info) in &head {
         if info.shape != want_head[short] {
             bad_shapes.push(format!(
@@ -1490,6 +1516,22 @@ fn plan(req: &ExportRequest, src: &SafeTensorsFile) -> Result<Plan> {
             None => bad_dtypes.push(format!(
                 "{TOWER_PREFIX}{short} is {}: not a float dtype a tower is trained in (BF16, F16, \
                  F32), so a cast to bf16 would change what it means, not only its precision",
+                info.dtype.as_str()
+            )),
+        }
+    }
+    if let Some((src_name, info)) = lm_head {
+        match FloatSource::from_dtype(info.dtype) {
+            Some(kind) => {
+                *dtype_counts.entry(info.dtype.as_str()).or_default() += 1;
+                tower_out.push(TowerTensor {
+                    short: LM_HEAD_TENSOR.to_string(),
+                    source: info.clone(),
+                    kind,
+                });
+            }
+            None => bad_dtypes.push(format!(
+                "{src_name} is {}: not a float dtype an output head is trained in (BF16, F16, F32)",
                 info.dtype.as_str()
             )),
         }
@@ -1731,15 +1773,26 @@ fn write_release(
     };
 
     // model.safetensors: every tower tensor as BF16 under the loader's name.
-    let by_short: BTreeMap<&str, &TowerTensor> =
-        plan.tower.iter().map(|t| (t.short.as_str(), t)).collect();
+    let tensor_prefix = plan.layout.tensor_prefix();
+    let by_planned: BTreeMap<String, &TowerTensor> = plan
+        .tower
+        .iter()
+        .map(|t| {
+            let out_name = if t.short == LM_HEAD_TENSOR {
+                LM_HEAD_TENSOR.to_string()
+            } else {
+                format!("{tensor_prefix}{}", t.short)
+            };
+            (out_name, t)
+        })
+        .collect();
     let weights_path = dir.join(WEIGHTS_FILE);
     let mut w = Writer::create(
         &weights_path,
-        plan.tower
+        by_planned
             .iter()
-            .map(|t| PlannedTensor {
-                name: format!("{TEXT_PREFIX}{}", t.short),
+            .map(|(name, t)| PlannedTensor {
+                name: name.clone(),
                 dtype: Dtype::Bf16,
                 shape: t.source.shape.clone(),
             })
@@ -1749,19 +1802,17 @@ fn write_release(
     let mut converted = Vec::with_capacity(CHUNK_BYTES);
     let (mut rounded, mut copied) = (0usize, 0usize);
     for planned in w.order() {
-        let short = planned.name.strip_prefix(TEXT_PREFIX).ok_or_else(|| {
-            refuse(
-                RefusalKind::Io,
-                format!("writer planned {} outside {TEXT_PREFIX}", planned.name),
-            )
-        })?;
-        let t = by_short.get(short).ok_or_else(|| {
+        let t = by_planned.get(&planned.name).ok_or_else(|| {
             refuse(
                 RefusalKind::Io,
                 format!("writer planned {} with no source", planned.name),
             )
         })?;
-        let src_name = format!("{TOWER_PREFIX}{short}");
+        let src_name = if t.short == LM_HEAD_TENSOR {
+            LM_HEAD_TENSOR.to_string()
+        } else {
+            format!("{TOWER_PREFIX}{}", t.short)
+        };
         w.begin(&planned.name)?;
         let size = u64::try_from(t.kind.size()).map_err(|e| Refusal::io(&weights_path, e))?;
         let total = t.source.nbytes();
@@ -1848,9 +1899,10 @@ fn write_release(
         "adapter_visibility": plan.adapter_visibility.as_str(),
         "loader": {
             "crate": "qd-metal",
+            "model_architecture": plan.layout.family.as_str(),
             "config": CONFIG_FILE,
             "weights": WEIGHTS_FILE,
-            "tensor_prefix": TEXT_PREFIX,
+            "tensor_prefix": tensor_prefix,
             "tokenizer": TOKENIZER_FILE,
             "span_head": format!("{SPAN_HEAD_FILE} (qd-metal's span module serves it, from the `span_head` block below)"),
             "d17": format!("{D17_FILE} (optional; qd-metal serves embed[answer ids] + D17)"),

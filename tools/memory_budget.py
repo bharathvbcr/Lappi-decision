@@ -180,7 +180,8 @@ def main() -> int:
 
     print(f"model: {model.name}")
     print(f"  measured parameters      {model.params_total:>15,}")
-    print(f"  tied embedding           {model.params_embedding:>15,}  "
+    emb_label = "tied embedding" if model.tied_embedding else "embedding (untied)"
+    print(f"  {emb_label:<24} {model.params_embedding:>15,}  "
           f"({100 * model.params_embedding / model.params_total:.1f}%)")
     print(f"  trainable at vocab {vocab or model.vocab_size:>7,}  "
           f"{model.trainable_params(vocab_size=vocab):>15,}")

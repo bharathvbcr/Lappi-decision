@@ -26,6 +26,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
+use crate::arch_gate;
 use crate::tristate::{TriState, aggregate};
 
 /// Directories whose files a registration cites as decision records.
@@ -42,6 +43,14 @@ pub struct BindInputs {
     pub shard_dir: PathBuf,
     /// The git commit the run will execute at; `None` is the checkout's `HEAD`.
     pub head: Option<String>,
+    /// Optional path to the model checkpoint `config.json` to validate against the dense-only gate.
+    pub model_config: Option<PathBuf>,
+}
+
+/// Check 4: validate the supplied `config.json` against the fail-closed dense-only gate.
+/// Returns `NotRun` when no config path is supplied.
+pub fn check_model_architecture(config: Option<&Path>) -> TriState {
+    arch_gate::check_model_config(config)
 }
 
 fn is_path_char(c: char) -> bool {
@@ -261,11 +270,31 @@ pub fn bind(inputs: &BindInputs) -> (Vec<(String, TriState)>, TriState) {
         &files,
     );
     let ancestor = check_ancestor(&inputs.repo, &rel_s, inputs.head.as_deref());
-    let checks = vec![
+    let mut checks = vec![
         ("shard_hash".to_owned(), shard),
         ("committed_clean".to_owned(), clean),
         ("ancestor".to_owned(), ancestor),
     ];
+    let config_from_prereg = value
+        .as_ref()
+        .ok()
+        .and_then(|v| v.pointer("/model/config_path"))
+        .and_then(Value::as_str)
+        .map(|p| {
+            let pb = PathBuf::from(p);
+            if pb.is_absolute() {
+                pb
+            } else {
+                inputs.repo.join(pb)
+            }
+        });
+    let resolved_model_config = inputs.model_config.as_deref().or(config_from_prereg.as_deref());
+    if let Some(cfg_path) = resolved_model_config {
+        checks.push((
+            "model_architecture".to_owned(),
+            check_model_architecture(Some(cfg_path)),
+        ));
+    }
     let parts: Vec<(&str, TriState)> = checks
         .iter()
         .map(|(n, t)| (n.as_str(), t.clone()))
@@ -302,8 +331,9 @@ fn describe(t: &TriState) -> (&'static str, String) {
 /// The command line: returns the report (ending in the `RESULT:` line) and the exit code.
 /// A bad command line is exit 2 with no `RESULT:` line, since nothing was checked.
 pub fn run(args: &[String]) -> (String, u8) {
-    let usage = "usage: qd-prereg-bind --prereg FILE --shard-dir DIR [--repo DIR] [--head SHA]";
-    let (mut prereg, mut shard, mut repo, mut head) = (None, None, None, None);
+    let usage = "usage: qd-prereg-bind --prereg FILE --shard-dir DIR [--repo DIR] [--head SHA] [--model-config FILE]";
+    let (mut prereg, mut shard, mut repo, mut head, mut model_config) =
+        (None, None, None, None, None);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let Some(value) = it.next() else {
@@ -317,6 +347,7 @@ pub fn run(args: &[String]) -> (String, u8) {
             "--shard-dir" => shard = Some(PathBuf::from(value)),
             "--repo" => repo = Some(PathBuf::from(value)),
             "--head" => head = Some(value.clone()),
+            "--model-config" => model_config = Some(PathBuf::from(value)),
             other => {
                 return (
                     format!("qd-prereg-bind: unknown argument {other:?}\n{usage}\n"),
@@ -342,6 +373,7 @@ pub fn run(args: &[String]) -> (String, u8) {
         repo,
         shard_dir,
         head,
+        model_config,
     });
     let mut out = String::new();
     for (name, t) in &checks {
@@ -586,5 +618,65 @@ mod tests {
         assert_eq!(code, 2);
         assert!(!out.contains("RESULT:"));
         assert_eq!(run(&[]).1, 2);
+    }
+
+    #[test]
+    fn dense_qwen3_8b_config_passes_and_moe_configs_fail() {
+        let (repo, shards, _) = fixture();
+        let cfg_dir = Scratch::new();
+        let dense_cfg = cfg_dir.path().join("qwen3_8b.json");
+        fs::write(
+            &dense_cfg,
+            r#"{
+                "architectures": ["Qwen3ForCausalLM"],
+                "model_type": "qwen3",
+                "hidden_size": 4096,
+                "intermediate_size": 12288,
+                "num_hidden_layers": 36,
+                "num_attention_heads": 32,
+                "num_key_value_heads": 8,
+                "head_dim": 128,
+                "tie_word_embeddings": false,
+                "vocab_size": 151936
+            }"#,
+        )
+        .unwrap();
+        let (out, code) = run(&args(
+            &repo,
+            &shards,
+            &["--model-config", dense_cfg.to_str().unwrap()],
+        ));
+        assert_eq!(code, 0, "{out}");
+        assert!(out.contains("PASS     model_architecture"), "{out}");
+        assert!(out.ends_with("RESULT: PASS\n"), "{out}");
+
+        for (name, body, needle) in [
+            ("num_experts", r#"{"model_type":"qwen3","num_experts":128}"#, "num_experts"),
+            (
+                "num_experts_per_tok",
+                r#"{"model_type":"qwen3","num_experts_per_tok":8}"#,
+                "num_experts_per_tok",
+            ),
+            (
+                "moe_model_type",
+                r#"{"model_type":"qwen3_moe","architectures":["Qwen3MoeForCausalLM"]}"#,
+                "model_type",
+            ),
+        ] {
+            let bad_cfg = cfg_dir.path().join(format!("{name}.json"));
+            fs::write(&bad_cfg, body).unwrap();
+            let (out, code) = run(&args(
+                &repo,
+                &shards,
+                &["--model-config", bad_cfg.to_str().unwrap()],
+            ));
+            assert_eq!(code, 1, "{name}: {out}");
+            assert!(out.contains("FAILED   model_architecture"), "{name}: {out}");
+            assert!(out.contains(needle), "{name}: {out}");
+            assert!(out.ends_with("RESULT: FAILED\n"), "{name}: {out}");
+        }
+
+        let absent = check_model_architecture(None);
+        assert!(!absent.did_run() && !absent.is_pass());
     }
 }

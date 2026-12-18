@@ -112,7 +112,13 @@ from qd_data.rows import MAX_DEDUPE_TEXT_BYTES, DataRow
 from qd_data.schema import SpanSlot
 from qd_data.split import HELD_OUT, SplitReport, composed_file_blocks, split
 from qd_train import shards as shards_module
+from qd_train.arch import (
+    ArchitectureRefused,
+    infer_model_family_from_id,
+    validate_dense_config,
+)
 from qd_train.artifacts import (
+    MODEL_ARCHITECTURES,
     SLOT_SPAN,
     SPAN_ABSTAIN,
     RemapTable,
@@ -166,12 +172,21 @@ from qd_train.tristate import NotRun, Ran, TriState
 REPO = Path(__file__).resolve().parents[1]
 MODEL = "Qwen/Qwen3.5-2B-Base"
 
+
+def model_ref_path(model: str = MODEL) -> Path:
+    """Path to the HuggingFace cache ref for ``model``."""
+    return (
+        Path.home()
+        / ".cache/huggingface/hub"
+        / f"models--{model.replace('/', '--')}"
+        / "refs"
+        / "main"
+    )
+
+
 #: Where the HF cache records which revision of ``MODEL`` is on this host. Read rather than
 #: written down, so the ledger row names the snapshot that actually produced the numbers.
-MODEL_REF = (
-    Path.home() / ".cache/huggingface/hub"
-    / f"models--{MODEL.replace('/', '--')}" / "refs" / "main"
-)
+MODEL_REF = model_ref_path(MODEL)
 
 #: Extensions this repository's history offers, mapped onto the closed label set
 #: ``qd_data.mixture.LANGUAGE_OPTIONS`` uses. A suffix outside this table is skipped at
@@ -595,9 +610,10 @@ class RealTokenizer:
     #: ``code.defect_class`` corpus renders two sequences per row, and a memo holding ids
     #: and offsets for all of them is several GB of Python objects.
     memo_limit: int = MEMO_LIMIT
+    model: str = MODEL
 
     @classmethod
-    def load(cls, *, memo_limit: int = MEMO_LIMIT) -> RealTokenizer:
+    def load(cls, *, model: str = MODEL, memo_limit: int = MEMO_LIMIT) -> RealTokenizer:
         if memo_limit < 0:
             raise SystemExit(f"--memo-limit must be >= 0, got {memo_limit}")
         try:
@@ -608,7 +624,10 @@ class RealTokenizer:
                 "not carry it on purpose; run this with /Users/bharath/.venvs/ml/bin/python."
             ) from None
         return cls(
-            tok=AutoTokenizer.from_pretrained(MODEL), _memo={}, memo_limit=memo_limit
+            tok=AutoTokenizer.from_pretrained(model),
+            _memo={},
+            memo_limit=memo_limit,
+            model=model,
         )
 
     def _encode(self, text: str) -> tuple[list[int], list[tuple[int, int]]]:
@@ -659,7 +678,7 @@ class RealTokenizer:
     def hash(self) -> str:
         """Identity of this tokenizer's vocabulary, for ``RemapTable.tokenizer_hash``."""
         vocab = json.dumps(self.tok.get_vocab(), sort_keys=True, ensure_ascii=True)
-        return hashlib.sha256(f"{MODEL}\n{vocab}".encode()).hexdigest()
+        return hashlib.sha256(f"{self.model}\n{vocab}".encode()).hexdigest()
 
     def byte_token_ids(self) -> frozenset[int]:
         """Ids of the 256 byte-level symbols, the pieces any text can always be spelled in.
@@ -674,7 +693,7 @@ class RealTokenizer:
         found = {int(i) for i in ids if i is not None and i != self.tok.unk_token_id}
         if len(symbols) != 256 or len(found) != 256:
             raise SystemExit(
-                f"{MODEL}'s vocabulary holds {len(found)} of the {len(symbols)} byte-level "
+                f"{self.model}'s vocabulary holds {len(found)} of the {len(symbols)} byte-level "
                 "symbols as single tokens; a byte fallback cannot be priced against it"
             )
         return frozenset(found)
@@ -1630,8 +1649,8 @@ def _pipeline_cost(env_device: str, args: argparse.Namespace) -> CostEstimate | 
     )
 
 
-def checkpoint_vocab_rows(*, tokenizer_len: int) -> int:
-    """The embedding rows of ``MODEL``'s checkpoint, read from its own config.
+def checkpoint_vocab_rows(*, tokenizer_len: int, model: str = MODEL) -> int:
+    """The embedding rows of ``model``'s checkpoint, read from its own config.
 
     ``--vocab full`` keeps every one of them, not only the tokenizer's ids: Qwen3.5 pads its
     248,077 ids to 248,320 rows, and a remap sized to the tokenizer slices those 243 rows off,
@@ -1646,14 +1665,19 @@ def checkpoint_vocab_rows(*, tokenizer_len: int) -> int:
             "transformers is not importable from this interpreter; run this with "
             "/Users/bharath/.venvs/ml/bin/python."
         ) from None
-    config = AutoConfig.from_pretrained(MODEL)
+    config = AutoConfig.from_pretrained(model)
+    if hasattr(config, "to_dict"):
+        try:
+            validate_dense_config(config.to_dict(), where=model)
+        except ArchitectureRefused as exc:
+            raise SystemExit(str(exc)) from exc
     text = getattr(config, "text_config", None) or config
     rows = getattr(text, "vocab_size", None)
     if not isinstance(rows, int) or rows <= 0:
-        raise SystemExit(f"{MODEL}'s config states no usable vocab_size ({rows!r})")
+        raise SystemExit(f"{model}'s config states no usable vocab_size ({rows!r})")
     if rows < tokenizer_len:
         raise SystemExit(
-            f"{MODEL}'s checkpoint has {rows} embedding rows but its tokenizer has "
+            f"{model}'s checkpoint has {rows} embedding rows but its tokenizer has "
             f"{tokenizer_len} ids; a token id past the last row cannot be embedded"
         )
     return rows
@@ -3781,6 +3805,8 @@ def run(
     adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT,
     max_candidate_pairs: int | None = None,
     purpose: str = "train",
+    model: str = MODEL,
+    model_architecture: str = "",
 ) -> Measured:
     """Build, measure and write one shard set, and return what was measured.
 
@@ -3977,9 +4003,9 @@ def run(
     if pre_dedupe_drops is not None:
         # The list's own form, now; its keys are checked against the rows where it applies.
         read_pre_dedupe_drops(pre_dedupe_drops)
-    tok = RealTokenizer.load(memo_limit=memo_limit)
+    tok = RealTokenizer.load(model=model, memo_limit=memo_limit)
     print(
-        f"tokenizer {type(tok.tok).__name__} for {MODEL}: vocab_size={tok.tok.vocab_size} "
+        f"tokenizer {type(tok.tok).__name__} for {model}: vocab_size={tok.tok.vocab_size} "
         f"len={len(tok.tok)} fast={tok.tok.is_fast}"
     )
     print(f"corpus revision: {rev} -> {resolved}")
@@ -4467,7 +4493,7 @@ def run(
     )
     if vocab == VOCAB_FULL:
         remap = full_vocab_remap(
-            source_vocab_size=checkpoint_vocab_rows(tokenizer_len=len(tok.tok)),
+            source_vocab_size=checkpoint_vocab_rows(tokenizer_len=len(tok.tok), model=model),
             tokenizer_hash=tok.hash(), special_ids=special_ids,
         )
     else:
@@ -4585,6 +4611,7 @@ def run(
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
             purpose=header_purpose,
+            model_architecture=model_architecture,
         )
     print(f"  header: n_sequences={header.n_sequences} total_tokens={header.total_tokens} "
           f"max_seq_len={header.max_seq_len} vocab_size={header.vocab_size}")
@@ -4627,6 +4654,7 @@ def run(
                 span_collapse_policy=val_policy,
                 report_only=report_slice is not None,
                 purpose=header_purpose,
+                model_architecture=model_architecture,
             )
         val_reader = ShardReader(
             val_dir, config=config, repo_root=out, admit_purpose=admit_purpose
@@ -4661,6 +4689,7 @@ def run(
                 allow_not_run_snapshot=not_run_snapshot, corpus_rev=resolved, replay=True,
                 max_seq_len=max_seq_len, span_collapse_policy=span_collapse_policy,
                 exclusions_sha256=exclusions_sha256,
+                model_architecture=model_architecture,
             )
         replay_reader = ShardReader(replay_dir, config=config, repo_root=out)
         extra_metrics["replay_shard_slots_written"] = replay_reader.slot_coverage
@@ -4703,6 +4732,7 @@ def run(
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
             purpose=header_purpose,
+            model_architecture=model_architecture,
         )
     if spancheck is not None:
         # Every set above has been written; the table is closed, and refused if nothing read it.
@@ -4833,6 +4863,24 @@ def _strip_created(blob: dict[str, Any]) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--model",
+        default=MODEL,
+        help=(
+            f"HuggingFace model ID or local snapshot path to tokenize for (default {MODEL}). "
+            "Sparse/MoE models are refused by the dense-only gate."
+        ),
+    )
+    parser.add_argument(
+        "--model-architecture",
+        default="",
+        choices=list(MODEL_ARCHITECTURES),
+        help=(
+            "explicit model_architecture recorded in ShardHeader "
+            "(empty preserves legacy Qwen3.5 hybrid headers; inferred automatically when "
+            "--model differs from the default)."
+        ),
+    )
     parser.add_argument("--out", required=True, type=Path, help="directory for artifacts")
     parser.add_argument(
         "--max-pairs", type=int, default=None,
@@ -5185,21 +5233,28 @@ def main(argv: list[str] | None = None) -> int:
         "adapter_visibility": args.adapter_visibility,
         "max_candidate_pairs": args.max_candidate_pairs,
         "purpose": args.purpose,
+        "model": args.model,
+        "model_architecture": (
+            args.model_architecture
+            if args.model_architecture
+            else ("" if args.model == MODEL else infer_model_family_from_id(args.model))
+        ),
     }
     if args.ledger is None:
         run(**run_kwargs)
         return 0
 
-    if not MODEL_REF.exists():
+    ref_path = MODEL_REF if args.model == MODEL else model_ref_path(args.model)
+    if not ref_path.exists():
         raise SystemExit(
-            f"{MODEL_REF} is absent, so which revision of {MODEL} produced these numbers "
+            f"{ref_path} is absent, so which revision of {args.model} produced these numbers "
             "cannot be stated. A protocol naming no backbone identifies nothing; refusing "
             "to write a row rather than inventing one."
         )
     # Named so the row can carry it as well as be identified by it.
     recipe: dict[str, Any] = {
         "tool": "tools/real_tokenizer_pipeline.py",
-        "model": MODEL,
+        "model": args.model,
         "max_pairs": args.max_pairs,
         "blank_line_runs": bool(args.blank_line_runs),
         "rev": args.rev,
@@ -5318,7 +5373,7 @@ def main(argv: list[str] | None = None) -> int:
         # Protocol is frozen, so the real one is built from what the run measured.
         data_snapshot_hash="pending",
         tokenizer_hash="pending",
-        backbone_commit=MODEL_REF.read_text(encoding="utf-8").strip(),
+        backbone_commit=ref_path.read_text(encoding="utf-8").strip(),
         recipe_hash=hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest(),
         seed=DataConfig().seed,
     )

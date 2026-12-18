@@ -230,7 +230,17 @@ pub struct ShardHeader {
     /// What the set was written for ([`SHARD_PURPOSES`]); empty for a training set, which is
     /// every set written before the field existed. Hashed only when non-empty.
     pub purpose: String,
+    /// Whether sequences in this shard set are packed (`false` for hybrid GDN sets under SAFETY-2;
+    /// permitted only when `model_architecture == "qwen3_dense"`).
+    pub packed: bool,
+    /// Validated model architecture contract (`""` for legacy Qwen3.5 sets, `"qwen3_5_hybrid"`, or
+    /// `"qwen3_dense"`). Hashed only when non-empty so legacy shard hashes remain reproducible.
+    pub model_architecture: String,
 }
+
+/// Permitted values for `ShardHeader.model_architecture`. Empty means a legacy Qwen3.5 hybrid set
+/// written before this field existed.
+pub const MODEL_ARCHITECTURES: &[&str] = &["", "qwen3_5_hybrid", "qwen3_dense"];
 
 /// The fingerprint rules this reader knows
 /// (`qd_data.fingerprint.KNOWN_FINGERPRINT_VERSIONS`).
@@ -355,7 +365,13 @@ impl ShardHeader {
             Some(Value::String(s)) => !s.is_empty(),
             Some(_) => true,
         };
-        if packed {
+        let model_architecture = opt_str(obj, "model_architecture")?.unwrap_or_default();
+        if !MODEL_ARCHITECTURES.contains(&model_architecture.as_str()) {
+            return Err(format!(
+                "model_architecture {model_architecture:?} is not one of {MODEL_ARCHITECTURES:?}"
+            ));
+        }
+        if packed && model_architecture != "qwen3_dense" {
             return Err(
                 "packed=True is refused. docs/plan-corrections.md SAFETY-2: packing is \
                         unsupported for the hybrid -- a GDN layer carries recurrent state along \
@@ -435,6 +451,8 @@ impl ShardHeader {
             },
             // Absent is a training set; a non-string states no purpose and is refused.
             purpose: opt_str(obj, "purpose")?.unwrap_or_default(),
+            packed,
+            model_architecture,
         };
         header.validate()?;
         let recorded = obj.get("shard_hash").and_then(Value::as_str).ok_or(
@@ -554,6 +572,21 @@ impl ShardHeader {
                 self.purpose
             ));
         }
+        if !MODEL_ARCHITECTURES.contains(&self.model_architecture.as_str()) {
+            return Err(format!(
+                "model_architecture {:?} is not one of {MODEL_ARCHITECTURES:?}",
+                self.model_architecture
+            ));
+        }
+        if self.packed && self.model_architecture != "qwen3_dense" {
+            return Err(
+                "packed=True is refused. docs/plan-corrections.md SAFETY-2: packing is \
+                 unsupported for the hybrid -- a GDN layer carries recurrent state along \
+                 the sequence, so two examples in one row bleed state across the boundary \
+                 and no attention mask expresses a reset."
+                    .to_owned(),
+            );
+        }
         Ok(())
     }
 
@@ -619,8 +652,35 @@ impl ShardHeader {
         if !self.purpose.is_empty() {
             parts.push(format!("purpose:{}", self.purpose).into_bytes());
         }
+        // Tagged and last, as in Python: legacy headers without model_architecture hash to nothing.
+        if !self.model_architecture.is_empty() {
+            parts.push(format!("model_architecture:{}", self.model_architecture).into_bytes());
+        }
         let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         Ok(sha256_parts(&refs))
+    }
+
+    /// Validate architecture parity between this shard set and the target model family.
+    /// Legacy shards with empty `model_architecture` are treated as `qwen3_5_hybrid`.
+    pub fn require_model_architecture(&self, expected: &str, at: &str) -> Result<(), String> {
+        if !matches!(expected, "qwen3_5_hybrid" | "qwen3_dense") {
+            return Err(format!(
+                "{at}: expected model_architecture {expected:?} is not a supported dense family"
+            ));
+        }
+        let effective = if self.model_architecture.is_empty() {
+            "qwen3_5_hybrid"
+        } else {
+            self.model_architecture.as_str()
+        };
+        if effective != expected {
+            return Err(format!(
+                "{at}: shard set model_architecture is {:?} (effective {effective:?}), but target \
+                 model is {expected:?}; refusing cross-architecture training",
+                self.model_architecture
+            ));
+        }
+        Ok(())
     }
 
     /// `ShardHeader.require_gate_population`: refuse a set that is not a gate population.
@@ -2669,5 +2729,101 @@ mod tests {
         let mut seen: Vec<usize> = plans.iter().flat_map(|p| p.rows.clone()).collect();
         seen.sort_unstable();
         assert_eq!(seen, vec![0, 1, 2, 3], "every sequence once per epoch");
+    }
+
+    fn base_header_struct(packed: bool, model_architecture: &str) -> ShardHeader {
+        ShardHeader {
+            split: "train".to_owned(),
+            data_snapshot_hash: "a".repeat(64),
+            tokenizer_hash: "b".repeat(64),
+            remap_hash: "c".repeat(64),
+            vocab_size: 1000,
+            n_sequences: 4,
+            total_tokens: 32,
+            max_seq_len: 16,
+            buckets: vec![16],
+            code_fingerprint: BTreeMap::new(),
+            corpus_rev: String::new(),
+            sequence_index_hash: String::new(),
+            span_collapse_policy: String::new(),
+            report_only: false,
+            exclusions_sha256: String::new(),
+            contrast_rows: None,
+            prompt_format: 1,
+            code_fingerprint_version: 1,
+            purpose: String::new(),
+            packed,
+            model_architecture: model_architecture.to_owned(),
+        }
+    }
+
+    fn base_header_json(packed: bool, model_architecture: &str) -> serde_json::Value {
+        let hash = base_header_struct(packed, model_architecture)
+            .shard_hash()
+            .unwrap();
+        let mut obj = serde_json::json!({
+            "format": "qd-shard-v1",
+            "split": "train",
+            "data_snapshot_hash": "a".repeat(64),
+            "tokenizer_hash": "b".repeat(64),
+            "remap_hash": "c".repeat(64),
+            "vocab_size": 1000,
+            "n_sequences": 4,
+            "total_tokens": 32,
+            "max_seq_len": 16,
+            "buckets": [16],
+            "packed": packed,
+            "dtype": "uint32",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "code_fingerprint": {},
+            "corpus_rev": "",
+            "sequence_index_hash": "",
+            "shard_hash": hash,
+        });
+        if !model_architecture.is_empty() {
+            obj["model_architecture"] = serde_json::Value::String(model_architecture.into());
+        }
+        obj
+    }
+
+    #[test]
+    fn shard_header_scopes_packed_refusal_and_preserves_legacy_hash() {
+        let legacy = base_header_json(false, "");
+        let parsed_legacy = ShardHeader::from_json(&legacy).unwrap();
+        assert_eq!(parsed_legacy.model_architecture, "");
+        assert!(!parsed_legacy.packed);
+        let legacy_hash = parsed_legacy.shard_hash().unwrap();
+
+        // Legacy and hybrid refuse packed=true (SAFETY-2).
+        let legacy_packed = base_header_json(true, "");
+        assert!(ShardHeader::from_json(&legacy_packed).is_err());
+
+        let hybrid_packed = base_header_json(true, "qwen3_5_hybrid");
+        assert!(ShardHeader::from_json(&hybrid_packed).is_err());
+
+        // Dense Qwen 3 allows packed=true and hashes model_architecture distinctly.
+        let dense_packed = base_header_json(true, "qwen3_dense");
+        let parsed_dense = ShardHeader::from_json(&dense_packed).unwrap();
+        assert!(parsed_dense.packed);
+        assert_eq!(parsed_dense.model_architecture, "qwen3_dense");
+        assert_ne!(parsed_dense.shard_hash().unwrap(), legacy_hash);
+
+        // Unknown model_architecture is refused.
+        let unknown_arch = base_header_json(false, "qwen3_moe");
+        assert!(ShardHeader::from_json(&unknown_arch).is_err());
+
+        // Architecture parity check.
+        assert!(parsed_legacy
+            .require_model_architecture("qwen3_5_hybrid", "test")
+            .is_ok());
+        assert!(parsed_legacy
+            .require_model_architecture("qwen3_dense", "test")
+            .is_err());
+        assert!(parsed_dense
+            .require_model_architecture("qwen3_dense", "test")
+            .is_ok());
+        assert!(parsed_dense
+            .require_model_architecture("qwen3_5_hybrid", "test")
+            .is_err());
     }
 }
