@@ -48,6 +48,7 @@ __all__ = [
     "MAX_POOL_ROWS",
     "POOL_ALLOCATE_TOOL",
     "POOL_ALLOCATION_APPLIED",
+    "REPO_BACKED_DECISION_SOURCES",
     "DecisionPool",
     "DecisionPoolError",
     "check_pairwise_length_balance",
@@ -74,6 +75,13 @@ MAX_POOL_ROWS: Final[int] = 400_000
 MAX_POOL_ROW_BYTES: Final[int] = 1 << 20
 
 _FAMILY_SOURCE: Final[dict[str, str]] = {f: s for f, s, _ in DECISION_FAMILIES}
+
+#: Decision-pool sources whose ``group_key`` is a canonical repository slug (``owner/repo``).
+#: Their ``repo_key`` omits ``{family_id}-{pinned}:`` so ``qd_data.split``'s ``repo_disjoint``
+#: check sees the real repository identity across splits and families.
+REPO_BACKED_DECISION_SOURCES: Final[frozenset[str]] = frozenset(
+    {"lappi/own-commits", "code-search-net/code_search_net"}
+)
 
 
 class DecisionPoolError(ValueError):
@@ -355,7 +363,10 @@ def rewrite_typed_decision(
     admit_licence(raw.licence, config=config.licence, source=where)
     options = _checked_options(raw.options, where=where)
     pinned = source.pinned_split_of(raw.split)
-    repo_key = f"{family_id}-{pinned}:{raw.group_key}"
+    if source.source_id in REPO_BACKED_DECISION_SOURCES:
+        repo_key = raw.group_key.split("@", 1)[0]
+    else:
+        repo_key = f"{family_id}-{pinned}:{raw.group_key}"
     digest = hashlib.blake2b(
         "\x1f".join((raw.context, *options)).encode("utf-8"), digest_size=8
     ).hexdigest()
