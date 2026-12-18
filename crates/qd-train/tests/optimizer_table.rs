@@ -29,9 +29,9 @@ use qd_train::run_control::{MonotonicClock, WallClockCap};
 use qd_train::schedule::LrSchedule;
 use qd_train::span_head::SpanHead;
 use qd_train::step::{
-    AdamWHyper, BankMode, HiddenGrad, ParamSpec, SequenceJob, StepError, StepProvider,
+    AdamWConfig, BankMode, HiddenGrad, ParamSpec, SequenceJob, StepError, StepProvider,
 };
-use qd_train::trainer::{Hooks, HostParams, TrainConfig, TrainError, train};
+use qd_train::trainer::{Hooks, HostParams, LappiTrainConfig, TrainError, train};
 use serde_json::Value;
 
 fn fixture() -> Value {
@@ -185,7 +185,7 @@ fn the_trainers_table_is_fs_builder_table_on_the_2b_names_exactly() {
 struct Recording {
     inner: ToyProvider,
     entries: Vec<ParamSpec>,
-    calls: Vec<(AdamWHyper, u64, Vec<f64>, Vec<f64>)>,
+    calls: Vec<(AdamWConfig, u64, Vec<f64>, Vec<f64>)>,
 }
 
 impl StepProvider for Recording {
@@ -220,7 +220,7 @@ impl StepProvider for Recording {
 
     fn adamw_step(
         &mut self,
-        hyper: &AdamWHyper,
+        hyper: &AdamWConfig,
         step: u64,
         lr_scale: &[f64],
         weight_decay: &[f64],
@@ -303,7 +303,7 @@ fn the_loop_hands_adamw_step_exactly_the_validated_table() {
     };
     let mut obj: LetterSpanObjective<ToyBatch, ToySpanHead> =
         LetterSpanObjective::new(ToySpanHead::new(4), 1.0).unwrap();
-    let cfg = TrainConfig {
+    let cfg = LappiTrainConfig {
         schedule: LrSchedule::real_ft(1e-5, 3).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,

@@ -2,6 +2,10 @@
   "schema_version": 1,
   "ojas": {
     "url": "https://github.com/bharathvbcr/ojas.git",
-    "revision": "be1c17e0829f5705b89bc0dfa267879ea5433e09"
+    "revision": "bebb692cece2f36fadf0b883d6c084c8e5142425"
+  },
+  "ojas-cuda": {
+    "url": "https://github.com/bharathvbcr/ojas-cuda.git",
+    "revision": "858b3871ee107257363f675753f51145f4e53ece"
   }
 }
