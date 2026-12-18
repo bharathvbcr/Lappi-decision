@@ -131,28 +131,6 @@ def test_a_document_shorter_than_k_yields_one_shingle_not_none() -> None:
     assert result.n_tokens == 2
 
 
-def test_short_code_patches_produce_multiple_code_aware_shingles() -> None:
-    """Near-duplicate short code patches must yield multiple shingles and high Jaccard even
-    when diff markers or comments change, while operator flips stay distinguishable."""
-    patch_a = "@@ -10,2 +10,2 @@\n+if a != b:\n+    return x <= y  # guard bounds\n"
-    patch_b = "--- a/foo.py\n+++ b/foo.py\n-if a != b:\n-    return x <= y  // different comment\n"
-    patch_flipped = "if a == b:\n    return x < y\n"
-
-    sh_a = shingle(patch_a, k=5)
-    sh_b = shingle(patch_b, k=5)
-    sh_flip = shingle(patch_flipped, k=5)
-
-    assert len(sh_a.shingles) > 1
-    assert sh_a.shingles == sh_b.shingles
-    assert exact_jaccard(sh_a.shingles, sh_b.shingles) == 1.0
-    assert exact_jaccard(sh_a.shingles, sh_flip.shingles) < 0.5
-
-    # Short 3-token operator patch (shorter than k=5) still produces multiple 2-token shingles.
-    tiny = shingle("+a != b  # fix", k=5)
-    assert len(tiny.shingles) >= 2
-    assert tiny.shingles == shingle("a != b", k=5).shingles
-
-
 def test_oversized_documents_are_truncated_and_say_so() -> None:
     result = shingle("word " * 5000, k=3, max_doc_bytes=256)
     assert result.truncated is True

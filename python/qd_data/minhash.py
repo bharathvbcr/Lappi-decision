@@ -83,92 +83,6 @@ MERSENNE_PRIME: Final[int] = (1 << 61) - 1
 DEFAULT_MAX_DOC_BYTES: Final[int] = 262_144
 
 _WS: Final[re.Pattern[str]] = re.compile(r"\s+")
-_CODE_TOKEN: Final[re.Pattern[str]] = re.compile(
-    r"\w+|===|!==|<<=|>>=|\*\*=|//=|\.\.\.|\.\.=|"
-    r"!=|==|<=|>=|&&|\|\||->|=>|::|\+=|-=|\*=|/=|%=|&=|\|=|\^=|<<|>>|\+\+|--|\*\*|//|:=|\?\.|\?\?|\.\.|"
-    r"[^\w\s]"
-)
-_CODE_OPERATORS: Final[frozenset[str]] = frozenset({
-    "===", "!==", "<<=", ">>=", "**=", "//=", "...", "..=",
-    "!=", "==", "<=", ">=", "&&", "||", "->", "=>", "::",
-    "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>",
-    "++", "--", "**", "//", ":=", "?.", "??", "..",
-    "=", "<", ">", "&", "|", "+", "*", "/", "%", "^", "~",
-    "(", ")", "[", "]", "{", "}", ";", "\\",
-})
-
-
-def _strip_diff_and_comments(text: str) -> str:
-    """Strip unified-diff markers and ``/* ... */``, ``// ...``, ``# ...`` comments."""
-    diff_lines: list[str] = []
-    for raw_line in text.split("\n"):
-        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
-        if (
-            line.startswith("diff --git ")
-            or line.startswith("index ")
-            or line.startswith("--- ")
-            or line.startswith("+++ ")
-        ):
-            diff_lines.append("")
-            continue
-        if line.startswith("@@"):
-            end = line.find("@@", 2)
-            line = line[end + 2 :] if end != -1 else ""
-        elif (line.startswith("+") and not line.startswith("+++")) or (
-            line.startswith("-") and not line.startswith("---")
-        ):
-            line = line[1:]
-        diff_lines.append(line)
-    diff_stripped = "\n".join(diff_lines)
-
-    out: list[str] = []
-    i = 0
-    n = len(diff_stripped)
-    in_quote: str | None = None
-    escaped = False
-    while i < n:
-        ch = diff_stripped[i]
-        if in_quote is not None:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == in_quote or ch == "\n":
-                in_quote = None
-            out.append(ch)
-            i += 1
-            continue
-        if ch in ('"', "'"):
-            in_quote = ch
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "/" and i + 1 < n and diff_stripped[i + 1] == "*":
-            i += 2
-            while i + 1 < n and not (diff_stripped[i] == "*" and diff_stripped[i + 1] == "/"):
-                if diff_stripped[i] == "\n":
-                    out.append("\n")
-                i += 1
-            i = i + 2 if i + 1 < n else n
-            out.append(" ")
-            continue
-        if (ch == "/" and i + 1 < n and diff_stripped[i + 1] == "/") or ch == "#":
-            while i < n and diff_stripped[i] != "\n":
-                i += 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-def _code_tokens(text: str) -> list[str]:
-    """Case-preserving code-aware lexical tokens."""
-    stripped = _strip_diff_and_comments(text)
-    tokens = _CODE_TOKEN.findall(stripped)
-    if not tokens and text.strip():
-        # Never collapse a non-empty comment/marker-only document to an empty shingle set.
-        tokens = _CODE_TOKEN.findall(text)
-    return tokens
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,17 +103,17 @@ def shingle(
     k: int,
     max_doc_bytes: int = DEFAULT_MAX_DOC_BYTES,
 ) -> ShingleResult:
-    """Code-aware token ``k``-shingles.
+    """Whitespace-normalised token ``k``-shingles.
 
-    Strips unified-diff headers/markers and comments, collapses whitespace, and splits on
-    code token boundaries (preserving identifiers, multi-character operators, punctuation,
-    and case).
+    Normalisation collapses every run of whitespace to a single space and nothing
+    else. Case is **kept**: the duplicates this is hunting are vendored trees, forks
+    and copied files, which are byte-identical or nearly so, and case-folding code
+    would merge ``Foo`` with ``foo`` for no gain against that population.
 
-    A short code patch with fewer than ``k`` tokens (at least 3 tokens containing a code
-    operator or syntax delimiter) uses adaptive shorter shingles (``min(k, 2)``) so it
-    produces multiple code-aware shingles rather than collapsing into one. Shorter plain-text
-    documents with fewer than ``k`` tokens yield one shingle (the whole token tuple) so
-    non-empty documents never return an empty shingle set.
+    A document with fewer than ``k`` tokens yields exactly one shingle -- the whole
+    token tuple. Returning an empty set instead would make every short row a
+    duplicate of every other short row under Jaccard's 0/0 convention, which is the
+    quiet hole this avoids.
     """
     if k < 1:
         raise ValueError(f"shingle size must be >= 1, got {k}")
@@ -213,14 +127,12 @@ def shingle(
         raw = raw[:max_doc_bytes]
         text = raw.decode("utf-8", errors="ignore")
 
-    tokens = _code_tokens(text)
+    tokens = _WS.sub(" ", text).strip().split(" ")
+    if tokens == [""]:
+        tokens = []
 
     if len(tokens) < k:
-        if len(tokens) >= 3 and any(t in _CODE_OPERATORS for t in tokens):
-            eff_k = min(k, 2)
-            grams = [" ".join(tokens[i : i + eff_k]) for i in range(len(tokens) - eff_k + 1)]
-        else:
-            grams = [" ".join(tokens)] if tokens else []
+        grams = [" ".join(tokens)] if tokens else []
     else:
         grams = [" ".join(tokens[i : i + k]) for i in range(len(tokens) - k + 1)]
 
