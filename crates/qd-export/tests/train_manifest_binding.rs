@@ -84,8 +84,25 @@ fn good_manifest(path: &Path) -> String {
 
 fn ledger(dir: &Path, rows: &[Value]) -> PathBuf {
     let path = dir.join("ft-ledger.jsonl");
-    let text: String = rows.iter().map(|r| format!("{r}\n")).collect();
-    std::fs::write(&path, text).unwrap();
+    let mut prev: Option<String> = None;
+    let mut out = String::new();
+    for row in rows {
+        let mut obj = row.clone();
+        if let Some(map) = obj.as_object_mut() {
+            map.insert(
+                "prev_row_hash".to_string(),
+                match &prev {
+                    None => Value::Null,
+                    Some(h) => Value::String(h.clone()),
+                },
+            );
+        }
+        let line = obj.to_string();
+        prev = Some(qd_runtime::hex(&qd_runtime::sha256(line.as_bytes())));
+        out.push_str(&line);
+        out.push('\n');
+    }
+    std::fs::write(&path, out).unwrap();
     path
 }
 

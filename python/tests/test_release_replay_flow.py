@@ -73,7 +73,7 @@ def _release(d: Path) -> Path:
     (rel / "train-manifest.json").write_bytes(TRAIN_MANIFEST_BYTES)
     (d / "ft-ledger.jsonl").write_text(json.dumps({
         "row_id": FT_ROW_ID, "run_kind": "ft", "status": "completed",
-        "train_manifest_sha256": TRAIN_SHA,
+        "train_manifest_sha256": TRAIN_SHA, "prev_row_hash": None,
     }) + "\n", encoding="utf-8")
     (rel / "release_manifest.json").write_text(json.dumps({
         "format": "qd-release.v2",

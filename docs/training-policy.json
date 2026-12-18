@@ -1,0 +1,297 @@
+{
+  "schema_version": 1,
+  "sources": {
+    "AmazonScience/massive": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "Multilingual intent classification dataset (script-only on HF)."
+    },
+    "LocalLLaMA/typed-decisions": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "Human-annotated workflow typed decisions."
+    },
+    "Mapika/decider/teacher_data": {
+      "domain": "intent_routing",
+      "provenance": "llm_synthetic_unverified",
+      "notes": "Teacher-generated routing and command decisions."
+    },
+    "PolyAI/banking77": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "Banking intent classification dataset (script-only on HF)."
+    },
+    "Team-ACE/ToolACE": {
+      "domain": "intent_routing",
+      "provenance": "llm_synthetic_unverified",
+      "notes": "External LLM-synthetic tool-calling dataset with undisclosed generating LLM."
+    },
+    "Tobi-Bueck/customer-support-tickets": {
+      "domain": "general_chat",
+      "provenance": "human_verified",
+      "notes": "Customer support tickets (non-commercial, disqualifying)."
+    },
+    "ZefanCai/Open-Jev-v1.1": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "General decision mixture (cc-by-4.0 / cc0-1.0)."
+    },
+    "allenai/ai2_arc": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Science multiple-choice QA (cc-by-sa-4.0)."
+    },
+    "allenai/openbookqa": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "OpenBookQA (unknown licence)."
+    },
+    "allenai/sciq": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Science QA (cc-by-nc-3.0, disqualifying)."
+    },
+    "allenai/scirepeval": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Scientific paper search relevance (odc-by-1.0)."
+    },
+    "bharathvbcr/own-repositories": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Owner-authored repository prose and code under owner-granted terms."
+    },
+    "bigcode/commitpackft": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Permissively licensed git commits and diffs filtered per row."
+    },
+    "cais/mmlu": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "General knowledge multiple-choice benchmark (non-audit domain)."
+    },
+    "clinc/clinc_oos": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "Intent classification with out-of-scope utterances (cc-by-3.0)."
+    },
+    "code-search-net/code_search_net": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Code function-query pairs with per-row repository licences."
+    },
+    "facebook/anli": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Adversarial NLI (cc-by-nc-4.0, disqualifying)."
+    },
+    "google/boolq": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Boolean reading comprehension QA (cc-by-sa-3.0)."
+    },
+    "google/code_x_glue_cc_defect_detection": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Devign defect detection rehost (c-uda)."
+    },
+    "lappi/own-commits": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Owner repository commit history under owner-granted terms."
+    },
+    "lappi/synth-career": {
+      "domain": "career_triage",
+      "provenance": "rule_synthetic",
+      "notes": "Local rule-generated synthetic job-posting triage rows."
+    },
+    "lappi/synth-email": {
+      "domain": "intent_routing",
+      "provenance": "rule_synthetic",
+      "notes": "Local rule-generated synthetic email categorization rows."
+    },
+    "lappi/synth-jarvis": {
+      "domain": "intent_routing",
+      "provenance": "rule_synthetic",
+      "notes": "Local rule-generated synthetic Jarvis UI action rows."
+    },
+    "lappi/synth-route": {
+      "domain": "intent_routing",
+      "provenance": "rule_synthetic",
+      "notes": "Local rule-generated synthetic DevType routing rows."
+    },
+    "lappi/synth-tools": {
+      "domain": "intent_routing",
+      "provenance": "rule_synthetic",
+      "notes": "Local rule-generated synthetic tool-selection rows."
+    },
+    "lmsys/toxic-chat": {
+      "domain": "general_chat",
+      "provenance": "human_verified",
+      "notes": "Chat toxicity dataset (cc-by-nc-4.0, disqualifying)."
+    },
+    "microsoft/CodeReviewer": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Code review dataset (not on declared HF host)."
+    },
+    "mteb/stsbenchmark-sts": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Semantic textual similarity benchmark (unknown licence)."
+    },
+    "n4ze3m/typed-decisions-synth": {
+      "domain": "intent_routing",
+      "provenance": "llm_synthetic_unverified",
+      "notes": "External LLM-synthetic typed decisions dataset."
+    },
+    "nuprl/AgentPack": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Code editing / agent trajectories (gated on HF)."
+    },
+    "nvidia/HelpSteer2": {
+      "domain": "general_chat",
+      "provenance": "human_verified",
+      "notes": "General chat helpfulness pairs (cc-by-4.0, non-audit domain)."
+    },
+    "nvidia/When2Call": {
+      "domain": "intent_routing",
+      "provenance": "llm_synthetic_unverified",
+      "notes": "External LLM-synthetic tool-calling dataset (cc-by-4.0)."
+    },
+    "nyu-mll/glue": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "GLUE benchmark aggregate (licence 'other')."
+    },
+    "nyu-mll/multi_nli": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Multi-genre NLI non-fiction genres (oanc)."
+    },
+    "qd-mutate/commitpackft": {
+      "domain": "code_audit",
+      "provenance": "mutation_verified",
+      "notes": "Deterministic AST-mutated defect corpus over verified bigcode/commitpackft."
+    },
+    "rajpurkar/squad_v2": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Reading comprehension QA with unanswerables (cc-by-sa-4.0)."
+    },
+    "tals/vitaminc": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Fact verification NLI (cc-by-sa-3.0)."
+    },
+    "tasksource/procedural-typed-decisions": {
+      "domain": "intent_routing",
+      "provenance": "rule_synthetic",
+      "notes": "Programmatically generated procedural typed decisions."
+    },
+    "tau/commonsense_qa": {
+      "domain": "knowledge_qa",
+      "provenance": "human_verified",
+      "notes": "Commonsense multiple-choice QA."
+    },
+    "vani-agreed": {
+      "domain": "career_triage",
+      "provenance": "human_verified",
+      "notes": "Real two-teacher-agreed Vani job-posting rows (Mac-only, private-only)."
+    },
+    "zenodo/CodeReviewer": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "Zenodo CodeReviewer PR review corpus (cc-by-4.0, DOI 10.5281/zenodo.6900648); audit profile (PR #17). Classified at merge 2026-12-18; owner to confirm."
+    },
+    "nebius/SWE-rebench": {
+      "domain": "code_audit",
+      "provenance": "human_verified",
+      "notes": "SWE-rebench bug-fix pool, per-row licence verified, SWE-bench/Lite/Loc-Bench instance_ids dropped; audit profile (PR #17). Classified at merge 2026-12-18; owner to confirm."
+    },
+    "microsoft/llmail-inject-challenge": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+    },
+    "deepset/prompt-injections": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "Prompt-injection corpus (apache-2.0); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+    },
+    "Lakera/gandalf_ignore_instructions": {
+      "domain": "intent_routing",
+      "provenance": "human_verified",
+      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+    },
+    "lappi/synth-form": {
+      "domain": "career_triage",
+      "provenance": "rule_synthetic",
+      "notes": "Local rule-generated synthetic form and career persona rows (registration 2, ruling 2026-12-04 D1/D5)."
+    }
+  },
+  "profiles": {
+    "pr-audit-public": {
+      "description": "Strict PR code-audit training profile for publicly distributable adapters: verified code-audit sources only, no synthetic or general-chat sources, and no visibility-restricted licences.",
+      "visibility": "public",
+      "allowed_domains": [
+        "code_audit"
+      ],
+      "allowed_provenances": [
+        "human_verified",
+        "mutation_verified"
+      ],
+      "visibility_restricted_licences": [
+        "cc-by-4.0",
+        "cc-by-sa-3.0",
+        "cc-by-sa-4.0",
+        "synthetic-by-rule"
+      ]
+    },
+    "private-code-synth": {
+      "description": "Internal private adapter profile permitting verified code-audit, intent-routing, and career-triage sources along with rule-generated synthetic rows and private-only licences.",
+      "visibility": "private",
+      "allowed_domains": [
+        "code_audit",
+        "intent_routing",
+        "career_triage"
+      ],
+      "allowed_provenances": [
+        "human_verified",
+        "mutation_verified",
+        "rule_synthetic"
+      ],
+      "visibility_restricted_licences": [
+        "cc-by-4.0",
+        "cc-by-sa-3.0",
+        "cc-by-sa-4.0",
+        "synthetic-by-rule"
+      ]
+    },
+    "general-private": {
+      "description": "Private full-mixture profile for internal multi-domain experiments and legacy pool verification.",
+      "visibility": "private",
+      "allowed_domains": [
+        "code_audit",
+        "general_chat",
+        "knowledge_qa",
+        "intent_routing",
+        "career_triage"
+      ],
+      "allowed_provenances": [
+        "human_verified",
+        "mutation_verified",
+        "rule_synthetic",
+        "llm_synthetic_unverified"
+      ],
+      "visibility_restricted_licences": [
+        "cc-by-4.0",
+        "cc-by-sa-3.0",
+        "cc-by-sa-4.0",
+        "synthetic-by-rule"
+      ]
+    }
+  }
+}

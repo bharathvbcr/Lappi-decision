@@ -66,8 +66,13 @@ def _ft(rows: list[LedgerRow]) -> list[LedgerRow]:
 
 
 def _reader(corpus) -> ShardReader:  # noqa: F811 - the fixture imported above
-    return ShardReader(corpus.out / "shards" / "train", config=CONFIG, repo_root=corpus.out,
-                       expect_rev=REV)
+    return ShardReader(
+        corpus.out / "shards" / "train",
+        manifest=corpus.out / "data" / "pool" / "train.json",
+        config=CONFIG,
+        repo_root=corpus.out,
+        expect_rev=REV,
+    )
 
 
 # --- the pieces -------------------------------------------------------------------------------

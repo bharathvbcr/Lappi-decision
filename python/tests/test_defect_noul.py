@@ -1076,8 +1076,13 @@ def test_a_shard_set_built_with_noul_rows_is_relabelled_only_with_them(
                      memo_limit=0)
     except OSError as exc:  # pragma: no cover - no cached tokenizer on this host
         pytest.skip(f"the pipeline could not load its tokenizer: {exc}")
-    reader = ShardReader(out / "shards" / "train", config=CONFIG, repo_root=out,
-                         expect_rev=rev)
+    reader = ShardReader(
+        out / "shards" / "train",
+        manifest=out / rft.TRAIN_MANIFEST,
+        config=CONFIG,
+        repo_root=out,
+        expect_rev=rev,
+    )
     train, _ = rft.ft_split_rows(commitpackft=None, max_pairs=0, rev=rev, config=CONFIG,
                                  repo_history=False, defect_class=REAL_DEFECT,
                                  defect_max_rows=40, defect_noul=REAL_NOUL)

@@ -36,3 +36,86 @@ pub mod posting_forward;
 pub mod ready_rows;
 #[cfg(target_os = "macos")]
 pub mod tower;
+
+/// Refuse any checkpoint config outside the dense Qwen3.5 family before touching `ojas-qwen35`
+/// or Metal. Native Rust Metal span extraction supports only Qwen3.5 checkpoints.
+pub fn require_qwen35_config_file(config: &std::path::Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
+    qd_export::layout::require_qwen35_config_json(&text)
+        .map_err(|e| format!("{}: {}", config.display(), e.detail))
+}
+
+#[cfg(test)]
+mod arch_guard_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    fn write_cfg(body: &str) -> std::path::PathBuf {
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "qd-span-extract-arch-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.json");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    #[test]
+    fn accepts_qwen35_2b_base_config() {
+        let p = write_cfg(include_str!(
+            "../../qd-export/tests/fixtures/qwen35_2b_base_config.json"
+        ));
+        assert!(require_qwen35_config_file(&p).is_ok());
+        // Also verify Layout::from_config_json accepts the real Qwen3.5-2B-Base fixture.
+        let text = std::fs::read_to_string(&p).unwrap();
+        assert!(qd_export::layout::Layout::from_config_json(&text).is_ok());
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+    }
+
+    #[test]
+    fn refuses_dense_qwen3_and_moe_configs_with_explicit_family_message() {
+        let qwen3 = serde_json::json!({
+            "architectures": ["Qwen3ForCausalLM"],
+            "model_type": "qwen3",
+            "hidden_size": 4096,
+            "intermediate_size": 12288,
+            "num_hidden_layers": 36,
+            "num_attention_heads": 32,
+            "num_key_value_heads": 8,
+            "head_dim": 128,
+            "vocab_size": 151_936,
+            "tie_word_embeddings": false
+        })
+        .to_string();
+        let p = write_cfg(&qwen3);
+        let err = require_qwen35_config_file(&p).unwrap_err();
+        assert!(
+            err.contains("Qwen3.5") && err.contains("qwen3"),
+            "unexpected refusal: {err}"
+        );
+        let layout_err = qd_export::layout::Layout::from_config_json(&qwen3).unwrap_err();
+        assert!(
+            layout_err.detail.contains("Qwen3.5"),
+            "unexpected layout refusal: {layout_err:?}"
+        );
+        let _ = std::fs::remove_dir_all(p.parent().unwrap());
+
+        let moe = serde_json::json!({
+            "architectures": ["Qwen3MoeForCausalLM"],
+            "model_type": "qwen3_moe",
+            "num_experts": 128,
+            "num_experts_per_tok": 8
+        })
+        .to_string();
+        let p_moe = write_cfg(&moe);
+        let err_moe = require_qwen35_config_file(&p_moe).unwrap_err();
+        assert!(
+            err_moe.contains("MoE") && err_moe.contains("Qwen3.5"),
+            "unexpected MoE refusal: {err_moe}"
+        );
+        let _ = std::fs::remove_dir_all(p_moe.parent().unwrap());
+    }
+}

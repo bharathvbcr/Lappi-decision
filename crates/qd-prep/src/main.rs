@@ -269,6 +269,12 @@ struct JobFloorIo {
     /// The sha256 the config must hash to (the floor amendment's).
     #[arg(long)]
     config_sha256: String,
+    /// `job-split`'s output directory; its `signatures.json` is the held-out posting door.
+    #[arg(long)]
+    split_dir: PathBuf,
+    /// The sha256 the split `report.json` must hash to.
+    #[arg(long)]
+    split_report_sha256: String,
     /// The directory to create.
     #[arg(long)]
     out_dir: PathBuf,
@@ -1028,6 +1034,8 @@ fn main() -> ExitCode {
         Command::JobFloor(io) => qd_prep::job_floor::run(&qd_prep::job_floor::Inputs {
             config: &io.config,
             config_sha256: &io.config_sha256,
+            split_dir: &io.split_dir,
+            split_report_sha256: &io.split_report_sha256,
             out_dir: &io.out_dir,
         }),
         Command::Shards(io) => run_shards(io),
