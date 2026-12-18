@@ -20,6 +20,8 @@ fn rec(model: &str, source: Source, order: u64, version: &str, slots: &[(&str, &
             .map(|(s, v)| ((*s).to_owned(), (*v).to_owned()))
             .collect(),
         batch: None,
+        prompt_binding: None,
+        prompt_hash: None,
     }
 }
 
@@ -463,8 +465,11 @@ fn a_kept_edit_whose_basis_is_not_what_the_triage_read_drops_the_keys_ledger_rea
 
 fn bindings() -> Bindings {
     Bindings {
+        format: PREREG_FORMAT_V1,
         jd_fixture_sha256: "f".repeat(64),
         jd_prompt_hash: "a".repeat(64),
+        jd_domain_fit_prompt_hash: None,
+        domain_fit_options: None,
         kb_fixture_sha256: KB_FIXTURE_SHA256.into(),
         kb_prompt_hash: "b".repeat(64),
         kb_digest_sha256: "d".repeat(64),
@@ -1386,5 +1391,339 @@ fn train_output_under_a_held_out_marker_and_held_out_output_without_one_are_refu
     assert!(run(&fx.inputs(&split_dir, &marked, &held)).is_err());
     assert!(run(&fx.inputs(&split_dir, &fx.dir.join("pairs"), &unmarked)).is_err());
     assert!(!marked.exists() && !unmarked.exists() && !held.exists());
+    fx.remove();
+}
+
+#[test]
+fn v1_preregistration_stays_strict_and_rejects_five_slot_rows() {
+    let dir = scratch("v1-strict");
+    let (_, batches) = batches_for_test(&dir);
+    let b = bindings();
+    let df_prompt = "e".repeat(64);
+    let v1 = sha256_hex(b"text one");
+    let versions = versions_of(&[("k1", "text one")]);
+    let five_slot_row = json!({
+        "v": 1, "key": "k1", "model": SONNET, "at": "2026-11-09T21:20:00Z",
+        "prompt_hash": df_prompt, "fixture_sha": b.jd_fixture_sha256, "text_sha256": v1,
+        "slots": {
+            "role_fit": {"reading": "answered", "value": "strong_fit"},
+            "domain_fit": {"reading": "answered", "value": "strong_fit"}
+        }
+    })
+    .to_string();
+    let mut tally = Tally::default();
+    let got = read_store(
+        five_slot_row.as_bytes(),
+        Source::Teacher,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut tally,
+    )
+    .unwrap();
+    assert!(got.is_empty(), "v1 must reject 5-slot rows: {got:?}");
+    assert_eq!(
+        tally.get(&format!("teacher_store:{JD_TASK}"), "prompt_hash_not_bound"),
+        1
+    );
+
+    // v1 preregistration file must refuse v2 binding fields.
+    let bad_v1 = dir.join("bad-v1.json");
+    std::fs::write(
+        &bad_v1,
+        json!({
+            "format": PREREG_FORMAT_V1,
+            "amendment_2026_11_11_j2_admission": {},
+            "bindings": {
+                "jd_fixture_sha256": b.jd_fixture_sha256,
+                "jd_prompt_hash": b.jd_prompt_hash,
+                "jd_domain_fit_prompt_hash": df_prompt,
+                "domain_fit_options": DOMAIN_FIT_OPTIONS,
+                "kbmatch_fixture_sha256": b.kb_fixture_sha256,
+                "kbmatch_prompt_hash": b.kb_prompt_hash,
+                "kb_digest_sha256": b.kb_digest_sha256,
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let err = load_bindings(&bad_v1).unwrap_err();
+    assert!(err.contains("v1 must not set v2 bindings"), "{err}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn v2_preregistration_validates_bindings_and_load_jd_options_keeps_four_slot_fixture() {
+    let dir = scratch("v2-bindings");
+    let b = bindings();
+    let df_hash = "e".repeat(64);
+    let write_prereg = |name: &str, mut doc: Value| {
+        let p = dir.join(name);
+        if doc["format"].is_null() {
+            doc["format"] = json!(PREREG_FORMAT_V2);
+        }
+        std::fs::write(&p, doc.to_string()).unwrap();
+        p
+    };
+    let valid_doc = || {
+        json!({
+            "format": PREREG_FORMAT_V2,
+            "amendment_2026_11_11_j2_admission": {},
+            "bindings": {
+                "jd_fixture_sha256": b.jd_fixture_sha256,
+                "jd_prompt_hash": b.jd_prompt_hash,
+                "jd_domain_fit_prompt_hash": df_hash,
+                "domain_fit_options": DOMAIN_FIT_OPTIONS,
+                "kbmatch_fixture_sha256": b.kb_fixture_sha256,
+                "kbmatch_prompt_hash": b.kb_prompt_hash,
+                "kb_digest_sha256": b.kb_digest_sha256,
+            }
+        })
+    };
+
+    // Valid v2 loads cleanly.
+    let (loaded, _, _) = load_bindings(&write_prereg("ok.json", valid_doc())).unwrap();
+    assert!(loaded.is_v2());
+    assert_eq!(
+        loaded.jd_domain_fit_prompt_hash.as_deref(),
+        Some(df_hash.as_str())
+    );
+    assert_eq!(loaded.jd_slots().len(), 5);
+
+    // Identical 4-slot and 5-slot prompt hashes are refused.
+    let mut same = valid_doc();
+    same["bindings"]["jd_domain_fit_prompt_hash"] = json!(b.jd_prompt_hash);
+    assert!(load_bindings(&write_prereg("same.json", same)).is_err());
+
+    // Invalid domain_fit_options are refused.
+    let mut bad_opts = valid_doc();
+    bad_opts["bindings"]["domain_fit_options"] = json!(["strong_fit", "bogus"]);
+    assert!(load_bindings(&write_prereg("bad-opts.json", bad_opts)).is_err());
+
+    // Duplicate domain_fit_options are refused.
+    let mut dup_opts = valid_doc();
+    dup_opts["bindings"]["domain_fit_options"] = json!([
+        "strong_fit",
+        "strong_fit",
+        "partial_fit",
+        "adjacent",
+        "mismatch_domain"
+    ]);
+    assert!(load_bindings(&write_prereg("dup-opts.json", dup_opts)).is_err());
+
+    // load_jd_options verifies 4-slot fixture.json unchanged and appends domain_fit options.
+    let fixture_doc = json!({"families": SLOTS.iter().map(|s| json!({"slot": {"name": s,
+        "options": options()[*s].iter().map(|o| json!({"value": o})).collect::<Vec<_>>()}}))
+        .collect::<Vec<_>>()});
+    let fixture_path = dir.join("fixture.json");
+    std::fs::write(&fixture_path, fixture_doc.to_string()).unwrap();
+    let mut b_v2 = loaded;
+    b_v2.jd_fixture_sha256 = sha256_hex(fixture_doc.to_string().as_bytes());
+    let opts = load_jd_options(&fixture_path, &b_v2).unwrap();
+    assert_eq!(opts.len(), 5);
+    assert!(opts.contains_key(DOMAIN_FIT_SLOT));
+    for opt in DOMAIN_FIT_OPTIONS {
+        assert!(opts[DOMAIN_FIT_SLOT].contains(opt));
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn v2_pairs_run_admits_five_slot_teacher_and_retriage_rows_and_emits_domain_fit_pairs() {
+    let fx = Fixture::new("v2-e2e");
+    let split_dir = fx.dir.join("heldout").join("split");
+    run_split(&fx.split_inputs(&split_dir)).unwrap();
+
+    // Upgrade prereg to v2 with a distinct 5-slot jd_domain_fit_prompt_hash.
+    let mut prereg_doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(&fx.prereg).unwrap()).unwrap();
+    let df_prompt = "e".repeat(64);
+    let jd_fixture_sha = prereg_doc["bindings"]["jd_fixture_sha256"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let jd_4slot_prompt = prereg_doc["bindings"]["jd_prompt_hash"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    prereg_doc["format"] = json!(PREREG_FORMAT_V2);
+    prereg_doc["bindings"]["jd_domain_fit_prompt_hash"] = json!(df_prompt);
+    prereg_doc["bindings"]["domain_fit_options"] = json!(DOMAIN_FIT_OPTIONS);
+    std::fs::write(&fx.prereg, prereg_doc.to_string()).unwrap();
+
+    let tr_sha = sha256_hex(words("tr", 40).as_bytes());
+    let va_sha = sha256_hex(words("va", 20).as_bytes());
+    let te_sha = sha256_hex(words("te", 20).as_bytes());
+    let answered = |v: &str| json!({"reading": "answered", "value": v});
+
+    // Write 5-slot teacher rows for tr (Sonnet + Haiku), va (Sonnet + invalid domain_fit on Haiku),
+    // and te (Sonnet + Haiku), plus a 4-slot row on tr to ensure provenance is recorded.
+    let five_slot_row = |key: &str, model: &str, sha: &str, slots: Value| {
+        json!({
+            "v": 1, "key": key, "model": model, "at": "2026-11-09T21:20:00Z",
+            "prompt_hash": df_prompt, "fixture_sha": jd_fixture_sha, "text_sha256": sha,
+            "slots": slots
+        })
+        .to_string()
+    };
+    let teacher_rows = [
+        // tr: Sonnet and Haiku agree on domain_fit=strong_fit under v2 5-slot binding.
+        five_slot_row(
+            "tr",
+            SONNET,
+            &tr_sha,
+            json!({"role_fit": answered("mismatch_seniority"), "domain_fit": answered("strong_fit")}),
+        ),
+        five_slot_row(
+            "tr",
+            HAIKU,
+            &tr_sha,
+            json!({"role_fit": answered("mismatch_seniority"), "domain_fit": answered("strong_fit")}),
+        ),
+        // va: Sonnet has valid domain_fit, Haiku has an invalid option value (must be rejected).
+        five_slot_row(
+            "va",
+            SONNET,
+            &va_sha,
+            json!({"role_fit": answered("strong_fit"), "domain_fit": answered("partial_fit")}),
+        ),
+        five_slot_row(
+            "va",
+            HAIKU,
+            &va_sha,
+            json!({"role_fit": answered("strong_fit"), "domain_fit": answered("not_a_real_option")}),
+        ),
+        // te (held-out): Sonnet and Haiku disagree on domain_fit.
+        five_slot_row(
+            "te",
+            SONNET,
+            &te_sha,
+            json!({"role_fit": answered("mismatch_domain"), "domain_fit": answered("adjacent")}),
+        ),
+        five_slot_row(
+            "te",
+            HAIKU,
+            &te_sha,
+            json!({"role_fit": answered("mismatch_domain"), "domain_fit": answered("mismatch_domain")}),
+        ),
+    ];
+    std::fs::write(&fx.teacher, teacher_rows.join("\n")).unwrap();
+
+    // Manual retriage 5-slot row for tr (Opus): admitted into train (never held-out).
+    let retriage_rows = [
+        json!({
+            "v": 1, "op": "set", "key": "tr", "model": "claude-opus-4-5",
+            "at": "2026-11-09T21:25:00Z",
+            "prompt_hash": df_prompt, "fixture_sha": jd_fixture_sha, "text_sha256": tr_sha,
+            "slots": {"role_fit": answered("mismatch_seniority"), "domain_fit": answered("strong_fit")}
+        })
+        .to_string(),
+        // A 4-slot retriage row on va is also admitted under jd_4slot, without extracting domain_fit.
+        json!({
+            "v": 1, "op": "set", "key": "va", "model": "claude-opus-4-5",
+            "at": "2026-11-09T21:25:00Z",
+            "prompt_hash": jd_4slot_prompt, "fixture_sha": jd_fixture_sha, "text_sha256": va_sha,
+            "slots": {"role_fit": answered("strong_fit"), "domain_fit": answered("strong_fit")}
+        })
+        .to_string(),
+    ];
+    std::fs::write(&fx.retriage, retriage_rows.join("\n")).unwrap();
+
+    let out = fx.dir.join("pairs-v2");
+    let held = fx.dir.join("heldout").join("pairs-v2");
+    run(&fx.inputs(&split_dir, &out, &held)).unwrap();
+
+    // Check train.jsonl: tr has domain_fit pair (Opus retriage + Sonnet teacher), agreed=true,
+    // and every reader carries prompt_binding and prompt_hash provenance.
+    let train_lines: Vec<Value> = std::fs::read_to_string(out.join("train.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let tr_line = train_lines
+        .iter()
+        .find(|v| v["posting_key"] == "tr")
+        .expect("tr in train.jsonl");
+    assert_eq!(tr_line["pairs"]["domain_fit"]["agreed"], json!(true));
+    assert_eq!(
+        tr_line["pairs"]["domain_fit"]["models"],
+        json!(["claude-opus-4-5", SONNET])
+    );
+    for reader in tr_line["readers"].as_array().unwrap() {
+        if reader["source"] != "ledger" {
+            assert_eq!(
+                reader["prompt_binding"],
+                json!(PROMPT_BINDING_JD_DOMAIN_FIT)
+            );
+            assert_eq!(reader["prompt_hash"], json!(df_prompt));
+        }
+    }
+
+    // Check val.jsonl: va's Haiku invalid domain_fit option was rejected AND Opus's 4-slot retriage
+    // row did not leak domain_fit, so domain_fit has only Sonnet (single_reader).
+    let val_lines: Vec<Value> = std::fs::read_to_string(out.join("val.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let va_line = val_lines
+        .iter()
+        .find(|v| v["posting_key"] == "va")
+        .expect("va in val.jsonl");
+    assert_eq!(va_line["no_pair"]["domain_fit"], json!("single_reader"));
+    let opus_va = va_line["readers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["model"] == "claude-opus-4-5")
+        .expect("opus on va");
+    assert_eq!(opus_va["prompt_binding"], json!(PROMPT_BINDING_JD_4SLOT));
+    assert_eq!(opus_va["prompt_hash"], json!(jd_4slot_prompt));
+    assert!(
+        opus_va["slots"].get("domain_fit").is_none(),
+        "4-slot row must not extract domain_fit"
+    );
+
+    // Check heldout test_time.jsonl: te has domain_fit pair (Sonnet + Haiku), agreed=false.
+    let test_lines: Vec<Value> = std::fs::read_to_string(held.join("test_time.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let te_line = test_lines
+        .iter()
+        .find(|v| v["posting_key"] == "te")
+        .expect("te in test_time.jsonl");
+    assert_eq!(te_line["pairs"]["domain_fit"]["agreed"], json!(false));
+    assert_eq!(
+        te_line["pairs"]["domain_fit"]["models"],
+        json!([SONNET, HAIKU])
+    );
+
+    // Check report.json records v2 format, jd_domain_fit_prompt_hash, per-binding admission counts,
+    // and invalid domain_fit option rejection.
+    let report: Value =
+        serde_json::from_str(&std::fs::read_to_string(out.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["inputs"]["prereg_format"], json!(PREREG_FORMAT_V2));
+    assert_eq!(
+        report["inputs"]["jd_domain_fit_prompt_hash"],
+        json!(df_prompt)
+    );
+    let tally_json = &report["readings_by_source_and_kind"];
+    assert_eq!(
+        tally_json[format!("teacher_store:{JD_TASK}:domain_fit")]["value_not_an_option"],
+        json!(1)
+    );
+    assert_eq!(
+        tally_json[format!("retriage_store:{JD_TASK}")]
+            [format!("admitted_row:{PROMPT_BINDING_JD_DOMAIN_FIT}")],
+        json!(1)
+    );
+    assert_eq!(
+        tally_json[format!("retriage_store:{JD_TASK}")]
+            [format!("admitted_row:{PROMPT_BINDING_JD_4SLOT}")],
+        json!(1)
+    );
     fx.remove();
 }
