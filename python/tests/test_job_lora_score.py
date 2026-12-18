@@ -297,3 +297,220 @@ def test_a_clean_path_is_refused_and_a_marked_one_passes():
     for clean in ("/tmp/x/quick2/val/rows", "/tmp/x/data/val"):
         with pytest.raises(sc.ScoreRefusal, match="not under a held-out path segment"):
             sc.require_held_out_path(Path(clean))
+
+
+def test_checkpoint_write_and_resume_after_simulated_cap_expiry(world, snapshot, monkeypatch):
+    tmp, reg, _base_sha, _rows, rows_dir, adapter = world
+    registration = drv.load_registration(reg)
+    adm = sc.admit_eval_rows(rows_dir, registration)
+    loaded = drv.load_base(snapshot, device=DEVICE, dtype=DTYPE, width=16)
+    model = loaded.tower.model
+    torch.manual_seed(0)
+    lora.attach_lora(model, seed=0)
+    drv.load_adapter(model, adapter, sha(adapter))
+
+    # Small batch token budget so 12 rows split into multiple batches.
+    small_budget = max(len(r.ids) for r in adm.rows) * 2
+    batches = drv.eval_batches(adm.rows, small_budget)
+    assert len(batches) >= 3
+
+    baseline = sc.score_rows(
+        model, adm.rows, device=DEVICE, max_batch_tokens=small_budget, cap_s=1e9
+    )
+
+    ckpt_dir = tmp / "heldout" / "quick2" / "val" / "ckpt" / "seed0"
+    binding = {
+        "rows_manifest_sha256": adm.manifest_sha256,
+        "adapter_sha256": sha(adapter),
+        "seed": 0,
+        "device": DEVICE,
+        "dtype": DTYPE,
+    }
+
+    # First attempt: allow 2 batches, then trigger wall-clock cap expiry.
+    forwarded_first: list[tuple[int, ...]] = []
+    real_collate = sc.collate_eval
+
+    def track_collate(rows, idxs, device):
+        forwarded_first.append(tuple(idxs))
+        return real_collate(rows, idxs, device)
+
+    monkeypatch.setattr(sc, "collate_eval", track_collate)
+    ticks = iter([0.0, 1.0, 1.5, 2.0, 2.5, 100.0, 100.0])
+    with pytest.raises(sc.ScoreRefusal, match=r"wall-clock cap 10\.0s reached"):
+        sc.score_rows(
+            model,
+            adm.rows,
+            device=DEVICE,
+            max_batch_tokens=small_budget,
+            cap_s=10.0,
+            clock=lambda: next(ticks, 100.0),
+            checkpoint_dir=ckpt_dir,
+            checkpoint_every_batches=1,
+            checkpoint_binding=binding,
+        )
+    assert len(forwarded_first) == 2
+    meta = json.loads((ckpt_dir / sc.CHECKPOINT_META).read_text(encoding="utf-8"))
+    assert meta["format"] == sc.CHECKPOINT_FORMAT
+    assert meta["completed_rows"] == sum(len(b) for b in forwarded_first)
+    assert meta["completed_rows"] < len(adm.rows)
+
+    # Second attempt: resume from verified checkpoint; already-done batches are skipped.
+    forwarded_second: list[tuple[int, ...]] = []
+
+    def track_collate_resume(rows, idxs, device):
+        forwarded_second.append(tuple(idxs))
+        return real_collate(rows, idxs, device)
+
+    monkeypatch.setattr(sc, "collate_eval", track_collate_resume)
+    resumed = sc.score_rows(
+        model,
+        adm.rows,
+        device=DEVICE,
+        max_batch_tokens=small_budget,
+        cap_s=1e9,
+        checkpoint_dir=ckpt_dir,
+        checkpoint_every_batches=1,
+        checkpoint_binding=binding,
+    )
+    assert len(forwarded_second) == len(batches) - len(forwarded_first)
+    assert set(forwarded_first).isdisjoint(set(forwarded_second))
+    assert resumed.tobytes() == baseline.tobytes()
+
+
+def test_checkpoint_refuses_corrupted_digests_mismatched_binding_and_plain_path(world, snapshot):
+    tmp, reg, _base_sha, _rows, rows_dir, adapter = world
+    registration = drv.load_registration(reg)
+    adm = sc.admit_eval_rows(rows_dir, registration)
+    ckpt_dir = tmp / "heldout" / "quick2" / "val" / "ckpt-bad"
+    cfg = cfg_for(world, snapshot, checkpoint_dir=ckpt_dir)
+    sc.run_score(cfg, device=DEVICE, dtype=DTYPE)
+    assert (ckpt_dir / sc.CHECKPOINT_META).is_file()
+
+    # Non-held-out checkpoint path is refused.
+    with pytest.raises(sc.ScoreRefusal, match="not under a held-out path segment"):
+        sc.run_score(
+            cfg_for(
+                world,
+                snapshot,
+                out=tmp / "heldout" / "quick2" / "val" / "out-plain",
+                checkpoint_dir=tmp / "plain" / "ckpt",
+            ),
+            device=DEVICE,
+            dtype=DTYPE,
+        )
+
+    # checkpoint_dir == out is refused.
+    same_dir = tmp / "heldout" / "quick2" / "val" / "same"
+    with pytest.raises(sc.ScoreRefusal, match="distinct from out"):
+        sc.run_score(
+            cfg_for(world, snapshot, out=same_dir, checkpoint_dir=same_dir),
+            device=DEVICE,
+            dtype=DTYPE,
+        )
+
+    # Mismatched shard/adapter binding is refused.
+    bad_binding = {
+        "rows_manifest_sha256": "00" * 32,
+        "adapter_sha256": sha(adapter),
+        "seed": 0,
+        "device": DEVICE,
+        "dtype": DTYPE,
+    }
+    kmax = max(r.k for r in adm.rows)
+    with pytest.raises(sc.ScoreRefusal, match="rows_manifest_sha256 does not match"):
+        sc._load_checkpoint(ckpt_dir, adm.rows, kmax, bad_binding)
+
+    good_binding = {
+        "rows_manifest_sha256": adm.manifest_sha256,
+        "adapter_sha256": sha(adapter),
+        "seed": 0,
+        "device": DEVICE,
+        "dtype": DTYPE,
+    }
+
+    # Corrupted logits.f32 digest is refused.
+    logits_path = ckpt_dir / sc.CHECKPOINT_LOGITS
+    orig_logits = logits_path.read_bytes()
+    logits_path.write_bytes(bytes([orig_logits[0] ^ 0xFF]) + orig_logits[1:])
+    with pytest.raises(sc.ScoreRefusal, match="logits digest mismatch"):
+        sc._load_checkpoint(ckpt_dir, adm.rows, kmax, good_binding)
+    logits_path.write_bytes(orig_logits)
+
+    # Corrupted done.bin digest is refused.
+    done_path = ckpt_dir / sc.CHECKPOINT_DONE
+    orig_done = done_path.read_bytes()
+    done_path.write_bytes(bytes([0]) + orig_done[1:])
+    with pytest.raises(sc.ScoreRefusal, match="done mask digest mismatch"):
+        sc._load_checkpoint(ckpt_dir, adm.rows, kmax, good_binding)
+    done_path.write_bytes(orig_done)
+
+    # Incomplete checkpoint (missing done.bin) is refused.
+    done_path.unlink()
+    with pytest.raises(sc.ScoreRefusal, match="incomplete checkpoint"):
+        sc._load_checkpoint(ckpt_dir, adm.rows, kmax, good_binding)
+
+
+def test_sharded_val_364_rows_matches_unsharded_baseline_with_zero_argmax_flips(
+    tmp_path, monkeypatch, snapshot
+):
+    base_sha = sha(snapshot / "model.safetensors")
+    rows = eval_rows(n=364)
+    reg = fake_quick2(tmp_path, monkeypatch, base_sha, n_slot_of(rows))
+    registration = drv.load_registration(reg)
+
+    full_dir = write_eval_rows(
+        tmp_path / "heldout" / "quick2" / "val-full" / "rows", rows, reg, base_sha
+    )
+    loaded = drv.load_base(snapshot, device=DEVICE, dtype=DTYPE, width=16)
+    model = loaded.tower.model
+    torch.manual_seed(0)
+    lora.attach_lora(model, seed=0)
+    with torch.no_grad():
+        for _name, p in lora.lora_parameters(model):
+            p.add_(torch.randn_like(p) * 0.05)
+
+    full_adm = sc.admit_eval_rows(full_dir, registration)
+    baseline = sc.score_rows(
+        model, full_adm.rows, device=DEVICE, max_batch_tokens=registration.batch_tokens, cap_s=1e9
+    )
+
+    # Score in contiguous fixed-size shards of 100 rows (4 shards: 100, 100, 100, 64) with
+    # 0-based re-based ordinals, then stitch and compare against unsharded baseline.
+    shard_size = 100
+    kmax = int(baseline.shape[1])
+    stitched = np.full((len(rows), kmax), -np.inf, dtype=np.float32)
+    for shard_idx, start in enumerate(range(0, len(rows), shard_size)):
+        chunk = [
+            {**r, "i": local_i}
+            for local_i, r in enumerate(rows[start : start + shard_size])
+        ]
+        shard_dir = write_eval_rows(
+            tmp_path / "heldout" / "quick2" / "val-sharded" / f"shard-{shard_idx:04d}",
+            chunk,
+            reg,
+            base_sha,
+        )
+        shard_adm = sc.admit_eval_rows(shard_dir, registration)
+        shard_logits = sc.score_rows(
+            model,
+            shard_adm.rows,
+            device=DEVICE,
+            max_batch_tokens=registration.batch_tokens,
+            cap_s=1e9,
+        )
+        for local_i, r in enumerate(shard_adm.rows):
+            stitched[start + local_i, : r.k] = shard_logits[local_i, : r.k]
+
+    argmax_flips = 0
+    max_abs_diff = 0.0
+    for j, r in enumerate(full_adm.rows):
+        b_row = baseline[j, : r.k]
+        s_row = stitched[j, : r.k]
+        if int(np.argmax(b_row)) != int(np.argmax(s_row)):
+            argmax_flips += 1
+        max_abs_diff = max(max_abs_diff, float(np.max(np.abs(b_row - s_row))))
+
+    assert argmax_flips == 0
+    assert np.isfinite(max_abs_diff) and max_abs_diff < 1e-4
+

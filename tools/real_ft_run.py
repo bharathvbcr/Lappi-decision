@@ -5436,7 +5436,13 @@ def open_val_reader(
             "the val rows -- a set scored under a remap that dropped their tokens cannot be "
             "written at all (GAP-REMAP-CANNOT-ENCODE-THE-ROWS-IT-WAS-NOT-BUILT-FROM)."
         )
-    reader = ShardReader(val_dir, config=config, repo_root=out, expect_rev=rev)
+    reader = ShardReader(
+        val_dir,
+        manifest=out / "data" / "pool" / "val.json",
+        config=config,
+        repo_root=out,
+        expect_rev=rev,
+    )
     reader.header.require_gate_population(where=str(val_dir))
     if reader.header.remap_hash != train.header.remap_hash:
         raise SystemExit(
@@ -8861,7 +8867,11 @@ def open_composed_slice(
         raise SystemExit(f"--composed-slice found no slice set at {set_dir}")
     try:
         reader = ShardReader(
-            set_dir, config=config, repo_root=Path(slice_out), expect_rev=str(recipe["rev"])
+            set_dir,
+            manifest=Path(slice_out) / "data" / "pool" / "val.json",
+            config=config,
+            repo_root=Path(slice_out),
+            expect_rev=str(recipe["rev"]),
         )
         cslice.require_report_only_slice(reader.header, where=str(set_dir))
     except (ShardContractViolation, cslice.SliceRefusal) as exc:
@@ -9346,7 +9356,11 @@ def open_candidate_set(
         raise SystemExit(f"--arm-b-candidates found no candidate shard set at {set_dir}")
     try:
         reader = ShardReader(
-            set_dir, config=config, repo_root=Path(set_out), expect_rev=str(recipe["rev"])
+            set_dir,
+            manifest=Path(set_out) / "data" / "pool" / "train.json",
+            config=config,
+            repo_root=Path(set_out),
+            expect_rev=str(recipe["rev"]),
         )
     except ShardContractViolation as exc:
         raise SystemExit(f"--arm-b-candidates: {exc}") from exc
@@ -11097,7 +11111,12 @@ def _replay_plan(
     from qd_data.render import render
     from qd_train.replay import prompt_content
 
-    replay_reader = ShardReader(args.replay_shards, config=config, repo_root=args.out)
+    replay_reader = ShardReader(
+        args.replay_shards,
+        manifest=args.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=args.out,
+    )
     check_replay_role(replay_reader)
     if replay_reader.header.remap_hash != train.header.remap_hash:
         raise SystemExit(
@@ -12350,7 +12369,13 @@ def main(argv: list[str] | None = None) -> int:
     # caught only because it moved the row count, and a revision that changes which rows
     # exist without changing how many would have paired every label with the wrong
     # sequence and said nothing.
-    reader = ShardReader(shard_dir, config=config, repo_root=args.out, expect_rev=rev)
+    reader = ShardReader(
+        shard_dir,
+        manifest=args.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=args.out,
+        expect_rev=rev,
+    )
     if args.needle_predictions_out is not None:
         # The --needle worker decodes the suite its scoring process handed it; everything
         # below builds what that process already built.

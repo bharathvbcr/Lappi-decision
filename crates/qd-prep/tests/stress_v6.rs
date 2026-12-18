@@ -1551,7 +1551,8 @@ fn write_short_lines(path: &Path, size: u64) {
         w.write_all(&line).expect("catalog line");
         left -= LINE;
     }
-    w.write_all(&vec![b' '; left as usize]).expect("catalog tail");
+    w.write_all(&vec![b' '; left as usize])
+        .expect("catalog tail");
     w.flush().expect("catalog flush");
     drop(w);
     assert_eq!(std::fs::metadata(path).expect("catalog meta").len(), size);

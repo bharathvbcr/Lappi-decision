@@ -538,6 +538,8 @@ fn build(
             .map(|(_, d)| d.clone())
             .unwrap_or_default(),
         window: pins.window.clone(),
+        // The Rust writer writes Qwen3.5 hybrid sets only: legacy-empty, hashed as before (PR #22).
+        model_architecture: String::new(),
     };
     // The reader's own parse: a header it would refuse is never written.
     let header_value = header

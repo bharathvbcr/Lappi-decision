@@ -2,11 +2,13 @@
 //! the career generator, seed 20261111, run at the smallest `rows_per_template` R* at which every
 //! (slot, class) cell of the four jd slots holds at least 200 distinct rendered contexts.
 //!
-//! **`qd-prep job-floor`** ([`run`]) calls [`synth_career::generate`] directly: no template split,
-//! no option shuffle, no leak probe and no decontamination, because every floor row is train and
-//! the registered rule names the generator, not the pool builder. Rows are prefix-stable in R
+//! **`qd-prep job-floor`** ([`run`]) calls [`synth_career::generate`] and enforces both
+//! content-level decontamination against the pinned held-out [`PostingDoor`] (screening both
+//! full and header-stripped contexts before writing `rows.jsonl`) and a char n-gram linear
+//! [`synth::leak_probe`] over the surviving drafts at R*. Rows are prefix-stable in R
 //! (`scope_for` keys a row on seed, family, template and r only), so the driver steps R upward
-//! by 1 from the config's minimum and stops at the first R where every cell is full.
+//! by 1 from the config's minimum and stops at the first R where every cell is full after
+//! decontamination.
 //!
 //! * **Distinct** is the sha256 of the context bytes, the `Target roles:` header included,
 //!   counted per cell after exact duplicates are removed (the first in generation order is kept).
@@ -30,6 +32,8 @@ use crate::decisions::Gold;
 use crate::files;
 use crate::heldout::refuse_training_input;
 use crate::job_pairs::set_read_only;
+use crate::job_pool::pinned_door;
+use crate::posting_door::{self, PostingDoor};
 use crate::sha256::sha256_hex;
 use crate::synth::{self, Config, Draft, Kind, Probe};
 use crate::synth_career;
@@ -124,28 +128,28 @@ pub fn parse_config(bytes: &[u8]) -> Result<FloorConfig, String> {
     Ok(c)
 }
 
-/// The generator's config from the seed and R only. `generate` reads no other field; the rest
-/// are inert values no floor step uses (no split, probe or scan runs).
+/// The generator's config from the seed and R only, with standard career leak-probe parameters
+/// used to evaluate surviving floor drafts at R*.
 fn generator_config(seed: u64, rows_per_template: usize) -> Config {
     Config {
         kind: Kind::Career,
         seed,
         rows_per_template,
-        val_templates_per_class: 0,
+        val_templates_per_class: 1,
         heldout_templates_per_class: 0,
         injection_rate: 0.0,
-        ngram_n: 0,
-        containment_threshold: 0.0,
+        ngram_n: posting_door::NGRAM_N as u32,
+        containment_threshold: posting_door::CONTAINMENT_THRESHOLD,
         target_sha256: BTreeMap::new(),
         probe: Probe {
-            n_min: 0,
-            n_max: 0,
-            dim: 0,
-            max_iter: 0,
-            tol: 0.0,
-            lr: 0.0,
-            l2_grid: Vec::new(),
-            max_val_accuracy: 0.0,
+            n_min: 3,
+            n_max: 5,
+            dim: 1 << 14,
+            max_iter: 300,
+            tol: 1e-4,
+            lr: 0.05,
+            l2_grid: vec![1e-4, 1e-3, 1e-2],
+            max_val_accuracy: 0.95,
             report_only: BTreeMap::new(),
         },
         tools: None,
@@ -318,7 +322,87 @@ fn cells_json(cells: &BTreeMap<(String, String), Cell>, full: bool) -> Value {
     Value::Object(out)
 }
 
-/// The built floor: R*, the rows written, and the counts at R* and R*−1.
+/// Counts-only decontamination summary for a floor build. Never holds held-out keys or text.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Decontamination {
+    pub held_out_postings: usize,
+    pub screened_rows: usize,
+    pub admitted_rows: usize,
+    pub refused_rows: usize,
+    pub refused_full: usize,
+    pub refused_header_stripped: usize,
+    pub refused_by_kind: BTreeMap<String, usize>,
+}
+
+/// Screen one synthetic floor context against `door` on both the full context and the
+/// header-stripped context. Returns `Err((refusal_kind, via_header_stripped))` without leaking
+/// any held-out posting key or text.
+pub fn screen_context(door: &PostingDoor, context: &str) -> Result<(), (&'static str, bool)> {
+    // Empty key cannot match any held-out posting key (PostingDoor forbids empty keys), so
+    // screening judges content only.
+    if let Err(r) = door.check("", context) {
+        return Err((r.kind(), false));
+    }
+    let stripped = strip_header(context);
+    if stripped != context
+        && let Err(r) = door.check("", stripped)
+    {
+        return Err((r.kind(), true));
+    }
+    Ok(())
+}
+
+/// Run the char n-gram leak probe over surviving floor drafts at `r_star`. Fails closed if any
+/// family's probe runs and exceeds the bound.
+fn run_leak_probe(seed: u64, r_star: usize, drafts: &[Draft]) -> Result<Value, String> {
+    let pcfg = generator_config(seed, r_star);
+    let assembled = synth::assemble(&pcfg, drafts)?;
+    let families: BTreeSet<&str> = drafts.iter().map(|d| d.family_id).collect();
+    let mut per_family = serde_json::Map::new();
+    let mut any_not_run = false;
+    let mut over_bound = Vec::new();
+    let threads = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1);
+    for family in families {
+        let rows: Vec<&crate::decisions::Candidate> = assembled
+            .candidates
+            .iter()
+            .filter(|c| c.family_id == family)
+            .collect();
+        let probe = synth::leak_probe(&pcfg, family, &rows, threads)?;
+        if probe.get("state") != Some(&json!("ran")) {
+            any_not_run = true;
+        }
+        if probe.get("passed") == Some(&Value::Bool(false)) {
+            over_bound.push(family.to_owned());
+        }
+        per_family.insert(family.to_owned(), probe);
+    }
+    if !over_bound.is_empty() {
+        return Err(format!(
+            "leak probe over its bound ({}) for {over_bound:?}",
+            pcfg.probe.max_val_accuracy
+        ));
+    }
+    if any_not_run {
+        Ok(json!({
+            "state": "not_run",
+            "reason": "at least one family had insufficient rows to fit or score the leak probe",
+            "per_family": per_family,
+        }))
+    } else {
+        Ok(json!({
+            "state": "ran",
+            "passed": true,
+            "bound": pcfg.probe.max_val_accuracy,
+            "per_family": per_family,
+        }))
+    }
+}
+
+/// The built floor: R*, the rows written, the counts at R* and R*−1, decontamination counts,
+/// and measured leak-probe results.
 pub struct Floor {
     pub r_star: usize,
     pub generated_rows: usize,
@@ -326,42 +410,77 @@ pub struct Floor {
     pub cells: BTreeMap<(String, String), Cell>,
     /// Counts at R*−1, or `None` when R* is the config's minimum.
     pub cells_before: Option<BTreeMap<(String, String), Cell>>,
+    pub decontamination: Decontamination,
+    pub leak_probe: Value,
 }
 
 /// Step R from the config's minimum until every cell holds `min_distinct_per_cell` distinct
-/// contexts. Fails closed (counts only in the error) if R passes its maximum or a run passes
-/// `max_rows`.
-pub fn build(c: &FloorConfig) -> Result<Floor, String> {
+/// decontaminated contexts. Fails closed (counts only in the error) if R passes its maximum or
+/// a run passes `max_rows`.
+pub fn build(c: &FloorConfig, door: &PostingDoor) -> Result<Floor, String> {
     let mut before: Option<BTreeMap<(String, String), Cell>> = None;
+    let mut screen_cache: HashMap<String, Result<(), (&'static str, bool)>> = HashMap::new();
     for r in c.rows_per_template_min..=c.rows_per_template_max {
-        let rows = rows_at(c.seed, r)?;
-        if rows.len() > c.max_rows {
+        let generated = synth_career::generate(&generator_config(c.seed, r))?;
+        let raw_rows = rows_from_drafts(&generated.drafts, r)?;
+        if raw_rows.len() > c.max_rows {
             return Err(format!(
                 "unreachable: R={r} generates {} rows, above max_rows {}; counts at R-1: {}",
-                rows.len(),
+                raw_rows.len(),
                 c.max_rows,
                 before
                     .as_ref()
                     .map_or(Value::Null, |b| cells_json(b, false))
             ));
         }
-        let generated_rows = rows.len();
-        let cells = tally(&rows)?;
+        let generated_rows = raw_rows.len();
+        let mut decon = Decontamination {
+            held_out_postings: door.len(),
+            screened_rows: generated_rows,
+            ..Default::default()
+        };
+        let mut clean_rows = Vec::with_capacity(generated_rows);
+        let mut clean_drafts = Vec::with_capacity(generated_rows);
+        for (row, draft) in raw_rows.into_iter().zip(generated.drafts) {
+            let verdict = *screen_cache
+                .entry(row.context_sha256.clone())
+                .or_insert_with(|| screen_context(door, &row.context));
+            match verdict {
+                Ok(()) => {
+                    decon.admitted_rows += 1;
+                    clean_rows.push(row);
+                    clean_drafts.push(draft);
+                }
+                Err((kind, via_stripped)) => {
+                    decon.refused_rows += 1;
+                    if via_stripped {
+                        decon.refused_header_stripped += 1;
+                    } else {
+                        decon.refused_full += 1;
+                    }
+                    *decon.refused_by_kind.entry(kind.to_owned()).or_default() += 1;
+                }
+            }
+        }
+        let cells = tally(&clean_rows)?;
         if cells
             .values()
             .all(|x| x.distinct >= c.min_distinct_per_cell)
         {
-            let rows = dedupe(rows);
+            let rows = dedupe(clean_rows);
             let after = tally(&rows)?;
             if after.iter().any(|(k, x)| x.distinct != cells[k].distinct) {
                 return Err("dedupe changed a distinct count".into());
             }
+            let leak_probe = run_leak_probe(c.seed, r, &clean_drafts)?;
             return Ok(Floor {
                 r_star: r,
                 generated_rows,
                 rows,
                 cells,
                 cells_before: before,
+                decontamination: decon,
+                leak_probe,
             });
         }
         before = Some(cells);
@@ -398,6 +517,8 @@ pub fn report(
     floor: &Floor,
     config: &FloorConfig,
     config_sha256: &str,
+    split_report_sha256: &str,
+    signatures_sha256: &str,
     rows_sha256: &str,
 ) -> Value {
     let mut header: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
@@ -431,8 +552,25 @@ pub fn report(
         "distinct_at_r_star_minus_1": floor.cells_before.as_ref().map_or(Value::Null, |b| cells_json(b, false)),
         "header_share_per_slot": header_share,
         "split": "train",
-        "leak_probe": "not_run",
-        "decontamination": "not_run",
+        "leak_probe": floor.leak_probe,
+        "decontamination": {
+            "state": "ran",
+            "passed": true,
+            "split_report_sha256": split_report_sha256,
+            "signatures_sha256": signatures_sha256,
+            "held_out_postings": floor.decontamination.held_out_postings,
+            "ngram_n": posting_door::NGRAM_N,
+            "containment_threshold": posting_door::CONTAINMENT_THRESHOLD,
+            "jaccard_threshold": posting_door::JACCARD_THRESHOLD,
+            "num_perm": posting_door::NUM_PERM,
+            "checks": ["full_context", "header_stripped_context"],
+            "screened_rows": floor.decontamination.screened_rows,
+            "admitted_rows": floor.decontamination.admitted_rows,
+            "refused_rows": floor.decontamination.refused_rows,
+            "refused_full": floor.decontamination.refused_full,
+            "refused_header_stripped": floor.decontamination.refused_header_stripped,
+            "refused_by_kind": floor.decontamination.refused_by_kind,
+        },
         "files": {"rows.jsonl": {"sha256": rows_sha256, "lines": floor.rows.len()}},
     })
 }
@@ -441,6 +579,10 @@ pub struct Inputs<'a> {
     pub config: &'a Path,
     /// The sha256 the config must hash to (the floor amendment's).
     pub config_sha256: &'a str,
+    /// `qd-prep job-split`'s output directory (`report.json`, `signatures.json`).
+    pub split_dir: &'a Path,
+    /// The sha256 its `report.json` must hash to.
+    pub split_report_sha256: &'a str,
     pub out_dir: &'a Path,
 }
 
@@ -448,6 +590,8 @@ pub struct Inputs<'a> {
 pub fn run(a: &Inputs<'_>) -> Result<String, String> {
     refuse_training_input(a.config, "--config")?;
     refuse_training_input(a.out_dir, "--out-dir")?;
+    // The door first: with no usable held-out signature door no floor row is generated or written.
+    let (door, signatures_sha256) = pinned_door(a.split_dir, a.split_report_sha256)?;
     let bytes = files::read_bounded(a.config, MAX_CONFIG_BYTES, "--config")?;
     let got = sha256_hex(&bytes);
     if got != a.config_sha256 {
@@ -457,10 +601,17 @@ pub fn run(a: &Inputs<'_>) -> Result<String, String> {
         ));
     }
     let config = parse_config(&bytes)?;
-    let floor = build(&config)?;
+    let floor = build(&config, &door)?;
     let body = rows_jsonl(&floor.rows);
     let rows_sha256 = sha256_hex(body.as_bytes());
-    let rep = report(&floor, &config, &got, &rows_sha256);
+    let rep = report(
+        &floor,
+        &config,
+        &got,
+        a.split_report_sha256,
+        &signatures_sha256,
+        &rows_sha256,
+    );
     files::write_new_dir(a.out_dir, |dir| {
         let rows_path = dir.join("rows.jsonl");
         files::write_synced_new(&rows_path, body.as_bytes())?;
@@ -470,9 +621,10 @@ pub fn run(a: &Inputs<'_>) -> Result<String, String> {
         set_read_only(&rep_path)
     })?;
     Ok(format!(
-        "job-floor: R*={} rows={} rows_sha256={rows_sha256} -> {}",
+        "job-floor: R*={} rows={} refused={} rows_sha256={rows_sha256} -> {}",
         floor.r_star,
         floor.rows.len(),
+        floor.decontamination.refused_rows,
         a.out_dir.display()
     ))
 }
