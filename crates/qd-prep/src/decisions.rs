@@ -130,13 +130,14 @@ pub struct Candidate {
 /// empty `question` and render as the bare context, because a question paragraph in front would
 /// train a prompt the app never sends. The request's own question is the family's description
 /// (`qd_data.sources.DECISION_FAMILIES`), which must be the contract's string.
-pub const BARE_CONTEXT_FAMILIES: [&str; 6] = [
+pub const BARE_CONTEXT_FAMILIES: [&str; 7] = [
     "gitpulse.commit_type",
     "devtype.route",
     "career.jd_role_fit",
     "career.jd_sponsorship",
     "career.jd_work_mode",
     "career.jd_seniority",
+    "career.jd_domain_fit",
 ];
 
 impl Candidate {

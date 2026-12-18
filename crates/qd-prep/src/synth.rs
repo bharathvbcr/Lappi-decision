@@ -168,6 +168,9 @@ pub struct Config {
     pub tools: Option<crate::synth_tools::ToolsConfig>,
     /// Present iff `kind` is `route`: the palette-route generator's pinned data file.
     pub route: Option<crate::synth_tools::RouteConfig>,
+    /// Optional for `kind` == `career`: slot contract ID (`v1-4slot` or `v2-5slot`); defaults to
+    /// `v1-4slot` (`fixture_version = 2`) when omitted.
+    pub slot_contract: Option<String>,
 }
 
 impl Config {
@@ -316,6 +319,18 @@ impl Config {
             (_, Some(_)) => return Err("config: a \"route\" object is only for kind route".into()),
             (_, None) => None,
         };
+        let slot_contract = match (kind, v.get("slot_contract")) {
+            (Kind::Career, Some(sc)) => Some(
+                sc.as_str()
+                    .ok_or("config: slot_contract is not a string")?
+                    .to_owned(),
+            ),
+            (Kind::Career, None) => None,
+            (_, Some(_)) => {
+                return Err("config: \"slot_contract\" is only for kind career".into());
+            }
+            (_, None) => None,
+        };
         Ok(Config {
             kind,
             seed: get_u64(&v, "seed", "config")?,
@@ -332,6 +347,7 @@ impl Config {
             probe,
             tools,
             route,
+            slot_contract,
         })
     }
 }
@@ -567,12 +583,13 @@ const NOUL_STATED_ZERO: [&str; 6] = [
 /// same list in the same order every time, so a row with the options shuffled is a prompt the app
 /// never sends. Every other family is shuffled per row (the PriDe lever). Vani sends each career
 /// family's options in the fixture's order.
-const CALLER_ORDER_FAMILIES: [&str; 5] = [
+const CALLER_ORDER_FAMILIES: [&str; 6] = [
     crate::synth_tools::ROUTE_FAMILY,
     crate::synth_career::ROLE_FIT_FAMILY,
     crate::synth_career::SPONSORSHIP_FAMILY,
     crate::synth_career::WORK_MODE_FAMILY,
     crate::synth_career::SENIORITY_FAMILY,
+    crate::synth_career::DOMAIN_FIT_FAMILY,
 ];
 
 /// Both sides go through one dedupe in one order (held-out first, then val, then train), so a
@@ -1157,6 +1174,7 @@ pub(crate) mod tests {
             },
             tools: None,
             route: None,
+            slot_contract: None,
         }
     }
 

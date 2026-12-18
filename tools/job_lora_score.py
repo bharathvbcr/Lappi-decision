@@ -82,6 +82,7 @@ class EvalAdmission:
     manifest: Mapping[str, Any]
     manifest_sha256: str
     rows: tuple[EvalRow, ...]
+    contract: drv.SlotContract = drv.DEFAULT_SLOT_CONTRACT
 
 
 @dataclasses.dataclass(frozen=True)
@@ -130,14 +131,23 @@ def require_held_out_path(*paths: Path) -> None:
         )
 
 
-def parse_eval_row(obj: Any, expect_i: int, where: str) -> EvalRow:
+def parse_eval_row(
+    obj: Any,
+    expect_i: int,
+    where: str,
+    *,
+    allowed_slots: Sequence[str] = drv.SLOTS,
+) -> EvalRow:
     if not isinstance(obj, dict) or set(obj) != EVAL_ROW_KEYS:
         keys = sorted(obj) if isinstance(obj, dict) else type(obj).__name__
         raise ScoreRefusal(f"{where}: keys are {keys}, not exactly {sorted(EVAL_ROW_KEYS)}")
     if not drv._is_int(obj["i"]) or obj["i"] != expect_i:
         raise ScoreRefusal(f"{where}: i is {obj['i']!r}, the ordinal is {expect_i}")
-    if obj["slot"] not in drv.SLOTS:
-        raise ScoreRefusal(f"{where}: slot {obj['slot']!r} is not one of the four career.jd slots")
+    if obj["slot"] not in allowed_slots:
+        raise ScoreRefusal(
+            f"{where}: slot {obj['slot']!r} is outside the active slot contract "
+            f"{list(allowed_slots)}"
+        )
     ids, letters = obj["ids"], obj["letters"]
     for name, arr in (("ids", ids), ("letters", letters)):
         if not isinstance(arr, list) or not all(drv._is_int(v) and 0 <= v < 2**32 for v in arr):
@@ -185,16 +195,31 @@ def admit_eval_rows(rows_dir: Path, reg: drv.Registration) -> EvalAdmission:
     rows_path = rows_dir / "rows.jsonl"
     if drv.file_sha256(rows_path) != files[0].get("sha256"):
         raise ScoreRefusal("rows.jsonl does not hash to its manifest entry")
+    try:
+        contract = drv.resolve_slot_contract(manifest)
+    except drv.JobLoraRefusal as exc:
+        raise ScoreRefusal(str(exc)) from exc
     rows: list[EvalRow] = []
     for n, line in enumerate(rows_path.read_text(encoding="utf-8").splitlines()):
         if len(rows) >= MAX_EVAL_ROWS:
             raise ScoreRefusal(f"more than {MAX_EVAL_ROWS} rows")
         where = f"rows.jsonl:{n + 1}"
-        rows.append(parse_eval_row(drv._loads(line, where), n, where))
+        rows.append(
+            parse_eval_row(
+                drv._loads(line, where),
+                n,
+                where,
+                allowed_slots=contract.families,
+            )
+        )
     if not rows or manifest.get("counts", {}).get("rows") != len(rows):
         raise ScoreRefusal("manifest counts.rows is not the number of rows")
     return EvalAdmission(
-        rows_dir, manifest, hashlib.sha256(manifest_bytes).hexdigest(), tuple(rows)
+        rows_dir,
+        manifest,
+        hashlib.sha256(manifest_bytes).hexdigest(),
+        tuple(rows),
+        contract,
     )
 
 

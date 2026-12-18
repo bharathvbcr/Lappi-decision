@@ -333,6 +333,10 @@ struct JobPoolIo {
     /// The directory to create; refused if it carries a held-out marker, or exists.
     #[arg(long)]
     out_dir: PathBuf,
+    /// Optional slot contract ID (`v1-4slot` or `v2-5slot`); if omitted, inferred from the pairs
+    /// report (`v2-5slot` for `lappi-job-preregistration.v2`, otherwise `v1-4slot`).
+    #[arg(long)]
+    slot_contract: Option<String>,
 }
 
 /// `qd-prep job-dedupe-audit`'s inputs. Every one is required; none has a default.
@@ -979,6 +983,7 @@ fn main() -> ExitCode {
             split_dir: &io.split_dir,
             split_report_sha256: &io.split_report_sha256,
             out_dir: &io.out_dir,
+            slot_contract: io.slot_contract.as_deref(),
         }),
         Command::JobDecidability(io) => {
             qd_prep::job_decidability::run(&qd_prep::job_decidability::Inputs {

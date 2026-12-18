@@ -56,6 +56,9 @@
 //! impact: this narrows access only; no row that was refused before is admitted, and every export
 //! the exception admitted is now refused.
 
+use qd_runtime::slot_contract::{
+    CONTRACT_V1_4SLOT, SlotContract, contract_by_id, default_v1,
+};
 use qd_train::pool_rule::{CLOUD_TRAIN_ROWS_PREFIX, entry_is_vani_agreed};
 pub use qd_train::pool_rule::{
     PolicyError, RunTarget, VANI_AGREED_SOURCE, Visibility, is_vani_agreed, parse_visibility,
@@ -102,13 +105,71 @@ pub const J5_EXPORT_FORMAT: &str = "qd-j5-colab-rows.v1";
 /// (`rows.train_real.rows_sha256` of the J5 registration).
 pub const J5_AGREED_ROWS_SHA256: &str =
     "4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148";
-/// The four families the exception admits; `career.kb_match` is not one of them.
+/// The four v1 families retained as a legacy constant; active checks resolve allowed families
+/// from the shared [`SlotContract`] manifest via [`bound_exception_contract`] and
+/// [`check_vani_families_for_contract`].
 pub const J5_FAMILIES: [&str; 4] = [
     "career.jd_role_fit",
     "career.jd_sponsorship",
     "career.jd_work_mode",
     "career.jd_seniority",
 ];
+
+/// Return the bound slot-contract ID for a registered cloud-train-rows exception. Existing v1
+/// exceptions stay strictly pinned to `v1-4slot`; adding a five-slot cloud exception requires a
+/// new entry in [`BOUND_EXCEPTIONS`] bound to `v2-5slot`.
+pub fn bound_exception_contract(exception: &str) -> Result<&'static SlotContract, String> {
+    match exception {
+        J5_EXCEPTION_ID | QUICK2_EXCEPTION_ID => contract_by_id(CONTRACT_V1_4SLOT),
+        other => Err(format!(
+            "exception {other:?} has no bound slot contract"
+        )),
+    }
+}
+
+/// Resolve the [`SlotContract`] declared by an export manifest (`slot_contract` defaults to
+/// `v1-4slot` when absent; unknown IDs or mismatched `fixture_version` fail closed).
+pub fn resolve_manifest_contract(manifest: &Value) -> Result<&'static SlotContract, String> {
+    let contract = match manifest.get("slot_contract") {
+        None | Some(Value::Null) => default_v1(),
+        Some(Value::String(id)) => contract_by_id(id)?,
+        Some(_) => return Err("the export manifest's slot_contract is not a string".into()),
+    };
+    if let Some(fv) = manifest.get("fixture_version") {
+        let Some(ver) = fv.as_u64() else {
+            return Err("the export manifest's fixture_version is not an integer".into());
+        };
+        if ver != contract.fixture_version {
+            return Err(format!(
+                "the export manifest's fixture_version is {ver}, but slot_contract {:?} pins {}",
+                contract.contract_id, contract.fixture_version
+            ));
+        }
+    }
+    Ok(contract)
+}
+
+/// Verify that every Vani row's `family_id` belongs to `contract`. Fails closed naming the
+/// unexpected families and active contract ID.
+pub fn check_vani_families_for_contract(
+    contract: &SlotContract,
+    rows: &[VaniRow],
+) -> Result<(), String> {
+    let other: Vec<&str> = rows
+        .iter()
+        .filter(|r| !contract.contains_family(&r.family_id))
+        .map(|r| r.id.as_str())
+        .collect();
+    if !other.is_empty() {
+        return Err(format!(
+            "{} vani rows outside slot contract {:?} career.jd families (kb_match and every other family stay on the Mac), first {:?}",
+            other.len(),
+            contract.contract_id,
+            &other[..other.len().min(SAMPLE_IDS)]
+        ));
+    }
+    Ok(())
+}
 /// The run's target from the command line's flag and the manifest's own `run_target`. Either
 /// saying `cloud` is a cloud run. Two stated targets that differ are a conflict and refuse: an
 /// export manifest that names another exception (or the Mac) than the flag is not the run the flag
@@ -388,27 +449,25 @@ pub fn check_cloud_train_rows(
             &sub[..sub.len().min(SAMPLE_IDS)]
         ));
     }
-    let other: Vec<&str> = rows
-        .iter()
-        .filter(|r| !J5_FAMILIES.contains(&r.family_id.as_str()))
-        .map(|r| r.id.as_str())
-        .collect();
-    if !other.is_empty() {
+    let bound_contract = bound_exception_contract(exception)?;
+    let manifest_contract = resolve_manifest_contract(manifest)?;
+    if manifest_contract.contract_id != bound_contract.contract_id {
         return Err(format!(
-            "{} vani rows outside the four career.jd families (kb_match and every other family stay on the Mac), first {:?}",
-            other.len(),
-            &other[..other.len().min(SAMPLE_IDS)]
+            "the export manifest declares slot_contract {:?}, but exception {exception} is bound to {:?}",
+            manifest_contract.contract_id, bound_contract.contract_id
         ));
     }
+    check_vani_families_for_contract(bound_contract, rows)?;
     if let Some((_, why)) = stopped.iter().find(|(id, _)| *id == exception) {
         return Err(format!(
             "exception {exception} is stopped ({why}); a stopped exception admits nothing"
         ));
     }
     Ok(format!(
-        "{} vani-agreed rows, every one exactly {VANI_AGREED_SOURCE} in a career.jd family, under {exception} \
+        "{} vani-agreed rows, every one exactly {VANI_AGREED_SOURCE} in a {} career.jd family, under {exception} \
          (train, redacted, {J5_EXPORT_FORMAT}, pool pin {pool_pin})",
-        rows.len()
+        rows.len(),
+        bound_contract.contract_id
     ))
 }
 

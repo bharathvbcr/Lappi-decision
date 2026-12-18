@@ -48,6 +48,10 @@
 
 use std::collections::BTreeMap;
 
+use qd_runtime::slot_contract::{
+    FIXTURE_V2_SHA256, FIXTURE_V3_SHA256, SlotContract, contract_by_fixture_version,
+    contract_by_id, default_v1,
+};
 use serde_json::{Value, json};
 
 use crate::decisions::{self, Gold};
@@ -58,24 +62,40 @@ pub const ROLE_FIT_FAMILY: &str = "career.jd_role_fit";
 pub const SPONSORSHIP_FAMILY: &str = "career.jd_sponsorship";
 pub const WORK_MODE_FAMILY: &str = "career.jd_work_mode";
 pub const SENIORITY_FAMILY: &str = "career.jd_seniority";
-/// The four families, in the fixture's order.
+pub const DOMAIN_FIT_FAMILY: &str = "career.jd_domain_fit";
+/// The four v1 families, in the v2 fixture's order.
 pub const FAMILIES: [&str; 4] = [
     ROLE_FIT_FAMILY,
     SPONSORSHIP_FAMILY,
     WORK_MODE_FAMILY,
     SENIORITY_FAMILY,
 ];
+/// The five v2 families, in the v3 fixture's order.
+pub const FAMILIES_V2: [&str; 5] = [
+    ROLE_FIT_FAMILY,
+    SPONSORSHIP_FAMILY,
+    WORK_MODE_FAMILY,
+    SENIORITY_FAMILY,
+    DOMAIN_FIT_FAMILY,
+];
 pub const ROLE_FIT_SLOT: &str = "role_fit";
 pub const SPONSORSHIP_SLOT: &str = "sponsorship";
 pub const WORK_MODE_SLOT: &str = "work_mode";
 pub const SENIORITY_SLOT: &str = "seniority";
+pub const DOMAIN_FIT_SLOT: &str = "domain_fit";
 
 /// Vani's `fixture.json`, version 2, byte for byte.
 pub const FIXTURE_BYTES: &[u8] =
     include_bytes!("../../../fixtures/caller/career-jd-triage-fixture.json");
+/// Vani's `fixture_v3.json`, version 3 (five slots), byte for byte.
+pub const FIXTURE_V3_BYTES: &[u8] =
+    include_bytes!("../../../fixtures/caller/career-jd-triage-fixture-v3.json");
 /// Its sha256; Vani pins the same digest on its side.
-pub const FIXTURE_SHA256: &str = "0cf04ad791d67fb04bf4e1c5be9b3206f61cf356dddf0a3054c9a8b5a13be47d";
+pub const FIXTURE_SHA256: &str = FIXTURE_V2_SHA256;
+/// Version 3 fixture sha256; Vani pins the same digest on its side.
+pub const FIXTURE_V3_SHA: &str = FIXTURE_V3_SHA256;
 pub const FIXTURE_VERSION: u64 = 2;
+pub const FIXTURE_VERSION_V3: u64 = 3;
 /// `jdtriage.MaxContextBytes`.
 pub const MAX_CONTEXT_BYTES: usize = 24_576;
 /// `jdtriage.MaxTargetSummaryBytes`.
@@ -91,19 +111,46 @@ pub struct Spec {
     pub options: Vec<String>,
 }
 
-/// The fixture's four families, after checking its digest, version, context layout and caps
-/// against what [`render`] implements. Any disagreement is a refusal, never a quiet fallback: a
-/// changed fixture is a contract change that needs a new generator and a retrain.
+fn fixture_bytes_for_version(version: u64) -> Result<&'static [u8], String> {
+    match version {
+        FIXTURE_VERSION => Ok(FIXTURE_BYTES),
+        FIXTURE_VERSION_V3 => Ok(FIXTURE_V3_BYTES),
+        other => Err(format!(
+            "unsupported career fixture_version {other} (expected {FIXTURE_VERSION} or {FIXTURE_VERSION_V3})"
+        )),
+    }
+}
+
+/// The v1 fixture's four families (`fixture_version = 2`), after checking its digest, version,
+/// context layout and caps against what [`render`] implements.
 pub fn fixture() -> Result<Vec<Spec>, String> {
-    let sha = sha256_hex(FIXTURE_BYTES);
-    if sha != FIXTURE_SHA256 {
+    fixture_for_contract(default_v1())
+}
+
+/// Load and validate the fixture for an explicit `fixture_version` (`2` or `3`).
+pub fn fixture_for_version(version: u64) -> Result<Vec<Spec>, String> {
+    let contract = contract_by_fixture_version(version)?;
+    fixture_for_contract(contract)
+}
+
+/// Load and validate the fixture for an explicit [`SlotContract`], checking its SHA-256 digest,
+/// version, context layout, caps, ordered family/slot names, and option counts against the
+/// shared contract manifest. Any disagreement is a refusal, never a quiet fallback.
+pub fn fixture_for_contract(contract: &SlotContract) -> Result<Vec<Spec>, String> {
+    let bytes = fixture_bytes_for_version(contract.fixture_version)?;
+    let sha = sha256_hex(bytes);
+    if sha != contract.fixture_sha256 {
         return Err(format!(
-            "the career fixture's sha256 is {sha}, not the pinned {FIXTURE_SHA256}"
+            "the career fixture's sha256 is {sha}, not the pinned {} for contract {}",
+            contract.fixture_sha256, contract.contract_id
         ));
     }
-    let v: Value = serde_json::from_slice(FIXTURE_BYTES).map_err(|e| format!("fixture: {e}"))?;
-    if decisions::get_u64(&v, "fixture_version", "fixture")? != FIXTURE_VERSION {
-        return Err(format!("fixture: fixture_version is not {FIXTURE_VERSION}"));
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("fixture: {e}"))?;
+    if decisions::get_u64(&v, "fixture_version", "fixture")? != contract.fixture_version {
+        return Err(format!(
+            "fixture: fixture_version is not {} for contract {}",
+            contract.fixture_version, contract.contract_id
+        ));
     }
     let ctx = decisions::get(&v, "context", "fixture")?;
     let layout = "{target}Title: {title}\nLocation: {location}\n\n{description}";
@@ -129,28 +176,23 @@ pub fn fixture() -> Result<Vec<Spec>, String> {
     let families = decisions::get(&v, "families", "fixture")?
         .as_array()
         .ok_or("fixture: families is not a list")?;
-    let slots = [
-        ROLE_FIT_SLOT,
-        SPONSORSHIP_SLOT,
-        WORK_MODE_SLOT,
-        SENIORITY_SLOT,
-    ];
-    if families.len() != FAMILIES.len() {
+    if families.len() != contract.slots.len() {
         return Err(format!(
-            "fixture: {} families, expected {}",
+            "fixture: {} families, expected {} for contract {}",
             families.len(),
-            FAMILIES.len()
+            contract.slots.len(),
+            contract.contract_id
         ));
     }
     let mut out = Vec::new();
-    for (i, f) in families.iter().enumerate() {
+    for (i, (f, entry)) in families.iter().zip(&contract.slots).enumerate() {
         let task = decisions::get_str(f, "task", "fixture.families")?;
         let slot = decisions::get(f, "slot", "fixture.families")?;
         let slot_name = decisions::get_str(slot, "name", "fixture.families.slot")?;
-        if task != FAMILIES[i] || slot_name != slots[i] {
+        if task != entry.family || slot_name != entry.slot {
             return Err(format!(
-                "fixture: family {i} is {task:?}/{slot_name:?}, expected {:?}/{:?}",
-                FAMILIES[i], slots[i]
+                "fixture: family {i} is {task:?}/{slot_name:?}, expected {:?}/{:?} (contract {})",
+                entry.family, entry.slot, contract.contract_id
             ));
         }
         let options = decisions::get(slot, "options", "fixture.families.slot")?
@@ -161,6 +203,14 @@ pub fn fixture() -> Result<Vec<Spec>, String> {
                 decisions::get_str(o, "value", "fixture.families.slot.options").map(str::to_owned)
             })
             .collect::<Result<Vec<_>, _>>()?;
+        if options.len() != entry.option_count {
+            return Err(format!(
+                "fixture: family {task} has {} options, expected {} (contract {})",
+                options.len(),
+                entry.option_count,
+                contract.contract_id
+            ));
+        }
         out.push(Spec {
             task: task.to_owned(),
             question: decisions::get_str(f, "question", "fixture.families")?.to_owned(),
@@ -1142,6 +1192,31 @@ pub(crate) fn role_fit_label(profile: &Profile, role: &Role) -> Option<&'static 
     }
 }
 
+/// The seniority-free `career.jd_domain_fit` label of `role` under `profile`, or `None` for a
+/// split role that touches no target work. Unlike [`role_fit_label`], `role.level` (`Entry` vs
+/// `Far`) does not change the label: a Staff/Principal role in the target domain is still
+/// `strong_fit`, and a Staff/Principal role in an adjacent domain is `adjacent`.
+pub(crate) fn domain_fit_label(profile: &Profile, role: &Role) -> Option<&'static str> {
+    if let Some(side) = role.side {
+        let core = [role.domain, side]
+            .iter()
+            .filter(|d| profile.core.contains(d))
+            .count();
+        return match core {
+            1 => Some("partial_fit"),
+            2 => Some("strong_fit"),
+            _ => None,
+        };
+    }
+    if profile.core.contains(&role.domain) {
+        Some("strong_fit")
+    } else if profile.adjacent.contains(&role.domain) {
+        Some("adjacent")
+    } else {
+        Some("mismatch_domain")
+    }
+}
+
 /// Posting layouts for role fit, `(id, title, body)`. A template is a layout under one option, so
 /// each option has as many templates as there are layouts.
 const LAYOUTS: [(&str, &str, &str); 5] = [
@@ -1457,10 +1532,78 @@ fn role_fit_family(
     Ok(())
 }
 
-/// The four families' drafts, the fixture's questions and options in the manifest, and the
-/// fixture's digest as an input.
+/// Seniority-free domain-alignment generator for `career.jd_domain_fit`.
+/// Draws roles across both `Entry` and `Far` seniority levels whose [`domain_fit_label`] under
+/// the drawn target profile matches the template's class, so the model learns domain alignment
+/// independent of seniority.
+fn domain_fit_family(
+    cfg: &Config,
+    spec: &Spec,
+    counts: &mut Counts,
+    out: &mut Vec<Draft>,
+) -> Result<(), String> {
+    for class in &spec.options {
+        for (layout, title_tpl, body_tpl) in LAYOUTS {
+            let template = format!("{class}:{layout}");
+            for r in 0..cfg.rows_per_template {
+                let s = scope_for(cfg, DOMAIN_FIT_FAMILY, &template, r);
+                let order = s.shuffle("profile", &(0..PROFILES.len()).collect::<Vec<_>>());
+                let (profile, role) = order
+                    .iter()
+                    .find_map(|&i| {
+                        let candidates: Vec<&Role> = ROLES
+                            .iter()
+                            .filter(|r| domain_fit_label(&PROFILES[i], r) == Some(class.as_str()))
+                            .collect();
+                        (!candidates.is_empty())
+                            .then(|| (&PROFILES[i], *s.pick("role", &candidates)))
+                    })
+                    .ok_or_else(|| {
+                        format!("no role has the domain_fit label {class:?} under any profile")
+                    })?;
+                let mut v = vars(&s);
+                v.insert("title", role.title.to_owned());
+                v.insert("duties", role.duties.to_owned());
+                v.insert("reqs", role.reqs.to_owned());
+                let summary = if profile.summaries.is_empty() {
+                    String::new()
+                } else {
+                    normalize_summary(s.pick("summary", profile.summaries))?
+                };
+                if summary.is_empty() {
+                    counts.without_header += 1;
+                } else {
+                    counts.with_header += 1;
+                }
+                let row = Row {
+                    spec,
+                    family: DOMAIN_FIT_FAMILY,
+                    slot: DOMAIN_FIT_SLOT,
+                    template: template.clone(),
+                    class,
+                };
+                emit(
+                    out,
+                    &row,
+                    &fill(title_tpl, &v)?,
+                    &fill("{city}", &v)?,
+                    &fill(body_tpl, &v)?,
+                    &summary,
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The active contract's families' drafts, the fixture's questions and options in the manifest,
+/// and the fixture's digest and contract ID as inputs.
 pub fn generate(cfg: &Config) -> Result<Generated, String> {
-    let specs = fixture()?;
+    let contract = match cfg.slot_contract.as_deref() {
+        Some(id) => contract_by_id(id)?,
+        None => default_v1(),
+    };
+    let specs = fixture_for_contract(contract)?;
     let mut drafts = Vec::new();
     let mut report = serde_json::Map::new();
     for spec in &specs {
@@ -1494,6 +1637,7 @@ pub fn generate(cfg: &Config) -> Result<Generated, String> {
                 &mut counts,
                 &mut drafts,
             )?,
+            DOMAIN_FIT_FAMILY => domain_fit_family(cfg, spec, &mut counts, &mut drafts)?,
             other => return Err(format!("fixture family {other:?} has no generator")),
         }
         report.insert(
@@ -1508,15 +1652,18 @@ pub fn generate(cfg: &Config) -> Result<Generated, String> {
     Ok(Generated {
         drafts,
         report: json!({
-            "fixture_version": FIXTURE_VERSION,
-            "fixture_sha256": FIXTURE_SHA256,
+            "slot_contract": contract.contract_id,
+            "fixture_version": contract.fixture_version,
+            "fixture_sha256": contract.fixture_sha256,
             "families": report,
             "role_fit_profiles": PROFILES.iter().map(|p| p.id).collect::<Vec<_>>(),
             "gold_rule": "a template belongs to one option; role fit draws a target profile and \
                           a role whose label under that profile is the template's option \
-                          (role_fit_label)",
+                          (role_fit_label); domain fit draws a target profile and a role across \
+                          seniority levels whose seniority-free label is the template's option \
+                          (domain_fit_label)",
         }),
-        inputs: [("career_fixture".to_owned(), sha256_hex(FIXTURE_BYTES))].into(),
+        inputs: [("career_fixture".to_owned(), contract.fixture_sha256.clone())].into(),
     })
 }
 
@@ -1549,6 +1696,44 @@ mod tests {
             FIXTURE_SHA256,
             "0cf04ad791d67fb04bf4e1c5be9b3206f61cf356dddf0a3054c9a8b5a13be47d"
         );
+        assert_eq!(sha256_hex(FIXTURE_V3_BYTES), FIXTURE_V3_SHA);
+    }
+
+    #[test]
+    fn v2_five_slot_contract_generates_seniority_free_domain_fit_and_records_manifest() {
+        let mut c = cfg(Kind::Career);
+        c.slot_contract = Some("v2-5slot".to_owned());
+        let generated = generate(&c).unwrap();
+        assert_eq!(generated.report["slot_contract"], "v2-5slot");
+        assert_eq!(generated.report["fixture_version"], 3);
+        assert_eq!(generated.report["fixture_sha256"], FIXTURE_V3_SHA);
+        assert_eq!(
+            generated.inputs.get("career_fixture").map(String::as_str),
+            Some(FIXTURE_V3_SHA)
+        );
+
+        let df_drafts = of(&generated.drafts, DOMAIN_FIT_FAMILY);
+        assert!(!df_drafts.is_empty());
+        let want_opts = ["strong_fit", "partial_fit", "adjacent", "mismatch_domain"];
+        for d in &df_drafts {
+            assert_eq!(d.slot_name, DOMAIN_FIT_SLOT);
+            assert_eq!(d.options, want_opts);
+            assert!(want_opts.contains(&gold(d)));
+            assert!(decisions::BARE_CONTEXT_FAMILIES.contains(&d.family_id));
+        }
+
+        // Verify seniority-free domain_fit_label: Far-seniority core roles are still strong_fit.
+        let far_core = ROLES
+            .iter()
+            .find(|r| r.level == Far && PROFILES[0].core.contains(&r.domain) && r.side.is_none())
+            .expect("at least one Far-level core role");
+        assert_eq!(role_fit_label(&PROFILES[0], far_core), Some("mismatch_seniority"));
+        assert_eq!(domain_fit_label(&PROFILES[0], far_core), Some("strong_fit"));
+
+        // Unknown contract fails closed.
+        let mut bad = cfg(Kind::Career);
+        bad.slot_contract = Some("v9-unknown".to_owned());
+        assert!(generate(&bad).is_err());
     }
 
     #[test]

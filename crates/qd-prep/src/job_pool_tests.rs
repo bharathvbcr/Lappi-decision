@@ -70,11 +70,12 @@ impl Dir {
         self.pairs_pin = sha256_hex(report.as_bytes());
     }
 
-    fn run_with(
+    fn run_with_contract(
         &self,
         out: &str,
         pairs_pin: &str,
         split_pin: &str,
+        slot_contract: Option<&str>,
     ) -> (Result<String, String>, PathBuf) {
         let out_dir = self.root.join(out);
         let got = run(&Inputs {
@@ -83,8 +84,18 @@ impl Dir {
             split_dir: &self.root.join("heldout").join("split"),
             split_report_sha256: split_pin,
             out_dir: &out_dir,
+            slot_contract,
         });
         (got, out_dir)
+    }
+
+    fn run_with(
+        &self,
+        out: &str,
+        pairs_pin: &str,
+        split_pin: &str,
+    ) -> (Result<String, String>, PathBuf) {
+        self.run_with_contract(out, pairs_pin, split_pin, None)
     }
 
     fn run(&self, out: &str) -> (Result<String, String>, PathBuf) {
@@ -489,4 +500,105 @@ fn the_shared_gate_refuses_no_teacher_and_three_teachers() {
         );
     }
     assert!(vani_pool::gate("k", "role_fit", &text("a"), &["a"], "x", &door).is_ok());
+}
+
+fn line_with_domain_fit(key: &str, body: &str) -> Value {
+    json!({
+        "posting_key": key, "task": JD_TASK, "split": "train", "stratum": "s",
+        "row_version_sha256": sha256_hex(body.as_bytes()), "title": "Staff ML Engineer",
+        "location": "Remote", "description": body,
+        "readers": [
+            reader(
+                SONNET,
+                "teacher_store",
+                &[
+                    ("role_fit", "mismatch_seniority"),
+                    ("seniority", "staff_plus"),
+                    ("domain_fit", "strong_fit"),
+                ],
+            ),
+            reader(
+                HAIKU,
+                "teacher_store",
+                &[
+                    ("role_fit", "mismatch_seniority"),
+                    ("seniority", "staff_plus"),
+                    ("domain_fit", "strong_fit"),
+                ],
+            ),
+            reader(
+                D1_MODEL,
+                "ledger",
+                &[
+                    ("role_fit", "mismatch_seniority"),
+                    ("seniority", "staff_plus"),
+                    ("domain_fit", "partial_fit"),
+                ],
+            ),
+        ],
+        "pairs": {
+            "role_fit": {"models": [SONNET, HAIKU], "tiers": ["sonnet", "haiku"], "agreed": true},
+            "seniority": {"models": [SONNET, HAIKU], "tiers": ["sonnet", "haiku"], "agreed": true},
+            "domain_fit": {"models": [SONNET, HAIKU], "tiers": ["sonnet", "haiku"], "agreed": true},
+        },
+        "no_pair": {}, "uniform_sample": true, "in_b1": false,
+    })
+}
+
+#[test]
+fn v2_five_slot_contract_emits_domain_fit_into_all_three_pools_and_report() {
+    let mut d = Dir::new("v2-5slot");
+    d.write_lines(&[line_with_domain_fit("k1", &text("v2post"))]);
+    let (got, out) = d.run_with_contract("pool-v2", &d.pairs_pin, &d.split_pin, Some("v2-5slot"));
+    got.unwrap();
+
+    for pool in ["agreed", "sonnet_single", "d1_single"] {
+        let pool_rows = rows(&out, pool, "rows.jsonl");
+        let df = pool_rows
+            .iter()
+            .find(|r| r["slot"] == "domain_fit")
+            .unwrap_or_else(|| panic!("{pool} missing domain_fit row"));
+        assert_eq!(df["family_id"], "career.jd_domain_fit");
+        if pool == "d1_single" {
+            assert_eq!(df["label"], "partial_fit");
+        } else {
+            assert_eq!(df["label"], "strong_fit");
+        }
+    }
+
+    let rep = report(&out);
+    assert_eq!(rep["slot_contract"], "v2-5slot");
+    assert_eq!(rep["fixture_version"], 3);
+    for pool in ["agreed", "sonnet_single", "d1_single"] {
+        assert_eq!(rep["pools"][pool]["slots"]["domain_fit"]["admitted"], 1);
+    }
+}
+
+#[test]
+fn v1_four_slot_contract_fails_closed_on_domain_fit_without_writing_outputs() {
+    let mut d = Dir::new("v1-refuses-domain-fit");
+    d.write_lines(&[line_with_domain_fit("k1", &text("v2post"))]);
+    let (got, out) = d.run_with_contract("pool-v1", &d.pairs_pin, &d.split_pin, Some("v1-4slot"));
+    let err = got.unwrap_err();
+    assert!(
+        err.contains("domain_fit") && err.contains("v1-4slot"),
+        "unexpected error: {err}"
+    );
+    assert!(!out.exists(), "refused run must not write output dir");
+}
+
+#[test]
+fn v2_five_slot_contract_fails_closed_on_unknown_sixth_slot() {
+    let mut d = Dir::new("v2-refuses-sixth");
+    let mut l = line_with_domain_fit("k1", &text("v2post"));
+    l["pairs"]["unknown_sixth"] =
+        json!({"models": [SONNET, HAIKU], "tiers": ["sonnet", "haiku"], "agreed": true});
+    d.write_lines(&[l]);
+    let (got, out) = d.run_with_contract("pool-v2", &d.pairs_pin, &d.split_pin, Some("v2-5slot"));
+    let err = got.unwrap_err();
+    assert!(
+        err.contains("unknown_sixth") && err.contains("v2-5slot"),
+        "unexpected error: {err}"
+    );
+    assert!(!out.exists(), "refused run must not write output dir");
 }

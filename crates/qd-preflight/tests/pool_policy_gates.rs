@@ -635,3 +635,73 @@ fn an_input_path_with_a_heldout_segment_is_refused_under_the_exception() {
     refused(&ok, "stopped exception");
     assert!(ok.tier.contains("stopped"), "{:?}", (ok.code, &ok.tier));
 }
+
+#[test]
+fn v2_five_slot_contract_admits_domain_fit_and_refuses_a_sixth_family() {
+    use qd_preflight::pool_policy::check_vani_families_for_contract;
+    use qd_runtime::slot_contract::contract_by_id;
+
+    let v2 = contract_by_id("v2-5slot").expect("v2-5slot contract");
+    let v1 = contract_by_id("v1-4slot").expect("v1-4slot contract");
+
+    let five_slot_rows = vec![
+        vani("r0", "career.jd_role_fit"),
+        vani("r1", "career.jd_sponsorship"),
+        vani("r2", "career.jd_work_mode"),
+        vani("r3", "career.jd_seniority"),
+        vani("r4", "career.jd_domain_fit"),
+    ];
+    check_vani_families_for_contract(v2, &five_slot_rows)
+        .expect("v2-5slot admits career.jd_domain_fit");
+
+    let err_v1 = check_vani_families_for_contract(v1, &five_slot_rows).unwrap_err();
+    assert!(
+        err_v1.contains("r4") && err_v1.contains("v1-4slot"),
+        "v1-4slot must refuse career.jd_domain_fit: {err_v1}"
+    );
+
+    let mut six_slot_rows = five_slot_rows;
+    six_slot_rows.push(vani("r5", "career.jd_extra_sixth"));
+    let err_sixth = check_vani_families_for_contract(v2, &six_slot_rows).unwrap_err();
+    assert!(
+        err_sixth.contains("r5") && err_sixth.contains("v2-5slot"),
+        "v2-5slot must refuse an unknown 6th family: {err_sixth}"
+    );
+}
+
+#[test]
+fn v1_bound_exceptions_refuse_domain_fit_and_v2_slot_contract_manifests() {
+    use qd_preflight::pool_policy::check_cloud_train_rows;
+
+    let base_rows = vec![
+        vani("v0", "career.jd_role_fit"),
+        vani("v1", "career.jd_seniority"),
+    ];
+
+    // A v1 exception refuses career.jd_domain_fit rows even when the exception is not stopped.
+    let mut rows = base_rows.clone();
+    rows.push(vani("r4", "career.jd_domain_fit"));
+    let err_row = check_cloud_train_rows(EXC, &rows, Some(&export_manifest()), POOL_PIN, &[])
+        .unwrap_err();
+    assert!(
+        err_row.contains("r4") && err_row.contains("v1-4slot"),
+        "v1 exception must refuse domain_fit row: {err_row}"
+    );
+
+    // A v1 exception refuses a manifest declaring slot_contract: "v2-5slot".
+    let mut v2_manifest = export_manifest();
+    v2_manifest["slot_contract"] = json!("v2-5slot");
+    let err_manifest = check_cloud_train_rows(
+        EXC,
+        &base_rows,
+        Some(&v2_manifest),
+        POOL_PIN,
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        err_manifest.contains("v2-5slot") && err_manifest.contains("v1-4slot"),
+        "v1 exception must refuse v2-5slot manifest: {err_manifest}"
+    );
+}
+
