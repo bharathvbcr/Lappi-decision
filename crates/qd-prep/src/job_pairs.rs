@@ -900,18 +900,19 @@ pub fn read_store(
 /// One key's label rows: every key and its labelled text's sha256 and date.
 pub struct OwnerLabels {
     pub at_snapshot: HashSet<String>,
-    /// Every labelled posting (any date): key and labelled text sha256.
+    /// Every labelled posting (any date): unique `(key, text_sha256)` pairs.
     pub all: Vec<(String, String)>,
 }
 
-/// The owner's labels (Vani `eval/labels/labels.jsonl`): the keys labelled at or before
-/// `taken_utc` (refused unless exactly [`OWNER_KEYS_AT_FREEZE`]) and every labelled posting.
+/// The owner's labels (Vani `eval/labels/labels.jsonl`): folds append-only rows by `key`,
+/// tracking each key's earliest `labeled_at` (refused unless exactly [`OWNER_KEYS_AT_FREEZE`]
+/// are at or before `taken_utc`) and collecting every unique `(key, text_sha256)` pair.
 pub fn owner_labels(bytes: &[u8], taken_utc: &str) -> Result<OwnerLabels, String> {
     let cutoff = utc_micros(taken_utc)?;
     let text = std::str::from_utf8(bytes).map_err(|e| format!("--labels: not UTF-8: {e}"))?;
-    let mut at_snapshot = HashSet::new();
+    let mut earliest_at: HashMap<String, i128> = HashMap::new();
     let mut all = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -920,20 +921,30 @@ pub fn owner_labels(bytes: &[u8], taken_utc: &str) -> Result<OwnerLabels, String
             serde_json::from_str(line).map_err(|e| format!("--labels line {}: {e}", i + 1))?;
         let get = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
         let (key, at, sha) = (get("key"), get("labeled_at"), get("text_sha256"));
-        if key.is_empty() || at.is_empty() || sha.is_empty() {
+        if key.trim().is_empty() || at.trim().is_empty() || sha.trim().is_empty() {
             return Err(format!(
                 "--labels line {}: a label needs key, labeled_at and text_sha256",
                 i + 1
             ));
         }
-        if !seen.insert(key.to_owned()) {
-            return Err(format!("--labels line {}: a key labelled twice", i + 1));
+        let micros = utc_micros(at).map_err(|e| format!("--labels line {}: {e}", i + 1))?;
+        earliest_at
+            .entry(key.to_owned())
+            .and_modify(|prev| {
+                if micros < *prev {
+                    *prev = micros;
+                }
+            })
+            .or_insert(micros);
+        let pair = (key.to_owned(), sha.to_owned());
+        if seen_pairs.insert(pair.clone()) {
+            all.push(pair);
         }
-        if utc_micros(at).map_err(|e| format!("--labels line {}: {e}", i + 1))? <= cutoff {
-            at_snapshot.insert(key.to_owned());
-        }
-        all.push((key.to_owned(), sha.to_owned()));
     }
+    let at_snapshot: HashSet<String> = earliest_at
+        .into_iter()
+        .filter_map(|(key, micros)| (micros <= cutoff).then_some(key))
+        .collect();
     if at_snapshot.len() != OWNER_KEYS_AT_FREEZE {
         return Err(format!(
             "{} owner-labelled keys at {taken_utc}; the freeze recorded {OWNER_KEYS_AT_FREEZE}",
@@ -1092,17 +1103,21 @@ pub fn split_in_dir(
     let labels = files::read_bounded(io.labels, MAX_SMALL_BYTES, "--labels")?;
     let owners = owner_labels(&labels, &facts.taken_utc)?;
     let mut door_rows = Vec::with_capacity(owners.all.len());
+    let mut matched_keys: HashSet<&str> = HashSet::new();
     for (key, sha) in &owners.all {
-        let text = postings
-            .versions
-            .get(key)
-            .and_then(|v| v.get(sha))
-            .ok_or_else(|| {
+        if let Some(text) = postings.versions.get(key).and_then(|v| v.get(sha)) {
+            matched_keys.insert(key.as_str());
+            door_rows.push((key.clone(), text.text.clone()));
+        }
+    }
+    for (key, _) in &owners.all {
+        if !matched_keys.contains(key.as_str()) {
+            return Err(
                 "a labelled posting's text is not a snapshot version of its key: the door would \
                  miss it, so nothing is placed"
-                    .to_owned()
-            })?;
-        door_rows.push((key.clone(), text.text.clone()));
+                    .to_owned(),
+            );
+        }
     }
     let versions: Vec<Version> = postings
         .order

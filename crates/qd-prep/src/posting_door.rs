@@ -148,12 +148,10 @@ impl PostingDoor {
             ));
         }
         let mut keys = HashSet::with_capacity(entries.len());
+        let mut seen = HashSet::with_capacity(entries.len());
         for e in &entries {
             if e.key.trim().is_empty() {
                 return Err("a held-out posting has an empty key".into());
-            }
-            if !keys.insert(e.key.clone()) {
-                return Err(format!("held-out posting key {:?} repeats", e.key));
             }
             if e.n_ngrams == 0 {
                 return Err(format!(
@@ -174,6 +172,13 @@ impl PostingDoor {
                     e.key
                 ));
             }
+            if !seen.insert((e.key.as_str(), e.n_ngrams, e.signature.as_slice())) {
+                return Err(format!(
+                    "held-out posting key {:?} repeats with the same signature",
+                    e.key
+                ));
+            }
+            keys.insert(e.key.clone());
         }
         Ok(Self {
             seed,
@@ -203,7 +208,7 @@ impl PostingDoor {
     }
 
     /// The door's own export: sign each held-out posting `(key, text)`. Refuses an empty set, a
-    /// repeated key and a posting with no 8-gram.
+    /// duplicate `(key, signature)` entry, and a posting with no 8-gram.
     pub fn build(seed: u64, postings: &[(String, String)]) -> Result<Self, String> {
         let signer = Self {
             seed,
@@ -523,5 +528,55 @@ mod tests {
             v["digest"],
             "8e55d0f35df37ecc6c88a45abe67073d30bbeaa952233d987e67d8336efe711d"
         );
+    }
+
+    #[test]
+    fn multiple_distinct_signatures_for_one_key_round_trip_and_refuse_both_versions() {
+        let v1 = "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima";
+        let v2 = "mike november oscar papa quebec romeo sierra tango uniform victor whiskey xray";
+        let unrelated =
+            "one two three four five six seven eight nine ten eleven twelve thirteen fourteen";
+
+        // Duplicate identical (key, n_ngrams, signature) is still refused.
+        let dup = PostingDoor::build(
+            20260919,
+            &[("held-1".into(), v1.into()), ("held-1".into(), v1.into())],
+        );
+        assert!(dup.is_err());
+
+        // Distinct signatures for the same held-out key build, write, and load cleanly.
+        let door = PostingDoor::build(
+            20260919,
+            &[("held-1".into(), v1.into()), ("held-1".into(), v2.into())],
+        )
+        .unwrap();
+        assert_eq!(door.len(), 2);
+        assert_eq!(door.keys().len(), 1);
+
+        let dir =
+            std::env::temp_dir().join(format!("qd-posting-door-multi-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sig_path = dir.join("heldout").join("signatures.json");
+        door.write(&sig_path).unwrap();
+
+        let loaded = PostingDoor::load(&sig_path).unwrap();
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded.to_json()["format"], FORMAT);
+
+        assert!(matches!(
+            loaded.check("held-1", unrelated),
+            Err(Refusal::KeyHeldOut { ref key }) if key == "held-1"
+        ));
+        assert!(matches!(
+            loaded.check("other-1", v1),
+            Err(Refusal::NearDuplicate { ref held_out_key, .. }) if held_out_key == "held-1"
+        ));
+        assert!(matches!(
+            loaded.check("other-2", v2),
+            Err(Refusal::NearDuplicate { ref held_out_key, .. }) if held_out_key == "held-1"
+        ));
+        assert!(loaded.check("other-3", unrelated).is_ok());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

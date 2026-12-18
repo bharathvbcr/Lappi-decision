@@ -661,22 +661,68 @@ fn a_store_row_is_admitted_at_record_level_and_a_slot_is_present_only_with_an_op
 
 #[test]
 fn the_owner_keys_are_the_labels_at_the_snapshot_and_any_other_count_is_refused() {
-    let line = |i: usize, at: &str| {
-        json!({"key": format!("o{i}"), "labeled_at": at, "text_sha256": "x"}).to_string()
+    let line_sha = |key: &str, at: &str, sha: &str| {
+        json!({"key": key, "labeled_at": at, "text_sha256": sha}).to_string()
     };
+    let line = |i: usize, at: &str| line_sha(&format!("o{i}"), at, "x");
+    let cutoff = "2026-11-09T20:53:47Z";
     let mut rows: Vec<String> = (0..28).map(|i| line(i, "2026-11-01T00:00:00Z")).collect();
     rows.push(line(99, "2026-11-09T20:53:47.5Z"));
-    let got = owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
+    let got = owner_labels(rows.join("\n").as_bytes(), cutoff).unwrap();
     assert_eq!(got.at_snapshot.len(), 28);
     assert!(
         !got.at_snapshot.contains("o99"),
         "half a second late is after the freeze"
     );
     assert_eq!(got.all.len(), 29);
-    rows.push(line(5, "2026-11-01T00:00:00Z"));
-    assert!(owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").is_err());
+
+    // Appending a post-freeze audit/re-label row for a pre-freeze key with the same text_sha256
+    // keeps its earliest pre-freeze timestamp and deduplicates (key, text_sha256).
+    rows.push(line_sha("o5", "2026-11-12T00:00:00Z", "x"));
+    let folded = owner_labels(rows.join("\n").as_bytes(), cutoff).unwrap();
+    assert_eq!(folded.at_snapshot.len(), 28);
+    assert!(folded.at_snapshot.contains("o5"));
+    assert_eq!(folded.all.len(), 29);
+
+    // Appending another post-freeze row for the same key with a new text_sha256 retains both
+    // hashes while preserving the 28 pre-freeze keys.
+    rows.push(line_sha("o5", "2026-11-13T00:00:00Z", "y"));
+    let two_versions = owner_labels(rows.join("\n").as_bytes(), cutoff).unwrap();
+    assert_eq!(two_versions.at_snapshot.len(), 28);
+    assert!(two_versions.at_snapshot.contains("o5"));
+    assert_eq!(two_versions.all.len(), 30);
+    assert!(
+        two_versions
+            .all
+            .contains(&("o5".to_owned(), "x".to_owned()))
+    );
+    assert!(
+        two_versions
+            .all
+            .contains(&("o5".to_owned(), "y".to_owned()))
+    );
+
+    // Earliest timestamp wins regardless of row order: a pre-freeze row appended for o99
+    // raises the pre-freeze count to 29 and is refused.
+    let mut out_of_order = rows.clone();
+    out_of_order.push(line_sha("o99", "2026-11-01T00:00:00Z", "x"));
+    assert!(owner_labels(out_of_order.join("\n").as_bytes(), cutoff).is_err());
+
+    // Malformed appended lines still fail closed even for an already-valid key.
+    for bad in [
+        "{not json".to_owned(),
+        line_sha("o5", "not-a-timestamp", "x"),
+        line_sha("o5", "2026-11-14T00:00:00Z", ""),
+        line_sha("", "2026-11-14T00:00:00Z", "x"),
+    ] {
+        let mut with_bad = rows.clone();
+        with_bad.push(bad);
+        assert!(owner_labels(with_bad.join("\n").as_bytes(), cutoff).is_err());
+    }
+
+    // Fewer than 28 pre-freeze keys is still refused.
     rows.truncate(27);
-    assert!(owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").is_err());
+    assert!(owner_labels(rows.join("\n").as_bytes(), cutoff).is_err());
 }
 
 #[test]
@@ -1368,4 +1414,182 @@ fn train_output_under_a_held_out_marker_and_held_out_output_without_one_are_refu
     assert!(run(&fx.inputs(&split_dir, &fx.dir.join("pairs"), &unmarked)).is_err());
     assert!(!marked.exists() && !unmarked.exists() && !held.exists());
     fx.remove();
+}
+
+#[test]
+fn append_only_labels_reproduce_frozen_split_and_decontaminate_all_snapshot_versions() {
+    let fx = Fixture::new("append-labels");
+    let baseline_split = fx.dir.join("heldout").join("split-baseline");
+    run_split(&fx.split_inputs(&baseline_split)).unwrap();
+    let baseline_placements = read(&baseline_split.join("placements.jsonl"));
+
+    // Scenario 1: post-freeze audit answer appends a duplicate-key row with the same text_sha256
+    // and a newer timestamp; split and job-clusters reproduce the exact frozen placements.
+    let mut labels = read(&fx.labels);
+    labels.push('\n');
+    labels.push_str(
+        &json!({
+            "key": "owner5",
+            "labeled_at": "2026-11-15T12:00:00Z",
+            "text_sha256": sha256_hex(words("own5", 20).as_bytes())
+        })
+        .to_string(),
+    );
+    std::fs::write(&fx.labels, &labels).unwrap();
+
+    let after_audit_split = fx.dir.join("heldout").join("split-after-audit");
+    run_split(&fx.split_inputs(&after_audit_split)).unwrap();
+    assert_eq!(
+        read(&after_audit_split.join("placements.jsonl")),
+        baseline_placements
+    );
+    let report: Value =
+        serde_json::from_str(&read(&after_audit_split.join("report.json"))).unwrap();
+    assert_eq!(report["inputs"]["owner_keys_at_snapshot"], 28);
+    assert_eq!(report["inputs"]["door_entries"], 29);
+
+    let clusters_out = fx.dir.join("heldout").join("clusters-after-audit");
+    let line = run_clusters(&clusters_inputs(&fx, &baseline_split, &clusters_out)).unwrap();
+    assert!(line.contains("reproduced the frozen placements"), "{line}");
+
+    // Scenario 2: post-freeze text edit whose new text_sha256 is not in the frozen snapshot still
+    // succeeds because owner5 has a snapshot-present hash; a key with zero snapshot-present hashes
+    // fails closed.
+    let mut with_post_freeze_edit = labels.clone();
+    with_post_freeze_edit.push('\n');
+    with_post_freeze_edit.push_str(
+        &json!({
+            "key": "owner5",
+            "labeled_at": "2026-11-16T12:00:00Z",
+            "text_sha256": sha256_hex(b"post freeze description text absent from snapshot")
+        })
+        .to_string(),
+    );
+    std::fs::write(&fx.labels, &with_post_freeze_edit).unwrap();
+    let after_edit_split = fx.dir.join("heldout").join("split-after-edit");
+    run_split(&fx.split_inputs(&after_edit_split)).unwrap();
+    assert_eq!(
+        read(&after_edit_split.join("placements.jsonl")),
+        baseline_placements
+    );
+
+    let mut with_orphan = with_post_freeze_edit.clone();
+    with_orphan.push('\n');
+    with_orphan.push_str(
+        &json!({
+            "key": "not-in-snapshot",
+            "labeled_at": "2026-11-17T12:00:00Z",
+            "text_sha256": sha256_hex(b"never appeared in snapshot")
+        })
+        .to_string(),
+    );
+    std::fs::write(&fx.labels, &with_orphan).unwrap();
+    let orphan_split = fx.dir.join("heldout").join("split-orphan");
+    let err = run_split(&fx.split_inputs(&orphan_split)).unwrap_err();
+    assert!(err.contains("not a snapshot version"), "{err}");
+
+    fx.remove();
+}
+
+#[test]
+fn multi_version_owner_key_decontaminates_both_snapshot_descriptions() {
+    let dir = scratch("multi-ver-door");
+    std::fs::create_dir_all(dir.join("heldout")).unwrap();
+    let salt = job_split::load_freeze(&real_freeze()).unwrap().salt;
+    let train_co = (0..5000)
+        .map(|i| format!("co-{i}"))
+        .find(|c| job_split::employer_bucket(&salt, c) == 2)
+        .unwrap();
+    let ev = |key: &str, day: &str, body: &str| {
+        let mut e: Value = serde_json::from_str(&event(
+            key,
+            &format!("{day}T12:00:00Z"),
+            Some(body),
+            json!({}),
+        ))
+        .unwrap();
+        e["posting"]["company"] = json!(train_co);
+        e.to_string()
+    };
+
+    let own5_v1 = words("own5v1", 20);
+    let own5_v2 = words("own5v2", 20);
+    let mut snapshot_lines = vec![
+        ev("tr-clean", "2026-10-25", &words("clean", 20)),
+        ev("near-v1", "2026-10-25", &format!("{own5_v1} plus two")),
+        ev("near-v2", "2026-10-25", &format!("{own5_v2} plus two")),
+    ];
+    for i in 0..28 {
+        if i == 5 {
+            snapshot_lines.push(ev("owner5", "2026-10-25", &own5_v1));
+            snapshot_lines.push(ev("owner5", "2026-10-26", &own5_v2));
+        } else {
+            snapshot_lines.push(ev(
+                &format!("owner{i}"),
+                "2026-10-25",
+                &words(&format!("own{i}"), 20),
+            ));
+        }
+    }
+    snapshot_lines.push(String::new());
+    let snapshot_text = snapshot_lines.join("\n");
+    let snapshot = dir.join("snapshot.jsonl");
+    std::fs::write(&snapshot, &snapshot_text).unwrap();
+    let freeze = freeze_with(snapshot_text.as_bytes(), 31, &dir);
+
+    let mut label_rows: Vec<String> = (0..28)
+        .map(|i| {
+            let text = if i == 5 {
+                own5_v1.clone()
+            } else {
+                words(&format!("own{i}"), 20)
+            };
+            json!({
+                "key": format!("owner{i}"),
+                "labeled_at": "2026-11-01T00:00:00Z",
+                "text_sha256": sha256_hex(text.as_bytes()),
+            })
+            .to_string()
+        })
+        .collect();
+    // Re-label owner5 after the freeze on its second snapshot-present description version.
+    label_rows.push(
+        json!({
+            "key": "owner5",
+            "labeled_at": "2026-11-12T00:00:00Z",
+            "text_sha256": sha256_hex(own5_v2.as_bytes()),
+        })
+        .to_string(),
+    );
+    let labels = dir.join("labels.jsonl");
+    std::fs::write(&labels, label_rows.join("\n")).unwrap();
+
+    let split_dir = dir.join("heldout").join("split");
+    let io = SplitInputs {
+        snapshot: &snapshot,
+        freeze: &freeze,
+        labels: &labels,
+        out_dir: &split_dir,
+    };
+    run_split(&io).unwrap();
+
+    let e = exports(&split_dir);
+    assert_eq!(e["tr-clean"], "train");
+    assert_eq!(e["owner5"], "heldout_owner");
+    // near-v1 matches owner5's first description, so closure pulls it into heldout_owner;
+    // near-v2 matches owner5's second description (not seen by closure), so PostingDoor stops it.
+    assert_eq!(e["near-v1"], "heldout_owner");
+    assert_eq!(e["near-v2"], "excluded:door_near_duplicate_of_held_out");
+
+    let report: Value = serde_json::from_str(&read(&split_dir.join("report.json"))).unwrap();
+    assert_eq!(report["inputs"]["owner_keys_at_snapshot"], 28);
+    assert_eq!(report["inputs"]["door_entries"], 29);
+
+    let door = PostingDoor::load(&split_dir.join("signatures.json")).unwrap();
+    assert_eq!(door.len(), 29);
+    assert!(door.check("probe-1", &own5_v1).is_err());
+    assert!(door.check("probe-2", &own5_v2).is_err());
+
+    make_writable(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
