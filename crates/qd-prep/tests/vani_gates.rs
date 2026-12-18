@@ -110,8 +110,17 @@ fn build_door(dir: &Path) -> PathBuf {
         json!({"key": "held-1", "text": held_text()}).to_string() + "\n",
     )
     .unwrap();
-    let out = dir.join("heldout").join("vani-postings").join("signatures.json");
-    let o = run(&["posting-door-build", "--postings", s(&postings), "--out", s(&out)]);
+    let out = dir
+        .join("heldout")
+        .join("vani-postings")
+        .join("signatures.json");
+    let o = run(&[
+        "posting-door-build",
+        "--postings",
+        s(&postings),
+        "--out",
+        s(&out),
+    ]);
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     out
 }
@@ -124,7 +133,11 @@ fn pair(key: &str, text: &str, readings: &[(&str, &str)]) -> Value {
 }
 
 fn agreed(key: &str, text: &str) -> Value {
-    pair(key, text, &[("d1-ultra", "staff_plus"), ("haiku", "staff_plus")])
+    pair(
+        key,
+        text,
+        &[("d1-ultra", "staff_plus"), ("haiku", "staff_plus")],
+    )
 }
 
 struct Pool {
@@ -159,12 +172,23 @@ fn pool(dir: &Path, signatures: &Path, pairs: &[Value]) -> Pool {
     let pairs_path = dir.join("pairs.jsonl");
     std::fs::write(
         &pairs_path,
-        pairs.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n",
+        pairs
+            .iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
     )
     .unwrap();
     let out_dir = dir.join("out");
     let o = run(&[
-        "vani-pool", "--pairs", s(&pairs_path), "--signatures", s(signatures), "--out-dir", s(&out_dir),
+        "vani-pool",
+        "--pairs",
+        s(&pairs_path),
+        "--signatures",
+        s(signatures),
+        "--out-dir",
+        s(&out_dir),
     ]);
     Pool {
         code: o.status.code(),
@@ -186,11 +210,31 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
         &door,
         &[
             agreed("ok-1", &other),
-            pair("dis-1", &other.replace("Harbourlight", "Harbourlight Two"), &[("d1-ultra", "staff_plus"), ("haiku", "senior")]),
-            pair("same-1", &other.replace("Harbourlight", "Harbourlight Three"), &[("haiku", "senior"), ("Haiku ", "senior")]),
-            pair("one-1", &other.replace("Harbourlight", "Harbourlight Four"), &[("d1-ultra", "senior")]),
-            pair("three-1", &other.replace("Harbourlight", "Harbourlight Five"), &[("a", "x"), ("b", "x"), ("c", "x")]),
-            pair("blank-1", &other.replace("Harbourlight", "Harbourlight Six"), &[("d1-ultra", " "), ("haiku", " ")]),
+            pair(
+                "dis-1",
+                &other.replace("Harbourlight", "Harbourlight Two"),
+                &[("d1-ultra", "staff_plus"), ("haiku", "senior")],
+            ),
+            pair(
+                "same-1",
+                &other.replace("Harbourlight", "Harbourlight Three"),
+                &[("haiku", "senior"), ("Haiku ", "senior")],
+            ),
+            pair(
+                "one-1",
+                &other.replace("Harbourlight", "Harbourlight Four"),
+                &[("d1-ultra", "senior")],
+            ),
+            pair(
+                "three-1",
+                &other.replace("Harbourlight", "Harbourlight Five"),
+                &[("a", "x"), ("b", "x"), ("c", "x")],
+            ),
+            pair(
+                "blank-1",
+                &other.replace("Harbourlight", "Harbourlight Six"),
+                &[("d1-ultra", " "), ("haiku", " ")],
+            ),
         ],
     );
     assert_eq!(p.code, Some(0), "{}", p.stderr);
@@ -204,7 +248,13 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
     assert_eq!(row["label"], "staff_plus");
     assert_eq!(
         p.kinds(),
-        vec!["disagree", "same_teacher", "reading_count", "reading_count", "empty_field"]
+        vec![
+            "disagree",
+            "same_teacher",
+            "reading_count",
+            "reading_count",
+            "empty_field"
+        ]
     );
 }
 
@@ -212,7 +262,11 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
 fn a_posting_read_twice_is_one_row_not_two() {
     let d = scratch("dup");
     let door = build_door(&d);
-    let p = pool(&d, &door, &[agreed("ok-1", &other_text()), agreed("ok-1", &other_text())]);
+    let p = pool(
+        &d,
+        &door,
+        &[agreed("ok-1", &other_text()), agreed("ok-1", &other_text())],
+    );
     assert_eq!(p.rows().len(), 1);
     assert_eq!(p.kinds(), vec!["duplicate"]);
 }
@@ -234,9 +288,16 @@ fn a_reposted_near_duplicate_of_a_held_out_posting_is_refused_and_an_unrelated_o
         ],
     );
     assert_eq!(p.code, Some(0), "{}", p.stderr);
-    let ids: Vec<String> = p.rows().iter().map(|r| r["posting_key"].as_str().unwrap().to_owned()).collect();
+    let ids: Vec<String> = p
+        .rows()
+        .iter()
+        .map(|r| r["posting_key"].as_str().unwrap().to_owned())
+        .collect();
     assert_eq!(ids, vec!["unrelated-1"], "refusals: {:?}", p.refusals());
-    assert_eq!(p.kinds(), vec!["near_duplicate_of_held_out", "near_duplicate_of_held_out"]);
+    assert_eq!(
+        p.kinds(),
+        vec!["near_duplicate_of_held_out", "near_duplicate_of_held_out"]
+    );
 }
 
 #[test]
@@ -252,7 +313,11 @@ fn a_row_with_a_held_out_key_is_refused_whatever_its_text() {
 fn a_posting_too_short_to_compare_is_refused_not_admitted() {
     let d = scratch("short");
     let door = build_door(&d);
-    let p = pool(&d, &door, &[agreed("short-1", "senior platform role in Rotterdam")]);
+    let p = pool(
+        &d,
+        &door,
+        &[agreed("short-1", "senior platform role in Rotterdam")],
+    );
     assert_eq!(p.rows().len(), 0);
     assert_eq!(p.kinds(), vec!["unscannable"]);
 }
@@ -271,8 +336,14 @@ fn a_missing_corrupt_or_wrong_version_signature_file_refuses_the_whole_pool() {
         p
     };
     let mut flipped = doc.clone();
-    let sig = flipped["entries"][0]["signature"][5].as_str().unwrap().to_owned();
-    flipped["entries"][0]["signature"][5] = json!(format!("{:016x}", u64::from_str_radix(&sig, 16).unwrap() ^ 1));
+    let sig = flipped["entries"][0]["signature"][5]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    flipped["entries"][0]["signature"][5] = json!(format!(
+        "{:016x}",
+        u64::from_str_radix(&sig, 16).unwrap() ^ 1
+    ));
     let mut wrong_format = doc.clone();
     wrong_format["format"] = json!("qd-posting-heldout.v0");
     let mut wrong_n = doc.clone();
@@ -295,9 +366,21 @@ fn a_missing_corrupt_or_wrong_version_signature_file_refuses_the_whole_pool() {
     for (name, path) in cases {
         let work = scratch("closed-run");
         let p = pool(&work, &path, &[agreed("ok-1", &other_text())]);
-        assert!(p.code != Some(0), "{name}: the pool must be refused, exit {:?}", p.code);
-        assert_ne!(p.code, Some(101), "{name}: a refusal is an error, not a panic: {}", p.stderr);
-        assert!(!p.out_dir.exists(), "{name}: nothing may be written when the door cannot open");
+        assert!(
+            p.code != Some(0),
+            "{name}: the pool must be refused, exit {:?}",
+            p.code
+        );
+        assert_ne!(
+            p.code,
+            Some(101),
+            "{name}: a refusal is an error, not a panic: {}",
+            p.stderr
+        );
+        assert!(
+            !p.out_dir.exists(),
+            "{name}: nothing may be written when the door cannot open"
+        );
     }
 }
 
@@ -313,9 +396,22 @@ fn a_signature_file_outside_a_held_out_path_is_not_a_door() {
     assert!(!p.out_dir.exists());
 
     let postings = d.join("postings.jsonl");
-    std::fs::write(&postings, json!({"key": "k", "text": held_text()}).to_string() + "\n").unwrap();
-    let o = run(&["posting-door-build", "--postings", s(&postings), "--out", s(&d.join("sigs.json"))]);
-    assert!(!o.status.success(), "build must refuse an output with no held-out marker");
+    std::fs::write(
+        &postings,
+        json!({"key": "k", "text": held_text()}).to_string() + "\n",
+    )
+    .unwrap();
+    let o = run(&[
+        "posting-door-build",
+        "--postings",
+        s(&postings),
+        "--out",
+        s(&d.join("sigs.json")),
+    ]);
+    assert!(
+        !o.status.success(),
+        "build must refuse an output with no held-out marker"
+    );
 }
 
 #[test]
@@ -324,24 +420,41 @@ fn the_door_applies_the_thresholds_v5_defines() {
     let replay = read("python/qd_train/replay.py");
     let config = read("python/qd_data/config.py");
     let has = |text: &str, needle: &str| text.contains(needle);
-    assert!(has(&replay, &format!("DEFAULT_N: Final[int] = {}", qd_prep::posting_door::NGRAM_N)));
     assert!(has(
         &replay,
-        &format!("DEFAULT_THRESHOLD: Final[float] = {}", qd_prep::posting_door::CONTAINMENT_THRESHOLD)
+        &format!("DEFAULT_N: Final[int] = {}", qd_prep::posting_door::NGRAM_N)
+    ));
+    assert!(has(
+        &replay,
+        &format!(
+            "DEFAULT_THRESHOLD: Final[float] = {}",
+            qd_prep::posting_door::CONTAINMENT_THRESHOLD
+        )
     ));
     assert!(has(
         &config,
-        &format!("dedupe_threshold: float = {}", qd_prep::posting_door::JACCARD_THRESHOLD)
+        &format!(
+            "dedupe_threshold: float = {}",
+            qd_prep::posting_door::JACCARD_THRESHOLD
+        )
     ));
-    assert!(has(&config, &format!("num_perm: int = {}", qd_prep::posting_door::NUM_PERM)));
+    assert!(has(
+        &config,
+        &format!("num_perm: int = {}", qd_prep::posting_door::NUM_PERM)
+    ));
     assert!(has(&config, "seed: int = 20260919"));
     // The default signature path is under the held-out root the Python config names.
-    assert!(has(&config, "held_out_roots: tuple[Path, ...] = (Path(\"data/heldout\"),)"));
+    assert!(has(
+        &config,
+        "held_out_roots: tuple[Path, ...] = (Path(\"data/heldout\"),)"
+    ));
     assert!(qd_prep::posting_door::DEFAULT_SIGNATURES_PATH.starts_with("data/heldout/"));
-    assert!(qd_prep::heldout::check_held_out_path(Path::new(
-        qd_prep::posting_door::DEFAULT_SIGNATURES_PATH
-    ))
-    .is_ok());
+    assert!(
+        qd_prep::heldout::check_held_out_path(Path::new(
+            qd_prep::posting_door::DEFAULT_SIGNATURES_PATH
+        ))
+        .is_ok()
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -363,17 +476,36 @@ fn a_planted_email_phone_and_name_do_not_reach_a_row() {
     let rows = p.rows();
     assert_eq!(rows.len(), 1, "refusals: {:?}", p.refusals());
     let context = rows[0]["context"].as_str().unwrap();
-    for planted in ["talent.lead", "harbourlight-clinics.org", "7946", "0958", "Marguerite", "Okonkwo"] {
-        assert!(!context.contains(planted), "{planted:?} reached the row: {context}");
+    for planted in [
+        "talent.lead",
+        "harbourlight-clinics.org",
+        "7946",
+        "0958",
+        "Marguerite",
+        "Okonkwo",
+    ] {
+        assert!(
+            !context.contains(planted),
+            "{planted:?} reached the row: {context}"
+        );
     }
     assert!(!context.contains('@'));
     for placeholder in ["[EMAIL]", "[PHONE]", "[NAME]"] {
-        assert!(context.contains(placeholder), "{placeholder} missing: {context}");
+        assert!(
+            context.contains(placeholder),
+            "{placeholder} missing: {context}"
+        );
     }
-    assert_eq!(rows[0]["redaction"], json!({"emails": 1, "phones": 1, "names": 1}));
+    assert_eq!(
+        rows[0]["redaction"],
+        json!({"emails": 1, "phones": 1, "names": 1})
+    );
     // The whole row, not just the text: nothing the redactor removed is anywhere in it.
     let whole = rows[0].to_string();
-    assert!(!whole.contains("talent.lead") && !whole.contains("Marguerite"), "{whole}");
+    assert!(
+        !whole.contains("talent.lead") && !whole.contains("Marguerite"),
+        "{whole}"
+    );
 }
 
 #[test]
@@ -388,7 +520,10 @@ fn obfuscated_unicode_and_international_forms_are_removed() {
     assert_eq!(rows.len(), 1, "refusals: {:?}", p.refusals());
     let context = rows[0]["context"].as_str().unwrap();
     for planted in ["recruiting", "klinik", "07911", "98765", "O'Neil", "[at]"] {
-        assert!(!context.contains(planted), "{planted:?} reached the row: {context}");
+        assert!(
+            !context.contains(planted),
+            "{planted:?} reached the row: {context}"
+        );
     }
 }
 
@@ -420,7 +555,10 @@ fn a_numeric_job_id_in_the_key_is_admitted_and_a_formatted_number_in_the_key_is_
         &door,
         &[
             agreed("gh:acme:4012345678", &other),
-            agreed("gh:acme:415-555-1234", &other.replace("Harbourlight", "Harbourlight Two")),
+            agreed(
+                "gh:acme:415-555-1234",
+                &other.replace("Harbourlight", "Harbourlight Two"),
+            ),
         ],
     );
     assert_eq!(p.code, Some(0), "{}", p.stderr);
@@ -437,7 +575,10 @@ fn a_secret_in_a_row_is_refused_not_redacted() {
     let p = pool(
         &d,
         &door,
-        &[agreed("secret-1", &with_signature("Use the token ghp_abcdefghijklmnopqrstuvwxyz0123 to clone"))],
+        &[agreed(
+            "secret-1",
+            &with_signature("Use the token ghp_abcdefghijklmnopqrstuvwxyz0123 to clone"),
+        )],
     );
     assert_eq!(p.rows().len(), 0);
     assert_eq!(p.kinds(), vec!["secret"]);
@@ -462,7 +603,10 @@ fn a_posting_with_no_personal_data_passes_through_unchanged() {
     let rows = p.rows();
     assert_eq!(rows.len(), 1, "refusals: {:?}", p.refusals());
     assert_eq!(rows[0]["context"], text);
-    assert_eq!(rows[0]["redaction"], json!({"emails": 0, "phones": 0, "names": 0}));
+    assert_eq!(
+        rows[0]["redaction"],
+        json!({"emails": 0, "phones": 0, "names": 0})
+    );
 }
 
 #[test]
@@ -474,7 +618,15 @@ fn the_pairs_input_may_not_be_held_out_data() {
     let pairs = held.join("pairs.jsonl");
     std::fs::write(&pairs, agreed("ok-1", &other_text()).to_string() + "\n").unwrap();
     let out_dir = d.join("out");
-    let o = run(&["vani-pool", "--pairs", s(&pairs), "--signatures", s(&door), "--out-dir", s(&out_dir)]);
+    let o = run(&[
+        "vani-pool",
+        "--pairs",
+        s(&pairs),
+        "--signatures",
+        s(&door),
+        "--out-dir",
+        s(&out_dir),
+    ]);
     assert!(!o.status.success());
     assert!(String::from_utf8_lossy(&o.stderr).contains("held-out"));
     assert!(!out_dir.exists());
@@ -500,17 +652,28 @@ fn bench_door_over_2300_held_out_postings_and_5000_rows() {
     let held: Vec<(String, String)> = (0..2300).map(|i| (format!("h{i}"), seeded(i, 1))).collect();
     let t = std::time::Instant::now();
     let door = PostingDoor::build(20_260_919, &held).expect("builds");
-    println!("door build: {} postings in {:.2} s", door.len(), t.elapsed().as_secs_f64());
+    println!(
+        "door build: {} postings in {:.2} s",
+        door.len(),
+        t.elapsed().as_secs_f64()
+    );
     let t = std::time::Instant::now();
     let mut refused = 0usize;
     for i in 0..5000u64 {
         // Every 100th row is a held-out posting's text, so the door has hits to find.
-        let text = if i % 100 == 0 { held[(i / 100) as usize].1.clone() } else { seeded(i, 2) };
+        let text = if i % 100 == 0 {
+            held[(i / 100) as usize].1.clone()
+        } else {
+            seeded(i, 2)
+        };
         if door.check(&format!("r{i}"), &text).is_err() {
             refused += 1;
         }
     }
     let secs = t.elapsed().as_secs_f64();
-    println!("door check: 5000 rows in {secs:.2} s ({:.1} rows/s), {refused} refused", 5000.0 / secs);
+    println!(
+        "door check: 5000 rows in {secs:.2} s ({:.1} rows/s), {refused} refused",
+        5000.0 / secs
+    );
     assert_eq!(refused, 50);
 }

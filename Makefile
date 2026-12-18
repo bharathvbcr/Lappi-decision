@@ -78,9 +78,9 @@ LEGACY    := 4
 # `uv run --no-project` borrows the ml venv and layers pytest on top for the duration of
 # the run: nothing is installed into either venv and no project dependency is added.
 # Overridable so this is not pinned to one machine.
-ML_VENV   ?= /Users/bharath/.venvs/ml
+ML_VENV   ?= $(HOME)/.venvs/ml
 ML_PY     := $(ML_VENV)/bin/python
-UV        ?= /Users/bharath/.local/bin/uv
+UV        ?= $(shell command -v uv 2>/dev/null || echo $(HOME)/.local/bin/uv)
 
 # The version uv.lock already resolved `ruff>=0.6` to. The standalone ruff on this host
 # is a different release (0.15.20) and is NOT the gate: the gate is the locked version
@@ -138,7 +138,7 @@ CLIPPY_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: clippy
 # One `cargo fmt --check -p` per workspace member, never `--all`: --all follows path
 # dependencies into the ojas and tessl checkouts, which this repo does not format (rule 6).
 # test_fmt_gate.py asserts this list equals Cargo.toml's members, so it cannot drift.
-FMT_MEMBERS = qd-export qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-train qd-train-metal
+FMT_MEMBERS = qd-export qd-heads qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-span-extract qd-train qd-train-metal
 FMT_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is not on PATH, so no Rust was examined.\n'; exit $(NOT_RUN); fi; if ! cargo fmt --version > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is present but the rustfmt component is not installed.\n  Install it:  rustup component add rustfmt\n'; exit $(NOT_RUN); fi; rc=0; $(foreach m,$(FMT_MEMBERS),cargo fmt --manifest-path "$(REPO)/Cargo.toml" --check -p $(m) || rc=1;) exit $$rc
 
 # The sibling pin: does the ojas checkout sit at the commit `upstream.lock.json` names? The
@@ -209,7 +209,7 @@ TORCH_PYTEST_CMD = if [ ! -x "$(UV)" ]; then printf 'NotRun: torch-pytest - no u
 # other test.
 LEDGER_RECORD_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-record - no interpreter at %s; no row was written.\n' "$(PY)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger record --ledger "$(LEDGER)" --repo "$(REPO)" --toolchain "$(TOOLCHAIN)" --suite "cargo_test_workspace=$(CARGO_TEST_RUN)" --suite "pytest_python_tests=$(PYTEST_RUN)" --suite "pytest_torch_python_tests=$(TORCH_PYTEST_RUN)"
 
-LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -d "$(LEDGER_DIR)" ]; then printf 'NotRun: ledger-verify - no ledger directory at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER_DIR)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify-all --dir "$(LEDGER_DIR)"
+LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -f "$(LEDGER)" ]; then printf 'NotRun: ledger-verify - no ledger at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER)"; exit $(NOT_RUN); fi; if [ ! -d "$(LEDGER_DIR)" ]; then printf 'NotRun: ledger-verify - no ledger directory at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER_DIR)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify-all --dir "$(LEDGER_DIR)"
 
 # --------------------------------------------------------------------------------
 # Preflight entry points: `make preflight-train` and `make preflight-release`.
@@ -349,9 +349,15 @@ preflight-release:
 	done; \
 	$(call preflight_summary,preflight-release)
 
-.PHONY: all gates help lint clippy fmt pin check-specs cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-train preflight-release release-replay
+.PHONY: all gates gates-ci gates-local help lint clippy fmt pin check-specs cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-train preflight-release release-replay
 
 all: gates
+
+gates-ci:
+	@cargo run --quiet --manifest-path "$(REPO)/Cargo.toml" -p qd-preflight --bin qd-gate-run -- --profile ci --repo "$(REPO)"
+
+gates-local:
+	@cargo run --quiet --manifest-path "$(REPO)/Cargo.toml" -p qd-preflight --bin qd-gate-run -- --profile local --repo "$(REPO)"
 
 help:
 	@echo 'Gate exit codes: 0 PASS, 1 FAILED, 3 NotRun.'

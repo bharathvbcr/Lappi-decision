@@ -187,7 +187,9 @@ pub fn is_slot_key(key: &str) -> bool {
         None => key == "span",
         Some((kind, rows)) => {
             matches!(kind, "choice" | "score")
-                && rows.parse::<u32>().is_ok_and(|n| n > 0 && n.to_string() == rows)
+                && rows
+                    .parse::<u32>()
+                    .is_ok_and(|n| n > 0 && n.to_string() == rows)
         }
     }
 }
@@ -434,13 +436,15 @@ impl Manifest {
             return Ok(None);
         };
         let key = TRAINED_SLOT_SHAPES_KEY;
-        let object = value.as_object().ok_or_else(|| {
-            self.refuse(format!("{key} is {}, not an object", json_kind(value)))
-        })?;
+        let object = value
+            .as_object()
+            .ok_or_else(|| self.refuse(format!("{key} is {}, not an object", json_kind(value))))?;
         let mut out = TrainedSlotShapes::new();
         for (family, shapes) in object {
             let shapes = shapes.as_array().filter(|a| !a.is_empty()).ok_or_else(|| {
-                self.refuse(format!("{key}[{family}] is not a non-empty array of shapes"))
+                self.refuse(format!(
+                    "{key}[{family}] is not a non-empty array of shapes"
+                ))
             })?;
             if shapes.len() > MAX_SHAPES_PER_FAMILY {
                 return Err(self.refuse(format!(

@@ -20,11 +20,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use qd_runtime::backend::DecisionBackend;
 use qd_runtime::calibration::CalibrationTable;
 use qd_runtime::reference::ReferenceBackend;
+use qd_runtime::refusal::BackendError;
 use qd_runtime::registry::HeadRegistry;
 use qd_runtime::release::{MANIFEST_FILE, MANIFEST_FORMAT, Release};
 use qd_runtime::render::{PROMPT_FORMAT, RenderCaps};
 use qd_runtime::runtime::Runtime;
-use qd_runtime::refusal::BackendError;
 use qd_runtime::schema::{DecisionRequest, Response};
 use qd_runtime::service::{RuntimeFactory, Service, ServiceConfig};
 use qd_runtime::wire::{Incoming, parse_line};
@@ -206,14 +206,20 @@ fn the_exactly_trained_shape_is_answered_in_any_slot_order() {
         ),
         None,
     ));
-    answered(runtime.answer(&request(COMMIT, "diff", vec![choice("commit_type", 11)]), None));
+    answered(runtime.answer(
+        &request(COMMIT, "diff", vec![choice("commit_type", 11)]),
+        None,
+    ));
 }
 
 #[test]
 fn class_1_a_wrong_row_count_is_refused() {
     let dir = contract_release("rows");
     let refusal = refused(
-        runtime(&dir.0).answer(&request(COMMIT, "diff", vec![choice("commit_type", 12)]), None),
+        runtime(&dir.0).answer(
+            &request(COMMIT, "diff", vec![choice("commit_type", 12)]),
+            None,
+        ),
         "slot_shape_not_trained",
     );
     // The refusal names the family, the shape sent, what was trained, and the contract section.
@@ -233,7 +239,10 @@ fn class_2_a_wrong_slot_kind_is_refused() {
     let runtime = runtime(&dir.0);
     // `score:12` where `choice:12` was trained: the same row count, a different head.
     refused(
-        runtime.answer(&request(COMMIT, "diff", vec![score("commit_type", 11)]), None),
+        runtime.answer(
+            &request(COMMIT, "diff", vec![score("commit_type", 11)]),
+            None,
+        ),
         "slot_shape_not_trained",
     );
     // A span where the family trained a choice.
@@ -278,7 +287,11 @@ fn class_4_an_extra_slot_is_refused() {
             &request(
                 DEFECT,
                 DEFECT_CONTEXT,
-                vec![choice("defect_class", 4), span("defect_span"), span("again")],
+                vec![
+                    choice("defect_class", 4),
+                    span("defect_span"),
+                    span("again"),
+                ],
             ),
             None,
         ),
@@ -388,7 +401,12 @@ fn a_release_that_records_no_shapes_does_not_run_the_shape_check() {
 fn a_malformed_or_incoherent_trained_slot_shapes_refuses_the_release_at_open() {
     let families = || Some(json!([DEFECT, COMMIT]));
     let cases: [(&str, Option<Value>, Value, &str); 11] = [
-        ("not-object", families(), json!([["choice:12"]]), "not an object"),
+        (
+            "not-object",
+            families(),
+            json!([["choice:12"]]),
+            "not an object",
+        ),
         (
             "empty-family",
             families(),
@@ -509,7 +527,10 @@ fn a_legacy_release_serves_a_shape_the_recorded_release_refuses_and_status_tells
     let wrong = || request(COMMIT, "d", vec![choice("t", 3)]);
     let on_recorded = service_over(&recorded.0);
     let on_legacy = service_over(&legacy.0);
-    refused(on_recorded.handle_request(&wrong()), "slot_shape_not_trained");
+    refused(
+        on_recorded.handle_request(&wrong()),
+        "slot_shape_not_trained",
+    );
     answered(on_legacy.handle_request(&wrong()));
     assert_ne!(
         status_line(&on_recorded)["slot_shape_check"],

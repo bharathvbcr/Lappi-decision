@@ -106,7 +106,9 @@ pub enum LoraInitError {
          has no place in it"
     )]
     NoDrawPosition(String),
-    #[error("{first:?} and {second:?} are both layer {layer} {suffix:?}: the draw order is ambiguous")]
+    #[error(
+        "{first:?} and {second:?} are both layer {layer} {suffix:?}: the draw order is ambiguous"
+    )]
     AmbiguousDrawPosition {
         first: String,
         second: String,

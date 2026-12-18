@@ -651,7 +651,8 @@ class ShardHeader:
         if w["tokens_cut_total"] < w["truncated_rows"]:
             raise ShardContractViolation(
                 f"window.tokens_cut_total {w['tokens_cut_total']} is below "
-                f"window.truncated_rows {w['truncated_rows']}: every cut row lost at least one token"
+                f"window.truncated_rows {w['truncated_rows']}: "
+                "every cut row lost at least one token"
             )
         digest = w["prepass_summary_sha256"]
         if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):

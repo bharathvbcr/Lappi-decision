@@ -15,15 +15,15 @@ No row, label or per-class number is printed. The result is `quick` and enters n
 import argparse
 import hashlib
 import json
-import os
 import sys
+from pathlib import Path
 
 import numpy as np
 import scipy
 import scipy.optimize
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from posting_head_oracle import linear_objective  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from posting_head_oracle import linear_objective
 
 RECOMPUTE_REL = 1e-10
 
@@ -32,14 +32,14 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--export", required=True)
     a = ap.parse_args()
-    with open(os.path.join(a.export, "meta.json"), encoding="utf-8") as f:
-        meta = json.load(f)
+    export_dir = Path(a.export)
+    meta_bytes = (export_dir / "meta.json").read_bytes()
+    meta = json.loads(meta_bytes.decode("utf-8"))
     if meta.get("format") != "qd-j4-head-crosscheck-export.v1":
         sys.exit("refused: not a cross-check export")
     raw = {}
     for name, want in meta["files"].items():
-        with open(os.path.join(a.export, name), "rb") as f:
-            b = f.read()
+        b = (export_dir / name).read_bytes()
         if hashlib.sha256(b).hexdigest() != want:
             sys.exit(f"refused: {name} does not hash to meta.json's sha256")
         raw[name] = b
@@ -81,9 +81,7 @@ def main():
         "scipy_iterations": int(res.nit),
         "optimum_gap_rust_minus_scipy": float(f_rust - res.fun),
         "versions": {"numpy": np.__version__, "scipy": scipy.__version__},
-        "export_meta_sha256": hashlib.sha256(
-            open(os.path.join(a.export, "meta.json"), "rb").read()
-        ).hexdigest(),
+        "export_meta_sha256": hashlib.sha256(meta_bytes).hexdigest(),
     }
     print(json.dumps(out, sort_keys=True))
     return 0 if out["recompute_within_bound"] else 1
