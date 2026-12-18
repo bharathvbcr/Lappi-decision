@@ -23,9 +23,8 @@ use crate::pyunicode;
 /// The rule's name, written into the containment attestation (`exact_short.rule`) and required
 /// by `qd_train.exclusions.read_exclusions`, so a list made without this tier is refused.
 pub const EXACT_SHORT_RULE: &str = "exact-short-v1: a source row whose whole template-stripped \
-    text, lower-cased and reduced to its \\w+ words joined by one space, equals a target of 1 to \
-    n-1 words is a hit (pairs carry shared=0 target_ngrams=0); a target equal to one line inside \
-    a longer row is an embedded match, reported by qd-train-data and never a hit";
+    text or any line inside it, lower-cased and reduced to its \\w+ words joined by one space, \
+    equals a target of 1 to n-1 words is a hit (pairs carry shared=0 target_ngrams=0)";
 
 /// `text` lower-cased and reduced to its `\w+` words joined by one space.
 pub fn normalised(text: &str) -> String {
@@ -90,8 +89,7 @@ impl ShortTargets {
         self.by_text.get(&normalised(text)).map(Vec::as_slice)
     }
 
-    /// The normalised short targets that are a whole line (or the whole text) of `text`: what
-    /// the superseded per-line rule called a hit. Today only a residual count.
+    /// The normalised short targets that are a whole line (or the whole text) of `text`.
     pub fn embedded<'a>(&'a self, text: &str) -> Vec<&'a str> {
         let mut found: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         let mut probe = |segment: &str| {
@@ -104,6 +102,25 @@ impl ShortTargets {
             probe(line);
         }
         found.into_iter().collect()
+    }
+
+    /// All target row indices matched by either the whole of `text` or any line inside `text`,
+    /// sorted ascending and deduplicated.
+    pub fn matching_rows(&self, text: &str) -> Vec<usize> {
+        if self.by_text.is_empty() {
+            return Vec::new();
+        }
+        let mut rows: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        let mut probe = |segment: &str| {
+            if let Some(indices) = self.by_text.get(&normalised(segment)) {
+                rows.extend(indices.iter().copied());
+            }
+        };
+        probe(text);
+        for line in text.lines() {
+            probe(line);
+        }
+        rows.into_iter().collect()
     }
 }
 
@@ -136,6 +153,7 @@ mod tests {
         let text = "a longer row\nthank you\nmore text";
         assert_eq!(targets.whole(text), None);
         assert_eq!(targets.embedded(text), vec!["thank you"]);
+        assert_eq!(targets.matching_rows(text), vec![0]);
     }
 
     #[test]

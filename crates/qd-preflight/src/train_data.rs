@@ -396,8 +396,14 @@ fn tier_clinc_digest(
 fn ngram_targets(targets: &[TargetSet], n: usize) -> Vec<TargetSet> {
     targets
         .iter()
-        .filter(|(_, rows)| rows.iter().any(|(_, t)| word_count(t) >= n))
-        .cloned()
+        .filter_map(|(name, rows)| {
+            let long: Vec<(String, String)> = rows
+                .iter()
+                .filter(|(_, t)| word_count(t) >= n)
+                .cloned()
+                .collect();
+            (!long.is_empty()).then(|| (name.clone(), long))
+        })
         .collect()
 }
 
@@ -628,7 +634,12 @@ fn tier_exact_short(
     };
     let missed: Vec<&&str> = planted
         .iter()
-        .filter(|k| short.whole(k).is_none())
+        .filter(|k| {
+            short.whole(k).is_none()
+                || short
+                    .embedded(&format!("prefix line\n{k}\nsuffix line"))
+                    .is_empty()
+        })
         .take(SAMPLE_IDS)
         .collect();
     if !missed.is_empty() {
@@ -654,6 +665,8 @@ fn tier_exact_short(
         }
         let inside = short.embedded(&e.text);
         if !inside.is_empty() {
+            hit_ids.push(e.id.clone());
+            targets_hit.insert(&e.id);
             embedded.rows += 1;
             embedded_targets.extend(inside);
         }
@@ -665,10 +678,10 @@ fn tier_exact_short(
             hit_ids.len() as u64,
             hit_ids.clone(),
             format!(
-                "{} of {} train rows have a whole stripped text equal to a short target \
-                 (strip-v2 text, whole-text rule); positive control planted {} of {} distinct \
-                 short targets; residual, not hits: {} rows hold a short target ({} distinct) as \
-                 one line inside a longer text",
+                "{} of {} train rows matched a short target (strip-v2 text, whole-text and \
+                 embedded-line rules); positive control planted {} of {} distinct short targets; \
+                 embedded hits: {} rows hold a short target ({} distinct) as one line inside a \
+                 longer text",
                 hit_ids.len(),
                 examples.len(),
                 planted.len(),
@@ -1071,12 +1084,10 @@ mod tests {
         assert_eq!(v.coverage.short_embedded_rows, 0);
     }
 
-    /// The owner's ruling of 2026-10-19 (`human-ruling-2026-10-19.md`, "Strip, whole-text
-    /// match"): a short target equal to one line inside a longer text is NOT a hit. It is a
-    /// counted residual in the coverage output. The per-line rule this replaces called it a hit
-    /// (the test that stood here planted exactly this text and expected `EXIT_FAILED`).
+    /// Embedded short targets (one line inside a longer train row) fail preflight on enforced
+    /// benchmark suites.
     #[test]
-    fn a_short_target_inside_a_longer_text_is_a_counted_residual_not_a_hit() {
+    fn a_short_target_inside_a_longer_text_fails_preflight() {
         let dir = tmp("embedded");
         let ex = write_bare_examples(
             &dir,
@@ -1098,20 +1109,16 @@ mod tests {
         let v = check(&inputs(ex, write_targets(&dir)));
         assert_eq!(
             tier(&v, "exact_short").hits,
-            0,
+            1,
             "{:?}",
             tier(&v, "exact_short").state
         );
-        assert_eq!(v.exit_code(), 0, "{:?}", v.overall);
+        assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
+        assert_eq!(v.exit_code(), EXIT_FAILED, "{:?}", v.overall);
         assert_eq!(v.coverage.short_embedded_rows, 1);
         assert_eq!(v.coverage.short_embedded_targets, 1);
         let json = v.to_json();
         assert_eq!(json["coverage"]["short_embedded_rows"], 1);
-        assert!(
-            summary_lines(&v)
-                .iter()
-                .any(|l| l.contains("residual (not hits): 1 train rows"))
-        );
     }
 
     #[test]

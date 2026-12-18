@@ -33,10 +33,13 @@ from .licences import (
 
 __all__ = [
     "BENCHMARK_TARGET_PREFIX",
+    "BENCHMARK_TARGET_SHA256_PINS",
     "BENCHMARK_TARGET_SPLITS",
+    "CODE_SEC_BENCHMARK_TARGET_SPLITS",
     "DECISION_EXACT_CONTENT_FAMILIES",
     "DECISION_FAMILIES",
     "DECISION_POOL_OPT_INS",
+    "GENERAL_BENCHMARK_TARGET_SPLITS",
     "OWN_REPOS_SOURCE_ID",
     "PINNED_SPLIT_KEY",
     "SOURCES",
@@ -68,12 +71,44 @@ PINNED_SPLIT_KEY: Final[str] = "pinned_split"
 #: target of the in-corpus scan instead (``tools/containment_scan.py``, v6 by default,
 #: target sets ``<prefix>-<split>`` below). A v5 build ignores this table: v5 pins MMLU test and
 #: dev to train and splits CLINC test by intent, and v5 rebuilds must re-derive v5's rows.
-BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
+#: General NLP benchmark splits excluded from v6 training rows and enforced as targets.
+GENERAL_BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
     "cais/mmlu": ("dev", "test"),
     "clinc/clinc_oos": ("test",),
 }
+#: Code-generation and security benchmark suites enforced as decontamination targets in v6 scans.
+CODE_SEC_BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
+    "openai/openai_humaneval": ("test",),
+    "google-research-datasets/mbpp": ("test",),
+    "bigcode/bigcodebench": ("test",),
+    "livecodebench/code_generation_lite": ("test",),
+    "meta-llama/CyberSecEval": ("test",),
+    "Virtue-AI-HUB/SecCodePLT": ("test",),
+    "cve-bench/cvebench": ("test",),
+}
+BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
+    **GENERAL_BENCHMARK_TARGET_SPLITS,
+    **CODE_SEC_BENCHMARK_TARGET_SPLITS,
+}
 #: The target-set name prefix of each source in :data:`BENCHMARK_TARGET_SPLITS`.
-BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {"cais/mmlu": "mmlu", "clinc/clinc_oos": "clinc"}
+BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {
+    "cais/mmlu": "mmlu",
+    "clinc/clinc_oos": "clinc",
+    "openai/openai_humaneval": "humaneval",
+    "google-research-datasets/mbpp": "mbpp",
+    "bigcode/bigcodebench": "bigcodebench",
+    "livecodebench/code_generation_lite": "livecodebench",
+    "meta-llama/CyberSecEval": "cyberseceval",
+    "Virtue-AI-HUB/SecCodePLT": "seccodeplt",
+    "cve-bench/cvebench": "cvebench",
+}
+#: Optional pinned SHA-256 digests per ``(dataset, split)`` verified in addition to the fetch
+#: record's ``jsonl_sha256`` when non-empty.
+BENCHMARK_TARGET_SHA256_PINS: Final[dict[tuple[str, str], str]] = {
+    (dataset, split): ""
+    for dataset, splits in BENCHMARK_TARGET_SPLITS.items()
+    for split in splits
+}
 
 #: The human's own repositories under ``/Users/bharath/Code`` (a remote naming github owner
 #: ``bharathvbcr``), the source of v5's own-prose noul rows. Rows from it are

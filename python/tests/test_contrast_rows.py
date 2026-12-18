@@ -211,6 +211,12 @@ def _crafted_exclusions(tmp: Path, keys: list[str], corpus: dict[str, object]) -
     including the template strip it requires (``export.template_strip``: applied, this
     ``STRIP_VERSION`` and ``STRIP_RULE``). Not a decontamination: it names the keys this test
     chose."""
+    from qd_train.exclusions import (
+        AST_GRAMMAR_VERSIONS,
+        AST_NORMALIZATION_MODE,
+        REQUIRED_ENFORCED_BENCHMARKS,
+    )
+
     d = tmp / "scan"
     d.mkdir()
     body = "".join(f"{k}\n" for k in sorted(keys, key=str.encode)).encode()
@@ -223,6 +229,11 @@ def _crafted_exclusions(tmp: Path, keys: list[str], corpus: dict[str, object]) -
             "applied": True, "version": STRIP_VERSION, "rule": STRIP_RULE,
         }},
         "exact_short": {"rule": "exact-short-v1: fixture"},
+        "ast_normalization": {
+            "mode": AST_NORMALIZATION_MODE,
+            "grammar_versions": dict(AST_GRAMMAR_VERSIONS),
+            "enforced_benchmarks": list(REQUIRED_ENFORCED_BENCHMARKS),
+        },
     }), encoding="utf-8")
     return d / EXCLUSIONS_NAME
 

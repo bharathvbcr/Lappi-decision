@@ -782,17 +782,17 @@ impl Request<'_> {
                 let hi = (lo + CHUNK_ROWS).min(grams.len());
                 for (r, g) in grams.iter().enumerate().take(hi).skip(lo) {
                     if g.is_empty() {
-                        // Under n words: no n-gram to scan, but its whole text can be a short
-                        // target. shared = target_ngrams = 0 marks such a pair.
+                        // Under n words: no n-gram to scan, but its whole text or any line can be
+                        // a short target. shared = target_ngrams = 0 marks such a pair.
                         for &(scan_i, scan) in scans {
-                            if let Some(ts) = shorts[&scan.target].whole(rows[r].text) {
-                                out.extend(ts.iter().map(|&t| Pair {
+                            for t in shorts[&scan.target].matching_rows(rows[r].text) {
+                                out.push(Pair {
                                     scan: scan_i,
                                     source_row: r,
                                     target_row: t,
                                     shared: 0,
                                     target_ngrams: 0,
-                                }));
+                                });
                             }
                         }
                         continue;
@@ -808,20 +808,28 @@ impl Request<'_> {
                             }
                         }
                         // Target rows are in key order, so their indices sort as their keys.
-                        let mut hit: Vec<(u32, u32)> = counts
+                        let mut hit: Vec<(u32, u32, u32)> = counts
                             .iter()
                             .map(|(&t, &c)| (t, c))
                             .filter(|&(t, c)| {
                                 f64::from(c) / f64::from(index.size[t as usize]) >= threshold
                             })
+                            .map(|(t, c)| (t, c, index.size[t as usize]))
                             .collect();
-                        hit.sort_unstable();
-                        out.extend(hit.into_iter().map(|(t, c)| Pair {
+                        // Enforce embedded short-target hits on longer rows as well.
+                        for t in shorts[&scan.target].matching_rows(rows[r].text) {
+                            let t_u32 = t as u32;
+                            if !hit.iter().any(|&(existing, _, _)| existing == t_u32) {
+                                hit.push((t_u32, 0, 0));
+                            }
+                        }
+                        hit.sort_unstable_by_key(|&(t, _, _)| t);
+                        out.extend(hit.into_iter().map(|(t, c, tgt_n)| Pair {
                             scan: scan_i,
                             source_row: r,
                             target_row: t as usize,
                             shared: c,
-                            target_ngrams: index.size[t as usize],
+                            target_ngrams: tgt_n,
                         }));
                     }
                 }
@@ -1300,6 +1308,12 @@ impl Request<'_> {
         if let Some(block) = exact_block {
             fields.insert(3, ("exact_short", block));
         }
+        if let Ok(export_val) = serde_json::from_str::<serde_json::Value>(self.export)
+            && let Some(ast_norm) = export_val.get("ast_normalization")
+            && let Ok(ast_str) = serde_json::to_string(ast_norm)
+        {
+            fields.push(("ast_normalization", Json::Verbatim(ast_str)));
+        }
         if let Some(block) = scope_block {
             fields.push(("same_family_not_enforced", block));
         }
@@ -1500,11 +1514,9 @@ mod tests {
         );
     }
 
-    /// The exact-short tier (owner ruling 2026-10-19): a source row whose WHOLE text equals a
-    /// target under n words is a hit and is excluded; the same words inside a longer row are
-    /// not. Fails on the code before the tier (no pair for `s1`, no `exact_short` block).
+    /// Both whole-row and line-embedded short-target hits are enforced as exclusions.
     #[test]
-    fn a_source_row_equal_to_a_short_target_is_excluded_and_an_embedded_one_is_not() {
+    fn a_source_row_equal_to_or_embedding_a_short_target_is_excluded() {
         let rows = [
             (0, "s1", "sid-1", "intent.domain", "THANK you!"),
             (0, "s2", "sid-2", "intent.domain", "please thank you now"),
@@ -1528,12 +1540,16 @@ mod tests {
         let w = run(&buf, 2).expect("runs");
         let tsv = String::from_utf8(w.pairs_tsv).expect("utf8");
         let lines: Vec<&str> = tsv.lines().skip(1).collect();
-        assert_eq!(lines.len(), 1, "{tsv}");
+        assert_eq!(lines.len(), 2, "{tsv}");
         assert!(
             lines[0].starts_with("train\ts1\tsid-1\tintent.domain\ttgt\tt2\tintent.domain\t0\t0"),
             "{tsv}"
         );
-        assert_eq!(w.exclusions, b"sid-1\n");
+        assert!(
+            lines[1].starts_with("train\ts4\tsid-4\tfam.x\ttgt\tt2\tintent.domain\t0\t0"),
+            "{tsv}"
+        );
+        assert_eq!(w.exclusions, b"sid-1\nsid-4\n");
         let att = String::from_utf8(w.attestation).expect("utf8");
         assert!(att.contains("\"exact_short\": {"), "{att}");
         assert!(att.contains("\"short_target_rows\": 1"), "{att}");

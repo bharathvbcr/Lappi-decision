@@ -57,17 +57,21 @@ from qd_data.fingerprint import (
     containment_code_fingerprint,
 )
 from qd_data.rows import DataRow
+from qd_data.sources import BENCHMARK_TARGET_PREFIX, BENCHMARK_TARGET_SPLITS
 from qd_data.split import SplitReport, planned_split
 
 from .containment_strip import STRIP_RULE, STRIP_VERSION
 from .replay import DEFAULT_N, DEFAULT_THRESHOLD
 
 __all__ = [
+    "AST_GRAMMAR_VERSIONS",
+    "AST_NORMALIZATION_MODE",
     "ATTESTATION_NAME",
     "ATTESTATION_VERSION",
     "EXACT_SHORT_RULE_NAME",
     "EXCLUSIONS_NAME",
     "PRE_DEDUPE_DROPS_KEY",
+    "REQUIRED_ENFORCED_BENCHMARKS",
     "SAME_FAMILY_SCOPE_KEY",
     "ExclusionRefusal",
     "Exclusions",
@@ -89,6 +93,25 @@ ATTESTATION_VERSION: Final[int] = 2
 #: attestation's ``exact_short.rule`` must carry it, or the list was made by a scan that cannot
 #: see a target under 8 words (owner ruling 2026-10-19, Fable Q22 (b)) and is refused.
 EXACT_SHORT_RULE_NAME: Final[str] = "exact-short-v1"
+#: Pinned tree-sitter and grammar versions matching workspace ``Cargo.toml``.
+AST_GRAMMAR_VERSIONS: Final[dict[str, str]] = {
+    "tree-sitter": "0.25",
+    "rust": "0.23",
+    "go": "0.23",
+    "python": "0.23",
+    "typescript": "0.23",
+    "swift": "0.7",
+}
+#: Pipeline normalization mode recorded in ``attestation.json`` and required by ``read_exclusions``.
+AST_NORMALIZATION_MODE: Final[str] = "ast_with_lexical_fallback_v1"
+#: Benchmark target set names required in ``ast_normalization.enforced_benchmarks``.
+REQUIRED_ENFORCED_BENCHMARKS: Final[tuple[str, ...]] = tuple(
+    sorted(
+        f"{BENCHMARK_TARGET_PREFIX[dataset]}-{split}"
+        for dataset, splits in BENCHMARK_TARGET_SPLITS.items()
+        for split in splits
+    )
+)
 #: Bound on the list read: v4's whole train split is 289,142 rows.
 MAX_KEYS: Final[int] = 2_000_000
 #: The corpus key naming the same-family containment scope: Python's one spelling (the
@@ -254,6 +277,38 @@ def read_exclusions(path: Path, *, corpus: Mapping[str, object]) -> Exclusions:
             "words leaves a train row equal to a short test utterance in train "
             "(AUDIT/harden-2026-10-17/human-ruling-2026-10-19.md; Fable Q22 (b))"
         )
+    ast_norm = att.get("ast_normalization")
+    if ast_norm is None and isinstance(export, dict):
+        ast_norm = export.get("ast_normalization")
+    if not isinstance(ast_norm, dict):
+        raise ExclusionRefusal(
+            f"{att_path}: missing ast_normalization metadata; attestation must record "
+            "grammar_versions, mode, and enforced_benchmarks"
+        )
+    if ast_norm.get("mode") != AST_NORMALIZATION_MODE:
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.mode is {ast_norm.get('mode')!r}, expected "
+            f"{AST_NORMALIZATION_MODE!r}"
+        )
+    if ast_norm.get("grammar_versions") != AST_GRAMMAR_VERSIONS:
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.grammar_versions is "
+            f"{ast_norm.get('grammar_versions')!r}, expected {AST_GRAMMAR_VERSIONS!r}"
+        )
+    enforced_benchmarks = ast_norm.get("enforced_benchmarks")
+    if not isinstance(enforced_benchmarks, list) or not all(
+        isinstance(b, str) and b for b in enforced_benchmarks
+    ):
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.enforced_benchmarks must be a non-empty list of "
+            "benchmark target names"
+        )
+    missing_benchmarks = sorted(set(REQUIRED_ENFORCED_BENCHMARKS) - set(enforced_benchmarks))
+    if missing_benchmarks:
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.enforced_benchmarks is missing required benchmark "
+            f"suite(s): {missing_benchmarks}"
+        )
     if att.get("exclusions_sha256") != digest:
         raise ExclusionRefusal(
             f"{att_path} vouches for exclusions sha256 {att.get('exclusions_sha256')!r}; "
@@ -298,18 +353,29 @@ def read_exclusions(path: Path, *, corpus: Mapping[str, object]) -> Exclusions:
 
 
 def apply_exclusions(
-    split_report: SplitReport, path: Path | None, *, corpus: Mapping[str, object]
+    split_report: SplitReport,
+    path: Path | None,
+    *,
+    corpus: Mapping[str, object],
+    purpose: str = "train",
 ) -> tuple[SplitReport, Exclusions | None, tuple[DataRow, ...]]:
     """``(report, exclusions, excluded_rows)``: ``split_report`` with every train row whose
-    identity key ``path`` lists removed. ``path=None`` returns ``split_report`` itself,
-    untouched, so a build without the flag is the build it was.
+    identity key ``path`` lists removed.
+
+    Fail-closed for training builds: ``path=None`` raises :class:`ExclusionRefusal` unless
+    ``purpose == "parity"`` is explicitly set for a tool-parity build.
 
     Called once, after ``split`` and before ``split_off_replay``. Every key must name at
     least one train row: a key naming none is a list for another corpus or split, and
     excluding nothing for it would attest a cleanliness this build does not have.
     """
     if path is None:
-        return split_report, None, ()
+        if purpose == "parity":
+            return split_report, None, ()
+        raise ExclusionRefusal(
+            f"fail-closed decontamination: --exclude-identity-keys is required for purpose="
+            f"{purpose!r} builds (bypass is allowed only for explicit purpose='parity' builds)"
+        )
     exclusions = read_exclusions(path, corpus=corpus)
     train = split_report.rows_by_split.get("train", ())
     named = {r.identity_key for r in train} & exclusions.keys

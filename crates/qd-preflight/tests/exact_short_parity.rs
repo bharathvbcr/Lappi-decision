@@ -15,12 +15,12 @@ const TARGETS: [&str; 3] = [
     "the quick brown fox jumps over the lazy dog and then runs far away into the forest",
 ];
 
-/// (row id, source text, a short target is the whole text of it).
+/// (row id, source text, a short target matches whole text or an embedded line).
 const CASES: [(&str, &str, bool); 8] = [
     ("c1", "THANK  you", true),
     ("c2", "thank you.", true),
     ("c3", "please thank you", false),
-    ("c4", "a longer row\nthank you\nmore text", false),
+    ("c4", "a longer row\nthank you\nmore text", true),
     ("c5", "set a timer", true),
     ("c6", "set a timer now", false),
     ("c7", "thanks", false),

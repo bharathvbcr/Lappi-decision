@@ -310,10 +310,28 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
                                for r in mrows])
     for s, crows in files["clinc/clinc_oos"].items():
         write("clinc/clinc_oos", s, crows)  # type: ignore[arg-type]
+    from qd_data.sources import CODE_SEC_BENCHMARK_TARGET_SPLITS
+
+    for dataset, splits in CODE_SEC_BENCHMARK_TARGET_SPLITS.items():
+        for s in sorted(splits):
+            write(dataset, s, [
+                {"task_id": f"{dataset}:{s}:0", "prompt": "def f(x):\n    return x + 1\n"},
+            ])
     record = root / "fetch-record.json"
     record.write_text(json.dumps(entries), encoding="utf-8")
     got = {t.name: t for t in benchmark_target_sets(record)}
-    assert sorted(got) == ["clinc-test", "mmlu-dev", "mmlu-test"]
+    assert sorted(got) == [
+        "bigcodebench-test",
+        "clinc-test",
+        "cvebench-test",
+        "cyberseceval-test",
+        "humaneval-test",
+        "livecodebench-test",
+        "mbpp-test",
+        "mmlu-dev",
+        "mmlu-test",
+        "seccodeplt-test",
+    ]
     assert len(got["mmlu-test"].rows) == 10 and len(got["mmlu-dev"].rows) == 4
     assert len(got["clinc-test"].rows) == 40
     q = files["cais/mmlu"]["test"][0]

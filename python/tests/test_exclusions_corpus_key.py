@@ -24,9 +24,12 @@ sys.path.insert(0, str(REPO / "python"))
 
 from qd_train.containment_strip import STRIP_RULE, STRIP_VERSION  # noqa: E402
 from qd_train.exclusions import (  # noqa: E402
+    AST_GRAMMAR_VERSIONS,
+    AST_NORMALIZATION_MODE,
     ATTESTATION_NAME,
     ATTESTATION_VERSION,
     EXCLUSIONS_NAME,
+    REQUIRED_ENFORCED_BENCHMARKS,
     ExclusionRefusal,
     read_exclusions,
 )
@@ -59,6 +62,11 @@ def _listed(tmp: Path, attested: dict[str, Any]) -> Path:
             "applied": True, "rule": STRIP_RULE, "version": STRIP_VERSION,
         }},
         "exact_short": {"rule": "exact-short-v1: fixture"},
+        "ast_normalization": {
+            "mode": AST_NORMALIZATION_MODE,
+            "grammar_versions": dict(AST_GRAMMAR_VERSIONS),
+            "enforced_benchmarks": list(REQUIRED_ENFORCED_BENCHMARKS),
+        },
         "exclusions_sha256": hashlib.sha256(raw).hexdigest(),
         "n_exclusions": len(KEYS),
         "clean": True,

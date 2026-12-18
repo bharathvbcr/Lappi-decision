@@ -124,6 +124,7 @@ from qd_train.artifacts import (
 from qd_train.contrast import ContrastRecord, apply_contrast
 from qd_train.exclusions import (
     SAME_FAMILY_SCOPE_KEY,
+    ExclusionRefusal,
     Exclusions,
     apply_exclusions,
     drop_before_dedupe,
@@ -1678,13 +1679,19 @@ class GeneralLoad:
     refused_reads: dict[str, str]
 
 
-def fetch_record_entries(record: Path) -> tuple[bytes, list[dict[str, Any]]]:
+def fetch_record_entries(
+    record: Path,
+    *,
+    allowed_datasets: frozenset[str] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]:
     """``(raw bytes, entries)`` of a fetch record, bounded and shape-checked, nothing read.
 
-    Every entry must be an object naming one of :data:`GENERAL_DATASETS`. The one parser of
-    the record's outer shape: :func:`general_rows` reads the caches through it, and
-    ``real_ft_run`` asks it which datasets a record supplies before a rebuild starts.
+    Every entry must be an object naming one of ``allowed_datasets`` (defaults to
+    :data:`GENERAL_DATASETS`). The one parser of the record's outer shape: :func:`general_rows`
+    reads the caches through it, and ``real_ft_run`` asks it which datasets a record supplies
+    before a rebuild starts.
     """
+    allowed = GENERAL_DATASETS if allowed_datasets is None else allowed_datasets
     raw_bytes = record.read_bytes()
     if len(raw_bytes) > MAX_FETCH_RECORD_BYTES:
         raise SystemExit(f"{record}: {len(raw_bytes)} bytes is not a fetch record")
@@ -1695,9 +1702,9 @@ def fetch_record_entries(record: Path) -> tuple[bytes, list[dict[str, Any]]]:
         if not isinstance(entry, dict):
             raise SystemExit(f"{record}: every fetch record entry is a JSON object")
         dataset = str(entry.get("dataset"))
-        if dataset not in GENERAL_DATASETS:
+        if dataset not in allowed:
             raise SystemExit(
-                f"{record}: dataset {dataset!r} is not one of {sorted(GENERAL_DATASETS)}"
+                f"{record}: dataset {dataset!r} is not one of {sorted(allowed)}"
             )
     return raw_bytes, entries
 
@@ -3652,6 +3659,7 @@ def exclusions_then_contrast(
     corpus: Mapping[str, object],
     defect_noul: Path | None,
     config: DataConfig,
+    purpose: str = "train",
 ) -> PostSplit:
     """The two steps between ``split`` and ``split_off_replay``, in their one order.
 
@@ -3660,10 +3668,11 @@ def exclusions_then_contrast(
     train twins that survived, and only when a list was applied). ``tools/real_ft_run.py``'s
     ``ft_splits`` takes the same two calls with the same arguments, in the same order;
     ``python/tests/test_contrast_rows.py`` fails if this function and that sequence derive
-    different rows from one split. Without either flag the split comes back untouched.
+    different rows from one split. Without an exclusion artifact, training builds fail closed
+    with ``ExclusionRefusal``; only explicit ``purpose="parity"`` builds may bypass.
     """
     report, exclusions, excluded = apply_exclusions(
-        split_report, exclude_identity_keys, corpus=corpus
+        split_report, exclude_identity_keys, corpus=corpus, purpose=purpose
     )
     report, contrast, status = apply_contrast(
         report, defect_noul=defect_noul, exclusions_applied=exclude_identity_keys is not None,
@@ -3974,6 +3983,11 @@ def run(
         # Verified now, before minutes of building: the same check runs again where it is
         # applied, after the split.
         read_exclusions(exclude_identity_keys, corpus=containment)
+    elif purpose != "parity":
+        raise ExclusionRefusal(
+            f"fail-closed decontamination: --exclude-identity-keys is required for purpose="
+            f"{purpose!r} builds (bypass is allowed only for explicit --purpose parity builds)"
+        )
     if pre_dedupe_drops is not None:
         # The list's own form, now; its keys are checked against the rows where it applies.
         read_pre_dedupe_drops(pre_dedupe_drops)
@@ -4177,7 +4191,7 @@ def run(
     # replay draw. Without either flag this returns split_report itself.
     post = exclusions_then_contrast(
         split_report, exclude_identity_keys=exclude_identity_keys, corpus=containment,
-        defect_noul=defect_noul, config=config,
+        defect_noul=defect_noul, config=config, purpose=purpose,
     )
     pre_exclusion_split = split_report
     split_report, exclusions, excluded_rows = post.report, post.exclusions, post.excluded_rows
