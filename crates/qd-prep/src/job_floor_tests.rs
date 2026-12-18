@@ -148,19 +148,34 @@ fn exact_duplicates_are_removed_and_distinct_counts_headers() {
     assert_eq!(strip_header("Title: y\n\nbody"), "Title: y\n\nbody");
 }
 
+fn unrelated_door() -> PostingDoor {
+    let body = (0..40)
+        .map(|i| format!("unrelatedheldoutword{i}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    PostingDoor::build(20260919, &[("held-secret-key-999".to_owned(), body)]).unwrap()
+}
+
 #[test]
 fn an_unreachable_cell_fails_closed_with_counts_only() {
-    let e = build(&small(1_000_000, 2)).err().unwrap();
+    let door = unrelated_door();
+    let e = build(&small(1_000_000, 2), &door).err().unwrap();
     assert!(e.starts_with("unreachable"), "{e}");
     assert!(!e.contains("Title:"), "{e}");
     let mut capped = small(1_000_000, 50);
     capped.max_rows = 10;
-    assert!(build(&capped).err().unwrap().contains("above max_rows"));
+    assert!(
+        build(&capped, &door)
+            .err()
+            .unwrap()
+            .contains("above max_rows")
+    );
 }
 
 #[test]
 fn a_small_floor_stops_at_the_first_r_where_every_cell_is_full() {
-    let f = build(&small(5, 100)).unwrap();
+    let door = unrelated_door();
+    let f = build(&small(5, 100), &door).unwrap();
     assert!(f.cells.values().all(|c| c.distinct >= 5));
     if let Some(before) = &f.cells_before {
         assert!(before.values().any(|c| c.distinct < 5));
@@ -172,8 +187,151 @@ fn a_small_floor_stops_at_the_first_r_where_every_cell_is_full() {
     assert_eq!(f.cells.len(), empty_cells().unwrap().len());
     let distinct: usize = f.cells.values().map(|c| c.distinct).sum();
     assert_eq!(f.rows.len(), distinct);
-    let rep = report(&f, &small(5, 100), "cfg", "rows");
+    assert_eq!(f.decontamination.refused_rows, 0);
+    assert_eq!(f.decontamination.screened_rows, f.generated_rows);
+    let rep = report(&f, &small(5, 100), "cfg", "split-sha", "sig-sha", "rows");
     assert_eq!(rep["r_star"], f.r_star);
-    assert_eq!(rep["leak_probe"], "not_run");
+    assert_eq!(rep["leak_probe"]["state"], "ran");
+    assert_eq!(rep["leak_probe"]["passed"], true);
+    assert_eq!(rep["decontamination"]["state"], "ran");
+    assert_eq!(rep["decontamination"]["passed"], true);
+    assert_eq!(rep["decontamination"]["refused_rows"], 0);
     assert!(!rep.to_string().contains("Title:"));
+    assert!(!rep.to_string().contains("held-secret-key-999"));
+}
+
+#[test]
+fn floor_screening_blocks_both_full_and_header_stripped_collisions_without_leaking_keys() {
+    let generated = rows_at(20261111, 1).unwrap();
+    let with_hdr = generated
+        .iter()
+        .find(|r| r.context.starts_with(HEADER_PREFIX))
+        .expect("a floor row with Target roles header");
+    let stripped = strip_header(&with_hdr.context).to_owned();
+    assert_ne!(stripped, with_hdr.context);
+
+    // A held-out posting matching the header-stripped body must block the synthetic row.
+    let door = PostingDoor::build(
+        20260919,
+        &[("secret-held-posting-key".to_owned(), stripped)],
+    )
+    .unwrap();
+    assert!(screen_context(&door, &with_hdr.context).is_err());
+
+    let f = build(&small(5, 100), &door).unwrap();
+    assert!(
+        f.decontamination.refused_rows > 0,
+        "expected colliding floor row(s) to be blocked"
+    );
+    assert!(
+        !f.rows
+            .iter()
+            .any(|r| r.context_sha256 == with_hdr.context_sha256),
+        "colliding floor row entered rows.jsonl"
+    );
+    let rep = report(&f, &small(5, 100), "cfg", "split-sha", "sig-sha", "rows");
+    assert_eq!(rep["decontamination"]["state"], "ran");
+    assert_eq!(rep["decontamination"]["passed"], true);
+    assert!(rep["decontamination"]["refused_rows"].as_u64().unwrap() > 0);
+    assert!(!rep.to_string().contains("secret-held-posting-key"));
+}
+
+#[test]
+fn run_fails_closed_without_a_valid_held_out_door_and_writes_0444_on_valid_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = std::env::temp_dir().join(format!("qd-job-floor-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+
+    let cfg_str = config_json("")
+        .replace("\"min_distinct_per_cell\": 200", "\"min_distinct_per_cell\": 5")
+        .replace("\"rows_per_template_max\": 10000", "\"rows_per_template_max\": 50");
+    let cfg_path = root.join("floor-config.json");
+    std::fs::write(&cfg_path, &cfg_str).unwrap();
+    let cfg_sha = sha256_hex(cfg_str.as_bytes());
+
+    // 1. Missing split_dir fails closed with nothing written.
+    let bad_out = root.join("out-missing");
+    let err = run(&Inputs {
+        config: &cfg_path,
+        config_sha256: &cfg_sha,
+        split_dir: &root.join("heldout/missing-split"),
+        split_report_sha256: "0000",
+        out_dir: &bad_out,
+    })
+    .unwrap_err();
+    assert!(err.contains("split report"), "{err}");
+    assert!(!bad_out.exists());
+
+    // 2. Valid pinned split report + held-out signature door succeeds and writes 0444 files.
+    let split_dir = root.join("heldout").join("split");
+    let sig_path = split_dir.join("signatures.json");
+    unrelated_door().write(&sig_path).unwrap();
+    let sig_sha = sha256_hex(&std::fs::read(&sig_path).unwrap());
+    let split_rep = json!({
+        "format": "qd-job-split.v1",
+        "inputs": {"signatures_sha256": sig_sha}
+    })
+    .to_string();
+    std::fs::write(split_dir.join("report.json"), &split_rep).unwrap();
+    let split_sha = sha256_hex(split_rep.as_bytes());
+
+    // Wrong split report pin fails closed.
+    let wrong_out = root.join("out-wrong-pin");
+    let err = run(&Inputs {
+        config: &cfg_path,
+        config_sha256: &cfg_sha,
+        split_dir: &split_dir,
+        split_report_sha256: "deadbeef",
+        out_dir: &wrong_out,
+    })
+    .unwrap_err();
+    assert!(err.contains("hashes to"), "{err}");
+    assert!(!wrong_out.exists());
+
+    let ok_out = root.join("out-ok");
+    let summary = run(&Inputs {
+        config: &cfg_path,
+        config_sha256: &cfg_sha,
+        split_dir: &split_dir,
+        split_report_sha256: &split_sha,
+        out_dir: &ok_out,
+    })
+    .unwrap();
+    assert!(summary.contains("job-floor:"), "{summary}");
+    let rep: Value =
+        serde_json::from_str(&std::fs::read_to_string(ok_out.join("report.json")).unwrap())
+            .unwrap();
+    assert_eq!(rep["decontamination"]["state"], "ran");
+    assert_eq!(rep["decontamination"]["passed"], true);
+    assert_eq!(rep["leak_probe"]["state"], "ran");
+    assert_eq!(rep["leak_probe"]["passed"], true);
+    assert_eq!(
+        std::fs::metadata(ok_out.join("rows.jsonl"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o444
+    );
+    assert_eq!(
+        std::fs::metadata(ok_out.join("report.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o444
+    );
+
+    // Clean up (make writable first).
+    let _ = std::fs::set_permissions(
+        ok_out.join("rows.jsonl"),
+        std::fs::Permissions::from_mode(0o644),
+    );
+    let _ = std::fs::set_permissions(
+        ok_out.join("report.json"),
+        std::fs::Permissions::from_mode(0o644),
+    );
+    let _ = std::fs::remove_dir_all(&root);
 }

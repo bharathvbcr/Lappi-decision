@@ -124,7 +124,11 @@ fn pair(key: &str, text: &str, readings: &[(&str, &str)]) -> Value {
 }
 
 fn agreed(key: &str, text: &str) -> Value {
-    pair(key, text, &[("d1-ultra", "staff_plus"), ("haiku", "staff_plus")])
+    pair(
+        key,
+        text,
+        &[("d1-ultra", "staff_plus"), ("claude-haiku-4-5", "staff_plus")],
+    )
 }
 
 struct Pool {
@@ -186,11 +190,12 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
         &door,
         &[
             agreed("ok-1", &other),
-            pair("dis-1", &other.replace("Harbourlight", "Harbourlight Two"), &[("d1-ultra", "staff_plus"), ("haiku", "senior")]),
-            pair("same-1", &other.replace("Harbourlight", "Harbourlight Three"), &[("haiku", "senior"), ("Haiku ", "senior")]),
+            pair("dis-1", &other.replace("Harbourlight", "Harbourlight Two"), &[("d1-ultra", "staff_plus"), ("claude-haiku-4-5", "senior")]),
+            pair("same-1", &other.replace("Harbourlight", "Harbourlight Three"), &[("claude-haiku-4-5", "senior"), ("Claude-Haiku-4-5 ", "senior")]),
+            pair("nonclaude-1", &other.replace("Harbourlight", "Harbourlight NonClaude"), &[("d1-ultra", "staff_plus"), ("local-other", "staff_plus")]),
             pair("one-1", &other.replace("Harbourlight", "Harbourlight Four"), &[("d1-ultra", "senior")]),
             pair("three-1", &other.replace("Harbourlight", "Harbourlight Five"), &[("a", "x"), ("b", "x"), ("c", "x")]),
-            pair("blank-1", &other.replace("Harbourlight", "Harbourlight Six"), &[("d1-ultra", " "), ("haiku", " ")]),
+            pair("blank-1", &other.replace("Harbourlight", "Harbourlight Six"), &[("d1-ultra", " "), ("claude-haiku-4-5", " ")]),
         ],
     );
     assert_eq!(p.code, Some(0), "{}", p.stderr);
@@ -199,12 +204,19 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
     let row = &rows[0];
     assert_eq!(row["source"], "vani-agreed");
     assert_eq!(row["source_id"], "vani-agreed");
-    assert_eq!(row["teachers"], json!(["d1-ultra", "haiku"]));
+    assert_eq!(row["teachers"], json!(["d1-ultra", "claude-haiku-4-5"]));
     assert_eq!(row["readings"], json!(["staff_plus", "staff_plus"]));
     assert_eq!(row["label"], "staff_plus");
     assert_eq!(
         p.kinds(),
-        vec!["disagree", "same_teacher", "reading_count", "reading_count", "empty_field"]
+        vec![
+            "disagree",
+            "same_teacher",
+            "no_claude_teacher",
+            "reading_count",
+            "reading_count",
+            "empty_field"
+        ]
     );
 }
 

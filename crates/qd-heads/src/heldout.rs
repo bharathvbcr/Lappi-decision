@@ -640,7 +640,8 @@ pub fn extract(
             serde_json::from_slice(&std::fs::read(&lp).map_err(|e| e.to_string())?)
                 .map_err(|e| format!("layout: {e}"))?;
         layout["j4"] = json!({"format": FEATURES_FORMAT, "split": set, "base": model,
-            "render": "synth_career::render(title, location, description, \"\"): raw-eval",
+            "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
+            "render": "synth_career::render(title, location, description, \"\"): screened with vani_pool::TEXT_SCREEN_MODE",
             "cut": "tokenizer.json add_special_tokens false, first 4,096 tokens kept; feature at the last kept token",
             "rows": "uniform-sample career.jd_triage lines with a Sonnet teacher reading of at least one jd slot",
             "tokenizer_sha256": identity["tokenizer_sha256"], "config_sha256": identity["config_sha256"],

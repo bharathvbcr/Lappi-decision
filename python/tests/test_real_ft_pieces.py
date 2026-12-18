@@ -510,8 +510,13 @@ def test_a_defect_class_shard_set_is_relabelled_by_id_from_the_pipelines_own_row
         pytest.skip(f"the pipeline could not load its tokenizer: {exc}")
     config = DataConfig()
     manifest = json.loads((out / rft.TRAIN_MANIFEST).read_text())
-    reader = ShardReader(out / "shards" / "train", config=config, repo_root=out,
-                         expect_rev=rev)
+    reader = ShardReader(
+        out / "shards" / "train",
+        manifest=out / rft.TRAIN_MANIFEST,
+        config=config,
+        repo_root=out,
+        expect_rev=rev,
+    )
     assert reader.sequence_index is not None
     train, _ = rft.ft_split_rows(commitpackft=CPFT, max_pairs=4, rev=rev, config=config,
                                  defect_class=DEFECT_CORPUS, defect_max_rows=40)

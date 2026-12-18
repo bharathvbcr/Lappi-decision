@@ -35,12 +35,15 @@ use serde_json::{Value, json};
 
 use crate::files;
 use crate::heldout::refuse_training_input;
+use crate::job_pairs::Tier;
 use crate::posting_door::{self, PostingDoor};
 use crate::redact::{self, content_words, redact, residual, residual_identifier};
 use crate::sha256::sha256_hex;
 
 /// The source of a real Vani row. `qd_preflight::pool_policy` reads the same string.
 pub const VANI_AGREED_SOURCE: &str = "vani-agreed";
+/// Deterministic text-screening contract shared across training pools and evaluation pipelines.
+pub const TEXT_SCREEN_MODE: &str = "redacted_v1";
 /// Bound on the pairs file.
 pub const MAX_PAIRS_BYTES: u64 = 1 << 30;
 
@@ -77,6 +80,8 @@ pub enum Refusal {
     Empty(&'static str),
     /// Both readings are from one teacher id.
     SameTeacher(String),
+    /// Neither teacher is Claude-tier (ruling 9).
+    NoClaudeTeacher { first: String, second: String },
     /// The two teachers chose different labels.
     Disagree { first: String, second: String },
     /// The content door refused the posting.
@@ -103,6 +108,7 @@ impl Refusal {
             Refusal::ReadingCount(_) => "reading_count",
             Refusal::Empty(_) => "empty_field",
             Refusal::SameTeacher(_) => "same_teacher",
+            Refusal::NoClaudeTeacher { .. } => "no_claude_teacher",
             Refusal::Disagree { .. } => "disagree",
             Refusal::Door(d) => d.kind(),
             Refusal::Residual { .. } => "residual_pii",
@@ -124,6 +130,10 @@ impl std::fmt::Display for Refusal {
             Refusal::SameTeacher(t) => write!(
                 f,
                 "both readings are from teacher {t:?}: one teacher is not two teachers"
+            ),
+            Refusal::NoClaudeTeacher { first, second } => write!(
+                f,
+                "neither teacher ({first:?}, {second:?}) is Claude-tier (ruling 9)"
             ),
             Refusal::Disagree { first, second } => write!(
                 f,
@@ -172,6 +182,12 @@ pub fn agree(pair: &Pair) -> Result<Agreed, Refusal> {
     let l2 = nonempty(&second.label, "label")?;
     if t1.eq_ignore_ascii_case(t2) {
         return Err(Refusal::SameTeacher(t1.to_owned()));
+    }
+    if !Tier::of(t1).is_claude() && !Tier::of(t2).is_claude() {
+        return Err(Refusal::NoClaudeTeacher {
+            first: t1.to_owned(),
+            second: t2.to_owned(),
+        });
     }
     if l1 != l2 {
         return Err(Refusal::Disagree {
@@ -223,13 +239,20 @@ fn screen_kinds(
     }
 }
 
+/// Deterministic text screening for evaluation inputs: applies the exact same [`redact`]
+/// transformation that [`text_screen`] applies to training inputs, so train and eval share one
+/// text-screening contract ([`TEXT_SCREEN_MODE`]) without dropping evaluation rows.
+pub fn screen_eval_text(text: &str) -> redact::Redacted {
+    redact(text)
+}
+
 /// The text part of [`gate`], after the door: redaction with at least
 /// [`redact::MIN_WORDS_AFTER`] words left, then the residual-PII and secret screens over the
 /// redacted text (field `context`) and the key (field `posting_key`, read by
 /// [`residual_identifier`]). Returns the redacted text. `qd-prep job-heldout-redaction` counts
 /// held-out lines with this same function, so its counts are what the pools would have done.
 pub fn text_screen(posting_key: &str, text: &str) -> Result<redact::Redacted, Refusal> {
-    let redacted = redact(text);
+    let redacted = screen_eval_text(text);
     let words_left = content_words(&redacted.text);
     if words_left < redact::MIN_WORDS_AFTER {
         return Err(Refusal::EmptiedByRedaction { words_left });
@@ -404,6 +427,7 @@ pub fn run(pairs: &Path, signatures: &Path, out_dir: &Path) -> Result<String, St
         "refused": refusals.len(),
         "refused_by_kind": by_kind,
         "source": VANI_AGREED_SOURCE,
+        "text_mode": TEXT_SCREEN_MODE,
         "door": {
             "held_out_postings": door.len(),
             "ngram_n": posting_door::NGRAM_N,
@@ -430,4 +454,93 @@ pub fn run(pairs: &Path, signatures: &Path, out_dir: &Path) -> Result<String, St
         refusals.len(),
         out_dir.display()
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_text(prefix: &str) -> String {
+        (0..24)
+            .map(|i| format!("{prefix}w{i}"))
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn test_door() -> PostingDoor {
+        PostingDoor::build(20260919, &[("held-1".to_owned(), sample_text("held"))]).unwrap()
+    }
+
+    fn make_pair(t1: &str, l1: &str, t2: &str, l2: &str, text: &str) -> Pair {
+        Pair {
+            posting_key: "gh:acme:12345".to_owned(),
+            slot: "role_fit".to_owned(),
+            text: text.to_owned(),
+            readings: vec![
+                Reading {
+                    teacher: t1.to_owned(),
+                    label: l1.to_owned(),
+                },
+                Reading {
+                    teacher: t2.to_owned(),
+                    label: l2.to_owned(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn agree_and_admit_refuse_two_non_claude_teachers_under_ruling_9() {
+        let door = test_door();
+        let body = sample_text("ok");
+        let p = make_pair("d1-ultra", "strong_fit", "local-other", "strong_fit", &body);
+        let err = agree(&p).unwrap_err();
+        assert_eq!(err.kind(), "no_claude_teacher");
+        assert!(matches!(err, Refusal::NoClaudeTeacher { .. }), "{err:?}");
+
+        let admit_err = admit(&p, &door).unwrap_err();
+        assert_eq!(admit_err.kind(), "no_claude_teacher");
+        assert!(
+            matches!(admit_err, Refusal::NoClaudeTeacher { .. }),
+            "{admit_err:?}"
+        );
+    }
+
+    #[test]
+    fn agree_and_admit_accept_pairs_with_at_least_one_claude_teacher() {
+        let door = test_door();
+        let body = sample_text("ok");
+        for (t1, t2) in [
+            ("d1-ultra", "claude-haiku-4-5"),
+            ("claude-sonnet-4-5", "d1-ultra"),
+            ("claude-opus-4-1", "claude-sonnet-4-5"),
+        ] {
+            let p = make_pair(t1, "strong_fit", t2, "strong_fit", &body);
+            assert!(agree(&p).is_ok(), "{t1} + {t2}");
+            assert!(admit(&p, &door).is_ok(), "{t1} + {t2}");
+        }
+    }
+
+    #[test]
+    fn text_screen_and_screen_eval_text_match_and_refuse_secrets_and_residual_pii() {
+        let body = format!(
+            "{} Contact recruiter@example.com or (415) 555-1234.",
+            sample_text("role")
+        );
+        let train = text_screen("gh:acme:42", &body).unwrap();
+        let eval = screen_eval_text(&body);
+        assert_eq!(train.text, eval.text);
+        assert!(train.text.contains("[EMAIL]"));
+        assert!(train.text.contains("[PHONE]"));
+
+        // Credential prefixes are still refused by text_screen.
+        let secret_body = format!("{} token ghp_abcdefghijklmnopqrstuvwxyz0123", sample_text("s"));
+        let err = text_screen("gh:acme:42", &secret_body).unwrap_err();
+        assert_eq!(err.kind(), "secret");
+
+        // Residual PII (unredacted stray '@') is still refused by text_screen.
+        let residual_body = format!("{} ping @ the team", sample_text("r"));
+        let err = text_screen("gh:acme:42", &residual_body).unwrap_err();
+        assert_eq!(err.kind(), "residual_pii");
+    }
 }
