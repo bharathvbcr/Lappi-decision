@@ -540,6 +540,49 @@ fn batches_follow_start_times_and_a_moved_start_refuses_the_table() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+fn retriage_set_row(
+    b: &Bindings,
+    key: &str,
+    model: &str,
+    at: &str,
+    version: &str,
+    slots: Value,
+) -> String {
+    json!({
+        "v": 1,
+        "at": at,
+        "key": key,
+        "op": "set",
+        "slots": slots,
+        "model": model,
+        "text": "1".repeat(64),
+        "prompt": "2".repeat(64),
+        "text_sha256": version,
+        "fixture_sha": b.jd_fixture_sha256,
+        "prompt_hash": b.jd_prompt_hash,
+    })
+    .to_string()
+}
+
+fn retriage_clear_row(key: &str, at: &str) -> String {
+    json!({
+        "v": 1,
+        "at": at,
+        "key": key,
+        "op": "clear",
+    })
+    .to_string()
+}
+
+fn flat_jd_slots(role_fit: &str, seniority: &str, sponsorship: &str, work_mode: &str) -> Value {
+    json!({
+        "role_fit": role_fit,
+        "seniority": seniority,
+        "sponsorship": sponsorship,
+        "work_mode": work_mode,
+    })
+}
+
 fn versions_of(pairs: &[(&str, &str)]) -> HashMap<String, BTreeMap<String, VersionInfo>> {
     let mut out: HashMap<String, BTreeMap<String, VersionInfo>> = HashMap::new();
     for (key, text) in pairs {
@@ -633,10 +676,17 @@ fn a_store_row_is_admitted_at_record_level_and_a_slot_is_present_only_with_an_op
         tally.get(&format!("{g}:work_mode"), "value_not_an_option"),
         1
     );
-    // A retriage row needs op=set before anything else.
+    // Golden Vani v1 retriage rows use flat string slots and hash-free clear tombstones.
     let retriage = [
-        json!({"op": "clear", "key": "k1"}).to_string(),
-        with("op", "set"),
+        retriage_clear_row("k1", "2026-11-09T21:19:00Z"),
+        retriage_set_row(
+            &b,
+            "k1",
+            SONNET,
+            "2026-11-09T21:20:00Z",
+            &v1,
+            flat_jd_slots(" strong_fit ", "senior", "not_stated", "remote"),
+        ),
     ]
     .join("\n");
     let mut t2 = Tally::default();
@@ -652,10 +702,282 @@ fn a_store_row_is_admitted_at_record_level_and_a_slot_is_present_only_with_an_op
     .unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].source, Source::Retriage);
+    assert_eq!(got[0].slots.len(), 4);
+    assert_eq!(got[0].slots["role_fit"], "strong_fit");
+    assert_eq!(got[0].slots["seniority"], "senior");
+    assert_eq!(got[0].slots["sponsorship"], "not_stated");
+    assert_eq!(got[0].slots["work_mode"], "remote");
     assert_eq!(
-        t2.get(&format!("retriage_store:{JD_TASK}"), "not_a_set_row"),
+        t2.get(
+            &format!("retriage_store:{JD_TASK}"),
+            "clear_without_prior_set"
+        ),
         1
     );
+    assert_eq!(
+        t2.get(&format!("retriage_store:{JD_TASK}"), "admitted_row"),
+        1
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn retriage_store_folds_clear_tombstones_and_re_triaged_keys_in_file_order() {
+    let dir = scratch("retriage-fold");
+    let (_, batches) = batches_for_test(&dir);
+    let b = bindings();
+    let v1 = sha256_hex(b"text one");
+    let v2 = sha256_hex(b"text two");
+    let v3 = sha256_hex(b"text three");
+    let versions = versions_of(&[("k1", "text one"), ("k2", "text two"), ("k3", "text three")]);
+    let g = format!("retriage_store:{JD_TASK}");
+
+    // k1: set then clear -> zero active retriage records; ledger/teacher readings stay active.
+    // k2: set, clear, then second set -> only the second reading is emitted.
+    // k3: set, then second set -> only the second reading is emitted (superseded_by_set).
+    let lines = [
+        retriage_set_row(
+            &b,
+            "k1",
+            SONNET,
+            "2026-11-09T21:15:00Z",
+            &v1,
+            flat_jd_slots("strong_fit", "senior", "not_stated", "remote"),
+        ),
+        retriage_clear_row("k1", "2026-11-09T21:16:00Z"),
+        retriage_set_row(
+            &b,
+            "k2",
+            SONNET,
+            "2026-11-09T21:17:00Z",
+            &v2,
+            flat_jd_slots("strong_fit", "senior", "not_stated", "remote"),
+        ),
+        retriage_clear_row("k2", "2026-11-09T21:18:00Z"),
+        retriage_set_row(
+            &b,
+            "k2",
+            SONNET,
+            "2026-11-09T21:19:00Z",
+            &v2,
+            flat_jd_slots("partial_fit", "mid", "not_stated", "onsite"),
+        ),
+        retriage_set_row(
+            &b,
+            "k3",
+            HAIKU,
+            "2026-11-09T21:20:00Z",
+            &v3,
+            flat_jd_slots("strong_fit", "senior", "not_stated", "remote"),
+        ),
+        retriage_set_row(
+            &b,
+            "k3",
+            HAIKU,
+            "2026-11-09T21:21:00Z",
+            &v3,
+            flat_jd_slots("mismatch_domain", "mid", "not_stated", "onsite"),
+        ),
+    ]
+    .join("\n");
+
+    let mut tally = Tally::default();
+    let got = read_store(
+        lines.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut tally,
+    )
+    .unwrap();
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got[0].key, "k2");
+    assert_eq!(got[0].order, 4);
+    assert_eq!(got[0].slots["role_fit"], "partial_fit");
+    assert_eq!(got[0].slots["seniority"], "mid");
+    assert_eq!(got[0].slots["sponsorship"], "not_stated");
+    assert_eq!(got[0].slots["work_mode"], "onsite");
+
+    assert_eq!(got[1].key, "k3");
+    assert_eq!(got[1].order, 6);
+    assert_eq!(got[1].slots["role_fit"], "mismatch_domain");
+    assert_eq!(got[1].slots["seniority"], "mid");
+
+    assert_eq!(tally.get(&g, "retracted_by_clear"), 2);
+    assert_eq!(tally.get(&g, "superseded_by_set"), 1);
+    assert_eq!(tally.get(&g, "admitted_row"), 2);
+
+    // Cleared k1 lets an existing ledger reading remain active with no retriage override.
+    let mut k1_recs: Vec<Record> = got.into_iter().filter(|r| r.key == "k1").collect();
+    k1_recs.push(Record {
+        key: "k1".into(),
+        task: JD_TASK,
+        model: D1_MODEL.into(),
+        source: Source::Ledger,
+        order: 1,
+        version: v1.clone(),
+        slots: BTreeMap::from([("role_fit".into(), "strong_fit".into())]),
+        batch: None,
+    });
+    let readers = readers_of(&k1_recs);
+    assert_eq!(readers.len(), 1);
+    assert_eq!(readers[0].source, Source::Ledger);
+    assert_eq!(row_version(&readers).as_deref(), Some(v1.as_str()));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn retriage_store_rejects_unsupported_version_and_unknown_op() {
+    let dir = scratch("retriage-bad-schema");
+    let (_, batches) = batches_for_test(&dir);
+    let b = bindings();
+    let v1 = sha256_hex(b"text one");
+    let versions = versions_of(&[("k1", "text one")]);
+    let valid = retriage_set_row(
+        &b,
+        "k1",
+        SONNET,
+        "2026-11-09T21:20:00Z",
+        &v1,
+        flat_jd_slots("strong_fit", "senior", "not_stated", "remote"),
+    );
+
+    let mut bad_v: Value = serde_json::from_str(&valid).unwrap();
+    bad_v["v"] = json!(2);
+    let err = read_store(
+        bad_v.to_string().as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut Tally::default(),
+    )
+    .unwrap_err();
+    assert!(err.contains("unsupported retriage version"), "{err}");
+
+    let mut missing_v: Value = serde_json::from_str(&valid).unwrap();
+    missing_v.as_object_mut().unwrap().remove("v");
+    let err = read_store(
+        missing_v.to_string().as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut Tally::default(),
+    )
+    .unwrap_err();
+    assert!(err.contains("unsupported retriage version"), "{err}");
+
+    let mut bad_op: Value = serde_json::from_str(&valid).unwrap();
+    bad_op["op"] = json!("delete");
+    let err = read_store(
+        bad_op.to_string().as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut Tally::default(),
+    )
+    .unwrap_err();
+    assert!(err.contains("unknown retriage op"), "{err}");
+
+    let mut missing_op: Value = serde_json::from_str(&valid).unwrap();
+    missing_op.as_object_mut().unwrap().remove("op");
+    let err = read_store(
+        missing_op.to_string().as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut Tally::default(),
+    )
+    .unwrap_err();
+    assert!(err.contains("unknown retriage op"), "{err}");
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn empty_or_invalid_retriage_row_does_not_override_ledger_or_preempt_row_version() {
+    let dir = scratch("retriage-empty-guard");
+    let (_, batches) = batches_for_test(&dir);
+    let b = bindings();
+    let v1 = sha256_hex(b"text one");
+    let v2 = sha256_hex(b"text two");
+    let mut versions = versions_of(&[("k1", "text one")]);
+    versions.get_mut("k1").unwrap().insert(
+        v2.clone(),
+        VersionInfo {
+            text: "text two".into(),
+            title: String::new(),
+            location: String::new(),
+            ambiguous: false,
+        },
+    );
+
+    // Bound retriage row on v2 whose slot values fail option validation / are empty / non-string.
+    let bad_retriage = retriage_set_row(
+        &b,
+        "k1",
+        SONNET,
+        "2026-11-09T21:20:00Z",
+        &v2,
+        json!({
+            "role_fit": "not_a_real_option",
+            "seniority": "   ",
+            "sponsorship": {"reading": "answered", "value": "not_stated"},
+            "work_mode": "hybrid-ish",
+        }),
+    );
+    let mut tally = Tally::default();
+    let mut recs = read_store(
+        bad_retriage.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut tally,
+    )
+    .unwrap();
+    assert!(
+        recs.is_empty(),
+        "zero-slot retriage row must not be emitted"
+    );
+    let g = format!("retriage_store:{JD_TASK}");
+    assert_eq!(tally.get(&g, "admitted_row"), 0);
+    assert_eq!(tally.get(&g, "no_present_slots"), 1);
+    assert_eq!(
+        tally.get(&format!("{g}:role_fit"), "value_not_an_option"),
+        1
+    );
+    assert_eq!(tally.get(&format!("{g}:seniority"), "empty_value"), 1);
+    assert_eq!(tally.get(&format!("{g}:sponsorship"), "slot_not_string"), 1);
+
+    // Even if a zero-slot Source::Retriage record is passed directly to readers_of, it must not
+    // override a same-model Source::Ledger reader or preempt row_version with v2.
+    recs.push(rec(
+        D1_MODEL,
+        Source::Ledger,
+        1,
+        &v1,
+        &[("role_fit", "strong_fit")],
+    ));
+    recs.push(rec(D1_MODEL, Source::Retriage, 2, &v2, &[]));
+    recs.push(rec(SONNET, Source::Retriage, 3, &v2, &[]));
+    let readers = readers_of(&recs);
+    assert_eq!(readers.len(), 1);
+    assert_eq!(readers[0].model, D1_MODEL);
+    assert_eq!(readers[0].source, Source::Ledger);
+    assert_eq!(row_version(&readers).as_deref(), Some(v1.as_str()));
+
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -939,13 +1261,17 @@ impl Fixture {
         let teacher = dir.join("teacher.jsonl");
         std::fs::write(&teacher, teacher_rows.join("\n")).unwrap();
         let retriage = dir.join("retriage.jsonl");
-        std::fs::write(
-            &retriage,
-            json!({"v": 1, "op": "set", "key": "tr", "model": SONNET,
-                   "at": "2026-11-01T00:00:00Z", "prompt_hash": "c".repeat(64), "slots": {}})
-            .to_string(),
-        )
+        let mut unbound_retriage: Value = serde_json::from_str(&retriage_set_row(
+            &b,
+            "tr",
+            SONNET,
+            "2026-11-01T00:00:00Z",
+            &sha(&tr_text),
+            flat_jd_slots("strong_fit", "senior", "not_stated", "remote"),
+        ))
         .unwrap();
+        unbound_retriage["prompt_hash"] = json!("c".repeat(64));
+        std::fs::write(&retriage, unbound_retriage.to_string()).unwrap();
         let (batches, _) = batches_for_test(&dir);
         let b1 = dir.join("b1-keys.txt");
         std::fs::write(&b1, "tr\nte\n").unwrap();
@@ -1353,6 +1679,137 @@ fn a_snapshot_that_is_not_the_frozen_one_is_refused_before_anything_is_written()
     let err = run_split(&fx.split_inputs(&split_dir)).unwrap_err();
     assert!(err.contains("not the frozen"), "{err}");
     assert!(!split_dir.exists());
+    fx.remove();
+}
+
+#[test]
+fn retriage_flat_slots_and_clear_tombstones_export_on_train_and_val_only() {
+    let fx = Fixture::new("pairs-retriage");
+    let split_dir = fx.dir.join("heldout").join("split");
+    run_split(&fx.split_inputs(&split_dir)).unwrap();
+    let (b, _, _) = load_bindings(&fx.prereg).unwrap();
+    let sha = |t: &str| sha256_hex(t.as_bytes());
+    let tr_sha = sha(&words("tr", 40));
+    let va_sha = sha(&words("va", 20));
+    let te_sha = sha(&words("te", 20));
+
+    // Golden Vani v1 retriage log:
+    // - tr (train): set with Opus, then cleared -> zero active retriage readers on tr.
+    // - va (val): set with Haiku, cleared, then re-set with Haiku -> second set's 4 flat slots exported.
+    // - te (test_time, held-out): bound set with Haiku -> dropped by held-out isolation.
+    let retriage_lines = [
+        retriage_set_row(
+            &b,
+            "tr",
+            "claude-opus-5-5",
+            "2026-11-09T21:15:00Z",
+            &tr_sha,
+            flat_jd_slots("mismatch_domain", "mid", "not_stated", "onsite"),
+        ),
+        retriage_clear_row("tr", "2026-11-09T21:16:00Z"),
+        retriage_set_row(
+            &b,
+            "va",
+            HAIKU,
+            "2026-11-09T21:17:00Z",
+            &va_sha,
+            flat_jd_slots("strong_fit", "senior", "not_stated", "remote"),
+        ),
+        retriage_clear_row("va", "2026-11-09T21:18:00Z"),
+        retriage_set_row(
+            &b,
+            "va",
+            HAIKU,
+            "2026-11-09T21:19:00Z",
+            &va_sha,
+            flat_jd_slots("partial_fit", "mid", "not_stated", "onsite"),
+        ),
+        retriage_set_row(
+            &b,
+            "te",
+            HAIKU,
+            "2026-11-09T21:20:00Z",
+            &te_sha,
+            flat_jd_slots("strong_fit", "senior", "not_stated", "remote"),
+        ),
+    ]
+    .join("\n");
+    std::fs::write(&fx.retriage, retriage_lines).unwrap();
+
+    let out = fx.dir.join("pairs");
+    let held = fx.dir.join("heldout").join("pairs");
+    run(&fx.inputs(&split_dir, &out, &held)).unwrap();
+
+    // val.jsonl has the second Haiku retriage reading with all four flat slots.
+    let val_row: Value =
+        serde_json::from_str(read(&out.join("val.jsonl")).lines().next().unwrap()).unwrap();
+    assert_eq!(val_row["posting_key"], "va");
+    let va_retriage = val_row["readers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["source"] == "retriage_store")
+        .expect("retriage reader exported on val");
+    assert_eq!(va_retriage["model"], HAIKU);
+    assert_eq!(
+        va_retriage["slots"],
+        flat_jd_slots("partial_fit", "mid", "not_stated", "onsite")
+    );
+    assert_eq!(
+        val_row["pairs"]["seniority"]["models"],
+        json!([SONNET, HAIKU])
+    );
+    assert_eq!(val_row["pairs"]["seniority"]["agreed"], false);
+    assert_eq!(
+        val_row["pairs"]["role_fit"]["models"],
+        json!([HAIKU, D1_MODEL])
+    );
+
+    // train.jsonl has no retriage reader on tr (Opus set was cleared).
+    let train_row: Value =
+        serde_json::from_str(read(&out.join("train.jsonl")).lines().next().unwrap()).unwrap();
+    assert_eq!(train_row["posting_key"], "tr");
+    assert!(
+        train_row["readers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["source"] != "retriage_store"),
+        "cleared retriage reading leaked into train: {train_row}"
+    );
+    assert_eq!(
+        train_row["pairs"]["role_fit"]["models"],
+        json!([SONNET, HAIKU])
+    );
+
+    // heldout/pairs/test_time.jsonl never receives retriage readings.
+    let te_row: Value =
+        serde_json::from_str(read(&held.join("test_time.jsonl")).lines().next().unwrap()).unwrap();
+    assert_eq!(te_row["posting_key"], "te");
+    assert!(
+        te_row["readers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["source"] != "retriage_store"),
+        "retriage reading leaked into held-out test_time: {te_row}"
+    );
+
+    let main_report: Value = serde_json::from_str(&read(&out.join("report.json"))).unwrap();
+    assert_eq!(
+        main_report["readings_by_source_and_kind"][format!("retriage_store:{JD_TASK}")]["retracted_by_clear"],
+        2
+    );
+    assert_eq!(
+        main_report["readings_by_source_and_kind"][format!("retriage_store:{JD_TASK}")]["admitted_row"],
+        2
+    );
+    let held_report: Value = serde_json::from_str(&read(&held.join("report.json"))).unwrap();
+    assert_eq!(
+        held_report["lines_and_exclusions"][JD_TASK]["test_time"]["retriage_reader_dropped_held_out"],
+        1
+    );
+
     fx.remove();
 }
 

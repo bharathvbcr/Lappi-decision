@@ -773,6 +773,11 @@ pub fn load_jd_options(
 
 /// Admits teacher-store (`Source::Teacher`) or manual-retriage (`Source::Retriage`) rows, at
 /// record level, then marks each slot present or counts why not. File order is kept.
+///
+/// For `Source::Retriage`, lines are replayed in file order and folded by key (`op: "set"`
+/// replaces any earlier reading for the key; `op: "clear"` retracts it) before admission, slot
+/// values are parsed as flat JSON strings (Vani `Version = 1` wire format), and rows with zero
+/// present slots are dropped so they cannot override ledger readings or preempt `row_version`.
 pub fn read_store(
     bytes: &[u8],
     source: Source,
@@ -782,6 +787,9 @@ pub fn read_store(
     batches: &[Batch],
     tally: &mut Tally,
 ) -> Result<Vec<Record>, String> {
+    if source == Source::Retriage {
+        return read_retriage_store(bytes, bindings, jd_options, versions, batches, tally);
+    }
     let name = source.name();
     let text = std::str::from_utf8(bytes).map_err(|e| format!("{name}: not UTF-8: {e}"))?;
     let kb_options: BTreeSet<String> = KB_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
@@ -801,10 +809,6 @@ pub fn read_store(
             }
         };
         let group = format!("{name}:{task}");
-        if source == Source::Retriage && row.get("op").and_then(Value::as_str) != Some("set") {
-            tally.add(&group, "not_a_set_row");
-            continue;
-        }
         let field = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
         let (key, model, at) = (field("key"), field("model"), field("at"));
         if key.is_empty() || model.is_empty() || at.is_empty() {
@@ -897,6 +901,153 @@ pub fn read_store(
     Ok(out)
 }
 
+/// Replays Vani's `Version = 1` manual-retriage JSONL log (`retriage/readings.jsonl`), folding
+/// `op: "set"` and `op: "clear"` events by key in file order before admitting live readings.
+///
+/// Slot values are flat JSON strings (`map[string]string` in Vani). A folded `set` row with zero
+/// valid present slots is dropped rather than admitted.
+fn read_retriage_store(
+    bytes: &[u8],
+    bindings: &Bindings,
+    jd_options: &BTreeMap<String, BTreeSet<String>>,
+    versions: &HashMap<String, BTreeMap<String, VersionInfo>>,
+    batches: &[Batch],
+    tally: &mut Tally,
+) -> Result<Vec<Record>, String> {
+    let name = Source::Retriage.name();
+    let text = std::str::from_utf8(bytes).map_err(|e| format!("{name}: not UTF-8: {e}"))?;
+    let group = format!("{name}:{JD_TASK}");
+    let mut folded: HashMap<String, (usize, Value, i128)> = HashMap::new();
+
+    for (i, line) in text.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let row: Value = serde_json::from_str(line)
+            .map_err(|e| format!("{name} line {}: not JSON: {e}", i + 1))?;
+        if row.get("v").and_then(Value::as_u64) != Some(1) {
+            return Err(format!(
+                "{name} line {}: unsupported retriage version {:?} (expected 1)",
+                i + 1,
+                row.get("v")
+            ));
+        }
+        if let Some(task) = row.get("task").and_then(Value::as_str)
+            && task != JD_TASK
+        {
+            tally.add(name, &format!("task_out_of_scope:{task}"));
+            continue;
+        }
+        let field = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
+        let key = field("key");
+        if key.is_empty() {
+            return Err(format!("{name} line {}: a retriage row needs key", i + 1));
+        }
+        match row.get("op").and_then(Value::as_str) {
+            Some("clear") => {
+                let at = field("at");
+                if !at.is_empty() {
+                    utc_micros(at).map_err(|e| format!("{name} line {}: {e}", i + 1))?;
+                }
+                if folded.remove(key).is_some() {
+                    tally.add(&group, "retracted_by_clear");
+                } else {
+                    tally.add(&group, "clear_without_prior_set");
+                }
+            }
+            Some("set") => {
+                let (model, at) = (field("model"), field("at"));
+                if model.is_empty() || at.is_empty() {
+                    return Err(format!(
+                        "{name} line {}: a retriage set row needs key, model and at",
+                        i + 1
+                    ));
+                }
+                let at_micros =
+                    utc_micros(at).map_err(|e| format!("{name} line {}: {e}", i + 1))?;
+                if folded.insert(key.to_owned(), (i, row, at_micros)).is_some() {
+                    tally.add(&group, "superseded_by_set");
+                }
+            }
+            other => {
+                return Err(format!(
+                    "{name} line {}: unknown retriage op {other:?} (expected \"set\" or \"clear\")",
+                    i + 1
+                ));
+            }
+        }
+    }
+
+    let mut live: Vec<(usize, Value, i128)> = folded.into_values().collect();
+    live.sort_by_key(|(i, _, _)| *i);
+
+    let mut out = Vec::new();
+    for (i, row, at_micros) in live {
+        let field = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
+        let (key, model) = (field("key"), field("model"));
+        if field("prompt_hash") != bindings.jd_prompt_hash.as_str() {
+            tally.add(&group, "prompt_hash_not_bound");
+            continue;
+        }
+        if field("fixture_sha") != bindings.jd_fixture_sha256.as_str() {
+            tally.add(&group, "fixture_sha_not_bound");
+            continue;
+        }
+        let Some(key_versions) = versions.get(key) else {
+            tally.add(&group, "key_not_in_snapshot");
+            continue;
+        };
+        let version = field("text_sha256");
+        if !key_versions.contains_key(version) {
+            tally.add(&group, "text_not_a_snapshot_version");
+            continue;
+        }
+        let slots_obj = row
+            .get("slots")
+            .and_then(Value::as_object)
+            .ok_or_else(|| format!("{name} line {}: no slots object", i + 1))?;
+        let mut present = BTreeMap::new();
+        for slot in SLOTS {
+            let sg = format!("{group}:{slot}");
+            let Some(s) = slots_obj.get(slot) else {
+                tally.add(&sg, "slot_absent");
+                continue;
+            };
+            let Some(raw) = s.as_str() else {
+                tally.add(&sg, "slot_not_string");
+                continue;
+            };
+            let value = raw.trim();
+            if value.is_empty() {
+                tally.add(&sg, "empty_value");
+                continue;
+            }
+            if !jd_options.get(slot).is_some_and(|o| o.contains(value)) {
+                tally.add(&sg, "value_not_an_option");
+                continue;
+            }
+            tally.add(&sg, "present");
+            present.insert(slot.to_owned(), value.to_owned());
+        }
+        if present.is_empty() {
+            tally.add(&group, "no_present_slots");
+            continue;
+        }
+        tally.add(&group, "admitted_row");
+        out.push(Record {
+            key: key.to_owned(),
+            task: JD_TASK,
+            model: model.to_owned(),
+            source: Source::Retriage,
+            order: i as u64,
+            version: version.to_owned(),
+            slots: present,
+            batch: Some(batch_of(batches, JD_TASK, model, at_micros)),
+        });
+    }
+    Ok(out)
+}
+
 /// One key's label rows: every key and its labelled text's sha256 and date.
 pub struct OwnerLabels {
     pub at_snapshot: HashSet<String>,
@@ -981,7 +1132,10 @@ pub fn freeze_facts(path: &Path) -> Result<FreezeFacts, String> {
 }
 
 /// The snapshot's bytes and sha256, refused unless both match the freeze.
-pub(crate) fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn frozen_snapshot(
+    path: &Path,
+    facts: &FreezeFacts,
+) -> Result<(Vec<u8>, String), String> {
     let bytes = files::read_bounded(path, MAX_SNAPSHOT_BYTES, "--snapshot")?;
     let sha = sha256_hex(&bytes);
     if sha != facts.snapshot_sha256 {
@@ -1460,9 +1614,15 @@ pub struct Reader {
 
 /// Groups a key's records into readers: one per model id (compared ASCII-case-insensitively),
 /// keeping only the records of that model's highest-precedence source (J1).
+///
+/// Zero-slot `Source::Retriage` records are excluded so invalid or empty retriage rows can never
+/// override a same-model `Source::Ledger` reader or preempt `row_version`.
 pub fn readers_of(records: &[Record]) -> Vec<Reader> {
     let mut by_model: BTreeMap<String, Vec<&Record>> = BTreeMap::new();
     for r in records {
+        if r.source == Source::Retriage && r.slots.is_empty() {
+            continue;
+        }
         by_model
             .entry(r.model.to_ascii_lowercase())
             .or_default()
