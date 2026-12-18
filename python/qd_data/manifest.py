@@ -401,10 +401,12 @@ def build_manifests(
     # that never touched the pool (lead review 2026-10-03).
     pool_sources = {source_id for _, source_id, _ in DECISION_FAMILIES}
     admitted = tuple(sorted(
-        s.source_id for s in admitted_sources(config.licence)
+        s.source_id for s in admitted_sources(config.licence, profile=config.profile)
         if s.source_id not in pool_sources or s.source_id in mixture.n_input
     ))
-    refused = {k: tuple(v) for k, v in refusal_report(config.licence).items()}
+    refused = {
+        k: tuple(v) for k, v in refusal_report(config.licence, profile=config.profile).items()
+    }
 
     by_family = {
         name: _histogram(split_report.rows_by_split.get(name, ()), "family_id")

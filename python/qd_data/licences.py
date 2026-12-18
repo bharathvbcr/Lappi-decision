@@ -215,16 +215,32 @@ LICENCE_POLICY: Final[dict[str, LicencePolicy]] = {
 #: unrecognised licence onto a permissive one, which is the failure this whole
 #: module exists to prevent.
 _ALIASES: Final[dict[str, str]] = {
+    "3-clause bsd license": "bsd-3-clause",
     "apache 2.0": "apache-2.0",
+    "apache license 2.0": "apache-2.0",
     "apache-2": "apache-2.0",
     "apache2.0": "apache-2.0",
+    "bsd 2-clause \"simplified\" license": "bsd-2-clause",
+    "bsd 2-clause license": "bsd-2-clause",
+    "bsd 3-clause": "bsd-3-clause",
+    "bsd 3-clause \"new\" or \"revised\" license": "bsd-3-clause",
+    "bsd 3-clause license": "bsd-3-clause",
+    "bsd license (3 clause)": "bsd-3-clause",
     "bsd-2": "bsd-2-clause",
+    "bsd-2 license": "bsd-2-clause",
     "bsd-3": "bsd-3-clause",
+    "bsd-3 clause": "bsd-3-clause",
     "cc0": "cc0-1.0",
+    "cc0 1.0 universal": "cc0-1.0",
     "cc-0": "cc0-1.0",
+    "creative commons zero v1.0 universal": "cc0-1.0",
+    "isc license": "isc",
     "mit license": "mit",
-    "the unlicense": "unlicense",
+    "modified bsd license": "bsd-3-clause",
+    "new bsd license": "bsd-3-clause",
     "public domain": "cc0-1.0",
+    "revised bsd license": "bsd-3-clause",
+    "the unlicense": "unlicense",
 }
 
 
