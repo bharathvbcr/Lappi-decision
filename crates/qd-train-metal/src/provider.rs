@@ -25,12 +25,11 @@
 use std::path::{Path, PathBuf};
 
 use ojas_core::{Budget, DType, Tensor};
-use ojas_io::SafeTensors;
-use ojas_io::sha256::open_sha256_hex;
+use ojas_io::CheckpointView;
 use ojas_metal::MetalBackend;
 use ojas_model::lora::{LoraConfig, LoraSite};
 use ojas_model::preflight::{Calibration, Point};
-use ojas_model::qwen35::adapters::BaseIdentity;
+use ojas_model::qwen35::adapters::{BaseIdentity, ShardDigest};
 use ojas_model::qwen35::{
     DeviceHooks, LORA_KINDS, LoraInit, LoraTarget, OpenConfig, Qwen35Lora, TapeStepProvider,
     lora_targets,
@@ -108,42 +107,43 @@ fn backend_err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> StepError 
     move |e| StepError::Backend(format!("{what}: {e}"))
 }
 
-/// The one `.safetensors` file of `snapshot`: the Tape loads a single-file base (adapter layout
-/// 1 names one file by its sha256). A sharded snapshot is refused.
+/// The weights entry point of `snapshot`: either a single `.safetensors` file or a
+/// `model.safetensors.index.json` multi-shard index.
 pub fn base_weights_file(snapshot: &Snapshot) -> Result<PathBuf, StepError> {
-    let w = &snapshot.weights_path;
-    if w.extension().is_none_or(|e| e != "json") {
-        return Ok(w.clone());
-    }
-    let dir = w
-        .parent()
-        .ok_or_else(|| contract(format!("{} has no directory", w.display())))?;
-    let shards: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(|e| StepError::Io(format!("{}: {e}", dir.display())))?
-        .filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|e| e == "safetensors"))
-        .collect();
-    match shards.as_slice() {
-        [one] => Ok(one.clone()),
-        _ => Err(contract(format!(
-            "{} names {} safetensors files; the Tape provider loads a single-file base",
-            w.display(),
-            shards.len()
-        ))),
-    }
+    Ok(snapshot.weights_path.clone())
 }
 
-/// The base's identity: its file name and the sha256 of its bytes, hashed here (never taken from
-/// a cache's blob name), so a corrupted file is refused at load.
+/// The base's identity: for a single `.safetensors` file, its file name and SHA-256; for a
+/// `model.safetensors.index.json` multi-shard checkpoint, the index file's SHA-256 together with
+/// every shard's verified SHA-256 (hashed here, never taken from a cache's blob name).
 pub fn base_identity(path: &Path) -> Result<BaseIdentity, StepError> {
-    let (_, sha256) =
-        open_sha256_hex(path).map_err(|e| StepError::Io(format!("{}: {e}", path.display())))?;
-    let file_name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| contract(format!("{} has no file name", path.display())))?
-        .to_owned();
-    Ok(BaseIdentity::single(file_name, sha256, None))
+    let resolved = crate::shards::resolve_base_weights(path)?;
+    Ok(base_identity_from_resolved(&resolved))
+}
+
+fn base_identity_from_resolved(resolved: &crate::shards::ResolvedBaseWeights) -> BaseIdentity {
+    if let Some(index_sha256) = &resolved.index_sha256 {
+        let shards = resolved
+            .shards
+            .iter()
+            .map(|s| ShardDigest {
+                file_name: s.file_name.clone(),
+                sha256: s.sha256.clone(),
+            })
+            .collect();
+        BaseIdentity::sharded(
+            resolved.file_name.clone(),
+            index_sha256.clone(),
+            shards,
+            None,
+        )
+    } else {
+        BaseIdentity::single(
+            resolved.file_name.clone(),
+            resolved.composite_sha256.clone(),
+            None,
+        )
+    }
 }
 
 /// The base storage `operands` names: bf16 linears and table, or f32.
@@ -257,8 +257,9 @@ pub fn open_lora(
     plan: &Preflight,
 ) -> Result<(MetalTape, LoraOpened), StepError> {
     let base_path = base_weights_file(snapshot)?;
-    let base_id = base_identity(&base_path)?;
-    let base_sha256 = base_id.sha256.clone();
+    let resolved = crate::shards::resolve_base_weights(&base_path)?;
+    let base_id = base_identity_from_resolved(&resolved);
+    let base_sha256 = resolved.composite_sha256;
     let cfg = open_config(
         snapshot,
         base_path.clone(),
@@ -268,8 +269,8 @@ pub fn open_lora(
     );
     let host = Budget::new(HOST_BUDGET_BYTES);
     let targets = {
-        let file = SafeTensors::open(&base_path).map_err(backend_err("the base"))?;
-        lora_targets(&cfg.spec, &file, &cfg.prefix, &LORA_KINDS)
+        let view = CheckpointView::open(&base_path).map_err(backend_err("the base"))?;
+        lora_targets(&cfg.spec, &view, &cfg.prefix, &LORA_KINDS)
             .map_err(backend_err("the LoRA targets"))?
     };
     let (adapters, drawn) = lora_adapters(&cfg.spec, &targets, seed, &host)?;

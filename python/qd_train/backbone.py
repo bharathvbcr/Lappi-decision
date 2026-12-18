@@ -123,6 +123,11 @@ from .memory import (
     validate_dense_model_config,
 )
 from .optim import DEFAULT_BETA2, apply_lr, build_optimizer, layerwise_param_groups
+from .qwen_config import (
+    LM_HEAD_TENSOR,
+    ConfigRefused,
+    parse_qwen_config_file,
+)
 from .remap import RemapApplication, apply_remap_to_model
 from .trainer import TRAIN_ATTENTION_MASKS, Supervision
 
@@ -192,6 +197,11 @@ def _layer_types(config: Any) -> list[str]:
 def text_tensor_index(snapshot: Path) -> dict[str, tuple[Path, tuple[int, ...]]]:
     """Every text-tower tensor in ``snapshot``, keyed by its name with its text prefix gone.
 
+    When ``config.json`` is present in ``snapshot``, it is validated through the shared
+    fail-closed allowlist ([`qd_train.qwen_config.parse_qwen_config_file`]) first, resolving
+    the tower prefix (``"model.language_model."`` for wrapped Qwen 3.5 or ``"model."`` for
+    flat Qwen 3 / Qwen 3.5 text configs) and refusing unknown or sparse MoE keys.
+
     The value carries the shard it lives in and its shape, so a caller can check the shape
     the file states against the shape the model wants without loading either.
 
@@ -202,14 +212,12 @@ def text_tensor_index(snapshot: Path) -> dict[str, tuple[Path, tuple[int, ...]]]
     """
     snapshot = Path(snapshot)
     prefix = TEXT_PREFIX
-    config_path = snapshot / "config.json"
-    if config_path.is_file():
+    cfg_path = snapshot / "config.json"
+    if cfg_path.is_file():
         try:
-            raw_config = json.loads(config_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise BackboneContractViolation(f"{snapshot}: cannot read config.json: {exc}") from exc
-        if isinstance(raw_config, Mapping):
-            prefix = _text_prefix_for_config(raw_config)
+            prefix = parse_qwen_config_file(cfg_path).tower_prefix
+        except ConfigRefused as exc:
+            raise BackboneContractViolation(str(exc)) from exc
     return _text_tensors(_checkpoint_index(snapshot), snapshot, prefix=prefix)
 
 
@@ -575,20 +583,27 @@ def load_text_tower(
                 "inherit, which is why nothing here picks it for you."
             )
 
+    snapshot = Path(snapshot)
+    if not snapshot.is_dir():
+        raise BackboneContractViolation(f"{snapshot} is not a directory")
+    try:
+        parsed_cfg = parse_qwen_config_file(snapshot / "config.json")
+    except ConfigRefused as exc:
+        raise BackboneContractViolation(str(exc)) from exc
+
     try:
         import torch
         from safetensors import safe_open
         from transformers import AutoConfig
-        from transformers.models.qwen3_5 import Qwen3_5TextModel
+        if parsed_cfg.model_type == "qwen3":
+            from transformers.models.qwen3 import Qwen3Model as _TowerCls
+        else:
+            from transformers.models.qwen3_5 import Qwen3_5TextModel as _TowerCls
     except ImportError as exc:  # pragma: no cover - exercised only in a torch-free env
         raise RuntimeError(
             "load_text_tower needs torch, transformers and safetensors, which are the "
             f"optional `mac` extra (pip install -e '.[mac]'): {exc}"
         ) from exc
-
-    snapshot = Path(snapshot)
-    if not snapshot.is_dir():
-        raise BackboneContractViolation(f"{snapshot} is not a directory")
 
     torch_dtype = {
         "bf16": torch.bfloat16,
@@ -609,25 +624,23 @@ def load_text_tower(
     except (OSError, json.JSONDecodeError, CheckpointRefused) as exc:
         raise BackboneContractViolation(str(exc)) from exc
 
+    text_prefix = parsed_cfg.tower_prefix
+    is_dense_qwen3 = parsed_cfg.model_type == "qwen3"
+    model_cls: Any = _TowerCls
     full_config = AutoConfig.from_pretrained(snapshot)
-    text_config = getattr(full_config, "text_config", None)
-    if text_config is not None:
-        model_cls: Any = Qwen3_5TextModel
-        text_prefix = TEXT_PREFIX
-        is_dense_qwen3 = False
-    elif getattr(full_config, "model_type", None) == "qwen3":
-        from transformers.models.qwen3 import Qwen3Model
-
-        model_cls = Qwen3Model
+    if is_dense_qwen3:
         text_config = full_config
-        text_prefix = FLAT_TEXT_PREFIX
-        is_dense_qwen3 = True
     else:
-        raise BackboneContractViolation(
-            f"{snapshot}: the config has no `text_config` and model_type="
-            f"{getattr(full_config, 'model_type', None)!r} is not a supported dense Qwen3 "
-            f"causal-LM config ({type(full_config).__name__})."
-        )
+        text_config = getattr(full_config, "text_config", None)
+        if text_config is None:
+            if text_prefix == FLAT_TEXT_PREFIX:
+                text_config = full_config
+            else:
+                raise BackboneContractViolation(
+                    f"{snapshot}: the config has no `text_config`. This module builds the text "
+                    f"tower of a conditional-generation checkpoint; {type(full_config).__name__} "
+                    "does not carry one."
+                )
     for key, value in (config_overrides or {}).items():
         setattr(text_config, key, value)
     # Before either construction below, so the skeleton whose state_dict is compared against
@@ -645,8 +658,7 @@ def load_text_tower(
     if not tied and not is_dense_qwen3:
         raise BackboneContractViolation(
             f"{snapshot}: the output head is untied from the embedding (config and storage "
-            "agree). This module trains the embedding as the head and has no untied head to "
-            "load the checkpoint's into; loading it would silently replace that head."
+            "agree). This module trains the embedding as the head for qwen3_5 checkpoints."
         )
     if is_dense_qwen3:
         unexpected_prefixes = sorted(
@@ -687,20 +699,20 @@ def load_text_tower(
             name: entry for name, entry in full_index.items() if name.startswith(_HEAD_PREFIX)
         }
         expected_head_shape = (int(text_config.vocab_size), int(text_config.hidden_size))
-        if set(head_tensors) != {"lm_head.weight"}:
+        if set(head_tensors) != {LM_HEAD_TENSOR}:
             raise BackboneContractViolation(
-                f"{snapshot}: untied dense checkpoint must store exactly 'lm_head.weight' under "
+                f"{snapshot}: untied dense checkpoint must store exactly {LM_HEAD_TENSOR!r} under "
                 f"{_HEAD_PREFIX!r}, found {sorted(head_tensors)}."
             )
-        actual_head_shape = head_tensors["lm_head.weight"][1]
+        actual_head_shape = head_tensors[LM_HEAD_TENSOR][1]
         if actual_head_shape != expected_head_shape:
             raise BackboneContractViolation(
-                f"{snapshot}: 'lm_head.weight' has shape {actual_head_shape}, expected "
+                f"{snapshot}: {LM_HEAD_TENSOR!r} has shape {actual_head_shape}, expected "
                 f"{expected_head_shape}."
             )
 
     kept = frozenset(keep_stored_dtype)
-    valid_kept = set(index) | ({"lm_head.weight"} if not tied else set())
+    valid_kept = set(index) | ({LM_HEAD_TENSOR} if not tied else set())
     unknown_kept = sorted(kept - valid_kept)
     if unknown_kept:
         raise BackboneContractViolation(
@@ -809,7 +821,7 @@ def load_text_tower(
         optimizer=optimizer,
         footprint=footprint,
         checkpoint_skip_layers=skip_layers,
-        linear_attention_kernels=linear_attention_kernels(model),
+        linear_attention_kernels=linear_attention_kernels(model) if parsed_cfg.has_gdn else {},
         training=training,
         output_head=output_head,
     )
