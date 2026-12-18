@@ -326,8 +326,9 @@ def test_all_five_trainers_wire_shared_preflight_and_restrictions() -> None:
     assert "def check_allow_not_run_snapshot_allowed(" in real_ft
     assert "check_allow_not_run_snapshot_allowed(" in real_ft
     # Preflight runs before ShardReader in real_ft_run.main.
-    assert real_ft.index("run_training_preflight(") < real_ft.index(
-        "reader = ShardReader(shard_dir"
+    real_ft_main = real_ft[real_ft.index("def main(") :]
+    assert real_ft_main.index("run_training_preflight(") < real_ft_main.index(
+        "reader = ShardReader("
     )
 
     lora_ref = (REPO / "tools" / "lora_reference_run.py").read_text(encoding="utf-8")

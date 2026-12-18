@@ -144,7 +144,8 @@ def test_the_python_reader_refuses_a_weighted_set_it_cannot_apply(snapshot, tmp_
     out = tmp_path / "mixed"
     _write_train(snapshot, out, _weighted(rows, {0: "0.5"}))
     with pytest.raises(ShardContractViolation, match="loss weight"):
-        ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+        ShardReader(out, manifest=snapshot.paths["train"], config=snapshot.config,
+                    repo_root=snapshot.root)
 
 
 def _pool_line(**extra):

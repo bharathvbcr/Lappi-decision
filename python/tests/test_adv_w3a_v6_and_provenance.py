@@ -111,7 +111,13 @@ def test_the_defect_class_relabel_runs_under_the_v6_rules_with_fewer_pairs(tmp_p
     config = pipeline.data_rules(DataConfig(), v6=True) if hasattr(pipeline, "data_rules") \
         else DataConfig()
     manifest = json.loads((out / rft.TRAIN_MANIFEST).read_text())
-    reader = ShardReader(out / "shards" / "train", config=config, repo_root=out, expect_rev=rev)
+    reader = ShardReader(
+        out / "shards" / "train",
+        manifest=out / rft.TRAIN_MANIFEST,
+        config=config,
+        repo_root=out,
+        expect_rev=rev,
+    )
     train, _ = rft.ft_split_rows(commitpackft=CPFT, max_pairs=4, rev=rev, config=config,
                                  defect_class=DEFECT_CORPUS, defect_max_rows=40)
     assert len(train) == manifest["n_rows"]
@@ -149,7 +155,17 @@ def test_the_val_remap_characterization_runs_under_the_v6_rules(tmp_path: Path) 
     assert isinstance(coverage, Ran) and coverage.passed and coverage.n == coverage.n_total > 0
     assert isinstance(measured.metrics["remap_covers_val_rows"], NotRun)
     config = DataConfig()
-    train = ShardReader(tmp_path / "shards" / "train", config=config, repo_root=tmp_path)
-    val = ShardReader(tmp_path / "shards" / "val", config=config, repo_root=tmp_path)
+    train = ShardReader(
+        tmp_path / "shards" / "train",
+        manifest=tmp_path / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=tmp_path,
+    )
+    val = ShardReader(
+        tmp_path / "shards" / "val",
+        manifest=tmp_path / "data" / "pool" / "val.json",
+        config=config,
+        repo_root=tmp_path,
+    )
     assert val.header.split == "val"
     assert val.header.remap_hash == train.header.remap_hash

@@ -19,6 +19,9 @@ pub const EXIT_PASS: u8 = 0;
 pub const EXIT_FAILED: u8 = 1;
 pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_NOT_RUN: u8 = 3;
+/// `qd_train.ledger verify-all`'s status when nothing is broken or unrun but a pinned legacy
+/// ledger is present (`LEGACY` in the Makefile): not a pass, not a failure.
+const LEDGER_EXIT_LEGACY_UNCHAINED: i32 = 4;
 
 /// Portable crates that have zero sibling (`ojas`/`tessl`) compile-time dependencies.
 pub const PORTABLE_CRATES: &[&str] = &[
@@ -46,6 +49,7 @@ pub const PORTABLE_PYTEST_TARGETS: &[&str] = &[
     "python/tests/test_declared_dependencies.py",
     "python/tests/test_fmt_gate.py",
     "python/tests/test_ledger.py",
+    "python/tests/test_ledger_provenance.py",
     "python/tests/test_ledger_row_schema.py",
     "python/tests/test_lint_gate.py",
     "python/tests/test_pin_gate.py",
@@ -607,7 +611,8 @@ fn run_ledger_verify(cfg: &RunConfig) -> (GateStatus, u8, String) {
     }
     let mut cmd = Command::new(&cfg.py);
     cmd.env("PYTHONDONTWRITEBYTECODE", "1")
-        .env("PYTHONPATH", cfg.repo.join("python"));
+        .env("PYTHONPATH", cfg.repo.join("python"))
+        .args(["-m", "qd_train.ledger"]);
     if let Some(file) = &cfg.ledger_file {
         if !file.is_file() {
             return (
@@ -619,8 +624,7 @@ fn run_ledger_verify(cfg: &RunConfig) -> (GateStatus, u8, String) {
                 ),
             );
         }
-        cmd.args(["-m", "qd_train.ledger", "verify", "--ledger"])
-            .arg(file);
+        cmd.arg("verify").arg("--ledger").arg(file);
     } else {
         if !cfg.ledger_dir.is_dir() {
             return (
@@ -632,8 +636,9 @@ fn run_ledger_verify(cfg: &RunConfig) -> (GateStatus, u8, String) {
                 ),
             );
         }
-        cmd.args(["-m", "qd_train.ledger", "verify-all", "--dir"])
-            .arg(&cfg.ledger_dir);
+        // Main's sweep (the lead's ruling of 2026-12-04): every *.jsonl, each pinned legacy
+        // file named and reported as legacy-unchained (exit 4).
+        cmd.arg("verify-all").arg("--dir").arg(&cfg.ledger_dir);
     }
     match run_subprocess(&mut cmd, cfg.json_only) {
         Ok(0) => (
@@ -641,20 +646,14 @@ fn run_ledger_verify(cfg: &RunConfig) -> (GateStatus, u8, String) {
             EXIT_PASS,
             "all committed ledgers verified".to_owned(),
         ),
-        Ok(4) => match cfg.profile {
-            Profile::Ci => (
-                GateStatus::Pass,
-                EXIT_PASS,
-                "all chained ledgers verified; pinned legacy ledgers matched sha256 pins (exit 4)"
-                    .to_owned(),
-            ),
-            Profile::Local => (
-                GateStatus::NotRun,
-                EXIT_NOT_RUN,
-                "ledger-verify reported pinned legacy-unchained ledgers (exit 4; not chain-verified)"
-                    .to_owned(),
-            ),
-        },
+        // A pinned legacy ledger is present: not chain-verified, so not a pass, and not a
+        // failure (the Makefile's LEGACY handling in `gates`).
+        Ok(LEDGER_EXIT_LEGACY_UNCHAINED) => (
+            GateStatus::NotRun,
+            EXIT_NOT_RUN,
+            "ledger-verify: legacy unchained ledger(s) present (exit 4); not chain-verified, not a pass"
+                .to_owned(),
+        ),
         Ok(code) if code == i32::from(EXIT_NOT_RUN) => (
             GateStatus::NotRun,
             EXIT_NOT_RUN,

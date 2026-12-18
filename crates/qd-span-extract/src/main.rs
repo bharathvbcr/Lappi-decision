@@ -211,6 +211,7 @@ enum Cmd {
     },
 }
 
+#[cfg(target_os = "macos")]
 fn gib(n: u64) -> Result<u64, String> {
     n.checked_mul(1 << 30)
         .filter(|&b| b > 0)

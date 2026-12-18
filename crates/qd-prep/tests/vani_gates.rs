@@ -136,7 +136,10 @@ fn agreed(key: &str, text: &str) -> Value {
     pair(
         key,
         text,
-        &[("d1-ultra", "staff_plus"), ("haiku", "staff_plus")],
+        &[
+            ("d1-ultra", "staff_plus"),
+            ("claude-haiku-4-5", "staff_plus"),
+        ],
     )
 }
 
@@ -213,12 +216,20 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
             pair(
                 "dis-1",
                 &other.replace("Harbourlight", "Harbourlight Two"),
-                &[("d1-ultra", "staff_plus"), ("haiku", "senior")],
+                &[("d1-ultra", "staff_plus"), ("claude-haiku-4-5", "senior")],
             ),
             pair(
                 "same-1",
                 &other.replace("Harbourlight", "Harbourlight Three"),
-                &[("haiku", "senior"), ("Haiku ", "senior")],
+                &[
+                    ("claude-haiku-4-5", "senior"),
+                    ("Claude-Haiku-4-5 ", "senior"),
+                ],
+            ),
+            pair(
+                "nonclaude-1",
+                &other.replace("Harbourlight", "Harbourlight NonClaude"),
+                &[("d1-ultra", "staff_plus"), ("local-other", "staff_plus")],
             ),
             pair(
                 "one-1",
@@ -233,7 +244,7 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
             pair(
                 "blank-1",
                 &other.replace("Harbourlight", "Harbourlight Six"),
-                &[("d1-ultra", " "), ("haiku", " ")],
+                &[("d1-ultra", " "), ("claude-haiku-4-5", " ")],
             ),
         ],
     );
@@ -243,7 +254,7 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
     let row = &rows[0];
     assert_eq!(row["source"], "vani-agreed");
     assert_eq!(row["source_id"], "vani-agreed");
-    assert_eq!(row["teachers"], json!(["d1-ultra", "haiku"]));
+    assert_eq!(row["teachers"], json!(["d1-ultra", "claude-haiku-4-5"]));
     assert_eq!(row["readings"], json!(["staff_plus", "staff_plus"]));
     assert_eq!(row["label"], "staff_plus");
     assert_eq!(
@@ -251,6 +262,7 @@ fn a_pair_is_admitted_only_where_two_teachers_agree() {
         vec![
             "disagree",
             "same_teacher",
+            "no_claude_teacher",
             "reading_count",
             "reading_count",
             "empty_field"

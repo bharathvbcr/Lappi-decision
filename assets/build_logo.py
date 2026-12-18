@@ -54,7 +54,12 @@ def render_mark(size: int = 1024) -> Image.Image:
 
 
 def draw_tracked(
-    d: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, font, fill, tracking: float
+    d: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    font,
+    fill,
+    tracking: float,
 ) -> float:
     """Draw text with explicit per-glyph tracking."""
     x, y = xy

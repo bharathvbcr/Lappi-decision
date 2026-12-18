@@ -52,6 +52,14 @@ jobs:
           EOF
             : > "$parent/ojas/$crate/src/lib.rs"
           done
+          mkdir -p "$parent/ojas/extensions/tessl/src"
+          cat > "$parent/ojas/extensions/tessl/Cargo.toml" <<'EOF'
+          [package]
+          name = "tessl"
+          version = "0.2.0"
+          edition = "2024"
+          EOF
+          : > "$parent/ojas/extensions/tessl/src/lib.rs"
           mkdir -p "$parent/tessl/src"
           cat > "$parent/tessl/Cargo.toml" <<'EOF'
           [package]

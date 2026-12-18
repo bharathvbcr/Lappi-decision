@@ -33,7 +33,8 @@ def main():
     ap.add_argument("--export", required=True)
     a = ap.parse_args()
     export_dir = Path(a.export)
-    meta_bytes = (export_dir / "meta.json").read_bytes()
+    meta_path = export_dir / "meta.json"
+    meta_bytes = meta_path.read_bytes()
     meta = json.loads(meta_bytes.decode("utf-8"))
     if meta.get("format") != "qd-j4-head-crosscheck-export.v1":
         sys.exit("refused: not a cross-check export")

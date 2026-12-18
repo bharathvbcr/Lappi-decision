@@ -123,6 +123,7 @@ from qd_train.artifacts import (
 )
 from qd_train.contrast import ContrastRecord, apply_contrast
 from qd_train.exclusions import (
+    ATTESTATION_NAME,
     SAME_FAMILY_SCOPE_KEY,
     Exclusions,
     apply_exclusions,
@@ -138,6 +139,7 @@ from qd_train.ledger import (
     Protocol,
     RunRecorder,
 )
+from qd_train.memory import CheckpointRefused, validate_dense_model_config
 from qd_train.remap import (
     build_remap,
     count_corpus_tokens,
@@ -166,12 +168,18 @@ from qd_train.tristate import NotRun, Ran, TriState
 REPO = Path(__file__).resolve().parents[1]
 MODEL = "Qwen/Qwen3.5-2B-Base"
 
+
+def model_ref_path(model: str = MODEL) -> Path:
+    """Where the HF cache records which revision of ``model`` is on this host."""
+    return (
+        Path.home() / ".cache/huggingface/hub"
+        / f"models--{model.replace('/', '--')}" / "refs" / "main"
+    )
+
+
 #: Where the HF cache records which revision of ``MODEL`` is on this host. Read rather than
 #: written down, so the ledger row names the snapshot that actually produced the numbers.
-MODEL_REF = (
-    Path.home() / ".cache/huggingface/hub"
-    / f"models--{MODEL.replace('/', '--')}" / "refs" / "main"
-)
+MODEL_REF = model_ref_path(MODEL)
 
 #: Extensions this repository's history offers, mapped onto the closed label set
 #: ``qd_data.mixture.LANGUAGE_OPTIONS`` uses. A suffix outside this table is skipped at
@@ -595,9 +603,10 @@ class RealTokenizer:
     #: ``code.defect_class`` corpus renders two sequences per row, and a memo holding ids
     #: and offsets for all of them is several GB of Python objects.
     memo_limit: int = MEMO_LIMIT
+    model: str = MODEL
 
     @classmethod
-    def load(cls, *, memo_limit: int = MEMO_LIMIT) -> RealTokenizer:
+    def load(cls, *, model: str = MODEL, memo_limit: int = MEMO_LIMIT) -> RealTokenizer:
         if memo_limit < 0:
             raise SystemExit(f"--memo-limit must be >= 0, got {memo_limit}")
         try:
@@ -608,7 +617,10 @@ class RealTokenizer:
                 "not carry it on purpose; run this with /Users/bharath/.venvs/ml/bin/python."
             ) from None
         return cls(
-            tok=AutoTokenizer.from_pretrained(MODEL), _memo={}, memo_limit=memo_limit
+            tok=AutoTokenizer.from_pretrained(model),
+            _memo={},
+            memo_limit=memo_limit,
+            model=model,
         )
 
     def _encode(self, text: str) -> tuple[list[int], list[tuple[int, int]]]:
@@ -659,7 +671,7 @@ class RealTokenizer:
     def hash(self) -> str:
         """Identity of this tokenizer's vocabulary, for ``RemapTable.tokenizer_hash``."""
         vocab = json.dumps(self.tok.get_vocab(), sort_keys=True, ensure_ascii=True)
-        return hashlib.sha256(f"{MODEL}\n{vocab}".encode()).hexdigest()
+        return hashlib.sha256(f"{self.model}\n{vocab}".encode()).hexdigest()
 
     def byte_token_ids(self) -> frozenset[int]:
         """Ids of the 256 byte-level symbols, the pieces any text can always be spelled in.
@@ -674,7 +686,7 @@ class RealTokenizer:
         found = {int(i) for i in ids if i is not None and i != self.tok.unk_token_id}
         if len(symbols) != 256 or len(found) != 256:
             raise SystemExit(
-                f"{MODEL}'s vocabulary holds {len(found)} of the {len(symbols)} byte-level "
+                f"{self.model}'s vocabulary holds {len(found)} of the {len(symbols)} byte-level "
                 "symbols as single tokens; a byte fallback cannot be priced against it"
             )
         return frozenset(found)
@@ -1210,7 +1222,12 @@ def gate_val_row_ids(gate_set: Path, *, config: DataConfig) -> tuple[frozenset[s
     must itself be a gate population, and the train header supplies the remap the slice
     must be written under.
     """
-    val_reader = ShardReader(gate_set / "shards" / "val", config=config, repo_root=gate_set)
+    val_reader = ShardReader(
+        gate_set / "shards" / "val",
+        manifest=gate_set / "data" / "pool" / "val.json",
+        config=config,
+        repo_root=gate_set,
+    )
     val_reader.header.require_gate_population(where=str(gate_set / "shards" / "val"))
     index = json.loads(
         (gate_set / "shards" / "val" / shards_module.SEQUENCE_INDEX_NAME).read_text(
@@ -1630,8 +1647,8 @@ def _pipeline_cost(env_device: str, args: argparse.Namespace) -> CostEstimate | 
     )
 
 
-def checkpoint_vocab_rows(*, tokenizer_len: int) -> int:
-    """The embedding rows of ``MODEL``'s checkpoint, read from its own config.
+def checkpoint_vocab_rows(*, tokenizer_len: int, model: str = MODEL) -> int:
+    """The embedding rows of ``model``'s checkpoint, read from its own config.
 
     ``--vocab full`` keeps every one of them, not only the tokenizer's ids: Qwen3.5 pads its
     248,077 ids to 248,320 rows, and a remap sized to the tokenizer slices those 243 rows off,
@@ -1646,17 +1663,47 @@ def checkpoint_vocab_rows(*, tokenizer_len: int) -> int:
             "transformers is not importable from this interpreter; run this with "
             "/Users/bharath/.venvs/ml/bin/python."
         ) from None
-    config = AutoConfig.from_pretrained(MODEL)
+    config = AutoConfig.from_pretrained(model)
     text = getattr(config, "text_config", None) or config
     rows = getattr(text, "vocab_size", None)
     if not isinstance(rows, int) or rows <= 0:
-        raise SystemExit(f"{MODEL}'s config states no usable vocab_size ({rows!r})")
+        raise SystemExit(f"{model}'s config states no usable vocab_size ({rows!r})")
     if rows < tokenizer_len:
         raise SystemExit(
-            f"{MODEL}'s checkpoint has {rows} embedding rows but its tokenizer has "
+            f"{model}'s checkpoint has {rows} embedding rows but its tokenizer has "
             f"{tokenizer_len} ids; a token id past the last row cannot be embedded"
         )
     return rows
+
+
+def infer_model_architecture(model: str) -> str:
+    """Return the ``ShardHeader.model_architecture`` contract for ``model``.
+
+    Returns ``""`` for the default ``Qwen/Qwen3.5-2B-Base`` so existing v4/v5 shard headers
+    and hashes stay identical. For any other model (e.g. ``Qwen/Qwen3-8B``), inspects its
+    config, refuses MoE/sparse architectures, and returns ``"dense"`` when there are zero
+    linear-attention layers or ``"hybrid_gdn"`` otherwise.
+    """
+    if model == MODEL:
+        return ""
+    try:
+        from transformers import AutoConfig
+    except ModuleNotFoundError:
+        raise SystemExit(
+            "transformers is not importable from this interpreter; run this with "
+            "/Users/bharath/.venvs/ml/bin/python."
+        ) from None
+    config = AutoConfig.from_pretrained(model)
+    raw = config.to_dict() if hasattr(config, "to_dict") else {}
+    try:
+        validate_dense_model_config(raw, where=model)
+    except CheckpointRefused as exc:
+        raise SystemExit(str(exc)) from exc
+    text = getattr(config, "text_config", None) or config
+    layer_types = list(getattr(text, "layer_types", None) or [])
+    if any(t == "linear_attention" for t in layer_types):
+        return "hybrid_gdn"
+    return "dense"
 #: The datasets a fetch record may name, and the source each becomes.
 GENERAL_DATASETS = frozenset(
     {"cais/mmlu", "tau/commonsense_qa", "clinc/clinc_oos", "rajpurkar/squad_v2"}
@@ -3749,6 +3796,120 @@ def rederive_split_after_exclusions(
     return dataclasses.replace(redone, rows_by_split=post.rows_by_split)
 
 
+#: Bound decontamination sidecar and strip-v2 examples written into every training shard dir.
+DECONTAM_SIDECAR_NAME: Final[str] = "decontam_sidecar.json"
+SHARD_EXAMPLES_NAME: Final[str] = "examples.jsonl"
+DECONTAM_SIDECAR_VERSION: Final[int] = 1
+
+
+def require_exclusion_bundle(
+    *,
+    exclude_identity_keys: Path | None,
+    purpose: str,
+    report_only_slice: Path | None,
+    v6_data_rules: bool,
+) -> None:
+    """Refuse a training shard build that omits a verified containment exclusion bundle."""
+    if (
+        purpose == "train"
+        and report_only_slice is None
+        and v6_data_rules
+        and exclude_identity_keys is None
+    ):
+        raise SystemExit(
+            "training builds require --exclude-identity-keys (a verified qd-prep containment "
+            "exclusion bundle with a version-3 attestation.json beside it); pass "
+            "--legacy-v5-data-rules only when reproducing an already-pinned legacy v5 set"
+        )
+
+
+def _example_text_for_sidecar(row: DataRow) -> str:
+    """Strip-v2 text for one training row, falling back to ``dedupe_text`` if unrenderable."""
+    from qd_data.render import render
+    from qd_train.containment_strip import slot_parts, strip_template
+
+    try:
+        rendered = render(row.request, seed=None)
+        parts: list[str] = []
+        for slot in row.request.slots:
+            prompt = rendered.prompt_for(slot.name)
+            parts.append(strip_template(slot_parts(prompt)))
+        joined = "\n".join(p for p in parts if p)
+        if joined:
+            return joined
+    except Exception:
+        pass
+    return row.dedupe_text
+
+
+def write_decontam_sidecar(
+    shard_dir: Path,
+    *,
+    data_snapshot_hash: str,
+    shard_hash: str,
+    exclusions: Exclusions,
+    train_rows: Sequence[DataRow],
+    split_report: SplitReport,
+    excluded_rows: int,
+) -> Path:
+    """Write ``examples.jsonl`` and the bound ``decontam_sidecar.json`` into ``shard_dir``."""
+    examples_lines = [
+        json.dumps(
+            {
+                "id": row.row_id,
+                "source_id": row.source_id,
+                "family_id": row.family_id,
+                "context": _example_text_for_sidecar(row),
+                "options": [],
+            },
+            sort_keys=True,
+        )
+        for row in train_rows
+    ]
+    examples_bytes = ("\n".join(examples_lines) + ("\n" if examples_lines else "")).encode("utf-8")
+    examples_path = shard_dir / SHARD_EXAMPLES_NAME
+    examples_path.write_bytes(examples_bytes)
+    examples_sha256 = hashlib.sha256(examples_bytes).hexdigest()
+
+    att = exclusions.attestation
+    att_path = exclusions.path.parent / ATTESTATION_NAME
+    att_sha256 = (
+        hashlib.sha256(att_path.read_bytes()).hexdigest()
+        if att_path.is_file()
+        else hashlib.sha256(json.dumps(dict(att), sort_keys=True).encode("utf-8")).hexdigest()
+    )
+    exact_short = att.get("exact_short")
+    exact_short_rule = (
+        str(exact_short.get("rule", "")) if isinstance(exact_short, Mapping) else ""
+    )
+    holdout_check = (
+        split_report.task_holdout_content_disjoint.to_json()
+        if split_report.task_holdout_content_disjoint is not None
+        else {"state": "not_run", "reason": "task_holdout_content_disjoint absent"}
+    )
+    sidecar = {
+        "version": DECONTAM_SIDECAR_VERSION,
+        "attestation_version": int(att["version"]),
+        "data_snapshot_hash": data_snapshot_hash,
+        "shard_hash": shard_hash,
+        "exclusions_sha256": exclusions.sha256,
+        "attestation_sha256": att_sha256,
+        "exact_short_rule": exact_short_rule,
+        "clean": bool(att.get("clean")),
+        "n": int(att["n"]),
+        "code_k": int(att.get("code_k", 3)),
+        "threshold": float(att["threshold"]),
+        "n_exclusions": len(exclusions.keys),
+        "excluded_rows": int(excluded_rows),
+        "examples_file": SHARD_EXAMPLES_NAME,
+        "examples_sha256": examples_sha256,
+        "task_holdout_content_disjoint": holdout_check,
+    }
+    sidecar_path = shard_dir / DECONTAM_SIDECAR_NAME
+    sidecar_path.write_text(json.dumps(sidecar, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return sidecar_path
+
+
 def run(
     *,
     out: Path,
@@ -3781,6 +3942,7 @@ def run(
     adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT,
     max_candidate_pairs: int | None = None,
     purpose: str = "train",
+    model: str = MODEL,
 ) -> Measured:
     """Build, measure and write one shard set, and return what was measured.
 
@@ -3845,11 +4007,11 @@ def run(
             "--replay-exclude needs --replay-shards: it removes rows from the replay slice, "
             "and without one there is nothing to remove them from"
         )
+    if vocab not in VOCAB_POLICIES:
+        raise SystemExit(f"vocab must be one of {VOCAB_POLICIES}, got {vocab!r}")
     exclude_keys = (
         read_replay_exclude(replay_exclude) if replay_exclude is not None else frozenset()
     )
-    if vocab not in VOCAB_POLICIES:
-        raise SystemExit(f"vocab must be one of {VOCAB_POLICIES}, got {vocab!r}")
     if max_seq_len is not None and max_seq_len < 2:
         raise SystemExit(f"--max-seq-len must be at least 2, got {max_seq_len}")
     if span_collapse_policy not in SPAN_COLLAPSE_POLICIES:
@@ -3961,6 +4123,14 @@ def run(
             )
         config = dataclasses.replace(config, max_candidate_pairs=max_candidate_pairs)
     extra_metrics: dict[str, TriState] = {}
+    # The containment bundle (PR #35) is required after every argument check and before any
+    # work: placed first, its refusal masked the more specific refusal of a malformed call.
+    require_exclusion_bundle(
+        exclude_identity_keys=exclude_identity_keys,
+        purpose=purpose,
+        report_only_slice=report_only_slice,
+        v6_data_rules=v6_data_rules,
+    )
     resolved = resolve_rev(REPO, rev)
     containment = name_corpus(corpus_identity(
         rev=resolved, max_pairs=max_pairs, commitpackft=commitpackft, defect_class=defect_class,
@@ -3977,9 +4147,10 @@ def run(
     if pre_dedupe_drops is not None:
         # The list's own form, now; its keys are checked against the rows where it applies.
         read_pre_dedupe_drops(pre_dedupe_drops)
-    tok = RealTokenizer.load(memo_limit=memo_limit)
+    model_architecture = infer_model_architecture(model)
+    tok = RealTokenizer.load(model=model, memo_limit=memo_limit)
     print(
-        f"tokenizer {type(tok.tok).__name__} for {MODEL}: vocab_size={tok.tok.vocab_size} "
+        f"tokenizer {type(tok.tok).__name__} for {model}: vocab_size={tok.tok.vocab_size} "
         f"len={len(tok.tok)} fast={tok.tok.is_fast}"
     )
     print(f"corpus revision: {rev} -> {resolved}")
@@ -4467,7 +4638,9 @@ def run(
     )
     if vocab == VOCAB_FULL:
         remap = full_vocab_remap(
-            source_vocab_size=checkpoint_vocab_rows(tokenizer_len=len(tok.tok)),
+            source_vocab_size=checkpoint_vocab_rows(
+                tokenizer_len=len(tok.tok), model=model
+            ),
             tokenizer_hash=tok.hash(), special_ids=special_ids,
         )
     else:
@@ -4585,10 +4758,22 @@ def run(
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
             purpose=header_purpose,
+            model_architecture=model_architecture,
         )
     print(f"  header: n_sequences={header.n_sequences} total_tokens={header.total_tokens} "
           f"max_seq_len={header.max_seq_len} vocab_size={header.vocab_size}")
     print(f"  buckets: {list(header.buckets)}")
+    if exclusions is not None:
+        sidecar_path = write_decontam_sidecar(
+            shard_dir,
+            data_snapshot_hash=header.data_snapshot_hash,
+            shard_hash=header.shard_hash(),
+            exclusions=exclusions,
+            train_rows=train_rows,
+            split_report=split_report,
+            excluded_rows=len(excluded_rows),
+        )
+        print(f"  decontamination sidecar: {sidecar_path}")
     coverage = json.loads((shard_dir / COVERAGE_NAME).read_text(encoding="utf-8"))
     print(f"  coverage.json: {json.dumps(coverage, sort_keys=True)[:400]}")
     if header.n_sequences != cen.sequences_out:
@@ -4627,9 +4812,15 @@ def run(
                 span_collapse_policy=val_policy,
                 report_only=report_slice is not None,
                 purpose=header_purpose,
+                model_architecture=model_architecture,
             )
         val_reader = ShardReader(
-            val_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+            val_dir,
+            manifest=paths["val"],
+            config=config,
+            repo_root=out,
+            admit_purpose=admit_purpose,
+            allow_not_run_snapshot=not_run_snapshot,
         )
         val_coverage = val_reader.coverage
         val_slot_coverage = val_reader.slot_coverage
@@ -4661,15 +4852,29 @@ def run(
                 allow_not_run_snapshot=not_run_snapshot, corpus_rev=resolved, replay=True,
                 max_seq_len=max_seq_len, span_collapse_policy=span_collapse_policy,
                 exclusions_sha256=exclusions_sha256,
+                model_architecture=model_architecture,
             )
-        replay_reader = ShardReader(replay_dir, config=config, repo_root=out)
+        replay_reader = ShardReader(
+            replay_dir,
+            manifest=paths["train"],
+            config=config,
+            repo_root=out,
+            allow_not_run_snapshot=not_run_snapshot,
+        )
         extra_metrics["replay_shard_slots_written"] = replay_reader.slot_coverage
         extra_metrics["replay_shard_padding_waste"] = replay_reader.padding_waste()
         print(f"  replay: n_sequences={len(replay_reader)} "
               f"{json.dumps(replay_reader.slot_coverage.to_json())[:300]}")
 
     print("\n== stage 7: read back through ShardReader/Batch ==")
-    reader = ShardReader(shard_dir, config=config, repo_root=out, admit_purpose=admit_purpose)
+    reader = ShardReader(
+        shard_dir,
+        manifest=paths["train"],
+        config=config,
+        repo_root=out,
+        admit_purpose=admit_purpose,
+        allow_not_run_snapshot=not_run_snapshot,
+    )
     print(f"  checks: {sorted(reader.checks)}")
     print(f"  coverage: {reader.coverage.to_json()}")
     print(f"  padding_waste: {reader.padding_waste().to_json()}")
@@ -4703,6 +4908,7 @@ def run(
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
             purpose=header_purpose,
+            model_architecture=model_architecture,
         )
     if spancheck is not None:
         # Every set above has been written; the table is closed, and refused if nothing read it.
@@ -4714,7 +4920,12 @@ def run(
     print(f"  artifacts identical between decode-checked and unchecked writes: {same}")
     print(f"  artifacts that differ: {differ}")
     r2 = ShardReader(
-        undecoded_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+        undecoded_dir,
+        manifest=paths["train"],
+        config=config,
+        repo_root=out,
+        admit_purpose=admit_purpose,
+        allow_not_run_snapshot=not_run_snapshot,
     )
     to_json_identical = _strip_created(reader.to_json()) == _strip_created(r2.to_json())
     print(f"  ShardReader.to_json() identical: {to_json_identical}")
@@ -4834,6 +5045,15 @@ def _strip_created(blob: dict[str, Any]) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path, help="directory for artifacts")
+    parser.add_argument(
+        "--model",
+        default=MODEL,
+        help=(
+            f"HuggingFace model ID or local snapshot path (default {MODEL}). Pass "
+            "'Qwen/Qwen3-8B' to tokenize and write shards for the pure dense Qwen3-8B "
+            "backbone without editing source constants."
+        ),
+    )
     parser.add_argument(
         "--max-pairs", type=int, default=None,
         help=(
@@ -5048,10 +5268,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--exclude-identity-keys", type=Path, default=None,
         help=(
-            "an exclusions.txt written by qd-prep containment (tools/containment_scan.py), "
-            "with its attestation.json beside it: those train rows leave the train split "
-            "before the replay draw (Fable's v5 decontamination rule). Refused unless the "
-            "attestation is CLEAN, for this corpus, and every key names a train row"
+            "REQUIRED for training builds: an exclusions.txt written by qd-prep containment "
+            "(tools/containment_scan.py), with its version-3 attestation.json beside it. Those "
+            "train rows leave the train split before the replay draw, and a bound "
+            "decontam_sidecar.json + examples.jsonl are written into the shard directory. "
+            "Refused unless the attestation is CLEAN, version 3, for this corpus, and every key "
+            "names a train row"
         ),
     )
     parser.add_argument(
@@ -5185,21 +5407,23 @@ def main(argv: list[str] | None = None) -> int:
         "adapter_visibility": args.adapter_visibility,
         "max_candidate_pairs": args.max_candidate_pairs,
         "purpose": args.purpose,
+        "model": args.model,
     }
     if args.ledger is None:
         run(**run_kwargs)
         return 0
 
-    if not MODEL_REF.exists():
+    ref_path = MODEL_REF if args.model == MODEL else model_ref_path(args.model)
+    if not ref_path.exists():
         raise SystemExit(
-            f"{MODEL_REF} is absent, so which revision of {MODEL} produced these numbers "
+            f"{ref_path} is absent, so which revision of {args.model} produced these numbers "
             "cannot be stated. A protocol naming no backbone identifies nothing; refusing "
             "to write a row rather than inventing one."
         )
     # Named so the row can carry it as well as be identified by it.
     recipe: dict[str, Any] = {
         "tool": "tools/real_tokenizer_pipeline.py",
-        "model": MODEL,
+        "model": args.model,
         "max_pairs": args.max_pairs,
         "blank_line_runs": bool(args.blank_line_runs),
         "rev": args.rev,
@@ -5318,7 +5542,7 @@ def main(argv: list[str] | None = None) -> int:
         # Protocol is frozen, so the real one is built from what the run measured.
         data_snapshot_hash="pending",
         tokenizer_hash="pending",
-        backbone_commit=MODEL_REF.read_text(encoding="utf-8").strip(),
+        backbone_commit=ref_path.read_text(encoding="utf-8").strip(),
         recipe_hash=hashlib.sha256(json.dumps(recipe, sort_keys=True).encode()).hexdigest(),
         seed=DataConfig().seed,
     )
