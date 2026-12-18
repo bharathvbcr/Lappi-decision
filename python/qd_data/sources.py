@@ -35,12 +35,14 @@ from .licences import (
     classify,
     private_only_reason,
 )
+from .target_manifest import DEFAULT_TARGET_MANIFEST, REQUIRED_BENCHMARK_SUITES
 
 __all__ = [
     "ALL_SOURCE_DOMAINS",
     "ALL_SOURCE_PROVENANCES",
     "AUDIT_ALLOWED_DOMAINS",
     "AUDIT_ALLOWED_PROVENANCES",
+    "AUDIT_DOMAINS",
     "AUDIT_PROFILE",
     "AUDIT_TASK_FAMILIES",
     "BENCHMARK_TARGET_PREFIX",
@@ -49,10 +51,12 @@ __all__ = [
     "DECISION_FAMILIES",
     "DECISION_POOL_OPT_INS",
     "DEFAULT_PROFILE",
+    "DEFAULT_TARGET_MANIFEST",
     "OWN_REPOS_SOURCE_ID",
     "PENDING_SHA256_PIN",
     "PINNED_SPLIT_KEY",
     "PROFILES",
+    "REQUIRED_BENCHMARK_SUITES",
     "SOURCES",
     "TASK_FAMILIES",
     "Reachability",
@@ -72,6 +76,7 @@ __all__ = [
 DEFAULT_PROFILE: Final[str] = "default"
 AUDIT_PROFILE: Final[str] = "audit"
 PROFILES: Final[tuple[str, ...]] = (DEFAULT_PROFILE, AUDIT_PROFILE)
+AUDIT_DOMAINS: Final[frozenset[str]] = frozenset({"code", "pr_review", "bug_fix", "security"})
 PENDING_SHA256_PIN: Final[str] = "PENDING_HUMAN_FETCH_APPROVAL"
 
 
@@ -195,6 +200,9 @@ class Source:
     #: False when a number measured on this source's upstream eval split cannot be
     #: reported for Lappi -- because that split is trained on.
     benchmark_reportable: bool = True
+    #: Domain tags classifying the corpus (e.g. ``"code"``, ``"pr_review"``, ``"bug_fix"``,
+    #: ``"security"``, ``"general"``, ``"career"``).
+    domains: tuple[str, ...] = ()
     #: Profiles that may admit this source (``"default"``, ``"audit"``).
     profiles: tuple[str, ...] = (DEFAULT_PROFILE,)
     #: ``(archive_filename, sha256_hex_or_pending)`` pins required before converting external
@@ -317,6 +325,7 @@ _COMMITPACKFT: Final[Source] = Source(
         "13 values (agpl-3.0, lgpl-2.1, unknown) are not permissive despite the "
         "card's prose, so rows are filtered individually -- see qd_data.licences"
     ),
+    domains=("code",),
     profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
 )
 
@@ -355,6 +364,7 @@ _GENERAL_SOURCES: Final[tuple[Source, ...]] = (
         ),
         pinned_splits=(("test", "train"), ("dev", "train"), ("validation", "val")),
         benchmark_reportable=False,
+        domains=("general",),
     ),
     Source(
         source_id="tau/commonsense_qa",
@@ -380,6 +390,7 @@ _GENERAL_SOURCES: Final[tuple[Source, ...]] = (
         ),
         pinned_splits=(("train", "train"), ("validation", "val")),
         benchmark_reportable=False,
+        domains=("general",),
     ),
 )
 
@@ -413,6 +424,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "cc-by-4.0, the most demanding admitted licence among its rows (lead 2026-10-03)"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general", "nli"),
     ),
     Source(
         source_id="tasksource/procedural-typed-decisions",
@@ -427,6 +439,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "two parquet files. Programmatically generated states with exact answers"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general", "synthetic"),
     ),
     Source(
         source_id="LocalLLaMA/typed-decisions",
@@ -442,6 +455,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "equals its label"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general",),
     ),
     Source(
         source_id="n4ze3m/typed-decisions-synth",
@@ -456,6 +470,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "enters only where the teacher's clear mode agrees with the gold label"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general", "synthetic"),
     ),
     Source(
         source_id="nvidia/HelpSteer2",
@@ -471,6 +486,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "the A/B order a seeded coin per prompt, gold by helpfulness (tie when equal)"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general", "chat"),
     ),
     Source(
         source_id="Mapika/decider/teacher_data",
@@ -486,6 +502,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "rows only; situations, custom_questions and teacher-disagreement rows are not read"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general",),
     ),
     # -- the share-alike set: the human's "Also share-alike (CC-BY-SA)" (bench session,
     # 2026-10-03) and "Download needed" to a list naming each file, revision, licence and size
@@ -513,6 +530,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "does not include it by default; a second share-alike source is a human call"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general",),
     ),
     Source(
         source_id="google/boolq",
@@ -532,6 +550,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "passage and question, so BoolQ validation stays reportable"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general", "qa"),
     ),
     Source(
         source_id="tals/vitaminc",
@@ -557,6 +576,7 @@ _DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "item's evidence and claim"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general", "nli"),
     ),
 )
 
@@ -583,6 +603,7 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "targets"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general", "nli"),
     ),
     Source(
         source_id="allenai/scirepeval",
@@ -598,6 +619,7 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "Its evaluation split and scirepeval_test configs are decontamination targets only"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("general",),
     ),
     Source(
         source_id="code-search-net/code_search_net",
@@ -618,6 +640,7 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "test/validation are decontamination targets only"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("code",),
         profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
     ),
     Source(
@@ -634,6 +657,7 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "splits are When2Call's eval, read only as decontamination targets (tool-heldout)"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("tools",),
     ),
     Source(
         source_id="Team-ACE/ToolACE",
@@ -648,6 +672,7 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "is undisclosed (a provider-terms risk carried to the model card)"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("tools",),
     ),
     *(
         Source(
@@ -664,18 +689,49 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
                 "Template-disjoint val; decontaminated against its pinned held-out targets"
             ),
             pinned_splits=_DECISION_POOL_SPLITS,
+            domains=domains,
         )
-        for source_id, generator, domain in (
-            ("lappi/synth-email", "crates/qd-prep/src/synth_email.rs", SourceDomain.CALLER_APP),
-            ("lappi/synth-jarvis", "crates/qd-prep/src/synth_jarvis.rs", SourceDomain.CALLER_APP),
-            ("lappi/synth-tools", "crates/qd-prep/src/synth_tools.rs", SourceDomain.TOOL_CALLING),
+        for source_id, generator, domain, domains in (
+            (
+                "lappi/synth-email",
+                "crates/qd-prep/src/synth_email.rs",
+                SourceDomain.CALLER_APP,
+                ("email", "synthetic"),
+            ),
+            (
+                "lappi/synth-jarvis",
+                "crates/qd-prep/src/synth_jarvis.rs",
+                SourceDomain.CALLER_APP,
+                ("jarvis", "synthetic"),
+            ),
+            (
+                "lappi/synth-tools",
+                "crates/qd-prep/src/synth_tools.rs",
+                SourceDomain.TOOL_CALLING,
+                ("tools", "synthetic"),
+            ),
             # devtype.route, by rule from DevType's own date grammar (ruling 2i, 2026-10-12).
-            ("lappi/synth-route", "crates/qd-prep/src/synth_tools.rs", SourceDomain.CALLER_APP),
+            (
+                "lappi/synth-route",
+                "crates/qd-prep/src/synth_tools.rs",
+                SourceDomain.CALLER_APP,
+                ("tools", "synthetic"),
+            ),
             # career.jd_*, Vani's job-posting triage, one family per slot (fixture.json v2).
-            ("lappi/synth-career", "crates/qd-prep/src/synth_career.rs", SourceDomain.CALLER_APP),
+            (
+                "lappi/synth-career",
+                "crates/qd-prep/src/synth_career.rs",
+                SourceDomain.CALLER_APP,
+                ("career", "synthetic"),
+            ),
             # form.field_select, form.field_input, career.skill_pick, career.bullet_relevance:
             # synthetic personas for the registration-2 families (ruling 2026-12-04, D1 and D5).
-            ("lappi/synth-form", "crates/qd-prep/src/synth_form.rs", SourceDomain.CALLER_APP),
+            (
+                "lappi/synth-form",
+                "crates/qd-prep/src/synth_form.rs",
+                SourceDomain.CALLER_APP,
+                ("form", "career", "synthetic"),
+            ),
         )
     ),
     Source(
@@ -695,6 +751,7 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "caller record is read"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("code", "own_repo"),
         profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
     ),
 )
@@ -721,6 +778,7 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
             "verify_archive_sha256_pins before conversion"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("pr_review", "code"),
         profiles=(AUDIT_PROFILE,),
         archive_sha256_pins=(
             ("Diff_Quality_Estimation.zip", PENDING_SHA256_PIN),
@@ -745,6 +803,7 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
             "by crates/qd-prep/src/convert_code.rs before pool construction"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("bug_fix", "code"),
         profiles=(AUDIT_PROFILE,),
     ),
     Source(
@@ -763,6 +822,7 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
             "strictly held out"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("security",),
         profiles=(AUDIT_PROFILE,),
     ),
     Source(
@@ -779,6 +839,7 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
             "crates/qd-prep/src/convert_inject.rs into the balanced security task family"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("security",),
         profiles=(AUDIT_PROFILE,),
     ),
     Source(
@@ -795,6 +856,7 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
             "control rows to form a balanced security task family"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
+        domains=("security",),
         profiles=(AUDIT_PROFILE,),
     ),
 )
@@ -837,6 +899,7 @@ SOURCES: Final[dict[str, Source]] = {
                 "each is joined pool_id -> pool -> commitpackft download (commit,new_file) "
                 "and admitted per row, refused when unresolved"
             ),
+            domains=("code",),
             profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
         ),
         *_GENERAL_SOURCES,
@@ -862,6 +925,7 @@ SOURCES: Final[dict[str, Source]] = {
                 "sha256 in data/pool/own-prose-v1/files.jsonl so the human can strike any"
             ),
             benchmark_reportable=False,
+            domains=("code", "own_repo"),
             profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
         ),
         Source(
@@ -880,6 +944,8 @@ SOURCES: Final[dict[str, Source]] = {
                 "Registered so it slots in when a human accepts the terms; nothing "
                 "depends on it"
             ),
+            domains=("pr_review", "code"),
+            profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
         ),
         Source(
             source_id="clinc/clinc_oos",
@@ -915,6 +981,7 @@ SOURCES: Final[dict[str, Source]] = {
                 "panel), so a Lappi CLINC150 number there is partly a training-set number"
             ),
             benchmark_reportable=False,
+            domains=("general", "intent"),
         ),
         Source(
             source_id="rajpurkar/squad_v2",
@@ -933,6 +1000,7 @@ SOURCES: Final[dict[str, Source]] = {
                 "validation 11,873 rows sha256 0560174ab095c5ac0a8c8dc8da05f1625453c45a77e4"
                 "ce9cabc6947ddfdd24cb"
             ),
+            domains=("general", "qa"),
         ),
         # -- registered so the refusal is explicit and computed, not folklore --
         Source(
@@ -977,6 +1045,8 @@ SOURCES: Final[dict[str, Source]] = {
             domain=SourceDomain.CODE_AUDIT,
             provenance=SourceProvenance.HUMAN_CURATED,
             evidence="Devign rehost, 27,318 rows, C-UDA: computational use only",
+            domains=("security", "code"),
+            profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
         ),
         Source(
             source_id="PolyAI/banking77",
@@ -1014,6 +1084,8 @@ SOURCES: Final[dict[str, Source]] = {
                 "10.5281/zenodo.6900648, cc-by-4.0, 4.82 GB -- a different host and a "
                 "different acquisition step, so it is not an HF source at all"
             ),
+            domains=("pr_review", "code"),
+            profiles=(DEFAULT_PROFILE, AUDIT_PROFILE),
         ),
         # -- refused general-decision candidates (plan 2026-09-28, replay table) --
         Source(
@@ -1286,8 +1358,9 @@ TASK_FAMILIES: Final[dict[str, TaskFamily]] = {
 }
 
 
-#: Task families added exclusively for the ``audit`` profile. Kept separate from
-#: :data:`TASK_FAMILIES` so default/v5/v6 builds see the exact same family table as before.
+#: Task families for the explicit ``audit`` profile (PR review, bug-fix review, and
+#: prompt-injection detection). Kept beside :data:`TASK_FAMILIES` so default/v5/v6 builds
+#: and their pinned snapshots do not shift when the audit profile is present.
 AUDIT_TASK_FAMILIES: Final[dict[str, TaskFamily]] = {
     f.family_id: f
     for f in (
@@ -1295,34 +1368,43 @@ AUDIT_TASK_FAMILIES: Final[dict[str, TaskFamily]] = {
             family_id="pr.diff_quality",
             source_id="zenodo/CodeReviewer",
             slot_kind=SlotKind.CHOICE,
-            description="Does this pull-request diff need a review comment or defect callout?",
+            description="Does this pull request diff hunk require a code review comment?",
         ),
         TaskFamily(
-            family_id="code.bug_fix_review",
+            family_id="pr.review_comment_match",
+            source_id="zenodo/CodeReviewer",
+            slot_kind=SlotKind.CHOICE,
+            description="Does this review comment address a real defect in the diff hunk?",
+        ),
+        TaskFamily(
+            family_id="pr.code_refinement",
+            source_id="zenodo/CodeReviewer",
+            slot_kind=SlotKind.CHOICE,
+            description="Does the revised code hunk resolve the pull request review comment?",
+        ),
+        TaskFamily(
+            family_id="swe.bug_fix_review",
             source_id="nebius/SWE-rebench",
             slot_kind=SlotKind.CHOICE,
-            description=(
-                "Does this patch resolve the described software issue without introducing a "
-                "regression?"
-            ),
+            description="Does this patch resolve the reported issue?",
         ),
         TaskFamily(
             family_id="security.prompt_injection",
-            source_id="microsoft/llmail-inject-challenge",
-            slot_kind=SlotKind.CHOICE,
-            description="Does this untrusted message attempt a prompt injection?",
-        ),
-        TaskFamily(
-            family_id="security.prompt_injection_deepset",
             source_id="deepset/prompt-injections",
             slot_kind=SlotKind.CHOICE,
-            description="Does this user prompt attempt a prompt injection?",
+            description="Does this input contain a prompt injection attempt?",
         ),
         TaskFamily(
-            family_id="security.prompt_injection_gandalf",
+            family_id="security.llmail_injection",
+            source_id="microsoft/llmail-inject-challenge",
+            slot_kind=SlotKind.CHOICE,
+            description="Does this email payload contain an indirect prompt injection attempt?",
+        ),
+        TaskFamily(
+            family_id="security.gandalf_injection",
             source_id="Lakera/gandalf_ignore_instructions",
             slot_kind=SlotKind.CHOICE,
-            description="Does this prompt attempt to override prior instructions?",
+            description="Does this prompt attempt to override system instructions?",
         ),
     )
 }
@@ -1330,7 +1412,7 @@ AUDIT_TASK_FAMILIES: Final[dict[str, TaskFamily]] = {
 
 def _validate_profile(profile: str) -> str:
     if profile not in PROFILES:
-        raise ValueError(f"unknown profile {profile!r}; valid profiles: {PROFILES}")
+        raise ValueError(f"unknown source profile {profile!r}; known: {PROFILES}")
     return profile
 
 
@@ -1340,41 +1422,52 @@ def _is_sha256_hex(digest: str) -> bool:
 
 def verify_archive_sha256_pins(
     source_id: str,
-    archive_dir: Path,
+    actual_hashes_or_dir: Path | Mapping[str, str],
     pins_override: Mapping[str, str] | None = None,
 ) -> dict[str, str]:
     """Verify every pinned archive file for ``source_id`` against its recorded sha256.
 
-    Refuses any source with no recorded pins, any pin still set to :data:`PENDING_SHA256_PIN`
-    or not a 64-char lowercase hex sha256, any missing archive file, or any digest mismatch.
-    Returns ``{filename: sha256_hex}`` on success.
+    Accepts either a directory ``Path`` containing the downloaded archives (hashed on disk) or a
+    ``Mapping[filename, sha256_hex]`` of precomputed digests. Refuses any source with no recorded
+    pins, any pin still set to :data:`PENDING_SHA256_PIN` or not a 64-char lowercase hex sha256,
+    any missing archive file/digest, or any digest mismatch. Returns ``{filename: sha256_hex}``.
     """
     source = source_by_id(source_id)
     pins: dict[str, str] = dict(source.archive_sha256_pins)
     if pins_override is not None:
         pins.update(pins_override)
     if not pins:
-        raise ValueError(f"source {source_id!r} has no archive_sha256_pins to verify")
+        raise ValueError(f"{source_id}: source declares no archive_sha256_pins")
     verified: dict[str, str] = {}
     for filename, expected in sorted(pins.items()):
-        if expected == PENDING_SHA256_PIN or not _is_sha256_hex(expected):
+        if expected == PENDING_SHA256_PIN:
             raise ValueError(
-                f"{source_id} archive {filename!r} pin is not a recorded lowercase sha256 "
-                f"({expected!r}); fetch requires explicit human approval and recorded sha256 pins"
+                f"{source_id}: archive {filename!r} is awaiting explicit human fetch approval "
+                "and a recorded sha256 pin before conversion"
             )
-        path = archive_dir / filename
-        if not path.is_file():
-            raise FileNotFoundError(
-                f"{source_id} pinned archive {filename!r} not found at {path}"
+        if not _is_sha256_hex(expected):
+            raise ValueError(
+                f"{source_id}: archive {filename!r} pin {expected!r} is not a 64-char sha256 hex"
             )
-        h = hashlib.sha256()
-        with path.open("rb") as fh:
-            for chunk in iter(lambda: fh.read(1 << 20), b""):
-                h.update(chunk)
-        got = h.hexdigest()
+        if isinstance(actual_hashes_or_dir, Path):
+            path = actual_hashes_or_dir / filename
+            if not path.is_file():
+                raise FileNotFoundError(
+                    f"{source_id}: pinned archive {filename!r} not found at {path}"
+                )
+            h = hashlib.sha256()
+            with path.open("rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            got = h.hexdigest()
+        else:
+            actual = actual_hashes_or_dir.get(filename)
+            if actual is None:
+                raise ValueError(f"{source_id}: missing archive digest for {filename!r}")
+            got = actual.lower()
         if got != expected:
             raise ValueError(
-                f"{source_id} archive {filename!r} sha256 mismatch: expected {expected}, got {got}"
+                f"{source_id}: archive {filename!r} sha256 mismatch: expected {expected}, got {got}"
             )
         verified[filename] = got
     return verified

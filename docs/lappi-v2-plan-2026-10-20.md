@@ -279,6 +279,37 @@ the first scope still change Vani's pinned fixture (`fixtures/caller/career-jd-t
 **Excluded:** WebLINX, CommitBench, Fliar and unlistedcareers postings (non-commercial), and the
 keeper-security form set (proprietary).
 
+### Audit corpus acquisition track (PR review, bug-fix, and security)
+
+To train Lappi on pull request review, bug-fix verification, and prompt-injection detection
+without dilution from the 21 non-audit general, career, email, and chat sources, an explicit
+`audit` source profile (`DataConfig(profile="audit")` / `admitted_sources(profile="audit")`)
+scopes admission to code, PR review, bug-fix, and security corpora while leaving default, Vani,
+v5, and v6 builds and their pinned snapshot hashes untouched.
+
+**Target task families (all `choice` slots; no `schema_version: 2` bump):**
+
+| Family | Source | Licence | Acquisition / Converter |
+| --- | --- | --- | --- |
+| `pr.diff_quality`, `pr.review_comment_match`, `pr.code_refinement` | `zenodo/CodeReviewer` (DOI `10.5281/zenodo.6900648`, 4.82 GB) | `cc-by-4.0` (data; CodeBERT code repo is MIT) | Zenodo archive fetch with recorded sha256 pins (`verify_archive_sha256_pins`) |
+| `swe.bug_fix_review` | `nebius/SWE-rebench` (27,878 rows, 245 MB) | `cc-by-4.0`, per-row `license_name` | `qd-prep convert --pool swe-rebench` (`convert_code.rs`) |
+| `security.prompt_injection`, `security.llmail_injection`, `security.gandalf_injection` | `deepset/prompt-injections` (`apache-2.0`), `microsoft/llmail-inject-challenge` (`mit`), `Lakera/gandalf_ignore_instructions` (`mit`) | `apache-2.0` / `mit` | `qd-prep convert --pool injections` + balanced benign control pairing (`convert_inject.rs`) |
+
+**Held-out evaluation doors for the audit track (rule 3, never trained on; `AUDIT/data-licence-survey-2026-10-06.md`):**
+- `princeton-nlp/SWE-bench` (dev/test/train), `princeton-nlp/SWE-bench_Lite` (dev/test), and `czlll/Loc-Bench_V1` (test) — enforced by `instance_id` exclusion and n-gram containment decontamination in `crates/qd-prep/src/convert_code.rs`.
+- Defects4J, BugsInPy, and GitBug-Java — held out for bug-fix evaluation.
+- BIPIA — held out for prompt-injection evaluation.
+- CodeSearchNet test and validation splits.
+- `nuprl/AgentPack` remains `GATED` (unverified per-row licences) and `google/code_x_glue_cc_defect_detection` remains refused under `c-uda` (`NEEDS_HUMAN_CALL`) unless a human explicitly overrides them with a recorded justification.
+
+**Human fetch approval checklist (gates before any audit corpus conversion):**
+1. **Explicit fetch sign-off:** Human approves the consolidated fetch list (dataset ID/DOI, revision, licence, and byte size) before any external archive is downloaded, matching `AUDIT/data-licence-survey-2026-10-06.md`.
+2. **Recorded sha256 archive pins:** Every downloaded archive (including Zenodo `Diff_Quality_Estimation.zip`, `Code_Refinement.zip`, and `Comment_Generation.zip`) has its sha256 digest recorded in `python/qd_data/sources.py` / the pinned fetch record and verified (`verify_archive_sha256_pins`) before conversion.
+3. **Default-deny per-row licence parity:** Every row passes the mirrored licence gate (`python/qd_data/licences.py` and `crates/qd-prep/src/convert_licence.rs`, verified by `convert_licence_parity.rs`). Unverified, ambiguous (`BSD License`), copyleft, and non-commercial rows are refused and counted.
+4. **Adapter visibility gate:** `AdapterVisibility.PUBLIC` continues to block share-alike and research-only rows from published adapters (`python/qd_data/licences.py`).
+5. **Balanced security manifest:** Injection-only sources (`microsoft/llmail-inject-challenge`, `Lakera/gandalf_ignore_instructions`) are paired with benign control rows via `convert_inject.rs`, and the resulting manifest records explicit `benign` and `injection` class counts before pool admission.
+6. **Decontamination verification:** `swe-rebench` conversion confirms zero surviving `instance_id` overlap and zero containment hits against SWE-bench, SWE-bench-Lite, and Loc-Bench.
+
 **Gates before any real-row pool build.** Each ships with a test that fails against the code
 before it.
 1. **Content-level leakage door.** Vani exports owner-labelled posting keys plus normalised-text

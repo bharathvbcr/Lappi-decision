@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Final
 
 from .config import DataConfig
-from .licences import admit_licence_for
+from .licences import AdapterVisibility, admit_licence_for
 from .loaders import ClincRow, CsqaRow, MmluRow
 from .mixture import RowRefused, _request, _row, clinc_keys, refuse_benchmark_target_row
 from .render import DEFAULT_CAPS, DeterministicRng
@@ -178,12 +178,20 @@ def _require_key(value: str, *, reason_code: str, what: str) -> str:
 # -- cais/mmlu ---------------------------------------------------------------
 
 
-def rewrite_mmlu(raw: MmluRow, *, family_id: str, index: int, config: DataConfig) -> DataRow:
+def rewrite_mmlu(
+    raw: MmluRow,
+    *,
+    family_id: str,
+    index: int,
+    config: DataConfig,
+    visibility: AdapterVisibility | None = None,
+) -> DataRow:
     """One MMLU question. The answer is the option text, never its letter."""
     source = source_by_id("cais/mmlu")
+    vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
         source.declared_licence,
-        visibility=config.adapter_visibility,
+        visibility=vis,
         config=config.licence,
         source=source.source_id,
         source_id=source.source_id,
@@ -235,12 +243,20 @@ def rewrite_mmlu(raw: MmluRow, *, family_id: str, index: int, config: DataConfig
 # -- tau/commonsense_qa ------------------------------------------------------
 
 
-def rewrite_csqa(raw: CsqaRow, *, family_id: str, index: int, config: DataConfig) -> DataRow:
+def rewrite_csqa(
+    raw: CsqaRow,
+    *,
+    family_id: str,
+    index: int,
+    config: DataConfig,
+    visibility: AdapterVisibility | None = None,
+) -> DataRow:
     """One CommonsenseQA question. The unlabelled test split is refused, counted."""
     source = source_by_id("tau/commonsense_qa")
+    vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
         source.declared_licence,
-        visibility=config.adapter_visibility,
+        visibility=vis,
         config=config.licence,
         source=source.source_id,
         source_id=source.source_id,
@@ -414,6 +430,7 @@ def rewrite_clinc_two_stage(
     index: int,
     config: DataConfig,
     domain_map: ClincDomainMap,
+    visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     """One CLINC utterance as a stage-1 or a stage-2 question.
 
@@ -422,9 +439,10 @@ def rewrite_clinc_two_stage(
     split whichever CLINC family asks about it.
     """
     source = source_by_id("clinc/clinc_oos")
+    vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
         source.declared_licence,
-        visibility=config.adapter_visibility,
+        visibility=vis,
         config=config.licence,
         source=source.source_id,
         source_id=source.source_id,

@@ -29,8 +29,8 @@
 //! struck path, a nested repository's path, or a blob of a held-out repository), `secret_like` (a
 //! credential-shaped string in the diff, by `qd_runtime::caller_record::secret_like_prefix`),
 //! `empty_diff`, `context_over_bound` (a diff past [`decisions::MAX_CONTEXT_BYTES`], the
-//! 131,072-byte bound), `context_not_utf8`, `unassigned_code_point`, `repo_cap` and
-//! `exact_duplicate`. `context_not_utf8` departs from the ruling's "invalid UTF-8 is not a drop
+//! 131,072-byte bound), `context_not_utf8`, `unassigned_code_point`, `repo_cap`,
+//! `exact_duplicate` and `conflicting_duplicate_label`. `context_not_utf8` departs from the ruling's "invalid UTF-8 is not a drop
 //! rule": a pool row is a JSON string, which cannot hold bytes that are not UTF-8, and lossy
 //! conversion would train a byte string the app never sends. It is the departure, counted, and
 //! upheld in `AUDIT/board-sweep-2026-10-13/fable-commit-type-utf8-ruling.md` (2026-10-14): a
@@ -38,8 +38,9 @@
 //!
 //! **Caps.** At most [`PER_REPO_CAP`] rows per repository, drawn in a seeded order among the rows
 //! that passed every other rule (DevCouncil and scholarlm are 67% of the supply). Val is a seeded
-//! 5% of commits, within the train repositories; `group_key` is the commit. Amendment 2 is met by
-//! reporting every count split by agent-authored (a `Co-Authored-By` trailer) and human-authored.
+//! 5% of repositories, drawn once per repository slug; `group_key` is the canonical repository
+//! slug. Amendment 2 is met by reporting every count split by agent-authored (a `Co-Authored-By`
+//! trailer) and human-authored.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -354,6 +355,21 @@ pub fn candidates(
     candidates_capped(view, seed, PER_REPO_CAP, heldout_blobs)
 }
 
+/// Deduplication state for a diff context hash.
+enum SeenDiff {
+    /// First commit seen for this diff context; may be retroactively dropped if a later commit
+    /// shares the diff with a different conventional-commit label.
+    Kept {
+        gold: usize,
+        out_idx: usize,
+        repo_idx: usize,
+        agent: bool,
+    },
+    /// At least two commits shared this diff with different labels; every commit with this diff
+    /// is dropped and counted under `conflicting_duplicate_label`.
+    Conflicting,
+}
+
 /// [`candidates`] with the per-repository cap named (tests use a small one).
 pub fn candidates_capped(
     view: &View,
@@ -364,14 +380,21 @@ pub fn candidates_capped(
     for t in &view.train {
         refuse_producer(view, t)?;
     }
-    let mut out: Vec<Candidate> = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut per_repo = serde_json::Map::new();
+    let mut out: Vec<Option<Candidate>> = Vec::new();
+    let mut kept_total = 0usize;
+    let mut seen: BTreeMap<String, SeenDiff> = BTreeMap::new();
+    let mut tallies: Vec<(&TrainRepo, &'static str, Tally)> = Vec::with_capacity(view.train.len());
     let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
-    for t in &view.train {
-        let mut tally = Tally::default();
+    for (repo_idx, t) in view.train.iter().enumerate() {
+        let split = if decisions::unit_draw(seed, &["commit-type-val", &t.slug]) < VAL_SHARE {
+            "val"
+        } else {
+            "train"
+        };
+        tallies.push((t, split, Tally::default()));
         let mut eligible: Vec<(String, Option<String>, String, usize, bool)> = Vec::new();
         for (sha, parent, message) in commits(&view.code_root, t)? {
+            let tally = &mut tallies[repo_idx].2;
             tally.commits += 1;
             let agent = is_agent_authored(&message);
             match prefix_of(&message) {
@@ -385,10 +408,9 @@ pub fn candidates_capped(
         }
         // Seeded order: the cap keeps the first PER_REPO_CAP that pass every other rule.
         eligible.sort_by_key(|(sha, ..)| decisions::keyed(seed, &["commit-type", &t.slug, sha]));
-        let mut taken = 0usize;
         for (sha, parent, _message, gold, agent) in eligible {
-            if taken >= per_repo_cap {
-                tally.drop("repo_cap", agent);
+            if tallies[repo_idx].2.kept >= per_repo_cap {
+                tallies[repo_idx].2.drop("repo_cap", agent);
                 continue;
             }
             // The human's struck paths, nested repositories (admitted, excluded or held out) and
@@ -407,46 +429,81 @@ pub fn candidates_capped(
                 }
             }
             if let Some(reason) = refusal {
-                tally.drop(reason, agent);
+                tallies[repo_idx].2.drop(reason, agent);
                 continue;
             }
             let Some(bytes) = diff_bytes(&view.code_root, t, &sha, parent.as_deref())? else {
-                tally.drop("context_over_bound", agent);
+                tallies[repo_idx].2.drop("context_over_bound", agent);
                 continue;
             };
             let Ok(context) = String::from_utf8(bytes) else {
-                tally.drop("context_not_utf8", agent);
+                tallies[repo_idx].2.drop("context_not_utf8", agent);
                 continue;
             };
             if context.trim().is_empty() {
-                tally.drop("empty_diff", agent);
+                tallies[repo_idx].2.drop("empty_diff", agent);
                 continue;
             }
             if let Some(refusal) = crate::code_screen::screen_code(&context) {
-                tally.drop(refusal.reason(), agent);
+                tallies[repo_idx].2.drop(refusal.reason(), agent);
                 continue;
             }
             if crate::pyunicode::check_assigned(&context).is_err() {
-                tally.drop("unassigned_code_point", agent);
+                tallies[repo_idx].2.drop("unassigned_code_point", agent);
                 continue;
             }
-            let digest = sha256_hex(format!("{gold}\u{1f}{context}").as_bytes());
-            if !seen.insert(digest) {
-                tally.drop("exact_duplicate", agent);
-                continue;
+            let digest = sha256_hex(context.as_bytes());
+            match seen.get(&digest) {
+                Some(SeenDiff::Kept {
+                    gold: prev_gold, ..
+                }) if *prev_gold == gold => {
+                    tallies[repo_idx].2.drop("exact_duplicate", agent);
+                    continue;
+                }
+                Some(SeenDiff::Kept {
+                    gold: prev_gold,
+                    out_idx: prev_out_idx,
+                    repo_idx: prev_repo_idx,
+                    agent: prev_agent,
+                }) => {
+                    let (prev_gold, prev_out_idx, prev_repo_idx, prev_agent) =
+                        (*prev_gold, *prev_out_idx, *prev_repo_idx, *prev_agent);
+                    seen.insert(digest, SeenDiff::Conflicting);
+                    out[prev_out_idx] = None;
+                    kept_total -= 1;
+                    let prev_tally = &mut tallies[prev_repo_idx].2;
+                    prev_tally.kept -= 1;
+                    if prev_agent {
+                        prev_tally.kept_agent -= 1;
+                    } else {
+                        prev_tally.kept_human -= 1;
+                    }
+                    prev_tally.drop("conflicting_duplicate_label", prev_agent);
+                    if let Some(count) = by_type.get_mut(KNOWN_TYPES[prev_gold]) {
+                        *count -= 1;
+                        if *count == 0 {
+                            by_type.remove(KNOWN_TYPES[prev_gold]);
+                        }
+                    }
+                    tallies[repo_idx]
+                        .2
+                        .drop("conflicting_duplicate_label", agent);
+                    continue;
+                }
+                Some(SeenDiff::Conflicting) => {
+                    tallies[repo_idx]
+                        .2
+                        .drop("conflicting_duplicate_label", agent);
+                    continue;
+                }
+                None => {}
             }
-            let split =
-                if decisions::unit_draw(seed, &["commit-type-val", &t.slug, &sha]) < VAL_SHARE {
-                    "val"
-                } else {
-                    "train"
-                };
             let c = Candidate {
                 id: format!("commit-type:{}:{}", t.slug, &sha[..12]),
                 source_id: SOURCE,
                 family_id: FAMILY.to_owned(),
                 stratum: format!("{FAMILY}/{}", KNOWN_TYPES[gold]),
-                group_key: format!("{}@{sha}", t.slug),
+                group_key: t.slug.clone(),
                 licence: LICENCE.to_owned(),
                 context,
                 question: String::new(),
@@ -462,7 +519,17 @@ pub fn candidates_capped(
                     t.repo, c.id
                 ));
             }
-            taken += 1;
+            let out_idx = out.len();
+            seen.insert(
+                digest,
+                SeenDiff::Kept {
+                    gold,
+                    out_idx,
+                    repo_idx,
+                    agent,
+                },
+            );
+            let tally = &mut tallies[repo_idx].2;
             tally.kept += 1;
             if agent {
                 tally.kept_agent += 1;
@@ -470,22 +537,28 @@ pub fn candidates_capped(
                 tally.kept_human += 1;
             }
             *by_type.entry(KNOWN_TYPES[gold]).or_default() += 1;
-            out.push(c);
-            if out.len() > MAX_ROWS {
+            out.push(Some(c));
+            kept_total += 1;
+            if kept_total > MAX_ROWS {
                 return Err(format!("more than {MAX_ROWS} rows; refusing"));
             }
         }
+    }
+    let mut per_repo = serde_json::Map::new();
+    for (t, split, tally) in tallies {
         per_repo.insert(
             t.repo.clone(),
             json!({
-                "slug": t.slug, "head": t.head, "commits": tally.commits, "kept": tally.kept,
-                "kept_agent_authored": tally.kept_agent, "kept_human_authored": tally.kept_human,
-                "dropped": tally.drops, "dropped_agent_authored": tally.drops_agent,
+                "slug": t.slug, "head": t.head, "split": split, "commits": tally.commits,
+                "kept": tally.kept, "kept_agent_authored": tally.kept_agent,
+                "kept_human_authored": tally.kept_human, "dropped": tally.drops,
+                "dropped_agent_authored": tally.drops_agent,
                 "dropped_human_authored": tally.drops_human,
                 "prefixes_outside_known_types": tally.other_types,
             }),
         );
     }
+    let out: Vec<Candidate> = out.into_iter().flatten().collect();
     let report = json!({
         "per_repo": per_repo,
         "kept_by_type": by_type,
@@ -552,7 +625,8 @@ pub fn build_from_view(
             "state": "not_run",
             "reason": "no target set exists for this family: its held-out eval is the held-out \
                        repositories' commit history, which this command never reads (rule 3). \
-                       Exact-content duplicates are dropped (`exact_duplicate`).",
+                       Exact-content duplicates are dropped (`exact_duplicate`) and identical \
+                       diffs with conflicting labels are dropped whole (`conflicting_duplicate_label`).",
         },
         "allocation": pool::allocation(false, "candidates: no cap table has drawn from these \
                  rows; the v6 allocation over every pool decides what enters a mixture, and the \
@@ -710,5 +784,133 @@ mod tests {
         assert_eq!(dropped["pii_email"], 1);
         assert_eq!(dropped["pii_phone"], 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identical_diffs_with_conflicting_labels_are_both_dropped_and_counted() {
+        use std::fs;
+        use std::process::Command;
+
+        let dir =
+            std::env::temp_dir().join(format!("qd-prep-ct-conflict-unit-{}", std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(&dir).unwrap();
+
+        let run_git = |repo: &Path, args: &[&str]| -> String {
+            let out = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Unit",
+                    "-c",
+                    "user.email=unit@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                    "-c",
+                    "core.autocrlf=false",
+                ])
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_DATE", "2026-03-01T12:00:00+00:00")
+                .env("GIT_COMMITTER_DATE", "2026-03-01T12:00:00+00:00")
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+
+        let mk_repo = |name: &str, slug: &str| -> std::path::PathBuf {
+            let r = dir.join(name);
+            fs::create_dir_all(&r).unwrap();
+            run_git(&r, &["init", "-q"]);
+            run_git(
+                &r,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    &format!("https://github.com/{slug}.git"),
+                ],
+            );
+            r
+        };
+
+        // Two repos with an identical root commit diff (`same.txt` -> "hello\n") but different
+        // conventional prefixes (`feat:` vs `fix:`), plus an identical diff with the same prefix
+        // (`docs:`) and one unique commit (`chore:`) that must survive.
+        let r1 = mk_repo("r1", "bharathvbcr/r1");
+        fs::write(r1.join("same.txt"), b"hello\n").unwrap();
+        run_git(&r1, &["add", "same.txt"]);
+        run_git(&r1, &["commit", "-q", "-m", "feat: add hello"]);
+        fs::write(r1.join("dup.txt"), b"dup\n").unwrap();
+        run_git(&r1, &["add", "dup.txt"]);
+        run_git(&r1, &["commit", "-q", "-m", "docs: add dup"]);
+        fs::write(r1.join("unique.txt"), b"unique\n").unwrap();
+        run_git(&r1, &["add", "unique.txt"]);
+        run_git(&r1, &["commit", "-q", "-m", "chore: unique"]);
+        let h1 = run_git(&r1, &["rev-parse", "HEAD"]);
+
+        let r2 = mk_repo("r2", "bharathvbcr/r2");
+        fs::write(r2.join("same.txt"), b"hello\n").unwrap();
+        run_git(&r2, &["add", "same.txt"]);
+        run_git(&r2, &["commit", "-q", "-m", "fix: add hello"]);
+        fs::write(r2.join("dup.txt"), b"dup\n").unwrap();
+        run_git(&r2, &["add", "dup.txt"]);
+        run_git(&r2, &["commit", "-q", "-m", "docs: add dup again"]);
+        let h2 = run_git(&r2, &["rev-parse", "HEAD"]);
+
+        let view = View {
+            code_root: dir.clone(),
+            all_repos: vec!["r1".into(), "r2".into()],
+            train: vec![
+                TrainRepo {
+                    repo: "r1".into(),
+                    slug: "bharathvbcr/r1".into(),
+                    head: h1,
+                },
+                TrainRepo {
+                    repo: "r2".into(),
+                    slug: "bharathvbcr/r2".into(),
+                    head: h2,
+                },
+            ],
+            heldout: vec![],
+            struck: vec![],
+        };
+
+        let (rows, report) = candidates_capped(&view, 7, 10, &BTreeSet::new()).unwrap();
+        // Both conflicting `same.txt` commits dropped; one `dup.txt` kept and one dropped as
+        // `exact_duplicate`; `unique.txt` kept.
+        assert_eq!(rows.len(), 2, "{report}");
+        assert!(rows.iter().all(|c| !c.context.contains("same.txt")));
+        assert_eq!(
+            report["per_repo"]["r1"]["dropped"]["conflicting_duplicate_label"], 1,
+            "{report}"
+        );
+        assert_eq!(
+            report["per_repo"]["r2"]["dropped"]["conflicting_duplicate_label"], 1,
+            "{report}"
+        );
+        assert_eq!(
+            report["per_repo"]["r2"]["dropped"]["exact_duplicate"], 1,
+            "{report}"
+        );
+        assert_eq!(report["per_repo"]["r1"]["kept"], 2, "{report}");
+        assert_eq!(report["per_repo"]["r2"]["kept"], 0, "{report}");
+        assert!(report["kept_by_type"].get("feat").is_none(), "{report}");
+        assert!(report["kept_by_type"].get("fix").is_none(), "{report}");
+        assert_eq!(report["kept_by_type"]["docs"], 1, "{report}");
+        assert_eq!(report["kept_by_type"]["chore"], 1, "{report}");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

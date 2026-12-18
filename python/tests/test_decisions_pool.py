@@ -206,6 +206,50 @@ def test_a_pool_row_becomes_a_pinned_choice_row_with_its_question_in_the_context
     assert row.licence_id == "cc0-1.0"
 
 
+def test_own_commits_emits_canonical_unprefixed_repo_key() -> None:
+    config = pool_data_config()
+    for split_name in ("train", "val"):
+        raw = _row(
+            example_id=f"commit-type:bharathvbcr/DevCouncil:0123456789ab_{split_name}",
+            source_id="lappi/own-commits",
+            family_id="gitpulse.commit_type",
+            stratum="gitpulse.commit_type/feat",
+            split=split_name,
+            group_key="bharathvbcr/DevCouncil",
+            licence="owner-granted",
+            context="diff --git a/x.rs b/x.rs\n+fn x() {}\n",
+            slot_name="commit_type",
+            options=("feat", "fix", "refactor"),
+            gold_option="feat",
+        )
+        row = rewrite_typed_decision(
+            raw, family_id="gitpulse.commit_type", index=0, config=config
+        )
+        assert row.repo_key == "bharathvbcr/DevCouncil"
+        assert f"-{split_name}" not in row.repo_key
+        assert "@" not in row.repo_key
+        assert row.metadata[PINNED_SPLIT_KEY] == split_name
+        assert row.identity_key.startswith("bharathvbcr/DevCouncil::")
+    # Even a legacy slug@sha group_key is normalized to the canonical repository slug.
+    legacy = _row(
+        example_id="commit-type:bharathvbcr/DevCouncil:deadbeef0000",
+        source_id="lappi/own-commits",
+        family_id="gitpulse.commit_type",
+        stratum="gitpulse.commit_type/fix",
+        split="val",
+        group_key="bharathvbcr/DevCouncil@deadbeef0000",
+        licence="owner-granted",
+        context="diff --git a/y.rs b/y.rs\n+fn y() {}\n",
+        slot_name="commit_type",
+        options=("feat", "fix", "refactor"),
+        gold_option="fix",
+    )
+    legacy_row = rewrite_typed_decision(
+        legacy, family_id="gitpulse.commit_type", index=0, config=config
+    )
+    assert legacy_row.repo_key == "bharathvbcr/DevCouncil"
+
+
 def test_open_jev_abstain_gold_is_noul() -> None:
     raw = _row(gold_option=None, gold_noul=True)
     row = rewrite_typed_decision(

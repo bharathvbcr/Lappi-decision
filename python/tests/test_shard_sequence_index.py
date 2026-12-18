@@ -133,7 +133,9 @@ def test_a_two_slot_row_whose_span_collapses_keeps_its_choice_sequence(tmp_path:
     # One sequence per row: the choice. Before the fix every row was refused whole, so the
     # write had nothing left and raised.
     assert header.n_sequences == len(rows)
-    reader = ShardReader(out, config=config, repo_root=tmp_path)
+    reader = ShardReader(
+        out, manifest=tmp_path / "data" / "pool" / "train.json", config=config, repo_root=tmp_path
+    )
     assert reader.sequence_index is not None
     ordered = sorted(rows, key=lambda r: r.row_id)
     assert reader.sequence_index.sequences == tuple((r.row_id, CHOICE) for r in ordered)
@@ -182,7 +184,12 @@ def test_an_edited_index_is_refused_by_the_header_pin(tmp_path: Path) -> None:
     raw["sequences"][0], raw["sequences"][1] = raw["sequences"][1], raw["sequences"][0]
     path.write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ShardContractViolation, match="hashes to"):
-        ShardReader(out, config=config, repo_root=tmp_path)
+        ShardReader(
+            out,
+            manifest=tmp_path / "data" / "pool" / "train.json",
+            config=config,
+            repo_root=tmp_path,
+        )
 
 
 def test_the_index_hash_is_covered_by_the_shard_hash(tmp_path: Path) -> None:
@@ -203,7 +210,12 @@ def test_a_set_without_an_index_reports_slot_coverage_not_run(tmp_path: Path) ->
     header = ShardHeader.from_json({k: v for k, v in raw.items() if k != "shard_hash"})
     (out / HEADER_NAME).write_text(json.dumps(header.to_json()), encoding="utf-8")
     (out / SEQUENCE_INDEX_NAME).unlink()
-    reader = ShardReader(out, config=config, repo_root=tmp_path)
+    reader = ShardReader(
+        out,
+        manifest=tmp_path / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=tmp_path,
+    )
     assert reader.sequence_index is None
     assert isinstance(reader.slot_coverage, NotRun)
     assert json.loads((out / COVERAGE_NAME).read_text(encoding="utf-8"))["state"] == "ran"
@@ -248,9 +260,19 @@ def test_a_replay_shard_set_refuses_a_gold_row(tmp_path: Path) -> None:
 
 def test_a_replay_set_of_replay_rows_is_written_and_says_so(tmp_path: Path) -> None:
     _, config = _write_rows(tmp_path, _as_replay, replay=True)
-    reader = ShardReader(tmp_path / "shards", config=config, repo_root=tmp_path)
+    reader = ShardReader(
+        tmp_path / "shards",
+        manifest=tmp_path / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=tmp_path,
+    )
     assert reader.sequence_index is not None
     assert reader.sequence_index.role == REPLAY_ONLY
     _, config = _write_rows(tmp_path / "gold", lambda rows: rows)
-    gold = ShardReader(tmp_path / "gold" / "shards", config=config, repo_root=tmp_path / "gold")
+    gold = ShardReader(
+        tmp_path / "gold" / "shards",
+        manifest=tmp_path / "gold" / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=tmp_path / "gold",
+    )
     assert gold.sequence_index is not None and gold.sequence_index.role == GOLD_ROLE

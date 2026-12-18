@@ -251,7 +251,6 @@ class DataConfig:
             raise ValueError(
                 "allowed_provenances is empty: at least one provenance must be admitted"
             )
-
         if self.held_out_families is None:
             default_fams = (
                 AUDIT_DEFAULT_HELD_OUT_FAMILIES
@@ -362,6 +361,11 @@ class DataConfig:
             raise TypeError(
                 "refuse_task_holdout_content_overlap must be bool, got "
                 f"{type(self.refuse_task_holdout_content_overlap).__name__}"
+            )
+        if not isinstance(self.adapter_visibility, AdapterVisibility):
+            raise TypeError(
+                "adapter_visibility must be AdapterVisibility, got "
+                f"{type(self.adapter_visibility).__name__}"
             )
 
     @property

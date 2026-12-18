@@ -453,12 +453,10 @@ pub fn build_csn(
 }
 
 pub const SWE_REBENCH: &str = "nebius/SWE-rebench";
-pub const SWE_FAMILY: &str = "code.bug_fix_review";
-pub const SWE_QUESTION: &str =
-    "Does this patch resolve the described software issue without introducing a regression?";
-/// Longest issue description / patch kept when converting SWE-rebench into decision rows.
-pub const MAX_SWE_PROBLEM_BYTES: usize = 8_192;
-pub const MAX_SWE_PATCH_BYTES: usize = 16_384;
+pub const SWE_FAMILY: &str = "swe.bug_fix_review";
+pub const SWE_QUESTION: &str = "Does this patch resolve the reported issue?";
+pub const MAX_SWE_PROBLEM_BYTES: usize = 32 << 10;
+pub const MAX_SWE_PATCH_BYTES: usize = 64 << 10;
 pub const SWE_FILES: [&str; 3] = [
     "data/filtered-00000-of-00001.parquet",
     "data/test-00000-of-00002.parquet",
@@ -571,11 +569,11 @@ pub fn swe_rebench_filter(
             .collect::<serde_json::Map<_, _>>(),
         "parked": "a filtered view, not a pool: the localisation family needs each repository's \
                    tree at base_commit, which is not on this machine",
-        "licence_rule": "license_name through the Rust mirror of qd_data.licences: unambiguous \
-                         permissive display names (e.g. \"MIT License\", \"Apache License 2.0\", \
-                         \"BSD 3-Clause \\\"New\\\" or \\\"Revised\\\" License\") resolve to \
-                         their SPDX id; ambiguous names (\"BSD\", \"BSD License\") and copyleft \
-                         licences are refused",
+        "licence_rule": "license_name through the Rust mirror of qd_data.licences: registered \
+                         permissive display names (MIT License, Apache License 2.0, BSD 2/3-Clause \
+                         display names, ISC License, CC0 1.0 Universal) are admitted; ambiguous \
+                         ('BSD License'), 4-clause, copyleft, non-commercial, and unstated names \
+                         are refused",
     });
     let mut cb = serde_json::to_vec_pretty(&counts).map_err(|e| e.to_string())?;
     cb.push(b'\n');
@@ -591,35 +589,40 @@ pub fn swe_rebench_filter(
     ))
 }
 
-/// One admitted SWE-rebench issue/patch pair ready for decision-pool construction.
+/// One admitted SWE-rebench bug-fix instance.
 #[derive(Clone, Debug)]
 pub struct SweIssue {
     pub key: [u8; 32],
-    pub instance_id: String,
+    pub id: String,
     pub repo: String,
-    pub licence: String,
     pub problem_statement: String,
     pub patch: String,
+    pub licence: String,
 }
 
-/// Caps for converting SWE-rebench into a `code.bug_fix_review` decision pool.
+/// Caps for the SWE-rebench bug-fix review pool.
 #[derive(Clone, Copy, Debug)]
 pub struct SweCaps {
     pub max_issues_per_repo: usize,
     pub negatives_per_issue: usize,
 }
 
-fn swe_repo_from_row(r: &Value, instance_id: &str) -> String {
-    if let Some(repo) = convert::opt_str(r, "repo").filter(|s| !s.trim().is_empty()) {
-        return repo.trim().to_owned();
+fn swe_repo_from_row(r: &Value, instance_id: &str) -> Option<String> {
+    if let Some(repo) = convert::opt_str(r, "repo")
+        && !repo.trim().is_empty()
+    {
+        return Some(repo.trim().to_owned());
     }
-    if let Some((owner_repo, _)) = instance_id.rsplit_once('-') {
-        return owner_repo.replace("__", "/");
+    let prefix = instance_id.rsplit_once('-').map_or(instance_id, |(p, _)| p);
+    let (owner, name) = prefix.split_once("__")?;
+    if owner.is_empty() || name.is_empty() {
+        return None;
     }
-    instance_id.to_owned()
+    Some(format!("{owner}/{name}"))
 }
 
-/// Validate one SWE-rebench row for the `code.bug_fix_review` decision pool.
+/// Validate one SWE-rebench row through [`swe_verdict`] (eval-id exclusion + per-row licence)
+/// and extract the fields needed for the `swe.bug_fix_review` pool.
 pub fn swe_issue(
     seed: u64,
     r: &Value,
@@ -627,40 +630,40 @@ pub fn swe_issue(
     seen: &mut BTreeSet<String>,
 ) -> Result<SweIssue, String> {
     let licence = swe_verdict(r, excluded, seen)?;
-    let instance_id = convert::opt_str(r, "instance_id")
+    let id = convert::opt_str(r, "instance_id")
         .ok_or("malformed")?
         .to_owned();
+    let repo = swe_repo_from_row(r, &id).ok_or("missing_repo")?;
     let problem = convert::opt_str(r, "problem_statement")
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or("missing_problem_statement")?;
-    let patch = convert::opt_str(r, "patch")
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or("missing_patch")?;
+        .ok_or("empty_problem_statement")?;
     if problem.len() > MAX_SWE_PROBLEM_BYTES {
         return Err("problem_statement_too_long".into());
     }
+    let patch = convert::opt_str(r, "patch")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("empty_patch")?;
     if patch.len() > MAX_SWE_PATCH_BYTES {
         return Err("patch_too_long".into());
     }
-    let repo = swe_repo_from_row(r, &instance_id);
     Ok(SweIssue {
-        key: decisions::keyed(seed, &["swe-issue", &instance_id]),
-        instance_id,
+        key: decisions::keyed(seed, &["swe-issue", &id]),
+        id,
         repo,
-        licence,
         problem_statement: problem.to_owned(),
         patch: patch.to_owned(),
+        licence,
     })
 }
 
-fn swe_review_row(issue: &SweIssue, patch_src: &SweIssue, positive: bool) -> Row {
+fn swe_review_row(issue: &SweIssue, candidate: &SweIssue, positive: bool) -> Row {
     Row {
         id: if positive {
-            format!("swe:{}:pos", issue.instance_id)
+            format!("swe:{}:pos", issue.id)
         } else {
-            format!("swe:{}:neg:{}", issue.instance_id, patch_src.instance_id)
+            format!("swe:{}:neg:{}", issue.id, candidate.id)
         },
         source_id: SWE_REBENCH,
         family_id: SWE_FAMILY,
@@ -668,68 +671,60 @@ fn swe_review_row(issue: &SweIssue, patch_src: &SweIssue, positive: bool) -> Row
         group_key: issue.repo.clone(),
         licence: Some(issue.licence.clone()),
         context: format!(
-            "Repository: {}\n\nIssue:\n{}\n\nPatch:\n{}",
-            issue.repo, issue.problem_statement, patch_src.patch
+            "Issue ({}):\n{}\n\nPatch:\n{}",
+            issue.id, issue.problem_statement, candidate.patch
         ),
         question: SWE_QUESTION.to_owned(),
         slot_name: "resolves_issue",
         options: crate::convert_text::YES_NO.map(str::to_owned).to_vec(),
         gold: Gold::Option(if positive { 0 } else { 1 }),
         label_basis: if positive {
-            "swe_rebench_gold_patch"
+            "own_patch"
         } else {
-            "same_repo_other_issue_patch"
+            "same_repo_other_patch"
         },
     }
 }
 
-/// Pair each admitted SWE-rebench issue with its gold patch (yes) and same-repo other-issue
-/// patches (no), grouped by repository so splits are repository-disjoint.
+/// Emit repository-disjoint bug-fix review rows (positives + same-repo negative patches).
+/// Returns the number of admitted issues refused for want of a negative patch in the same repo.
 pub fn swe_rebench_rows(
     acc: &mut Acc<'_>,
     caps: SweCaps,
     repos: BTreeMap<String, Vec<SweIssue>>,
 ) -> Result<usize, String> {
     let seed = acc.cfg.seed;
-    let mut no_negatives = 0usize;
+    let mut no_negatives = 0;
     for (_repo, mut issues) in repos {
         issues.sort_by_key(|i| i.key);
         if issues.len() < 2 {
             no_negatives += issues.len();
             continue;
         }
-        for issue in issues.iter().take(caps.max_issues_per_repo) {
-            acc.offer(
-                SWE_REBENCH,
-                SWE_FAMILY,
-                Ok(swe_review_row(issue, issue, true)),
-            )?;
+        for q in issues.iter().take(caps.max_issues_per_repo) {
             let mut others: Vec<&SweIssue> = issues
                 .iter()
-                .filter(|other| {
-                    other.instance_id != issue.instance_id && other.patch != issue.patch
+                .filter(|f| {
+                    f.id != q.id && f.patch != q.patch && f.problem_statement != q.problem_statement
                 })
                 .collect();
-            others.sort_by_key(|other| {
-                decisions::keyed(
-                    seed,
-                    &["swe-negative", &issue.instance_id, &other.instance_id],
-                )
-            });
-            for other in others.into_iter().take(caps.negatives_per_issue) {
-                acc.offer(
-                    SWE_REBENCH,
-                    SWE_FAMILY,
-                    Ok(swe_review_row(issue, other, false)),
-                )?;
+            if others.is_empty() {
+                no_negatives += 1;
+                continue;
+            }
+            acc.offer(SWE_REBENCH, SWE_FAMILY, Ok(swe_review_row(q, q, true)))?;
+            others.sort_by_key(|f| decisions::keyed(seed, &["swe-negative", &q.id, &f.id]));
+            for f in others.into_iter().take(caps.negatives_per_issue) {
+                acc.offer(SWE_REBENCH, SWE_FAMILY, Ok(swe_review_row(q, f, false)))?;
             }
         }
     }
     Ok(no_negatives)
 }
 
-/// Build the `code.bug_fix_review` decision pool from `nebius/SWE-rebench` with per-row licence
-/// filtering and SWE-bench / SWE-bench_Lite / Loc-Bench overlap exclusion.
+/// Build the `swe.bug_fix_review` decision pool from `nebius/SWE-rebench`, applying `swe_verdict`
+/// (SWE-bench / SWE-bench-Lite / Loc-Bench instance-id exclusion + per-row licence gate) and
+/// text containment decontamination against `SWE_TARGETS`.
 pub fn build_swe_rebench(
     cfg: &Config,
     views: &Views,
@@ -754,26 +749,26 @@ pub fn build_swe_rebench(
         decisions::record_input(&mut digests, format!("target-rows/{dataset}/{file}"), got);
         per_target.insert(format!("{dataset}/{file}"), json!(excluded.len() - before));
     }
-    let mut tally = Tally::default();
+    let mut issues_tally = Tally::default();
     let mut seen = BTreeSet::new();
     let mut repos: BTreeMap<String, Vec<SweIssue>> = BTreeMap::new();
     for file in SWE_FILES {
         let got = convert::read_view(views.train_rows(SWE_REBENCH, file)?, |_, r| {
-            tally.offered += 1;
+            issues_tally.offered += 1;
             match swe_issue(cfg.seed, &r, &excluded, &mut seen) {
-                Err(reason) => tally.refuse(&reason),
+                Err(reason) => issues_tally.refuse(&reason),
                 Ok(issue) => {
-                    tally.kept += 1;
-                    *tally
+                    issues_tally.kept += 1;
+                    *issues_tally
                         .licence_admitted
                         .entry(issue.licence.clone())
                         .or_default() += 1;
                     repos.entry(issue.repo.clone()).or_default().push(issue);
                 }
             }
-            if tally.offered > convert::MAX_OFFERED {
+            if issues_tally.offered > convert::MAX_OFFERED {
                 return Err(format!(
-                    "more than {} SWE-rebench rows offered",
+                    "more than {} SWE-rebench rows",
                     convert::MAX_OFFERED
                 ));
             }
@@ -784,30 +779,28 @@ pub fn build_swe_rebench(
     let n_repos = repos.len();
     let mut acc = Acc::new(cfg);
     let no_negatives = swe_rebench_rows(&mut acc, caps, repos)?;
-    let target_specs: Vec<(String, &str, &str)> = SWE_TARGETS
+    let refs: Vec<(String, &str, &str)> = SWE_TARGETS
         .iter()
         .enumerate()
-        .map(|(i, (ds, f))| (format!("swe-target-{i}"), *ds, *f))
+        .map(|(idx, (dataset, file))| (format!("swe-target-{idx}"), *dataset, *file))
         .collect();
-    let refs: Vec<(&str, &str, &str)> = target_specs
-        .iter()
-        .map(|(n, ds, f)| (n.as_str(), *ds, *f))
-        .collect();
-    let (targets, td) = views.target_texts(&refs)?;
+    let target_specs: Vec<(&str, &str, &str)> =
+        refs.iter().map(|(n, d, f)| (n.as_str(), *d, *f)).collect();
+    let (targets, td) = views.target_texts(&target_specs)?;
     digests.extend(td);
     let facts = PoolFacts {
         name: "swe-rebench",
         licence_notes: BTreeMap::from([(
             SWE_REBENCH,
-            "per row: license_name checked through convert_licence (mirror of qd_data.licences); \
-             unverified, ambiguous, and copyleft licences are refused. All SWE-bench, \
-             SWE-bench_Lite, and Loc-Bench instance_ids are excluded before conversion"
+            "dataset cc-by-4.0; per-row license_name filtered through convert_licence mirror of \
+             qd_data.licences (unverified, ambiguous, copyleft, and non-commercial licences \
+             refused)"
                 .to_owned(),
         )]),
         caps: json!({
             "max_issues_per_repo": caps.max_issues_per_repo,
             "negatives_per_issue": caps.negatives_per_issue,
-            "issues": tally.json(),
+            "issues": issues_tally.json(),
             "issues_without_negatives": no_negatives,
             "repositories_with_admitted_issues": n_repos,
         }),
@@ -817,9 +810,10 @@ pub fn build_swe_rebench(
             "excluded_instance_ids_by_target": per_target,
         }),
         notes: json!({
-            "overlap_exclusion": "every instance_id overlapping SWE-bench (dev/test/train), \
-                SWE-bench_Lite (dev/test), or Loc-Bench_V1 (test) is dropped before row generation",
-            "negatives": "same-repository patches from distinct issues; repository-disjoint split",
+            "held_out_doors": "Every instance_id overlapping SWE-bench (dev/test/train), \
+                SWE-bench_Lite (dev/test), or Loc-Bench_V1 (test) is dropped before row pairing, \
+                and all six target splits are scanned for text containment",
+            "negatives": "same-repository other patches; split is repository-disjoint by group_key",
         }),
     };
     convert::build(acc, targets, digests, facts, threads)
@@ -1021,6 +1015,7 @@ mod tests {
                 .unwrap_err()
                 .starts_with("licence_needs_human_call")
         );
+        // Newly registered permissive display-name aliases are admitted.
         assert_eq!(
             swe_verdict(
                 &row("a__b-5", json!("Apache License 2.0")),
@@ -1045,43 +1040,112 @@ mod tests {
     }
 
     #[test]
-    fn swe_rebench_pool_pairs_gold_and_same_repo_negatives_and_splits_by_repo() {
-        let cfg = crate::convert::tests::cfg();
-        let excluded = BTreeSet::from(["org__repo-99".to_owned()]);
+    fn swe_rebench_pool_drops_eval_overlaps_refuses_unverified_licences_and_pairs_by_repo() {
+        let excluded = BTreeSet::from([
+            "django__django-100".to_owned(),
+            "sympy__sympy-200".to_owned(),
+            "loc__repo-300".to_owned(),
+        ]);
         let mut seen = BTreeSet::new();
-        let raw_rows = [
+        let mk = |id: &str, repo: &str, lic: Value, prob: &str, patch: &str| {
             json!({
-                "instance_id": "org__repo-1",
-                "repo": "org/repo",
-                "license_name": "Apache License 2.0",
-                "problem_statement": "Fix off-by-one bug in parser.",
-                "patch": "diff --git a/p.py b/p.py\n-return i\n+return i + 1\n"
-            }),
-            json!({
-                "instance_id": "org__repo-2",
-                "repo": "org/repo",
-                "license_name": "Apache License 2.0",
-                "problem_statement": "Handle empty input safely.",
-                "patch": "diff --git a/p.py b/p.py\n+if not x: return None\n"
-            }),
-            json!({
-                "instance_id": "org__repo-99",
-                "repo": "org/repo",
-                "license_name": "MIT License",
-                "problem_statement": "Excluded SWE-bench instance.",
-                "patch": "diff --git a/x.py b/x.py\n+pass\n"
-            }),
-        ];
-        let mut repos: BTreeMap<String, Vec<SweIssue>> = BTreeMap::new();
-        let mut refused = 0usize;
-        for r in &raw_rows {
-            match swe_issue(cfg.seed, r, &excluded, &mut seen) {
-                Ok(issue) => repos.entry(issue.repo.clone()).or_default().push(issue),
-                Err(_) => refused += 1,
-            }
-        }
-        assert_eq!(refused, 1);
+                "instance_id": id,
+                "repo": repo,
+                "license_name": lic,
+                "problem_statement": prob,
+                "patch": patch,
+            })
+        };
+        // Overlap with SWE-bench / SWE-bench-Lite / Loc-Bench is dropped.
+        assert_eq!(
+            swe_issue(
+                7,
+                &mk(
+                    "django__django-100",
+                    "django/django",
+                    json!("BSD 3-Clause \"New\" or \"Revised\" License"),
+                    "bug",
+                    "diff"
+                ),
+                &excluded,
+                &mut seen
+            )
+            .unwrap_err(),
+            "instance_in_swe_bench_lite_or_locbench"
+        );
+        assert_eq!(
+            swe_issue(
+                7,
+                &mk(
+                    "loc__repo-300",
+                    "loc/repo",
+                    json!("MIT License"),
+                    "bug",
+                    "diff"
+                ),
+                &excluded,
+                &mut seen
+            )
+            .unwrap_err(),
+            "instance_in_swe_bench_lite_or_locbench"
+        );
+        // Unverified / ambiguous licence is refused.
+        assert!(
+            swe_issue(
+                7,
+                &mk("org__app-1", "org/app", json!("BSD License"), "bug", "diff"),
+                &excluded,
+                &mut seen
+            )
+            .unwrap_err()
+            .starts_with("licence_needs_human_call")
+        );
+        // Admitted issues pair into repository-disjoint positive and negative rows.
+        let i1 = swe_issue(
+            7,
+            &mk(
+                "org__app-10",
+                "org/app",
+                json!("Apache License 2.0"),
+                "Fix crash on empty list",
+                "+if not xs: return []",
+            ),
+            &excluded,
+            &mut seen,
+        )
+        .unwrap();
+        let i2 = swe_issue(
+            7,
+            &mk(
+                "org__app-11",
+                "org/app",
+                json!("ISC License"),
+                "Fix off-by-one in parser",
+                "+idx += 1",
+            ),
+            &excluded,
+            &mut seen,
+        )
+        .unwrap();
+        let solo = swe_issue(
+            7,
+            &mk(
+                "other__solo-1",
+                "other/solo",
+                json!("MIT License"),
+                "Solo issue",
+                "+return True",
+            ),
+            &excluded,
+            &mut seen,
+        )
+        .unwrap();
+        let cfg = crate::convert::tests::cfg();
         let mut acc = Acc::new(&cfg);
+        let repos = BTreeMap::from([
+            ("org/app".to_owned(), vec![i1, i2]),
+            ("other/solo".to_owned(), vec![solo]),
+        ]);
         let no_neg = swe_rebench_rows(
             &mut acc,
             SweCaps {
@@ -1091,16 +1155,21 @@ mod tests {
             repos,
         )
         .unwrap();
-        assert_eq!(no_neg, 0);
+        assert_eq!(no_neg, 1);
         assert_eq!(acc.rows.len(), 4);
-        assert!(acc.rows.iter().all(|c| c.family_id == SWE_FAMILY));
-        assert!(acc.rows.iter().all(|c| c.group_key == "org/repo"));
-        let splits: BTreeSet<&str> = acc.rows.iter().map(|c| c.split).collect();
-        assert_eq!(splits.len(), 1);
+        assert!(acc.rows.iter().all(|r| r.group_key == "org/app"));
+        assert!(acc.rows.iter().all(|r| r.family_id == SWE_FAMILY));
         assert_eq!(
             acc.rows
                 .iter()
-                .filter(|c| crate::convert::gold_class(c) == "yes")
+                .filter(|r| crate::convert::gold_class(r) == "yes")
+                .count(),
+            2
+        );
+        assert_eq!(
+            acc.rows
+                .iter()
+                .filter(|r| crate::convert::gold_class(r) == "no")
                 .count(),
             2
         );
