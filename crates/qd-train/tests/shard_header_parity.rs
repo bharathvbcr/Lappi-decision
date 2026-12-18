@@ -215,3 +215,45 @@ fn the_purpose_is_covered_by_the_hash_and_its_vocabulary_is_closed() {
     empty["purpose"] = Value::from("");
     verifies(&empty);
 }
+
+const V6_DENSE_UNPACKED: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "render.py": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "model_architecture": "dense", "n_sequences": 3, "packed": false, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "9839e186dfdecfcd8434dd8d584ec2efc90a735b58c67126684c91a76e11adba", "split": "train", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 151936}"#;
+
+const V6_DENSE_PACKED: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "render.py": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "model_architecture": "dense", "n_sequences": 3, "packed": true, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "9839e186dfdecfcd8434dd8d584ec2efc90a735b58c67126684c91a76e11adba", "split": "train", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 151936}"#;
+
+#[test]
+fn dense_model_architecture_verifies_and_allows_packed_while_hybrid_refuses_packed() {
+    let unpacked = verifies(&parse(V6_DENSE_UNPACKED));
+    assert_eq!(unpacked.model_architecture, "dense");
+
+    let packed = verifies(&parse(V6_DENSE_PACKED));
+    assert_eq!(packed.model_architecture, "dense");
+
+    // Stripping model_architecture breaks shard_hash.
+    let mut stripped = parse(V6_DENSE_UNPACKED);
+    stripped
+        .as_object_mut()
+        .expect("object")
+        .remove("model_architecture");
+    refused(&stripped, "modified after it was written");
+
+    // SAFETY-2: packed=true is still refused for hybrid_gdn and legacy (empty) headers.
+    let mut hybrid_packed = parse(V6_DENSE_PACKED);
+    hybrid_packed["model_architecture"] = Value::from("hybrid_gdn");
+    refused(&hybrid_packed, "SAFETY-2");
+
+    let mut legacy_packed = parse(V5_EXCLUSIONS_ONLY);
+    legacy_packed["packed"] = Value::from(true);
+    refused(&legacy_packed, "SAFETY-2");
+
+    // Unknown or non-string model_architecture is refused.
+    for (value, needle) in [
+        (Value::from("moe"), "is not one of"),
+        (Value::from(42), "not a string"),
+        (Value::Null, "not a string"),
+    ] {
+        let mut bad = parse(V6_DENSE_UNPACKED);
+        bad["model_architecture"] = value;
+        refused(&bad, needle);
+    }
+}
+

@@ -82,6 +82,7 @@ __all__ = [
     "NO_SPAN",
     "REMAP_FORMAT",
     "SHARD_FORMAT",
+    "SHARD_MODEL_ARCHITECTURES",
     "SLOT_CHOICE",
     "SLOT_LM",
     "SLOT_SCORE",
@@ -144,6 +145,12 @@ TOKEN_DTYPE: Final[str] = "uint32"
 #: mixture's R1 bound, so no run that keeps weights may read it. A closed vocabulary: a header
 #: naming another purpose is refused, as an unknown ``span_collapse_policy`` is.
 SHARD_PURPOSES: Final[tuple[str, ...]] = ("", "parity")
+
+#: Model architecture family contract for a shard set. ``""`` is legacy/unspecified (every set
+#: written before the field existed; treated as hybrid GDN for SAFETY-2), ``"hybrid_gdn"`` is
+#: hybrid Gated DeltaNet + full attention (e.g. Qwen3.5), and ``"dense"`` is a pure dense
+#: causal-LM transformer with zero recurrent GDN state (e.g. Qwen3-8B).
+SHARD_MODEL_ARCHITECTURES: Final[tuple[str, ...]] = ("", "hybrid_gdn", "dense")
 
 #: A shard's padding waste gate. `docs/...` S4: "Padding waste <= 15% measured over one epoch
 #: of the mixture." Read-only here; rule 2 puts moving it out of an agent's reach.
@@ -466,6 +473,12 @@ class ShardHeader:
     #: :func:`assert_shard_trainable` refuses a marked set unless the reader admits that
     #: purpose, and refuses an unmarked set to a reader that admits one.
     purpose: str = ""
+    #: Model architecture family contract (:data:`SHARD_MODEL_ARCHITECTURES`). **Empty means
+    #: legacy/unspecified** (treated as hybrid GDN for SAFETY-2), which is every set written
+    #: before the field existed: it is serialised and hashed only when non-empty, so earlier
+    #: headers verify unchanged. ``"dense"`` marks pure dense causal-LM shards with no GDN
+    #: recurrent state.
+    model_architecture: str = ""
 
     def require_gate_population(self, *, where: str) -> None:
         """Refuse a set that is not a gate population: report-only, any span rule but
@@ -511,7 +524,15 @@ class ShardHeader:
             )
         if self.format != SHARD_FORMAT:
             raise ShardContractViolation(f"format {self.format!r}, expected {SHARD_FORMAT!r}")
-        if self.packed:
+        if (
+            not isinstance(self.model_architecture, str)
+            or self.model_architecture not in SHARD_MODEL_ARCHITECTURES
+        ):
+            raise ShardContractViolation(
+                f"model_architecture {self.model_architecture!r} is not one of "
+                f"{list(SHARD_MODEL_ARCHITECTURES)}"
+            )
+        if self.packed and self.model_architecture != "dense":
             raise ShardContractViolation(
                 "packed=True is refused. docs/plan-corrections.md SAFETY-2: packing is "
                 "unsupported for the hybrid — a GDN layer carries recurrent state along the "
@@ -671,6 +692,13 @@ class ShardHeader:
             # Same contract, tagged and last: a training set (empty) hashes to nothing, so
             # every header written before the field still verifies.
             *((b"purpose:" + self.purpose.encode(),) if self.purpose else ()),
+            # Same contract, tagged and last: empty (legacy) hashes to nothing, so every header
+            # written before the field still verifies.
+            *(
+                (b"model_architecture:" + self.model_architecture.encode(),)
+                if self.model_architecture
+                else ()
+            ),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -707,6 +735,8 @@ class ShardHeader:
             out["code_fingerprint_version"] = self.code_fingerprint_version
         if self.purpose:
             out["purpose"] = self.purpose
+        if self.model_architecture:
+            out["model_architecture"] = self.model_architecture
         out["shard_hash"] = self.shard_hash()
         return out
 
@@ -734,6 +764,11 @@ class ShardHeader:
             # one that does.
             raise ShardContractViolation(
                 f"purpose is {purpose!r}; a header states it as a JSON string"
+            )
+        model_architecture = raw.get("model_architecture", "")
+        if not isinstance(model_architecture, str):
+            raise ShardContractViolation(
+                f"model_architecture is {model_architecture!r}; a header states it as a JSON string"
             )
         header = cls(
             split=raw["split"],
@@ -763,6 +798,7 @@ class ShardHeader:
             prompt_format=prompt_format,
             code_fingerprint_version=fp_version,
             purpose=purpose,
+            model_architecture=model_architecture,
         )
         if "shard_hash" in raw and raw["shard_hash"] != header.shard_hash():
             raise ShardContractViolation(
