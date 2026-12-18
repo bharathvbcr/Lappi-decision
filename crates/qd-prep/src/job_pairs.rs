@@ -55,6 +55,20 @@ use crate::sha256::sha256_hex;
 
 /// The four `career.jd_*` slots, in the fixture's order.
 pub const SLOTS: [&str; 4] = ["role_fit", "seniority", "sponsorship", "work_mode"];
+/// The additive v2 seniority-free domain alignment slot.
+pub const DOMAIN_FIT_SLOT: &str = "domain_fit";
+/// Legal `domain_fit` options, in Vani's canonical order (`jdtriage.DomainFitOptions`).
+pub const DOMAIN_FIT_OPTIONS: [&str; 4] =
+    ["strong_fit", "partial_fit", "adjacent", "mismatch_domain"];
+/// The v1 J1 pre-registration format (strict 4-slot `career.jd_triage`).
+pub const PREREG_FORMAT_V1: &str = "lappi-job-preregistration.v1";
+/// The v2 pre-registration format (4-slot + 5-slot `domain_fit` bindings).
+pub const PREREG_FORMAT_V2: &str = "lappi-job-preregistration.v2";
+/// Provenance label for a `career.jd_triage` row admitted under the 4-slot `jd_prompt_hash`.
+pub const PROMPT_BINDING_JD_4SLOT: &str = "jd_4slot";
+/// Provenance label for a `career.jd_triage` row admitted under the 5-slot
+/// `jd_domain_fit_prompt_hash`.
+pub const PROMPT_BINDING_JD_DOMAIN_FIT: &str = "jd_domain_fit";
 /// The teacher store's task for the four slots (rows with no task are this task).
 pub const JD_TASK: &str = "career.jd_triage";
 /// The knowledge-base match task and its one slot.
@@ -168,6 +182,11 @@ pub struct Record {
     pub slots: BTreeMap<String, String>,
     /// The teacher batch (store rows only).
     pub batch: Option<String>,
+    /// Which prompt binding admitted this record (`PROMPT_BINDING_JD_4SLOT`,
+    /// `PROMPT_BINDING_JD_DOMAIN_FIT`, or `None` for ledger / `kb_match`).
+    pub prompt_binding: Option<&'static str>,
+    /// The row's admitted `prompt_hash` (store rows only).
+    pub prompt_hash: Option<String>,
 }
 
 /// `YYYY-MM-DDTHH:MM:SS[.fraction](Z|+HH:MM|-HH:MM)` -> UTC microseconds since the epoch.
@@ -542,6 +561,8 @@ pub fn read_ledger(
             version: state.current.clone().expect("checked above"),
             slots: present,
             batch: None,
+            prompt_binding: None,
+            prompt_hash: None,
         });
     }
     if ctx_values.len() > 1 {
@@ -628,14 +649,36 @@ pub fn batch_of(batches: &[Batch], task: &str, model: &str, at_micros: i128) -> 
         .map_or_else(|| "before_audit".to_owned(), |b| b.name.clone())
 }
 
-/// J1's binding hashes, read from the J1 file (their one owner).
+/// Pre-registration binding hashes, read from the pre-registration file (their one owner).
 #[derive(Clone, Debug)]
 pub struct Bindings {
+    pub format: &'static str,
     pub jd_fixture_sha256: String,
     pub jd_prompt_hash: String,
+    /// Present only for [`PREREG_FORMAT_V2`]: the 5-slot `career.jd_triage` prompt hash
+    /// (with `domain_fit` active).
+    pub jd_domain_fit_prompt_hash: Option<String>,
+    /// Present only for [`PREREG_FORMAT_V2`]: legal `domain_fit` option values.
+    pub domain_fit_options: Option<BTreeSet<String>>,
     pub kb_fixture_sha256: String,
     pub kb_prompt_hash: String,
     pub kb_digest_sha256: String,
+}
+
+impl Bindings {
+    pub fn is_v2(&self) -> bool {
+        self.format == PREREG_FORMAT_V2
+    }
+
+    pub fn jd_slots(&self) -> Vec<&'static str> {
+        if self.is_v2() {
+            let mut s = SLOTS.to_vec();
+            s.push(DOMAIN_FIT_SLOT);
+            s
+        } else {
+            SLOTS.to_vec()
+        }
+    }
 }
 
 /// The owner's ruling on a split's stop, as the pre-registration records it: the one split
@@ -699,9 +742,15 @@ pub fn stop_ruling(prereg: &Value) -> Result<Option<StopRuling>, String> {
 pub fn load_bindings(path: &Path) -> Result<(Bindings, String, Option<StopRuling>), String> {
     let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "--prereg")?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("--prereg: {e}"))?;
-    if v["format"].as_str() != Some("lappi-job-preregistration.v1") {
-        return Err("--prereg is not the J1 pre-registration".into());
-    }
+    let format = match v["format"].as_str() {
+        Some(PREREG_FORMAT_V1) => PREREG_FORMAT_V1,
+        Some(PREREG_FORMAT_V2) => PREREG_FORMAT_V2,
+        _ => {
+            return Err(
+                "--prereg is not a supported lappi-job-preregistration format (v1 or v2)".into(),
+            );
+        }
+    };
     if v.get("amendment_2026_11_11_j2_admission").is_none() {
         return Err("--prereg has no amendment_2026_11_11_j2_admission: J2 runs under it".into());
     }
@@ -712,9 +761,53 @@ pub fn load_bindings(path: &Path) -> Result<(Bindings, String, Option<StopRuling
             .map(str::to_owned)
             .ok_or_else(|| format!("--prereg has no 64-hex bindings.{k}"))
     };
+    let jd_prompt_hash = get("jd_prompt_hash")?;
+    let (jd_domain_fit_prompt_hash, domain_fit_options) = if format == PREREG_FORMAT_V2 {
+        let df_hash = get("jd_domain_fit_prompt_hash")?;
+        if df_hash == jd_prompt_hash {
+            return Err(
+                "--prereg v2 bindings.jd_domain_fit_prompt_hash must differ from bindings.jd_prompt_hash"
+                    .into(),
+            );
+        }
+        let arr = v["bindings"]["domain_fit_options"]
+            .as_array()
+            .ok_or("--prereg v2 has no bindings.domain_fit_options array")?;
+        let mut opts = BTreeSet::new();
+        for item in arr {
+            let s = item.as_str().filter(|s| !s.is_empty()).ok_or(
+                "--prereg v2 bindings.domain_fit_options holds a non-string or empty option",
+            )?;
+            if !opts.insert(s.to_owned()) {
+                return Err(format!(
+                    "--prereg v2 bindings.domain_fit_options repeats option {s}"
+                ));
+            }
+        }
+        let want: BTreeSet<String> = DOMAIN_FIT_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
+        if opts != want {
+            return Err(format!(
+                "--prereg v2 bindings.domain_fit_options names {opts:?}, not {DOMAIN_FIT_OPTIONS:?}"
+            ));
+        }
+        (Some(df_hash), Some(opts))
+    } else {
+        if v["bindings"].get("jd_domain_fit_prompt_hash").is_some()
+            || v["bindings"].get("domain_fit_options").is_some()
+        {
+            return Err(
+                "--prereg v1 must not set v2 bindings (jd_domain_fit_prompt_hash / domain_fit_options)"
+                    .into(),
+            );
+        }
+        (None, None)
+    };
     let b = Bindings {
+        format,
         jd_fixture_sha256: get("jd_fixture_sha256")?,
-        jd_prompt_hash: get("jd_prompt_hash")?,
+        jd_prompt_hash,
+        jd_domain_fit_prompt_hash,
+        domain_fit_options,
         kb_fixture_sha256: get("kbmatch_fixture_sha256")?,
         kb_prompt_hash: get("kbmatch_prompt_hash")?,
         kb_digest_sha256: get("kb_digest_sha256")?,
@@ -730,14 +823,16 @@ pub fn load_bindings(path: &Path) -> Result<(Bindings, String, Option<StopRuling
 }
 
 /// The bound jd fixture's options per slot. Refused unless the file hashes to the binding and
-/// names exactly [`SLOTS`].
+/// names exactly [`SLOTS`]. Under [`PREREG_FORMAT_V2`], appends the bound `domain_fit` options
+/// without altering the 4-slot fixture contract.
 pub fn load_jd_options(
     path: &Path,
-    want_sha256: &str,
+    bindings: &Bindings,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let want_sha256 = &bindings.jd_fixture_sha256;
     let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "--jd-fixture")?;
     let got = sha256_hex(&bytes);
-    if got != want_sha256 {
+    if got != *want_sha256 {
         return Err(format!(
             "--jd-fixture hashes to {got}, not the bound {want_sha256}"
         ));
@@ -767,6 +862,9 @@ pub fn load_jd_options(
     want.sort_unstable();
     if names != want {
         return Err(format!("--jd-fixture names slots {names:?}, not {SLOTS:?}"));
+    }
+    if let Some(df_opts) = &bindings.domain_fit_options {
+        out.insert(DOMAIN_FIT_SLOT.to_owned(), df_opts.clone());
     }
     Ok(out)
 }
@@ -814,15 +912,31 @@ pub fn read_store(
             ));
         }
         let at_micros = utc_micros(at).map_err(|e| format!("{name} line {}: {e}", i + 1))?;
-        let (prompt, fixture) = if task == JD_TASK {
-            (&bindings.jd_prompt_hash, &bindings.jd_fixture_sha256)
+        let row_prompt = field("prompt_hash");
+        let (prompt_binding, task_slots, fixture) = if task == JD_TASK {
+            if row_prompt == bindings.jd_prompt_hash.as_str() {
+                (
+                    Some(PROMPT_BINDING_JD_4SLOT),
+                    SLOTS.to_vec(),
+                    &bindings.jd_fixture_sha256,
+                )
+            } else if bindings.jd_domain_fit_prompt_hash.as_deref() == Some(row_prompt) {
+                (
+                    Some(PROMPT_BINDING_JD_DOMAIN_FIT),
+                    bindings.jd_slots(),
+                    &bindings.jd_fixture_sha256,
+                )
+            } else {
+                tally.add(&group, "prompt_hash_not_bound");
+                continue;
+            }
         } else {
-            (&bindings.kb_prompt_hash, &bindings.kb_fixture_sha256)
+            if row_prompt != bindings.kb_prompt_hash.as_str() {
+                tally.add(&group, "prompt_hash_not_bound");
+                continue;
+            }
+            (None, vec![KB_SLOT], &bindings.kb_fixture_sha256)
         };
-        if field("prompt_hash") != prompt.as_str() {
-            tally.add(&group, "prompt_hash_not_bound");
-            continue;
-        }
         if field("fixture_sha") != fixture.as_str() {
             tally.add(&group, "fixture_sha_not_bound");
             continue;
@@ -841,15 +955,15 @@ pub fn read_store(
             continue;
         }
         tally.add(&group, "admitted_row");
+        if bindings.is_v2()
+            && let Some(pb) = prompt_binding
+        {
+            tally.add(&group, &format!("admitted_row:{pb}"));
+        }
         let slots_obj = row
             .get("slots")
             .and_then(Value::as_object)
             .ok_or_else(|| format!("{name} line {}: no slots object", i + 1))?;
-        let task_slots: Vec<&str> = if task == JD_TASK {
-            SLOTS.to_vec()
-        } else {
-            vec![KB_SLOT]
-        };
         let mut present = BTreeMap::new();
         for slot in task_slots {
             let sg = format!("{group}:{slot}");
@@ -892,6 +1006,8 @@ pub fn read_store(
             version: version.to_owned(),
             slots: present,
             batch: Some(batch_of(batches, task, model, at_micros)),
+            prompt_binding,
+            prompt_hash: Some(row_prompt.to_owned()),
         });
     }
     Ok(out)
@@ -981,7 +1097,10 @@ pub fn freeze_facts(path: &Path) -> Result<FreezeFacts, String> {
 }
 
 /// The snapshot's bytes and sha256, refused unless both match the freeze.
-pub(crate) fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn frozen_snapshot(
+    path: &Path,
+    facts: &FreezeFacts,
+) -> Result<(Vec<u8>, String), String> {
     let bytes = files::read_bounded(path, MAX_SNAPSHOT_BYTES, "--snapshot")?;
     let sha = sha256_hex(&bytes);
     if sha != facts.snapshot_sha256 {
@@ -1508,6 +1627,8 @@ pub struct LineReader {
     /// File line of the record each slot came from.
     pub lines: BTreeMap<String, u64>,
     pub batch: Option<String>,
+    pub prompt_binding: Option<&'static str>,
+    pub prompt_hash: Option<String>,
 }
 
 pub fn reading_of(reader: &Reader, version: &str) -> Option<LineReader> {
@@ -1539,6 +1660,8 @@ pub fn reading_of(reader: &Reader, version: &str) -> Option<LineReader> {
         slots,
         lines,
         batch: last.batch.clone(),
+        prompt_binding: last.prompt_binding,
+        prompt_hash: last.prompt_hash.clone(),
     })
 }
 
@@ -1670,7 +1793,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     let (snapshot, snapshot_sha) = frozen_snapshot(io.snapshot, &facts)?;
     let (bindings, prereg_sha, ruling) = load_bindings(io.prereg)?;
     let split = read_split_dir(io.split_dir, &snapshot_sha, ruling.as_ref())?;
-    let jd_options = load_jd_options(io.jd_fixture, &bindings.jd_fixture_sha256)?;
+    let jd_options = load_jd_options(io.jd_fixture, &bindings)?;
     let batches = load_batches(io.batches)?;
     let batch_bytes = files::read_bounded(io.batches, MAX_SMALL_BYTES, "--batches")?;
     let b1_bytes = files::read_bounded(io.b1_keys, MAX_SMALL_BYTES, "--b1-keys")?;
@@ -1776,7 +1899,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             );
         }
         let task_slots: Vec<&str> = if task == JD_TASK {
-            SLOTS.to_vec()
+            bindings.jd_slots()
         } else {
             vec![KB_SLOT]
         };
@@ -1837,10 +1960,15 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             .iter()
             .map(|lr| {
                 let b = lr.batch.as_deref().and_then(|b| batch_info.get(b));
-                json!({"model": lr.model, "tier": lr.tier.name(), "source": lr.source.name(),
+                let mut obj = json!({"model": lr.model, "tier": lr.tier.name(), "source": lr.source.name(),
                        "batch": lr.batch, "seed": b.and_then(|b| b.seed),
                        "uniform_batch": b.is_some_and(|b| b.uniform),
-                       "slots": lr.slots, "lines": lr.lines})
+                       "slots": lr.slots, "lines": lr.lines});
+                if bindings.is_v2() {
+                    obj["prompt_binding"] = json!(lr.prompt_binding);
+                    obj["prompt_hash"] = json!(lr.prompt_hash);
+                }
+                obj
             })
             .collect();
         let mut line = json!({
@@ -1872,7 +2000,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             .push(line.to_string());
     }
 
-    let inputs = json!({
+    let mut inputs = json!({
         "snapshot_sha256": snapshot_sha,
         "prereg_sha256": prereg_sha,
         "jd_fixture_sha256": bindings.jd_fixture_sha256,
@@ -1889,6 +2017,10 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         "hashless_window": [HASHLESS_FROM, HASHLESS_TO],
         "d1_ctx": ledger.ctx,
     });
+    if bindings.is_v2() {
+        inputs["prereg_format"] = json!(bindings.format);
+        inputs["jd_domain_fit_prompt_hash"] = json!(bindings.jd_domain_fit_prompt_hash);
+    }
     let ledger_json = json!({
         "kept_events_match": ledger.kept_events_match,
         "kept_events_mismatch": ledger.kept_events_mismatch,
