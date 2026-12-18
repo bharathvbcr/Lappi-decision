@@ -101,7 +101,6 @@ from qd_data.defect_class import NOUL_ROUTE_CONTRAST, NOUL_ROUTE_KEY
 from qd_data.errors import HeldOutViolation, QdRefusal
 from qd_data.fingerprint import FINGERPRINT_VERSION, shard_code_fingerprint
 from qd_data.general import REPLAY_ONLY, REPLAY_ROLE_KEY
-from qd_data.rows import LOSS_WEIGHT_KEY, MAX_LOSS_WEIGHT
 from qd_data.render import (
     DEFAULT_CAPS,
     M_CTX_END,
@@ -110,7 +109,7 @@ from qd_data.render import (
     RenderedPrompt,
     render,
 )
-from qd_data.rows import DataRow, row_content_hash
+from qd_data.rows import LOSS_WEIGHT_KEY, MAX_LOSS_WEIGHT, DataRow, row_content_hash
 from qd_data.schema import NOUL_LETTER, ChoiceSlot, ScoreSlot, Slot, SpanSlot
 
 from .artifacts import (
