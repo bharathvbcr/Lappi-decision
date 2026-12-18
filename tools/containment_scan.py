@@ -86,7 +86,8 @@ from qd_train.replay import DEFAULT_N, DEFAULT_THRESHOLD
 from qd_train.tristate import NotRun, Ran, TriState
 
 REPO = Path(__file__).resolve().parents[1]
-REQUEST_MAGIC: Final[bytes] = b"QDPCTIN1"
+REQUEST_MAGIC: Final[bytes] = b"QDPCTIN2"
+DEFAULT_CODE_K: Final[int] = 3
 TOOL: Final[str] = "tools/containment_scan.py"
 #: The sets, by name. The task-holdout families get one set each, so the attestation counts
 #: their overlap per family and enforces none of it.
@@ -503,9 +504,10 @@ def write_request(
     fh: BinaryIO, sets: Sequence[ScanSet], scans: Sequence[ScanSpec], *,
     corpus: Mapping[str, object], export: Mapping[str, object],
     checks: Sequence[tuple[str, int, str]], n: int = DEFAULT_N,
+    code_k: int = DEFAULT_CODE_K,
     threshold: float = DEFAULT_THRESHOLD,
 ) -> int:
-    """The ``QDPCTIN1`` request, streamed to ``fh``; the bytes written."""
+    """The ``QDPCTIN2`` request, streamed to ``fh``; the bytes written."""
     names = [s.name for s in sets]
     if len(set(names)) != len(names):
         raise SystemExit(f"set names repeat: {names}")
@@ -514,10 +516,11 @@ def write_request(
         if len(s.rows) > MAX_ROWS_PER_SET:
             raise SystemExit(f"set {s.name!r}: {len(s.rows)} rows; the bound is "
                              f"{MAX_ROWS_PER_SET}")
+    eff_code_k = min(max(1, code_k), max(1, n))
     fh.write(REQUEST_MAGIC)
-    fh.write(struct.pack("<I", n))
+    fh.write(struct.pack("<II", n, eff_code_k))
     fh.write(struct.pack("<d", threshold))
-    size = len(REQUEST_MAGIC) + 12
+    size = len(REQUEST_MAGIC) + 16
     size += _str(fh, json.dumps(dict(corpus), sort_keys=True), "corpus")
     size += _str(fh, json.dumps(dict(export), sort_keys=True), "export")
     fh.write(struct.pack("<I", len(checks)))

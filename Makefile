@@ -222,7 +222,9 @@ LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no
 # Branch the checkout must contain (qd-base-fresh).
 BASE_INTO        ?= main
 
-# preflight-train arguments. TRAIN_EXAMPLES is optional. BENCHMARK_TARGETS is space-separated
+# preflight-train arguments. qd-train-data automatically resolves decontam_sidecar.json and
+# examples.jsonl from TRAIN_SHARDS and fails closed if either is missing; TRAIN_EXAMPLES is an
+# optional override only. BENCHMARK_TARGETS is space-separated NAME=FILE pairs.
 # NAME=FILE items (qd-train-data --target).
 TRAIN_SHARDS     ?=
 TRAIN_EXAMPLES   ?=
