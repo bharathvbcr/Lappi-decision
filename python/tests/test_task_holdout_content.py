@@ -84,3 +84,82 @@ def test_a_copy_under_another_path_is_caught_by_the_content_digest() -> None:
     split_of = {r.row_id: "train" for r in rows}
     overlap = task_holdout_overlap([*others, moved], split_of=split_of, config=config)
     assert overlap[moved.row_id] == ("content_digest",)
+
+
+def test_default_v6_build_partitions_commitpackft_and_passes_the_overlap_gate() -> None:
+    config = DataConfig()
+    assert config.refuse_task_holdout_content_overlap is True
+    assert config.commitpackft_repo_partition is True
+    assert DataConfig.legacy_v5().refuse_task_holdout_content_overlap is False
+    assert DataConfig.legacy_v5().commitpackft_repo_partition is False
+
+    corpus = {
+        "bigcode/commitpackft": [
+            commitpackft_row(i, repo=f"org/project_{i}") for i in range(40)
+        ]
+    }
+    report, mixture = _split(corpus, config)
+    by_family = {
+        fam: [r for r in mixture.rows if r.family_id == fam]
+        for fam in ("code.language_id", "code.commit_intent", "code.change_scope")
+    }
+    assert all(by_family.values()), "all three commitpackft families must be non-empty"
+
+    split_of = {a.row_id: a.split for a in report.assignments}
+    kept = [r for rows in report.rows_by_split.values() for r in rows]
+    assert task_holdout_overlap(kept, split_of=split_of, config=config) == {}
+    assert isinstance(report.task_holdout_content_disjoint, Ran)
+    assert report.task_holdout_content_disjoint.passed
+    assert report.task_holdout_content_disjoint.value == 0
+    assert isinstance(report.content_disjoint_families, Ran)
+    assert report.content_disjoint_families.passed
+    assert isinstance(report.status, Ran) and report.status.passed
+
+
+def test_default_v6_status_fails_closed_on_identity_cluster_or_digest_overlap() -> None:
+    from qd_data.split import CLUSTER_KEY_METADATA
+
+    config = DataConfig()
+    corpus = {
+        "bigcode/commitpackft": [
+            commitpackft_row(i, repo=f"org/project_{i}") for i in range(40)
+        ]
+    }
+    mixture = build_mixture(corpus, config=config)
+    base_rows = list(mixture.rows)
+    base_dedupe = dedupe(base_rows, config=config)
+    base_report = split(base_dedupe, config=config)
+    held = next(r for r in base_rows if r.family_id == "code.language_id")
+    # Pick a trained row that lands in a training split (train or val).
+    train_ids = {a.row_id for a in base_report.assignments if a.split in ("train", "val")}
+    trained = next(
+        r for r in base_rows
+        if r.row_id in train_ids and r.family_id == "code.commit_intent"
+    )
+    others = [r for r in base_rows if r.row_id not in (held.row_id, trained.row_id)]
+
+    # 1. Shared identity_key
+    leak_identity = replace(trained, identity_key=held.identity_key)
+    rep_id = split(dedupe([*others, held, leak_identity], config=config), config=config)
+    assert isinstance(rep_id.status, Ran) and not rep_id.status.passed
+    assert "task_holdout_content_disjoint" in rep_id.status.detail
+
+    # 2. Shared cluster_key
+    held_cluster = replace(held, metadata={**held.metadata, CLUSTER_KEY_METADATA: "fn::shared"})
+    leak_cluster = replace(
+        trained, metadata={**trained.metadata, CLUSTER_KEY_METADATA: "fn::shared"}
+    )
+    rep_cl = split(dedupe([*others, held_cluster, leak_cluster], config=config), config=config)
+    assert isinstance(rep_cl.status, Ran) and not rep_cl.status.passed
+    assert "task_holdout_content_disjoint" in rep_cl.status.detail
+
+    # 3. Shared dedupe_text digest (under a different repo and path, bypassing dedupe via
+    # replace() on base_dedupe so split()'s own check is exercised directly).
+    leak_digest = replace(
+        trained,
+        identity_key="org/other::copied.py",
+        dedupe_text=held.dedupe_text,
+    )
+    rep_dig = split(replace(base_dedupe, kept=(*others, held, leak_digest)), config=config)
+    assert isinstance(rep_dig.status, Ran) and not rep_dig.status.passed
+    assert "task_holdout_content_disjoint" in rep_dig.status.detail

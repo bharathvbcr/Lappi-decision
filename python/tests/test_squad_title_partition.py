@@ -137,8 +137,12 @@ def test_a_title_in_both_families_fails_the_split_check_and_its_status() -> None
 
 def test_a_corpus_without_squad_leaves_the_check_not_run_and_the_status_untouched() -> None:
     config = DataConfig()
+    # Only the two trained commitpackft families (which are not a content-disjoint pair),
+    # so no CONTENT_DISJOINT_FAMILIES group has two families present.
     mixture = build_mixture(
-        {"bigcode/commitpackft": [commitpackft_row(i) for i in range(12)]}, config=config
+        {"bigcode/commitpackft": [commitpackft_row(i) for i in range(12)]},
+        config=config,
+        families=["code.commit_intent", "code.change_scope"],
     )
     report = split(dedupe(list(mixture.rows), config=config), config=config)
     assert isinstance(report.content_disjoint_families, NotRun)

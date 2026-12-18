@@ -68,6 +68,11 @@ from .sources import PINNED_SPLIT_KEY
 
 __all__ = [
     "CLUSTER_KEY_METADATA",
+    "COMMITPACKFT_CONTENT_DISJOINT_PAIRS",
+    "COMMITPACKFT_HELD_OUT_FAMILY",
+    "COMMITPACKFT_LANGUAGE_ID_REPO_FRACTION",
+    "COMMITPACKFT_REPO_FAMILIES",
+    "COMMITPACKFT_TRAINED_FAMILIES",
     "CONTENT_DISJOINT_FAMILIES",
     "HELD_OUT",
     "SQUAD_ANSWERABILITY_TITLE_FRACTION",
@@ -76,6 +81,7 @@ __all__ = [
     "SplitAssignment",
     "SplitReport",
     "assign_repo",
+    "commitpackft_repo_families",
     "composed_file_blocks",
     "content_disjoint_families",
     "planned_split",
@@ -108,11 +114,46 @@ SQUAD_TITLE_FAMILIES: Final[tuple[str, str]] = ("qa.answerability", "qa.answer_s
 #: rule 2 permits only by a human decision.
 SQUAD_ANSWERABILITY_TITLE_FRACTION: Final[float] = 0.2
 
+#: ``bigcode/commitpackft`` feeds three families: ``code.language_id`` (held out) and
+#: ``code.commit_intent`` / ``code.change_scope`` (trained). Over the same repositories,
+#: training rows share file paths (``identity_key``) and file contents (``dedupe_text``) with
+#: the held-out ``code.language_id`` rows (M12, GAP-PORTED-HELDOUT-FAMILY-CONTENT-OVERLAPS-TRAIN).
+#: Partitioning by repository (``repo_key``, never commit or row) keeps held-out and trained
+#: commitpackft families content-disjoint while still allowing ``code.commit_intent`` and
+#: ``code.change_scope`` to share repositories (Q13,
+#: ``AUDIT/harden-2026-10-17/fable-rulings-2026-10-18b.md``).
+COMMITPACKFT_HELD_OUT_FAMILY: Final[str] = "code.language_id"
+COMMITPACKFT_TRAINED_FAMILIES: Final[tuple[str, ...]] = (
+    "code.commit_intent",
+    "code.change_scope",
+)
+COMMITPACKFT_REPO_FAMILIES: Final[tuple[str, ...]] = (
+    COMMITPACKFT_HELD_OUT_FAMILY,
+    *COMMITPACKFT_TRAINED_FAMILIES,
+)
+
+#: Share of ``bigcode/commitpackft`` repositories that go to ``code.language_id`` (proposed 0.2,
+#: matching :data:`SQUAD_ANSWERABILITY_TITLE_FRACTION` and Q13 in
+#: ``AUDIT/harden-2026-10-17/fable-rulings-2026-10-18b.md``). The held-out family only measures
+#: abstention, so it takes the smaller share and the trained families keep 0.8 of repositories.
+#: A choice, not a measurement; moving it re-partitions the held-out set, which rule 2 permits
+#: only by a human decision.
+COMMITPACKFT_LANGUAGE_ID_REPO_FRACTION: Final[float] = 0.2
+
+#: ``bigcode/commitpackft`` family pairs that must share no content: ``code.language_id`` against
+#: each trained commitpackft family, while ``code.commit_intent`` and ``code.change_scope`` may
+#: still share repositories.
+COMMITPACKFT_CONTENT_DISJOINT_PAIRS: Final[tuple[frozenset[str], ...]] = tuple(
+    frozenset((COMMITPACKFT_HELD_OUT_FAMILY, family))
+    for family in COMMITPACKFT_TRAINED_FAMILIES
+)
+
 #: Families that must share no content: no ``repo_key``, ``identity_key`` or context in
 #: common. The general rule (module docstring) lets a held-out family overlap training
-#: content; these are the exceptions where the overlap carries the held-out label.
+#: content; these are the exceptions where the overlap leaks held-out content or labels.
 CONTENT_DISJOINT_FAMILIES: Final[tuple[frozenset[str], ...]] = (
     frozenset(SQUAD_TITLE_FAMILIES),
+    *COMMITPACKFT_CONTENT_DISJOINT_PAIRS,
 )
 
 
@@ -158,6 +199,27 @@ def squad_title_family(title: str, *, seed: int) -> str:
     return SQUAD_TITLE_FAMILIES[0] if u < SQUAD_ANSWERABILITY_TITLE_FRACTION else (
         SQUAD_TITLE_FAMILIES[1]
     )
+
+
+def commitpackft_repo_families(repo_key: str, *, seed: int) -> tuple[str, ...]:
+    """Which ``bigcode/commitpackft`` families may draw from ``repo_key``.
+
+    A keyed hash of ``(repo_key, seed)``, modeled on :func:`squad_title_family`: a pure
+    function of ``(repo_key, seed)``, so adding repositories never moves an existing one
+    between the held-out group (``("code.language_id",)``) and the trained group
+    (``("code.commit_intent", "code.change_scope")``). Partitioning operates at the
+    repository level (never commit or row), because multiple commits in one repository
+    share file paths (``identity_key``) and file contents (``dedupe_text``).
+    """
+    if not repo_key.strip():
+        raise ValueError(
+            "empty repo_key: the commitpackft partition unit is the repository, and a row "
+            "without one cannot be kept out of the other family group"
+        )
+    u = _unit_interval(f"qd_data.split.commitpackft_repo_families.v1|{seed}|{repo_key}")
+    if u < COMMITPACKFT_LANGUAGE_ID_REPO_FRACTION:
+        return (COMMITPACKFT_HELD_OUT_FAMILY,)
+    return COMMITPACKFT_TRAINED_FAMILIES
 
 
 def squad_title_repo_key(title: str) -> str:
@@ -492,7 +554,14 @@ def split(
         near_duplicate_disjoint=nd_ok,
         held_out_families_absent_from_training=fam_ok,
         dedupe_status=report.status,
-        content_disjoint_families=content_disjoint_families(rows),
+        content_disjoint_families=content_disjoint_families(
+            rows,
+            groups=(
+                CONTENT_DISJOINT_FAMILIES
+                if config.commitpackft_repo_partition
+                else (frozenset(SQUAD_TITLE_FAMILIES),)
+            ),
+        ),
         task_holdout_content_disjoint=task_holdout_content_disjoint(
             rows, split_of={a.row_id: a.split for a in assignments}, config=config
         ),
@@ -557,7 +626,11 @@ def _exact_content_disjoint(
     )
 
 
-def content_disjoint_families(rows: tuple[DataRow, ...] | list[DataRow]) -> TriState:
+def content_disjoint_families(
+    rows: tuple[DataRow, ...] | list[DataRow],
+    *,
+    groups: tuple[frozenset[str], ...] = CONTENT_DISJOINT_FAMILIES,
+) -> TriState:
     """No :data:`CONTENT_DISJOINT_FAMILIES` group shares a repo_key, identity_key or context.
 
     ``NotRun`` when no group has rows from two or more of its families: disjointness
@@ -566,7 +639,7 @@ def content_disjoint_families(rows: tuple[DataRow, ...] | list[DataRow]) -> TriS
     """
     tested = 0
     shared: list[str] = []
-    for group in CONTENT_DISJOINT_FAMILIES:
+    for group in groups:
         members = [r for r in rows if r.family_id in group]
         if len({r.family_id for r in members}) < 2:
             continue

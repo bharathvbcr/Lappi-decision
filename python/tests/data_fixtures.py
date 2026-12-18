@@ -16,7 +16,7 @@ from __future__ import annotations
 from qd_data.config import DataConfig
 from qd_data.loaders import ClincRow, CommitPackFtRow, SquadRow
 from qd_data.mixture import LANGUAGE_OPTIONS
-from qd_data.split import squad_title_family
+from qd_data.split import commitpackft_repo_families, squad_title_family
 
 INTENT_VOCABULARY: tuple[str, ...] = tuple(f"intent_{i:03d}" for i in range(40))
 
@@ -83,6 +83,24 @@ def clinc_row(i: int, *, force_oos: bool | None = None) -> ClincRow:
         intent="oos" if oos else INTENT_VOCABULARY[i % len(INTENT_VOCABULARY)],
         is_oos=oos,
     )
+
+
+def commitpackft_repo_for(
+    family_id: str, *, stem: str = "org/repo", seed: int | None = None
+) -> str:
+    """The first ``{stem}{k}`` repo that commitpackft's repo partition gives to ``family_id``.
+
+    ``bigcode/commitpackft`` is partitioned by repository between ``code.language_id`` and
+    ``{code.commit_intent, code.change_scope}`` (``qd_data.split.commitpackft_repo_families``).
+    Tests that need a row in a particular family ask for its repo here rather than hard-coding
+    one.
+    """
+    seed = DataConfig().seed if seed is None else seed
+    for k in range(100_000):
+        repo = f"{stem}{k}"
+        if family_id in commitpackft_repo_families(repo, seed=seed):
+            return repo
+    raise AssertionError(f"no {stem}<k> repo routes to {family_id} in 100,000 tries")
 
 
 def squad_title_for(family_id: str, *, stem: str = "Article", seed: int | None = None) -> str:

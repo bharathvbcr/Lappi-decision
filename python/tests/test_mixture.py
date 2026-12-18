@@ -171,22 +171,23 @@ def test_an_agpl_row_inside_an_mit_dataset_is_refused_and_counted() -> None:
 
 def test_a_human_admitted_licence_lets_its_rows_through() -> None:
     """The override exists and is one config change -- with a recorded justification."""
+    from qd_data.split import commitpackft_repo_families
+
     config = DataConfig(
         licence=LicenceConfig(
             admitted_by_human={"lgpl-2.1": "counsel reviewed 2026-09-19; weak copyleft ok"}
         )
     )
     # Two rows, because `code.commit_intent` needs another row's message as a decoy.
-    mixture = build_mixture(
-        {
-            "bigcode/commitpackft": [
-                commitpackft_row(1, licence="lgpl-2.1"),
-                commitpackft_row(2, licence="lgpl-2.1"),
-            ]
-        },
-        config=config,
+    raws = [
+        commitpackft_row(1, licence="lgpl-2.1"),
+        commitpackft_row(2, licence="lgpl-2.1"),
+    ]
+    mixture = build_mixture({"bigcode/commitpackft": raws}, config=config)
+    expected = sum(
+        len(commitpackft_repo_families(r.primary_repo, seed=config.seed)) for r in raws
     )
-    assert mixture.licence_histogram == {"lgpl-2.1": 6}
+    assert mixture.licence_histogram == {"lgpl-2.1": expected}
 
 
 def test_a_non_commercial_licence_cannot_be_admitted_by_configuration() -> None:
