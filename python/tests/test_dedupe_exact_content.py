@@ -322,3 +322,62 @@ def test_a_bound_below_one_is_refused() -> None:
         dataclasses.replace(DataConfig.legacy_v5(), max_candidate_pairs=0)
     with pytest.raises(ValueError, match="max_candidate_pairs"):
         dedupe(_distinct_problems(2), config=DataConfig.legacy_v5(), max_candidate_pairs=0)
+
+
+def test_exact_content_cluster_with_disagreeing_gold_drops_all_units() -> None:
+    """When exact-content duplicates disagree on GoldAnswer for the same (family_id, slot_name),
+    every unit in the cluster is dropped and counted in conflicting_gold_duplicates_dropped."""
+    conflict_text = f"{PROSE} {_facts(11)}"
+    agree_text = f"{PROSE} {_facts(12)}"
+    rows = [
+        _row("c1", repo="scene/1", text=conflict_text, gold="yes"),
+        _row("c2", repo="scene/2", text=conflict_text, gold="no"),
+        _row("a1", repo="scene/3", text=agree_text, gold="yes"),
+        _row("a2", repo="scene/4", text=agree_text, gold="yes"),
+    ]
+    report = dedupe(rows, config=DataConfig())
+    kept_ids = {r.row_id for r in report.kept}
+    assert "c1" not in kept_ids and "c2" not in kept_ids
+    assert len(kept_ids & {"a1", "a2"}) == 1
+    assert report.conflicting_gold_duplicates_dropped == 2
+    assert report.agreeing_duplicates_dropped == 1
+    assert report.n_dropped_rows == 3
+    conflict_clusters = [c for c in report.exact_content_clusters if c.conflicting_gold]
+    assert len(conflict_clusters) == 1
+    assert conflict_clusters[0].kept_unit_key is None
+    assert conflict_clusters[0].n_rows_dropped == 2
+    body = report.to_json()
+    assert body["conflicting_gold_duplicates_dropped"] == 2
+    assert body["agreeing_duplicates_dropped"] == 1
+
+
+def test_exact_content_conflict_against_searched_owner_drops_both() -> None:
+    """If an exact-content row shares its text with a MinHash-searched row and disagrees on
+    GoldAnswer for the same (family_id, slot_name), both units are dropped."""
+    text = f"{PROSE} {_facts(13)}"
+    rows = [
+        _row("owner", repo="scene/1", text=text, gold="yes", policy=None, pinned="val"),
+        _row("scoped", repo="scene/2", text=text, gold="no", policy=EXACT_CONTENT, pinned="train"),
+    ]
+    report = dedupe(rows, config=DataConfig())
+    assert report.kept == ()
+    assert report.conflicting_gold_duplicates_dropped == 2
+    assert report.agreeing_duplicates_dropped == 0
+    [cluster] = report.exact_content_clusters
+    assert cluster.conflicting_gold is True
+    assert cluster.kept_unit_key is None
+
+
+def test_exact_content_conflict_check_is_scoped_by_family_and_slot_name() -> None:
+    """Distinct families sharing exact-content text with different gold values on the same
+    slot_name do not trigger a false conflict."""
+    text = f"{PROSE} {_facts(14)}"
+    rows = [
+        _row("f1", repo="scene/1", text=text, family="openjev.a", gold="yes"),
+        _row("f2", repo="scene/2", text=text, family="openjev.b", gold="no"),
+    ]
+    report = dedupe(rows, config=DataConfig.legacy_v5())
+    assert report.conflicting_gold_duplicates_dropped == 0
+    assert report.agreeing_duplicates_dropped == 1
+    assert len(report.kept) == 1
+    assert all(not c.conflicting_gold for c in report.exact_content_clusters)

@@ -125,10 +125,14 @@ def test_a_vendored_copy_in_a_second_repo_is_removed_before_splitting() -> None:
     report = dedupe(list(mixture.rows), config=config)
 
     assert report.n_cross_repo_pairs >= 1, "the vendored pair must be confirmed"
-    assert report.n_dropped_units == 1
-    assert report.n_dropped_rows == 3, "one unit, three families"
+    # build_mixture assigns opposite code.commit_intent gold labels ('no' vs 'yes') to the two
+    # vendored commits under v5, so gold-conflict filtering drops both units whole.
+    assert report.n_dropped_units == 2
+    assert report.n_dropped_rows == 6, "two conflicting units, three families each"
+    assert report.conflicting_gold_duplicates_dropped == 6
+    assert report.agreeing_duplicates_dropped == 0
     surviving_repos = {r.repo_key for r in report.kept if "parser.py" in r.identity_key}
-    assert len(surviving_repos) == 1, f"both copies survived: {surviving_repos}"
+    assert surviving_repos == set(), f"conflicting copies survived: {surviving_repos}"
     assert isinstance(report.status, Ran) and report.status.passed
 
 
@@ -537,3 +541,59 @@ def test_a_truncated_pair_search_is_still_not_run_not_a_thinner_bound() -> None:
     # run -- but it must not be mistaken for a completed measurement.
     assert report.to_json()["lsh_per_pair_recall_at_threshold"] < 1.0
     assert report.to_json()["status"]["state"] == "not_run"
+
+
+def test_minhash_cluster_with_disagreeing_gold_drops_all_units_and_separates_counts() -> None:
+    """When cross-repo near-duplicates disagree on GoldAnswer for the same (family_id, slot_name),
+    every unit in the cluster is dropped and reported separately from agreeing duplicates."""
+    conflict_text = code_body("conflict", lines=40)
+    agree_text = code_body("agree", lines=40)
+    unique_text = code_body("unique", lines=40)
+
+    c1 = _row("c1", repo="org/repo-a", text=conflict_text)
+    c2 = dataclasses.replace(
+        _row("c2", repo="org/repo-b", text=conflict_text),
+        gold=(GoldAnswer(slot_name="implements_claim", value="no"),),
+    )
+    a1 = _row("a1", repo="org/repo-c", text=agree_text)
+    a2 = _row("a2", repo="org/repo-d", text=agree_text)
+    u1 = _row("u1", repo="org/repo-e", text=unique_text)
+
+    report = dedupe([c1, c2, a1, a2, u1], config=DataConfig())
+    kept_ids = {r.row_id for r in report.kept}
+    assert "c1" not in kept_ids and "c2" not in kept_ids
+    assert "u1" in kept_ids
+    assert len(kept_ids & {"a1", "a2"}) == 1
+    assert report.conflicting_gold_duplicates_dropped == 2
+    assert report.agreeing_duplicates_dropped == 1
+    assert report.n_dropped_rows == 3
+    assert report.n_dropped_units == 3
+    assert report.dropped_row_ids >= {"c1", "c2"}
+    conflict_clusters = [c for c in report.clusters if c.conflicting_gold]
+    assert len(conflict_clusters) == 1
+    assert conflict_clusters[0].n_rows_dropped == 2
+    body = report.to_json()
+    assert body["conflicting_gold_duplicates_dropped"] == 2
+    assert body["agreeing_duplicates_dropped"] == 1
+
+
+def test_minhash_gold_conflict_check_is_scoped_by_family_and_slot_name() -> None:
+    """Multi-task rows built from the same source file under distinct families do not trigger
+    a false conflict even when their slot names match and their gold values differ."""
+    shared = code_body("multitask", lines=40)
+    r_a1 = _row("a1", repo="org/m1", text=shared, family="fam.one")
+    r_a2 = dataclasses.replace(
+        _row("a2", repo="org/m1", text=shared, family="fam.two"),
+        gold=(GoldAnswer(slot_name="implements_claim", value="no"),),
+    )
+    r_b1 = _row("b1", repo="org/m2", text=shared, family="fam.one")
+    r_b2 = dataclasses.replace(
+        _row("b2", repo="org/m2", text=shared, family="fam.two"),
+        gold=(GoldAnswer(slot_name="implements_claim", value="no"),),
+    )
+
+    report = dedupe([r_a1, r_a2, r_b1, r_b2], config=DataConfig.legacy_v5())
+    assert report.conflicting_gold_duplicates_dropped == 0
+    assert report.agreeing_duplicates_dropped == 2
+    assert sorted(r.row_id for r in report.kept) == ["a1", "a2"]
+    assert all(not c.conflicting_gold for c in report.clusters)
