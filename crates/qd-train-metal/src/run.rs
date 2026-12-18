@@ -58,7 +58,7 @@ use qd_train::run_control::{MonotonicClock, WallClockCap};
 use qd_train::run_files::{
     PreflightGate, TrainDoor, TrainPlans, failed, open_train_plans, refused, run_training_preflight,
 };
-use qd_train::schedule::LrSchedule;
+use qd_train::schedule::{LrSchedule, LrScheduleJson};
 use qd_train::span_head::PARAMETER_NAMES;
 use qd_train::step::{ParamSpec, StepProvider};
 use qd_train::trainer::{
@@ -142,7 +142,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         train_shards: a.shards.clone(),
         manifest: Some(a.manifest.clone()),
         examples: None,
-        run_target: Some(run_target.as_str().to_owned()),
+        run_target: Some(run_target.render()),
         benchmark_targets: a.preflight_targets.clone(),
         repo_root: a.repo.clone(),
         prereg: a.prereg.clone(),

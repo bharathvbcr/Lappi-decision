@@ -168,19 +168,19 @@ fn open_config(
     dtype: DType,
     widest: usize,
 ) -> OpenConfig {
-    OpenConfig {
-        spec: snapshot.config.tape_spec(),
-        prefix: snapshot.config.tower_prefix.clone(),
+    // `OpenConfig` is `#[non_exhaustive]` in ojas-model: built through its constructor.
+    OpenConfig::new(
+        snapshot.config.tape_spec(),
+        snapshot.config.tower_prefix.clone(),
         base_path,
-        base_file: None,
         base_id,
-        linears: dtype,
-        table: dtype,
         widest,
-        chunk: DEFAULT_CE_CHUNK,
-        // Checkpointing on: off does not fit the 2B at T = 9,638 (runbook section 1).
-        activations: ActivationCheckpoint::Blocks,
-    }
+    )
+    .with_linears(dtype)
+    .with_table(dtype)
+    .with_chunk(DEFAULT_CE_CHUNK)
+    // Checkpointing on: off does not fit the 2B at T = 9,638 (runbook section 1).
+    .with_activations(ActivationCheckpoint::Blocks)
 }
 
 /// [`lora_adapters`]' answer: the adapters, and each module's drawn `A` values by name.

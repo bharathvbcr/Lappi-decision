@@ -406,12 +406,16 @@ fn the_train_data_check_reads_a_produced_manifest_beside_its_set() {
             train: shards.clone(),
             examples: None,
             manifest: m,
+            target_manifest: None,
+            target_dir: None,
             targets: vec![("t".to_owned(), targets.clone())],
             forbid_families: Vec::new(),
             n: 13,
             threshold: 0.5,
             threads: 1,
             run_target: t,
+            profile: None,
+            policy_path: None,
         });
         v.tiers
             .into_iter()

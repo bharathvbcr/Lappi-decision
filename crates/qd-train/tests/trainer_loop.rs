@@ -312,7 +312,6 @@ fn one_loop_step_is_exactly_the_composed_step() {
         eps: 1e-8,
         weight_decay: 0.0,
         grad_scale: coef,
-        weight_decay: 0.0,
     };
     let n = p.parameters().len();
     p.adamw_step(&hyper, 1, &vec![1.0; n], &vec![0.01; n])
@@ -387,7 +386,6 @@ fn weight_decay_reaches_every_entry_norms_included() {
         eps: 1e-8,
         weight_decay: 0.0,
         grad_scale: 1.0,
-        weight_decay: 0.0,
     };
     p.adamw_step(
         &hyper,
@@ -503,7 +501,6 @@ fn the_heads_first_step_after_a_letter_only_step_bias_corrects_with_its_own_coun
         eps: 1e-8,
         weight_decay: 0.0,
         grad_scale: coef,
-        weight_decay: 0.0,
     };
     let n = p.parameters().len();
     p.adamw_step(&hyper, 2, &vec![1.0; n], &vec![0.01; n])
@@ -1097,7 +1094,6 @@ fn a_layer_wise_rate_is_refused_before_the_first_step_on_a_provider_without_one(
         eps: 1e-8,
         weight_decay: 0.0,
         grad_scale: s.clip_coefficient,
-        weight_decay: 0.0,
     };
     for (entry, rate) in [(1usize, s.lr * 0.1), (2, s.lr), (0, s.lr)] {
         let mut want = init[entry].clone();

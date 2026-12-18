@@ -120,6 +120,12 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
         resume: None,
         lower_layers: None,
         unpinned_ojas: false,
+        promotable: false,
+        preflight_targets: Vec::new(),
+        prereg: None,
+        train_data_bin: None,
+        preflight_bin: None,
+        prereg_bind_bin: None,
         lora: None,
         // A nominal calibration: these tests stop at the door, before the provider opens.
         preflight: Some(Preflight {
