@@ -199,7 +199,13 @@ PINNED_V2_MODULES = (
     "errors.py", "general.py", "licences.py", "loaders.py", "minhash.py", "mixture.py",
     "render.py", "rows.py", "schema.py", "sources.py", "split.py",
 )
-NOT_COVERED_BY_V2 = ("code_screen.py", "manifest.py", "val_requests.py")
+NOT_COVERED_BY_V2 = (
+    "code_screen.py",
+    "manifest.py",
+    "policy.py",
+    "target_manifest.py",
+    "val_requests.py",
+)
 
 
 def test_rule_4_is_current_and_v2_v3_are_frozen_as_recorded() -> None:
@@ -215,7 +221,11 @@ def test_rule_4_is_current_and_v2_v3_are_frozen_as_recorded() -> None:
     assert added == set(NOT_COVERED_BY_V2)
     # A set difference over what a header recorded, never a function of its version.
     assert fp.uncovered_modules(fp.shard_code_fingerprint(rule=2)) == NOT_COVERED_BY_V2
-    assert fp.uncovered_modules(fp.shard_code_fingerprint(rule=3)) == ("code_screen.py",)
+    assert fp.uncovered_modules(fp.shard_code_fingerprint(rule=3)) == (
+        "code_screen.py",
+        "policy.py",
+        "target_manifest.py",
+    )
     assert fp.uncovered_modules(fp.shard_code_fingerprint(rule=4)) == ()
     assert fp.uncovered_modules(fp.code_fingerprint()) == ()
     drifted = dict(fp.shard_code_fingerprint(rule=4))
@@ -231,9 +241,15 @@ def test_a_v2_header_verifies_over_its_recorded_modules_and_names_not_covered() 
     header = _header(code_fingerprint=recorded, code_fingerprint_version=2)
     state = _check(header)
     assert isinstance(state, Ran) and state.passed, state
-    assert "not_covered: [code_screen.py, manifest.py, val_requests.py]" in state.detail
+    assert (
+        "not_covered: [code_screen.py, manifest.py, policy.py, target_manifest.py, val_requests.py]"
+        in state.detail
+    )
     nc = artifacts._shard_code_not_covered_check(header)
-    assert isinstance(nc, Ran) and nc.value == "code_screen.py,manifest.py,val_requests.py"
+    assert (
+        isinstance(nc, Ran)
+        and nc.value == "code_screen.py,manifest.py,policy.py,target_manifest.py,val_requests.py"
+    )
 
 
 def test_a_v4_header_covers_every_listed_module_and_not_covered_is_empty() -> None:

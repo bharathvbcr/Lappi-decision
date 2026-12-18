@@ -62,3 +62,48 @@ def test_a_pinned_value_outside_splits_is_refused() -> None:
     assert "validation" not in SPLITS
     with pytest.raises(ValueError, match="is not one"):
         split(dedupe(bad, config=config), config=config)
+
+
+def test_pinned_own_commits_splitting_one_repo_across_train_and_val_fails_repo_disjoint() -> None:
+    from qd_data.decisions import pool_data_config, rewrite_typed_decision
+    from qd_data.loaders import TypedDecisionRow
+
+    config = pool_data_config()
+    train_raw = TypedDecisionRow(
+        example_id="commit-type:bharathvbcr/DevCouncil:aaaaaaaaaaaa",
+        source_id="lappi/own-commits",
+        family_id="gitpulse.commit_type",
+        stratum="gitpulse.commit_type/feat",
+        split="train",
+        group_key="bharathvbcr/DevCouncil",
+        licence="owner-granted",
+        context="diff --git a/alpha.rs b/alpha.rs\n+pub fn alpha() -> i32 { 1 }\n",
+        slot_name="commit_type",
+        options=("feat", "fix", "refactor"),
+        gold_option="feat",
+        gold_noul=False,
+        label_basis="by_construction",
+    )
+    val_raw = TypedDecisionRow(
+        example_id="commit-type:bharathvbcr/DevCouncil:bbbbbbbbbbbb",
+        source_id="lappi/own-commits",
+        family_id="gitpulse.commit_type",
+        stratum="gitpulse.commit_type/fix",
+        split="val",
+        group_key="bharathvbcr/DevCouncil",
+        licence="owner-granted",
+        context="diff --git a/beta.rs b/beta.rs\n+pub fn beta() -> i32 { 2 }\n",
+        slot_name="commit_type",
+        options=("feat", "fix", "refactor"),
+        gold_option="fix",
+        gold_noul=False,
+        label_basis="by_construction",
+    )
+    rows = [
+        rewrite_typed_decision(train_raw, family_id="gitpulse.commit_type", index=0, config=config),
+        rewrite_typed_decision(val_raw, family_id="gitpulse.commit_type", index=1, config=config),
+    ]
+    report = split(dedupe(rows, config=config), config=config)
+    assert report.repo_disjoint.passed is False
+    assert report.status.passed is False
+    assert "bharathvbcr/DevCouncil" in report.repo_disjoint.detail

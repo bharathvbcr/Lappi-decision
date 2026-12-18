@@ -78,7 +78,12 @@ def open_reader(prereg: dict[str, Any], split: str) -> tuple[ShardReader, dict[s
     shard_dir = Path(spec["path"])
     if shard_dir.name != split or shard_dir.parent.name != "shards":
         raise SystemExit(f"{shard_dir}: not a shards/{split} directory")
-    reader = ShardReader(shard_dir, config=DataConfig(), repo_root=shard_dir.parent.parent)
+    reader = ShardReader(
+        shard_dir,
+        manifest=shard_dir.parent.parent / "data" / "pool" / f"{split}.json",
+        config=DataConfig(),
+        repo_root=shard_dir.parent.parent,
+    )
     if reader.header.split != split:
         raise SystemExit(f"{shard_dir} declares split {reader.header.split!r}, not {split!r}")
     if reader.header.shard_hash() != spec["shard_hash"]:

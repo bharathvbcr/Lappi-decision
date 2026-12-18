@@ -160,11 +160,13 @@ SHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (
     "manifest.py",
     "minhash.py",
     "mixture.py",
+    "policy.py",
     "render.py",
     "rows.py",
     "schema.py",
     "sources.py",
     "split.py",
+    "target_manifest.py",
     "val_requests.py",
 )
 

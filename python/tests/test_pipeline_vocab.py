@@ -173,3 +173,60 @@ def test_the_recipe_tells_a_full_set_from_a_trimmed_one(
     assert corpus == digest(before)
     assert full == digest({**before, "vocab": "full"})
     assert full != corpus
+
+
+def test_model_cli_flag_forwards_qwen3_8b_without_editing_constants(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    got = _run_kwargs(
+        monkeypatch, ["--out", str(tmp_path), "--model", "Qwen/Qwen3-8B"]
+    )
+    assert got["model"] == "Qwen/Qwen3-8B"
+    assert pipeline.MODEL == "Qwen/Qwen3.5-2B-Base"
+    assert pipeline.model_ref_path("Qwen/Qwen3-8B").as_posix().endswith(
+        "models--Qwen--Qwen3-8B/refs/main"
+    )
+
+
+def test_infer_model_architecture_classifies_dense_and_refuses_moe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert pipeline.infer_model_architecture(pipeline.MODEL) == ""
+
+    import types
+
+    class _FakeConfig:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self._payload = payload
+            self.text_config = None
+            self.layer_types = payload.get("layer_types")
+
+        def to_dict(self) -> dict[str, Any]:
+            return dict(self._payload)
+
+    dense_cfg = _FakeConfig(
+        {
+            "model_type": "qwen3",
+            "architectures": ["Qwen3ForCausalLM"],
+            "num_hidden_layers": 36,
+        }
+    )
+    moe_cfg = _FakeConfig(
+        {
+            "model_type": "qwen3_moe",
+            "architectures": ["Qwen3MoeForCausalLM"],
+            "num_experts": 128,
+        }
+    )
+
+    fake_transformers = types.SimpleNamespace(
+        AutoConfig=types.SimpleNamespace(
+            from_pretrained=lambda m: moe_cfg if "MoE" in m else dense_cfg
+        )
+    )
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    assert pipeline.infer_model_architecture("Qwen/Qwen3-8B") == "dense"
+    with pytest.raises(SystemExit, match="dense-only"):
+        pipeline.infer_model_architecture("Qwen/Qwen3-MoE-30B")
+

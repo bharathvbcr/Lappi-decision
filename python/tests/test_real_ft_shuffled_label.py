@@ -547,8 +547,13 @@ def test_the_control_row_supplements_the_target_and_promotion_counts_it(
     assert captured["span_weight"] == 0.0
     assert captured["shuffled_label"] == rft.SHUFFLED_LABEL_RECIPE
     config = DataConfig()
-    reader = ShardReader(corpus.out / "shards" / "train", config=config, repo_root=corpus.out,
-                         expect_rev=REV)
+    reader = ShardReader(
+        corpus.out / "shards" / "train",
+        manifest=corpus.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=corpus.out,
+        expect_rev=REV,
+    )
     original_plan = list(
         reader.batches(batch_tokens=int(max(reader.header.buckets)), seed=config.seed, epoch=0)
     )

@@ -44,6 +44,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use serde::Serialize;
 
+use qd_preflight::model_config;
 use qd_preflight::tristate::{TriState, aggregate};
 
 #[derive(Parser, Debug)]
@@ -79,6 +80,13 @@ struct Args {
     /// `python tools/memory_budget.py` computes the number to pass here.
     #[arg(long)]
     min_memory_gib: Option<f64>,
+
+    /// Checkpoint `config.json` (or snapshot directory) to validate as dense-only (non-MoE).
+    ///
+    /// There is no default. An absent config reports `not_run`, never `pass`: a checkpoint
+    /// nobody inspected has not been cleared as dense, and `--require-all` exits 2 on it.
+    #[arg(long)]
+    model_config: Option<PathBuf>,
 
     /// Exit non-zero unless every check RAN and PASSED.
     ///
@@ -197,12 +205,14 @@ fn main() -> std::process::ExitCode {
     let device_state = check_device_count(probe.as_ref(), args.min_devices);
     let memory_state = check_device_memory(probe.as_ref(), args.min_memory_gib);
     let artifact_state = artifacts::check_artifacts(args.artifacts.as_deref(), &args.root);
+    let model_config_state = model_config::check_dense_model_config(args.model_config.as_deref());
 
     let parts = [
         ("cuda_driver", cuda_state.clone()),
         ("device_count", device_state.clone()),
         ("device_memory", memory_state.clone()),
         ("artifacts", artifact_state.clone()),
+        ("model_config", model_config_state.clone()),
     ];
     let overall = aggregate("preflight", &parts);
 
@@ -437,8 +447,50 @@ mod tests {
                 "artifacts",
                 artifacts::check_artifacts(None, std::path::Path::new(".")),
             ),
+            ("model_config", model_config::check_dense_model_config(None)),
         ];
         let overall = aggregate("preflight", &parts);
         assert!(!overall.is_pass());
+    }
+
+    #[test]
+    fn absent_model_config_makes_preflight_not_run_never_pass() {
+        let p = probe_of(1, 80.0, "NVIDIA H100");
+        let mc = model_config::check_dense_model_config(None);
+        assert!(!mc.did_run() && !mc.is_pass());
+        let parts = [
+            ("cuda_driver", TriState::pass("driver ok")),
+            ("device_count", check_device_count(Some(&p), 1)),
+            ("device_memory", check_device_memory(Some(&p), Some(40.0))),
+            ("artifacts", TriState::pass("pinned")),
+            ("model_config", mc),
+        ];
+        let overall = aggregate("preflight", &parts);
+        assert!(!overall.did_run() && !overall.is_pass());
+    }
+
+    #[test]
+    fn moe_model_config_fails_the_preflight_aggregate() {
+        let p = probe_of(1, 80.0, "NVIDIA H100");
+        let dir = std::env::temp_dir().join(format!("qd-preflight-moe-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = dir.join("config.json");
+        std::fs::write(
+            &cfg,
+            r#"{"model_type":"qwen3_moe","architectures":["Qwen3MoeForCausalLM"],"num_experts":128,"num_experts_per_tok":8}"#,
+        )
+        .unwrap();
+        let mc = model_config::check_dense_model_config(Some(&cfg));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(mc.did_run() && !mc.is_pass());
+        let parts = [
+            ("cuda_driver", TriState::pass("driver ok")),
+            ("device_count", check_device_count(Some(&p), 1)),
+            ("device_memory", check_device_memory(Some(&p), Some(40.0))),
+            ("artifacts", TriState::pass("pinned")),
+            ("model_config", mc),
+        ];
+        let overall = aggregate("preflight", &parts);
+        assert!(overall.did_run() && !overall.is_pass());
     }
 }
