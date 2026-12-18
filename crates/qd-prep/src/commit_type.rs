@@ -422,8 +422,8 @@ pub fn candidates_capped(
                 tally.drop("empty_diff", agent);
                 continue;
             }
-            if qd_runtime::caller_record::secret_like_prefix(&context).is_some() {
-                tally.drop("secret_like", agent);
+            if let Some(refusal) = crate::code_screen::screen_code(&context) {
+                tally.drop(refusal.reason(), agent);
                 continue;
             }
             if crate::pyunicode::check_assigned(&context).is_err() {
@@ -494,7 +494,7 @@ pub fn candidates_capped(
         "heldout_repos_not_read": view.heldout,
         "refused_producers": REFUSED_PRODUCERS,
         "heldout_blob_ids_checked": heldout_blobs.len(),
-        "secret_screen": "qd_runtime::caller_record::secret_like_prefix over every diff",
+        "secret_screen": "qd_prep::code_screen::screen_code (secret prefixes + code-safe email/phone PII) over every diff",
     });
     Ok((out, report))
 }
@@ -626,5 +626,89 @@ mod tests {
         assert!(!is_agent_authored(
             "fix: x\n\nbody mentions Co-Authored-By inline"
         ));
+    }
+
+    #[test]
+    fn commit_type_drops_secrets_emails_and_phones_while_keeping_decorators() {
+        let dir =
+            std::env::temp_dir().join(format!("qd-prep-commit-type-screen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("devtools/gusset");
+        std::fs::create_dir_all(&repo).unwrap();
+        let run_git = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                ])
+                .args(args)
+                .current_dir(&repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_DATE", "2026-03-01T12:00:00+00:00")
+                .env("GIT_COMMITTER_DATE", "2026-03-01T12:00:00+00:00")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap()
+        };
+        run_git(&["init", "-q"]);
+        run_git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/bharathvbcr/gusset.git",
+        ]);
+        // 1. Clean commit with Swift @MainActor
+        std::fs::write(repo.join("a.swift"), "@MainActor\nfunc a() -> Int { 1 }\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-q", "-m", "feat: add MainActor helper"]);
+        // 2. Commit with secret
+        std::fs::write(
+            repo.join("b.swift"),
+            format!("let k = \"{}{}\"\n", "xoxb-", "0123456789abcdef"),
+        )
+        .unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-q", "-m", "chore: add token"]);
+        // 3. Commit with email
+        std::fs::write(repo.join("c.swift"), "// alice@example.com\nlet c = 1\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-q", "-m", "docs: add contact"]);
+        // 4. Commit with phone
+        std::fs::write(repo.join("d.swift"), "let tel = \"(415) 555-1234\"\n").unwrap();
+        run_git(&["add", "-A"]);
+        run_git(&["commit", "-q", "-m", "docs: add phone"]);
+
+        let head = run_git(&["rev-parse", "HEAD"]).trim().to_owned();
+        let view = View {
+            code_root: dir.clone(),
+            train: vec![TrainRepo {
+                repo: "devtools/gusset".into(),
+                slug: "bharathvbcr/gusset".into(),
+                head,
+            }],
+            heldout: vec![],
+            all_repos: vec!["devtools/gusset".into()],
+            struck: vec![],
+        };
+        let (rows, report) = candidates_capped(&view, 7, 10, &BTreeSet::new()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].context.contains("@MainActor"));
+        let dropped = &report["per_repo"]["devtools/gusset"]["dropped"];
+        assert_eq!(dropped["secret_like"], 1);
+        assert_eq!(dropped["pii_email"], 1);
+        assert_eq!(dropped["pii_phone"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

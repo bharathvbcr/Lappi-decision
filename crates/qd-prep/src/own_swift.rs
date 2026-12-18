@@ -293,6 +293,10 @@ pub fn emit_repo(
             bump(&mut out.refusals, "not_utf8");
             continue;
         };
+        if let Some(refusal) = crate::code_screen::screen_code(&source) {
+            bump(&mut out.refusals, refusal.reason());
+            continue;
+        }
         let id = format!("own-swift:{}:{}", t.slug, e.path);
         let line = serde_json::to_string(&json!({
             "id": id, "repo": t.slug, "path": e.path, "source": source,
@@ -377,7 +381,17 @@ pub fn build(
         "rules": {
             "repositories": "the manifest's split: train rows, each re-checked against own_repos::split_of; held-out rows are never read",
             "files": "blobs in `git ls-tree -r <pinned head>` that qd_lang::language_from_path calls swift; the working tree is never read",
-            "refusals_first_wins": ["inside_nested_repository", "struck_path", "not_a_regular_file", "file_too_large", "binary", "not_utf8"],
+            "refusals_first_wins": [
+                "inside_nested_repository",
+                "struck_path",
+                "not_a_regular_file",
+                "file_too_large",
+                "binary",
+                "not_utf8",
+                "secret_like",
+                "pii_email",
+                "pii_phone"
+            ],
             "max_file_bytes": MAX_FILE_BYTES,
         },
         "heldout_repos_not_read": view.heldout,
@@ -463,5 +477,74 @@ mod tests {
         );
         assert_eq!(nested_owner(&all, "scholarlm/wisdev-arc", "A.swift"), None);
         assert_eq!(nested_owner(&all, "scholar", "lm/wisdev-arc/A.swift"), None);
+    }
+
+    struct MemReader(BTreeMap<String, Vec<u8>>, Vec<TreeEntry>);
+
+    impl Reader for MemReader {
+        fn ls_tree(&self, _repo: &Path, _head: &str) -> Result<Vec<TreeEntry>, String> {
+            Ok(self.1.clone())
+        }
+        fn blob(&self, _repo: &Path, object: &str) -> Result<Vec<u8>, String> {
+            self.0
+                .get(object)
+                .cloned()
+                .ok_or_else(|| format!("missing blob {object}"))
+        }
+    }
+
+    #[test]
+    fn emit_repo_drops_secrets_and_pii_while_keeping_swift_decorators_byte_identical() {
+        let clean_swift = "@MainActor\nfinal class AppState {\n    func run() -> Int { 1 }\n}\n";
+        let secret_swift = format!("let key = \"{}{}\"\n", "sk-ant-", "0123456789abcdef");
+        let email_swift = "// Contact alice@example.com\nfunc f() {}\n";
+        let phone_swift = "let support = \"(415) 555-1234\"\n";
+
+        let blobs = BTreeMap::from([
+            ("b1".to_owned(), clean_swift.as_bytes().to_vec()),
+            ("b2".to_owned(), secret_swift.as_bytes().to_vec()),
+            ("b3".to_owned(), email_swift.as_bytes().to_vec()),
+            ("b4".to_owned(), phone_swift.as_bytes().to_vec()),
+        ]);
+        let entries = vec![
+            ("b1", "Sources/Clean.swift", clean_swift.len() as u64),
+            ("b2", "Sources/Secret.swift", secret_swift.len() as u64),
+            ("b3", "Sources/Email.swift", email_swift.len() as u64),
+            ("b4", "Sources/Phone.swift", phone_swift.len() as u64),
+        ]
+        .into_iter()
+        .map(|(obj, path, size)| TreeEntry {
+            mode: "100644".into(),
+            kind: "blob".into(),
+            object: obj.into(),
+            size: Some(size),
+            path: path.into(),
+        })
+        .collect();
+
+        let reader = MemReader(blobs, entries);
+        let t = TrainRepo {
+            repo: "devtools/gusset".into(),
+            slug: "bharathvbcr/gusset".into(),
+            head: "a".repeat(40),
+        };
+        let view = View {
+            code_root: PathBuf::from("/tmp/code"),
+            train: vec![t.clone()],
+            heldout: vec![],
+            all_repos: vec!["devtools/gusset".into()],
+            struck: vec![],
+        };
+        let out = emit_repo(&t, Path::new("/tmp/code/devtools/gusset"), &view, &reader).unwrap();
+        assert_eq!(out.records.len(), 1);
+        assert_eq!(
+            out.records[0].0,
+            "own-swift:bharathvbcr/gusset:Sources/Clean.swift"
+        );
+        let rec: Value = serde_json::from_str(&out.records[0].1).unwrap();
+        assert_eq!(rec["source"].as_str(), Some(clean_swift));
+        assert_eq!(out.refusals.get("secret_like"), Some(&1));
+        assert_eq!(out.refusals.get("pii_email"), Some(&1));
+        assert_eq!(out.refusals.get("pii_phone"), Some(&1));
     }
 }

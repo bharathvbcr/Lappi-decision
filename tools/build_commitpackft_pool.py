@@ -50,6 +50,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "python"))
 
 from qd_data.caller_records import assert_no_caller_records, jsonl_lines  # noqa: E402
+from qd_data.code_screen import screen_code_fields  # noqa: E402
 from qd_data.licences import LicenceTier, classify  # noqa: E402
 from qd_data.lines import lf_lines  # noqa: E402
 from qd_data.loaders import parse_commitpackft  # noqa: E402
@@ -130,6 +131,11 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
                     continue
                 if not row.new_contents.strip():
                     dropped["empty new_contents"] += 1
+                    continue
+
+                refusal = screen_code_fields(row.old_contents, row.new_contents)
+                if refusal is not None:
+                    dropped[refusal] += 1
                     continue
 
                 record = {

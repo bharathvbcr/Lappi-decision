@@ -251,6 +251,9 @@ pub fn csn_func(
     if collapse(&code).contains(&probe) {
         return Err("docstring_not_stripped".into());
     }
+    if let Some(refusal) = crate::code_screen::screen_code_fields(&[whole, doc, &query, &code]) {
+        return Err(refusal.reason().into());
+    }
     let id = sha256_hex(url.as_bytes())[..16].to_owned();
     Ok((
         repo.to_owned(),
@@ -491,10 +494,14 @@ pub fn swe_verdict(
     if !seen.insert(id.to_owned()) {
         return Err("duplicate_instance_id".into());
     }
-    match convert_licence::gate(convert::opt_str(r, "license_name"))? {
-        Verdict::Admitted(l) => Ok(l),
-        Verdict::Pending(l) => Err(format!("licence_pending_not_for_code:{l}")),
+    let licence = match convert_licence::gate(convert::opt_str(r, "license_name"))? {
+        Verdict::Admitted(l) => l,
+        Verdict::Pending(l) => return Err(format!("licence_pending_not_for_code:{l}")),
+    };
+    if let Some(refusal) = crate::code_screen::screen_json_strings(r) {
+        return Err(refusal.reason().into());
     }
+    Ok(licence)
 }
 
 /// SWE-rebench's row filter: `DIR/{rows.jsonl, counts.json}`.
@@ -771,6 +778,87 @@ mod tests {
             swe_verdict(&row("a__b-4", json!("BSD License")), &excluded, &mut seen)
                 .unwrap_err()
                 .starts_with("licence_needs_human_call")
+        );
+    }
+
+    #[test]
+    fn csn_func_and_swe_verdict_refuse_secrets_and_pii_but_keep_decorators() {
+        let secret_whole = format!(
+            "def f():\n    \"\"\"\n    Compute value from input.\n    \"\"\"\n    return \"{}{}\"",
+            "sk-proj-", "0123456789abcdef"
+        );
+        let doc = "Compute value from input.";
+        assert_eq!(
+            csn_func(
+                1,
+                "python",
+                &cache(),
+                &py_row("ok/repo", "f", &secret_whole, doc)
+            )
+            .unwrap_err(),
+            "secret_like"
+        );
+        let email_whole = "def f():\n    \"\"\"\n    Compute value from input.\n    \"\"\"\n    return 'alice@example.com'";
+        assert_eq!(
+            csn_func(
+                1,
+                "python",
+                &cache(),
+                &py_row("ok/repo", "f", email_whole, doc)
+            )
+            .unwrap_err(),
+            "pii_email"
+        );
+        let phone_whole = "def f():\n    \"\"\"\n    Compute value from input.\n    \"\"\"\n    return '415-555-1234'";
+        assert_eq!(
+            csn_func(
+                1,
+                "python",
+                &cache(),
+                &py_row("ok/repo", "f", phone_whole, doc)
+            )
+            .unwrap_err(),
+            "pii_phone"
+        );
+        let clean_decorator = "@dataclass\ndef f():\n    \"\"\"\n    Compute value from input.\n    \"\"\"\n    return 1";
+        assert!(
+            csn_func(
+                1,
+                "python",
+                &cache(),
+                &py_row("ok/repo", "f", clean_decorator, doc)
+            )
+            .is_ok()
+        );
+
+        let excluded = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let swe_secret = json!({
+            "instance_id": "a__b-10",
+            "license_name": "MIT License",
+            "patch": format!("+token = \"{}{}\"\n", "AK", "IA0123456789ab"),
+        });
+        assert_eq!(
+            swe_verdict(&swe_secret, &excluded, &mut seen).unwrap_err(),
+            "secret_like"
+        );
+        let swe_email = json!({
+            "instance_id": "a__b-11",
+            "license_name": "MIT License",
+            "problem_statement": "Please email bob@company.org for repro",
+        });
+        assert_eq!(
+            swe_verdict(&swe_email, &excluded, &mut seen).unwrap_err(),
+            "pii_email"
+        );
+        let swe_phone = json!({
+            "instance_id": "a__b-12",
+            "license_name": "MIT License",
+            "patch": "+const CALL = '+44 20 7946 0958'\n",
+        });
+        assert_eq!(
+            swe_verdict(&swe_phone, &excluded, &mut seen).unwrap_err(),
+            "pii_phone"
         );
     }
 }

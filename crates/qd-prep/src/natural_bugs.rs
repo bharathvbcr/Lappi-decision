@@ -548,6 +548,9 @@ pub fn classify(
         (true, false) | (false, true) => return Ok(Excluded("commented_out_or_in")),
         (false, false) => {}
     }
+    if let Some(refusal) = crate::code_screen::screen_code_fields(&[&pre, &post, removed, added]) {
+        return Ok(Excluded(refusal.reason()));
+    }
     Ok(Outcome::Selected(Box::new(Fix {
         path: e.path.clone(),
         language,
@@ -1261,5 +1264,37 @@ mod tests {
             struck_paths: &[],
         };
         assert!(classify(&commit("fix", 1), &rules, &lie).is_err());
+    }
+
+    #[test]
+    fn secrets_and_pii_in_pre_or_post_content_are_excluded_and_counted() {
+        let fix = commit("fix: bug", 1);
+        let secret = format!("let k = \"{}{}\"", "ghp_", "0123456789abcdef");
+        // Secret in pre_content (removed in fix) must still be refused.
+        assert_eq!(
+            outcome(&fix, &one_line("a.swift", &secret, "let k = env()")),
+            "secret_like"
+        );
+        // Email in post_content is refused.
+        assert_eq!(
+            outcome(
+                &fix,
+                &one_line("a.py", "owner = 'none'", "owner = 'alice@example.com'")
+            ),
+            "pii_email"
+        );
+        // Phone in post_content is refused.
+        assert_eq!(
+            outcome(
+                &fix,
+                &one_line("a.py", "tel = ''", "tel = '+1 (415) 555-1234'")
+            ),
+            "pii_phone"
+        );
+        // Valid Swift @MainActor decorator stays selected.
+        let mut swift_ok = one_line("a.swift", "let x = 1", "let x = 2");
+        swift_ok.pre = b"@MainActor\nlet x = 1\n".to_vec();
+        swift_ok.post = b"@MainActor\nlet x = 2\n".to_vec();
+        assert_eq!(outcome(&fix, &swift_ok), "selected");
     }
 }
