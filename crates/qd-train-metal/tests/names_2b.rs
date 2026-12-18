@@ -4,8 +4,6 @@
 //! same `config.json` (the snapshot's, copied byte for byte by the oracle) gives exactly the 320
 //! tower entries with the same shapes. CPU only: the config is parsed and nothing is opened.
 
-#![cfg(target_os = "macos")]
-
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 

@@ -53,3 +53,9 @@ base64 = "0.23"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# tessl main declares ojas-core and ojas-io as crates.io dependencies (neither is published);
+# point them at the sibling ojas checkout just as ojas/Cargo.toml does.
+[patch.crates-io]
+ojas-core = { path = "../ojas/ojas-core" }
+ojas-io = { path = "../ojas/ojas-io" }

@@ -25,22 +25,28 @@
 use std::path::{Path, PathBuf};
 
 use ojas_core::{Budget, DType, Tensor};
+#[cfg(target_os = "macos")]
 use ojas_io::SafeTensors;
 use ojas_io::sha256::open_sha256_hex;
+#[cfg(target_os = "macos")]
 use ojas_metal::MetalBackend;
-use ojas_model::lora::{LoraConfig, LoraSite};
+#[cfg(target_os = "macos")]
+use ojas_model::lora::LoraConfig;
+use ojas_model::lora::LoraSite;
+#[cfg(target_os = "macos")]
 use ojas_model::preflight::{Calibration, Point};
 use ojas_model::qwen35::adapters::BaseIdentity;
-use ojas_model::qwen35::{
-    DeviceHooks, LORA_KINDS, LoraInit, LoraTarget, OpenConfig, Qwen35Lora, TapeStepProvider,
-    lora_targets,
-};
+#[cfg(target_os = "macos")]
+use ojas_model::qwen35::{DeviceHooks, LORA_KINDS, LoraInit, TapeStepProvider, lora_targets};
+use ojas_model::qwen35::{LoraTarget, OpenConfig, Qwen35Lora};
 use ojas_model::{ActivationCheckpoint, DEFAULT_CE_CHUNK};
 use ojas_qwen35::Snapshot;
 use qd_train::lora_init::recompute_lora_a;
 use qd_train::step::StepError;
 
-use crate::args::{Operands, Preflight};
+use crate::args::Operands;
+#[cfg(target_os = "macos")]
+use crate::args::Preflight;
 
 /// The canonical tessl this crate builds against: the path qd-metal and qd-export name
 /// (`../../../tessl` from their manifests), which ojas's own `../../tessl` also reaches.
@@ -56,6 +62,7 @@ pub const LORA_ALPHA: f32 = 16.0;
 pub const HOST_BUDGET_BYTES: u64 = 4 << 30;
 
 /// The provider this crate trains with.
+#[cfg(target_os = "macos")]
 pub type MetalTape = TapeStepProvider<MetalBackend>;
 
 /// What [`open_lora`] drew, for the ledger row.
@@ -140,11 +147,7 @@ pub fn base_identity(path: &Path) -> Result<BaseIdentity, StepError> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| contract(format!("{} has no file name", path.display())))?
         .to_owned();
-    Ok(BaseIdentity {
-        file_name,
-        sha256,
-        quantizer: None,
-    })
+    Ok(BaseIdentity::single(file_name, sha256, None))
 }
 
 /// The base storage `operands` names: bf16 linears and table, or f32.
@@ -155,6 +158,7 @@ pub fn storage(operands: Operands) -> DType {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn hooks() -> DeviceHooks<MetalBackend> {
     DeviceHooks {
         freeze: Some(Box::new(|m: &MetalBackend, t: &Tensor| m.freeze_checked(t))),
@@ -162,25 +166,26 @@ fn hooks() -> DeviceHooks<MetalBackend> {
     }
 }
 
-fn open_config(
+/// Build an [`OpenConfig`] for `snapshot` using the non-exhaustive builder API.
+pub fn open_config(
     snapshot: &Snapshot,
     base_path: PathBuf,
     base_id: BaseIdentity,
     dtype: DType,
     widest: usize,
 ) -> OpenConfig {
-    OpenConfig {
-        spec: snapshot.config.tape_spec(),
-        prefix: snapshot.config.tower_prefix.clone(),
+    OpenConfig::new(
+        snapshot.config.tape_spec(),
+        snapshot.config.tower_prefix.clone(),
         base_path,
         base_id,
-        linears: dtype,
-        table: dtype,
         widest,
-        chunk: DEFAULT_CE_CHUNK,
-        // Checkpointing on: off does not fit the 2B at T = 9,638 (runbook section 1).
-        activations: ActivationCheckpoint::Blocks,
-    }
+    )
+    .with_linears(dtype)
+    .with_table(dtype)
+    .with_chunk(DEFAULT_CE_CHUNK)
+    // Checkpointing on: off does not fit the 2B at T = 9,638 (runbook section 1).
+    .with_activations(ActivationCheckpoint::Blocks)
 }
 
 /// [`lora_adapters`]' answer: the adapters, and each module's drawn `A` values by name.
@@ -224,6 +229,7 @@ pub fn lora_adapters(
     Ok((lora, drawn))
 }
 
+#[cfg(target_os = "macos")]
 fn calibration(p: &Preflight) -> Result<Calibration, StepError> {
     let points: Vec<Point> = p
         .points
@@ -236,6 +242,7 @@ fn calibration(p: &Preflight) -> Result<Calibration, StepError> {
 
 /// Pass the provider's pre-flight at the run's widest bucket (`widest`), with `buckets` the
 /// shard set's bucket widths.
+#[cfg(target_os = "macos")]
 fn preflight(
     provider: &mut MetalTape,
     p: &Preflight,
@@ -248,6 +255,7 @@ fn preflight(
 }
 
 /// A LoRA provider over `snapshot`, its pre-flight passed for sequences up to `widest` tokens.
+#[cfg(target_os = "macos")]
 pub fn open_lora(
     snapshot: &Snapshot,
     operands: Operands,
@@ -307,6 +315,7 @@ pub fn open_lora(
 }
 
 /// A full fine-tune provider over `snapshot` (an f32 base), its pre-flight passed.
+#[cfg(target_os = "macos")]
 pub fn open_full(
     snapshot: &Snapshot,
     operands: Operands,

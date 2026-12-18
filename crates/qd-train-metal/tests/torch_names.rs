@@ -2,8 +2,6 @@
 //! does (`Qwen3_5TextModel`'s `layers.<n>.<suffix>`), so the two legs' `lora.a_init_digest`
 //! agree when they drew the same A (`GAP-LORA-A-DIGEST-NAMES-DIFFER-OJAS-VS-TORCH-2026-11-09`).
 
-#![cfg(target_os = "macos")]
-
 use qd_train::lora_init::lora_a_digest;
 use qd_train_metal::provider::torch_text_module_name;
 

@@ -1,0 +1,96 @@
+name: cross-repo-ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cross-repo-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  LAPPI: code/research/Lappi-decision
+  OJAS: code/research/ojas
+
+jobs:
+  ojas-pin-and-contract:
+    name: ojas pin reachability & qd-train-metal contract (ubuntu)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Checkout Lappi-decision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: code/research/Lappi-decision
+          persist-credentials: false
+
+      - name: Checkout ojas (full history for pin reachability check)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: bharathvbcr/ojas
+          path: code/research/ojas
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Checkout tessl (read-only manifest dependency)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: bharathvbcr/tessl
+          path: code/research/tessl
+          persist-credentials: false
+
+      - name: Checkout gusset (read-only ojas workspace dependency)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: bharathvbcr/gusset
+          path: code/devtools/gusset
+          persist-credentials: false
+
+      - name: Verify upstream.lock.json commit is reachable in ojas and check it out
+        shell: bash
+        run: |
+          set -euo pipefail
+          OJAS_REV=$(python3 -c 'import json; d = json.load(open("code/research/Lappi-decision/upstream.lock.json")); print(d["ojas"]["revision"])')
+          echo "Locked ojas revision: ${OJAS_REV}"
+          if ! git -C "${OJAS}" cat-file -e "${OJAS_REV}^{commit}" 2>/dev/null; then
+            # Also try fetching all remote refs in case the commit is on a non-default branch.
+            git -C "${OJAS}" fetch --no-tags origin "+refs/heads/*:refs/remotes/origin/*" 2>/dev/null || true
+          fi
+          if ! git -C "${OJAS}" cat-file -e "${OJAS_REV}^{commit}" 2>/dev/null; then
+            echo "::error::upstream.lock.json pins ojas revision ${OJAS_REV}, which is not reachable in bharathvbcr/ojas"
+            exit 1
+          fi
+          git -C "${OJAS}" checkout --detach "${OJAS_REV}"
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy,rustfmt
+          rustup default stable
+
+      - name: Verify pin gate and AUDIT delta report (make pin)
+        working-directory: ${{ env.LAPPI }}
+        run: make pin
+
+      - name: Check formatting (qd-train-metal)
+        working-directory: ${{ env.LAPPI }}
+        run: cargo fmt --manifest-path Cargo.toml --check -p qd-train-metal
+
+      - name: Clippy qd-train-metal against pinned ojas
+        working-directory: ${{ env.LAPPI }}
+        run: cargo clippy --manifest-path Cargo.toml -p qd-train-metal --no-deps --all-targets -- -D warnings
+
+      - name: Test qd-train-metal and qd-preflight contract against pinned ojas
+        working-directory: ${{ env.LAPPI }}
+        run: cargo test --manifest-path Cargo.toml -p qd-train-metal -p qd-preflight
+
+      - name: Verify pinned ojas-qwen35 host-neutral tests on Linux
+        working-directory: ${{ env.OJAS }}
+        run: |
+          cargo clippy -p ojas-qwen35 --all-targets -- -D warnings
+          cargo test -p ojas-qwen35 --no-fail-fast

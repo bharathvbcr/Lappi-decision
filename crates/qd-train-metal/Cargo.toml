@@ -36,12 +36,12 @@ serde_json = { workspace = true }
 # build must see exactly one tessl source. In a worktree under `.claude/worktrees/` both paths
 # go through the local `ojas` and `tessl` symlinks there (never committed). ojas-qwen35 is
 # empty off macOS, so these are target-gated like the code that uses them.
-# ojas-io (pure Rust) hashes the dtype map on any host.
+# ojas-io, ojas-core, ojas-model, and ojas-qwen35 are host-neutral and build on every OS.
+# ojas-metal stays macOS-only (requires tessl / Apple silicon).
 ojas-io = { path = "../../../ojas/ojas-io" }
-
-[target.'cfg(target_os = "macos")'.dependencies]
 ojas-qwen35 = { path = "../../../ojas/ojas-qwen35" }
 ojas-core = { path = "../../../ojas/ojas-core" }
-# The Tape step provider (ojas-model) and the Metal backend it runs on.
 ojas-model = { path = "../../../ojas/ojas-model" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
 ojas-metal = { path = "../../../ojas/ojas-metal" }
