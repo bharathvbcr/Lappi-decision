@@ -326,7 +326,12 @@ def door_fixtures(out: Path, built: dict[str, Any]) -> dict[str, Any]:
     np.savez_compressed(door / "supervision-deflated.npz", **arrays)
     # The report-only val set: Python's ShardReader admits it; the Rust training reader does not.
     verdicts["shards/val-report-only"] = _verdict(
-        lambda: ShardReader(built["report_only_dir"], config=config, repo_root=out)
+        lambda: ShardReader(
+            built["report_only_dir"],
+            manifest=built["paths"]["val"],
+            config=config,
+            repo_root=out,
+        )
     )
     for name, verdict in verdicts.items():
         expect_admitted = name in ("pool/train", "pool/val", "shards/val-report-only")
@@ -535,7 +540,13 @@ def v4_digests(out: Path, rev: str) -> None:
     (u64-LE bucket then u64-LE rows, per batch) and the consumed digest over its first 8
     batches, at `batch_tokens = 2 * max_seq_len` and `DataConfig().seed`. Reads, writes nothing."""
     config = DataConfig()
-    reader = ShardReader(out / "shards" / "train", config=config, repo_root=out, expect_rev=rev)
+    reader = ShardReader(
+        out / "shards" / "train",
+        manifest=out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=out,
+        expect_rev=rev,
+    )
     bt = 2 * reader.header.max_seq_len
     plans = reader._plan(batch_tokens=bt, seed=config.seed, epoch=0)
     membership = hashlib.sha256()
@@ -603,7 +614,13 @@ def main() -> None:
             shutil.copyfile(src, frozen / src.name)
     config: DataConfig = built["config"]
     verdicts = door_fixtures(out, built)
-    reader = ShardReader(built["train_dir"], config=config, repo_root=out, expect_rev=CORPUS_REV)
+    reader = ShardReader(
+        built["train_dir"],
+        manifest=built["paths"]["train"],
+        config=config,
+        repo_root=out,
+        expect_rev=CORPUS_REV,
+    )
     widest = int(max(reader.header.buckets))
     # Two budgets that change the per-bucket chunking, not only the seed entropy.
     batch_tokens = (2 * widest, 4 * widest + 1)

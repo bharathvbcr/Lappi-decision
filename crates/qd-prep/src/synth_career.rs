@@ -1727,7 +1727,10 @@ mod tests {
             .iter()
             .find(|r| r.level == Far && PROFILES[0].core.contains(&r.domain) && r.side.is_none())
             .expect("at least one Far-level core role");
-        assert_eq!(role_fit_label(&PROFILES[0], far_core), Some("mismatch_seniority"));
+        assert_eq!(
+            role_fit_label(&PROFILES[0], far_core),
+            Some("mismatch_seniority")
+        );
         assert_eq!(domain_fit_label(&PROFILES[0], far_core), Some("strong_fit"));
 
         // Unknown contract fails closed.

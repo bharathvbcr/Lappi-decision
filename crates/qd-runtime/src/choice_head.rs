@@ -358,7 +358,10 @@ mod tests {
         // Missing prompt_hash on domain_fit fails closed under v2.
         heads[4].prompt_hash = None;
         let err = score_posting(&heads, &[1.0, 1.0], &tbl, Some("p-v2")).unwrap_err();
-        assert!(err.contains("domain_fit") && err.contains("prompt hash"), "{err}");
+        assert!(
+            err.contains("domain_fit") && err.contains("prompt hash"),
+            "{err}"
+        );
 
         // Passing a 5th head under v1-4slot fails closed.
         heads[4].prompt_hash = Some("p-v2".into());
@@ -370,6 +373,9 @@ mod tests {
             Some("p-v2"),
         )
         .unwrap_err();
-        assert!(err.contains("domain_fit") && err.contains("v1-4slot"), "{err}");
+        assert!(
+            err.contains("domain_fit") && err.contains("v1-4slot"),
+            "{err}"
+        );
     }
 }

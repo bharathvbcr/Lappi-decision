@@ -1701,6 +1701,8 @@ pub fn containment_request_with(
 ) -> Vec<u8> {
     let mut out = containment::INPUT_MAGIC.to_vec();
     out.extend_from_slice(&ngram_n.to_le_bytes());
+    let code_k = (crate::exact_short::DEFAULT_CODE_K as u32).min(ngram_n.max(1));
+    out.extend_from_slice(&code_k.to_le_bytes());
     out.extend_from_slice(&threshold.to_le_bytes());
     put_str(&mut out, &tool.to_string());
     put_str(&mut out, "{}");

@@ -265,8 +265,14 @@ mod tests {
         let err = default_v1()
             .slot_of_family("career.jd_domain_fit")
             .unwrap_err();
-        assert!(err.contains("career.jd_domain_fit") && err.contains("v1-4slot"), "{err}");
+        assert!(
+            err.contains("career.jd_domain_fit") && err.contains("v1-4slot"),
+            "{err}"
+        );
         let err = v2_five_slot().family_of_slot("sixth_slot").unwrap_err();
-        assert!(err.contains("sixth_slot") && err.contains("v2-5slot"), "{err}");
+        assert!(
+            err.contains("sixth_slot") && err.contains("v2-5slot"),
+            "{err}"
+        );
     }
 }
