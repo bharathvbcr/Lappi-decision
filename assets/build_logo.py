@@ -9,6 +9,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+
 from PIL import Image, ImageDraw, ImageFont
 
 HERE = pathlib.Path(__file__).parent
@@ -52,7 +53,14 @@ def render_mark(size: int = 1024) -> Image.Image:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def draw_tracked(d: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, font, fill, tracking: float) -> float:
+def draw_tracked(
+    d: ImageDraw.ImageDraw,
+    xy: tuple[int, int],
+    text: str,
+    font,
+    fill,
+    tracking: float,
+) -> float:
     """Draw text with explicit per-glyph tracking."""
     x, y = xy
     for ch in text:
@@ -61,7 +69,13 @@ def draw_tracked(d: ImageDraw.ImageDraw, xy: tuple[int, int], text: str, font, f
     return x
 
 
-def lockup(mark: Image.Image, rgb: tuple[int, int, int], out: pathlib.Path, mark_px: int = 1024, tracking: float = -0.05) -> tuple[int, int]:
+def lockup(
+    mark: Image.Image,
+    rgb: tuple[int, int, int],
+    out: pathlib.Path,
+    mark_px: int = 1024,
+    tracking: float = -0.05,
+) -> tuple[int, int]:
     """Compose square mark + wordmark lockup and crop tightly to content."""
     font = ImageFont.truetype(FONT, int(mark_px * 0.50))
     font.set_variation_by_name("Semibold")
@@ -81,7 +95,7 @@ def lockup(mark: Image.Image, rgb: tuple[int, int, int], out: pathlib.Path, mark
         (pad + mark_px + gap, pad + (mark_px - asc) // 2 - int(mark_px * 0.03)),
         WORDMARK,
         font,
-        rgb + (255,),
+        (*rgb, 255),
         tracking,
     )
     cropped = canvas.crop(canvas.getbbox())

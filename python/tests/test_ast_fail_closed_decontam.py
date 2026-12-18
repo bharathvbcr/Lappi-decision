@@ -103,7 +103,7 @@ def _write_valid_exclusions(tmp: Path, keys: list[str], corpus: dict[str, Any]) 
             },
             "ast_normalization": ast_normalization_block(),
         },
-        "exact_short": {"rule": "exact-short-v1: fixture"},
+        "exact_short": {"rule": "exact-short-v2: fixture"},
         "ast_normalization": ast_normalization_block(),
         "exclusions_sha256": hashlib.sha256(raw).hexdigest(),
         "n_exclusions": len(keys),

@@ -222,13 +222,13 @@ def _crafted_exclusions(tmp: Path, keys: list[str], corpus: dict[str, object]) -
     body = "".join(f"{k}\n" for k in sorted(keys, key=str.encode)).encode()
     (d / EXCLUSIONS_NAME).write_bytes(body)
     (d / ATTESTATION_NAME).write_text(json.dumps({
-        "version": 2, "tool": "qd-prep containment", "n": 8, "threshold": 0.5,
+        "version": 3, "tool": "qd-prep containment", "n": 8, "threshold": 0.5,
         "exclusions_sha256": hashlib.sha256(body).hexdigest(), "n_exclusions": len(keys),
         "clean": True, "remaining_hits": {"val": 0}, "excluded_from": "train", "corpus": corpus,
         "export": {"template_strip": {
             "applied": True, "version": STRIP_VERSION, "rule": STRIP_RULE,
         }},
-        "exact_short": {"rule": "exact-short-v1: fixture"},
+        "exact_short": {"rule": "exact-short-v2: fixture"},
         "ast_normalization": {
             "mode": AST_NORMALIZATION_MODE,
             "grammar_versions": dict(AST_GRAMMAR_VERSIONS),

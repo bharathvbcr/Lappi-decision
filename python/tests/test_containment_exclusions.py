@@ -394,7 +394,7 @@ def _set_strip(key: str, value: object):
     (_set("remaining_hits", {"val": 1, "heldout": 0}), "not CLEAN"),
     (_set("remaining_hits", {}), "not CLEAN"),
     (_set("excluded_from", "val"), "not CLEAN"),
-    (_set("version", 1), "not a version 2"),
+    (_set("version", 1), "not a version 3"),
     (_set("tool", "tools/replay_decontam.py"), "not qd-prep"),
     (_set("n", 7), "not the rule's"),
     (_set("threshold", 0.4), "not the rule's"),

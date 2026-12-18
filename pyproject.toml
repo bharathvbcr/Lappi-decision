@@ -61,6 +61,24 @@ target-version = "py311"
 # before this line, 29 after). A selected rule checking the wrong thing is the
 # same defect as an unselected one.
 src = ["python"]
+# Colab cell dumps saved verbatim as evidence contain IPython shell magics (`!pip`, `!rm`,
+# etc.) that are not valid Python syntax and cannot be parsed by ruff.
+extend-exclude = [
+  "AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/attr_rm_cell.py",
+  "AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/attr_rows_cell.py",
+  "AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/attr_setup_check_cell.py",
+  "AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/attr_test_cell.py",
+  "AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/setup_cell.py",
+  "AUDIT/job-model-2026-11-09/j5-smoke-2026-11-19/rows_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-gate-2026-11-19/q2_rm_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-gate-2026-11-19/q2_rows_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-gate-2026-11-19/q2_test_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-gate-2026-11-19/setup_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-train-2026-11-20/q2_test_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-train-2026-11-20/s0_rm_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-train-2026-11-20/s0_rows_cell.py",
+  "AUDIT/job-model-2026-11-09/lora-quick2-train-2026-11-20/setup_cell.py",
+]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "RUF", "SIM", "PTH"]
@@ -126,3 +144,28 @@ select = ["E", "F", "I", "B", "UP", "RUF", "SIM", "PTH"]
 "AUDIT/x4-v1-headers-2026-10-22/classify.py" = ["E501"]
 "AUDIT/x4-v1-headers-2026-10-22/enumerate.py" = ["I001", "SIM108"]
 "AUDIT/x4-v1-headers-2026-10-22/readers.py" = ["E501"]
+# J4 posting-head oracle: its sha256 is pinned in
+# `crates/qd-train/tests/fixtures/posting-head/manifest.json`, so its bytes stay as run.
+"tools/posting_head_oracle.py" = ["B023", "E501", "E731", "PTH100", "PTH103", "PTH118", "PTH123"]
+# Historical J-track, ojas-train-readiness, colab-bench, and v6-rebuild evidence scripts
+# (2026-11-09 through 2026-11-22), kept verbatim as they ran; ignored rule by rule only for
+# what each already breaks (ruff 0.16.8).
+"AUDIT/colab-bench-2026-11-17/colab_bench.py" = ["E501", "F401", "PTH118", "PTH123", "PTH208", "RUF021"]
+"AUDIT/job-model-2026-11-09/cap_rows.py" = ["E501", "RUF005"]
+"AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/attr_cell.py" = ["E401", "E501", "I001", "PTH123"]
+"AUDIT/job-model-2026-11-09/cuda-attribution-2026-11-19/base_cell.py" = ["E501", "I001"]
+"AUDIT/job-model-2026-11-09/j5-colab-env-probe-2026-11-19/j5_env_probe.py" = ["E401", "E402", "E501", "E702", "I001", "PTH123"]
+"AUDIT/job-model-2026-11-09/j5-smoke-2026-11-19/base_cell.py" = ["E501", "I001"]
+"AUDIT/job-model-2026-11-09/j5-smoke-2026-11-19/smoke_analyze.py" = ["E401", "E501", "E701", "E702", "E741", "I001"]
+"AUDIT/job-model-2026-11-09/j5-smoke-2026-11-19/smoke_cell.py" = ["E401", "E501", "E702", "E741", "I001", "PTH123"]
+"AUDIT/job-model-2026-11-09/j5-smoke-2026-11-19/smoke_margins.py" = ["B007", "E401", "E501", "E702", "E741", "I001"]
+"AUDIT/job-model-2026-11-09/lora-quick2-gate-2026-11-19/base_cell.py" = ["E501", "I001"]
+"AUDIT/job-model-2026-11-09/lora-quick2-gate-2026-11-19/q2_cell.py" = ["E401", "E501", "E702", "E741", "I001", "PTH123"]
+"AUDIT/job-model-2026-11-09/lora-quick2-heldout-2026-11-22/ledger_baseline.py" = ["E401", "E402", "E501", "E701", "E702", "I001"]
+"AUDIT/job-model-2026-11-09/lora-quick2-train-2026-11-20/base_cell.py" = ["E501", "I001"]
+"AUDIT/job-model-2026-11-09/lora-quick2-train-2026-11-20/s0_cell.py" = ["E401", "E501", "E741", "I001", "PTH123"]
+"AUDIT/ojas-train-readiness-2026-11-09/make_prereg_v2.py" = ["E501", "RUF005"]
+"AUDIT/ojas-train-readiness-2026-11-09/parity_facts.py" = ["E501", "I001"]
+"AUDIT/ojas-train-readiness-2026-11-09/rebuild/edit_flag.py" = ["E501"]
+"AUDIT/ojas-train-readiness-2026-11-09/rebuild/edit_seam_c172.py" = ["E501"]
+"AUDIT/v6-rebuild-rerun-2026-11-17/compare_rows.py" = ["E501", "PTH123", "SIM115"]

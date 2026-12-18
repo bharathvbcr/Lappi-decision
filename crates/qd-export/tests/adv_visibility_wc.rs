@@ -9,7 +9,12 @@ fn write_raw_visibility(fx: &common::Fixture, raw_fragment: &str) {
     // Insert a raw JSON fragment (possibly a duplicate key) as the first member.
     let text = std::fs::read_to_string(&fx.train_manifest).unwrap();
     let brace = text.find('{').unwrap();
-    let edited = format!("{}{{{}, {}", &text[..brace], raw_fragment, &text[brace + 1..]);
+    let edited = format!(
+        "{}{{{}, {}",
+        &text[..brace],
+        raw_fragment,
+        &text[brace + 1..]
+    );
     std::fs::write(&fx.train_manifest, edited).unwrap();
 }
 
@@ -22,7 +27,14 @@ fn release_vis(fx: &common::Fixture) -> Value {
 
 #[test]
 fn lookalike_spellings_are_refused_in_a_train_manifest() {
-    for bad in ["\u{0440}rivate", "privat\u{0435}", "private\n", " private", "PRIVATE", "private\u{200b}"] {
+    for bad in [
+        "\u{0440}rivate",
+        "privat\u{0435}",
+        "private\n",
+        " private",
+        "PRIVATE",
+        "private\u{200b}",
+    ] {
         let fx = common::standard();
         write_raw_visibility(&fx, &format!("\"adapter_visibility\": {}", json!(bad)));
         let mut req = fx.request();
@@ -56,13 +68,19 @@ fn null_reads_public_so_private_is_refused_over_it() {
 fn duplicate_key_last_wins_like_python() {
     // private then public (last = public): private release must be refused.
     let fx = common::standard();
-    write_raw_visibility(&fx, "\"adapter_visibility\": \"private\", \"adapter_visibility\": \"public\"");
+    write_raw_visibility(
+        &fx,
+        "\"adapter_visibility\": \"private\", \"adapter_visibility\": \"public\"",
+    );
     let mut req = fx.request();
     req.adapter_visibility = AdapterVisibility::Private;
     assert_eq!(export(&req).unwrap_err().kind, RefusalKind::TrainManifest);
     // public then private (last = private): private release succeeds.
     let fx = common::standard();
-    write_raw_visibility(&fx, "\"adapter_visibility\": \"public\", \"adapter_visibility\": \"private\"");
+    write_raw_visibility(
+        &fx,
+        "\"adapter_visibility\": \"public\", \"adapter_visibility\": \"private\"",
+    );
     let mut req = fx.request();
     req.adapter_visibility = AdapterVisibility::Private;
     export(&req).unwrap();
@@ -80,11 +98,19 @@ fn private_release_manifest_binds_train_manifest_sha() {
     let rel: Value =
         serde_json::from_slice(&std::fs::read(fx.out.join("release_manifest.json")).unwrap())
             .unwrap();
-    let recorded = rel["train_manifest"]["sha256"].as_str().unwrap().to_string();
+    let recorded = rel["train_manifest"]["sha256"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let bytes = std::fs::read(&fx.train_manifest).unwrap();
-    let doc = String::from_utf8(bytes).unwrap().replace("\"private\"", "\"public\"");
+    let doc = String::from_utf8(bytes)
+        .unwrap()
+        .replace("\"private\"", "\"public\"");
     std::fs::write(&fx.train_manifest, &doc).unwrap();
     use sha2::{Digest, Sha256};
-    let now: String = Sha256::digest(doc.as_bytes()).iter().map(|b| format!("{b:02x}")).collect();
+    let now: String = Sha256::digest(doc.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     assert_ne!(recorded, now, "flipping the field must move the file sha");
 }

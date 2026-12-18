@@ -210,8 +210,10 @@ def _report_and_rows():
 
 
 #: sha256 of the request ``scan_sets`` / ``scan_specs`` / ``write_request`` wrote for
-#: :func:`_report_and_rows` on the unmodified code (main 2cee2a8), before targets existed.
-PINNED_REQUEST_SHA256 = "40c5b61096259d1eedbdba4fc822cbf8764ad69f273f0c867756f887f8d145a5"
+#: :func:`_report_and_rows` with no targets. First pinned on main 2cee2a8 under ``QDPCTIN1``
+#: (40c5b610...); re-pinned for ``QDPCTIN2`` (PR #35: new magic and a ``code_k`` word after
+#: ``n``), the request format the Rust scan now reads.
+PINNED_REQUEST_SHA256 = "4b602ee016077f5d4bb9c43fd9871f700ff32a0a02145690e3191f180a3197cb"
 
 
 def test_without_targets_the_scan_request_is_the_bytes_it_was() -> None:

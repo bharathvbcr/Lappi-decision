@@ -216,7 +216,9 @@ pub fn run_val(
             "source": format!("pool-v2 {AGREED} sha256 {agreed_pin}"),
             "report_path": out.join("report.json"), "report_sha256": report_sha,
             "binary_sha256": exe_sha256, "code_commit": code_commit,
-            "caveats": {"text": "redacted-train, raw-eval", "regex_floor": REGEX_FLOOR,
+            "caveats": {"text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
+                        "text": "redacted-train, redacted-eval (vani_pool::TEXT_SCREEN_MODE)",
+                        "regex_floor": REGEX_FLOOR,
                         "noise": "seed range zero by construction; noise floor is the bootstrap term only",
                         "base": "base-independent (no feature is read)"},
         });

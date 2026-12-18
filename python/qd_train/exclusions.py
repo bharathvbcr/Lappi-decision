@@ -88,11 +88,11 @@ __all__ = [
 #: The files ``qd-prep containment`` writes beside each other.
 EXCLUSIONS_NAME: Final[str] = "exclusions.txt"
 ATTESTATION_NAME: Final[str] = "attestation.json"
-ATTESTATION_VERSION: Final[int] = 2
+ATTESTATION_VERSION: Final[int] = 3
 #: The exact-short tier's name (``qd_prep::exact_short::EXACT_SHORT_RULE`` starts with it): the
 #: attestation's ``exact_short.rule`` must carry it, or the list was made by a scan that cannot
 #: see a target under 8 words (owner ruling 2026-10-19, Fable Q22 (b)) and is refused.
-EXACT_SHORT_RULE_NAME: Final[str] = "exact-short-v1"
+EXACT_SHORT_RULE_NAME: Final[str] = "exact-short-v2"
 #: Pinned tree-sitter and grammar versions matching workspace ``Cargo.toml``.
 AST_GRAMMAR_VERSIONS: Final[dict[str, str]] = {
     "tree-sitter": "0.25",

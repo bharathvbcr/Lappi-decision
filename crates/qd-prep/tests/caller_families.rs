@@ -882,6 +882,78 @@ fn gitpulse_is_refused_by_case_by_directory_by_origin_and_a_substituted_slug() {
 }
 
 #[test]
+fn commit_type_assigns_split_per_repository_and_sets_canonical_group_key() {
+    let root = scratch("ct-repo-split");
+    let mut specs: Vec<(String, String)> = Vec::new();
+    // Create 40 repositories with 3 distinct commits each so the 5% repository-level VAL_SHARE
+    // draw populates both train and val deterministically.
+    for r in 0..40 {
+        let name = format!("repo{r:02}");
+        let slug = format!("bharathvbcr/{name}");
+        let dir = mk_repo_at(&root, &name, &slug);
+        for c in 0..3 {
+            commit_file(
+                &dir,
+                &format!("r{r:02}_f{c}.txt"),
+                format!("repo {r} commit {c}\n").as_bytes(),
+                &format!("feat: repo {r} commit {c}"),
+            );
+        }
+        specs.push((name, slug));
+    }
+    let refs: Vec<(&str, &str)> = specs
+        .iter()
+        .map(|(n, s)| (n.as_str(), s.as_str()))
+        .collect();
+    let view = view_of(&root, &refs);
+    let (rows, report) = commit_type::candidates(&view, 7, &no_blobs()).unwrap();
+    assert_eq!(rows.len(), 120, "{report}");
+
+    let mut splits_by_repo: BTreeMap<String, std::collections::BTreeSet<&str>> = BTreeMap::new();
+    let slug_set: std::collections::BTreeSet<&str> =
+        specs.iter().map(|(_, s)| s.as_str()).collect();
+    for row in &rows {
+        assert!(
+            slug_set.contains(row.group_key.as_str()),
+            "group_key must be canonical repository slug, got {:?}",
+            row.group_key
+        );
+        assert!(
+            !row.group_key.contains('@'),
+            "group_key must not contain @sha, got {:?}",
+            row.group_key
+        );
+        splits_by_repo
+            .entry(row.group_key.clone())
+            .or_default()
+            .insert(row.split);
+    }
+
+    let mut saw_train = false;
+    let mut saw_val = false;
+    for (name, slug) in &specs {
+        let repo_splits = &splits_by_repo[slug];
+        assert_eq!(
+            repo_splits.len(),
+            1,
+            "{slug} straddles splits: {repo_splits:?}"
+        );
+        let split = *repo_splits.iter().next().unwrap();
+        assert_eq!(
+            report["per_repo"][name]["split"].as_str(),
+            Some(split),
+            "manifest per_repo split disagrees for {name}: {report}"
+        );
+        if split == "train" {
+            saw_train = true;
+        } else if split == "val" {
+            saw_val = true;
+        }
+    }
+    assert!(saw_train && saw_val, "expected both train and val repos");
+}
+
+#[test]
 fn queries_under_the_apps_routing_floor_are_refused_and_counted() {
     let d = scratch("floor");
     let path = route_config(

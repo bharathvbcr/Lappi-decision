@@ -9,14 +9,16 @@ use std::path::PathBuf;
 
 use qd_preflight::train_data::{DEFAULT_N, DEFAULT_THRESHOLD, Inputs, check};
 
-const TARGETS: [&str; 3] = [
+const TARGETS: [&str; 5] = [
     "Thank you!",
     "Set a timer",
+    "return x <= y",
+    "a != b",
     "the quick brown fox jumps over the lazy dog and then runs far away into the forest",
 ];
 
-/// (row id, source text, a short target matches whole text or an embedded line).
-const CASES: [(&str, &str, bool); 8] = [
+/// (row id, source text, expected exact-short / code-aware hit).
+const CASES: [(&str, &str, bool); 11] = [
     ("c1", "THANK  you", true),
     ("c2", "thank you.", true),
     ("c3", "please thank you", false),
@@ -25,6 +27,17 @@ const CASES: [(&str, &str, bool); 8] = [
     ("c6", "set a timer now", false),
     ("c7", "thanks", false),
     ("c8", "unrelated words only", false),
+    (
+        "c9",
+        "def check(a, b, x, y):\n    # embedded short operator patch\n    if a != b:\n        return x <= y\n    return False",
+        true,
+    ),
+    (
+        "c10",
+        "def check(a, b, x, y):\n    if a == b:\n        return x < y\n    return False",
+        false,
+    ),
+    ("c11", "@@ -1,1 +1,1 @@\n+a != b  # comment", true),
 ];
 
 fn s(out: &mut Vec<u8>, v: &str) {
@@ -35,6 +48,7 @@ fn s(out: &mut Vec<u8>, v: &str) {
 fn builder_request() -> Vec<u8> {
     let mut out = qd_prep::containment::INPUT_MAGIC.to_vec();
     out.extend_from_slice(&8u32.to_le_bytes());
+    out.extend_from_slice(&(qd_prep::exact_short::DEFAULT_CODE_K as u32).to_le_bytes());
     out.extend_from_slice(&0.5f64.to_le_bytes());
     s(&mut out, "{\"rev\": \"x\"}");
     s(&mut out, "{}");
@@ -102,12 +116,16 @@ fn builder_and_gate_give_the_same_verdict_on_a_shared_case_table() {
         train: examples_path.clone(),
         examples: None,
         manifest: None,
+        target_manifest: None,
+        target_dir: None,
         targets: vec![("bench".into(), targets_path)],
         forbid_families: Vec::new(),
         n: DEFAULT_N,
         threshold: DEFAULT_THRESHOLD,
         threads: 2,
         run_target: None,
+        profile: None,
+        policy_path: None,
     });
     let gate: BTreeSet<String> = verdict
         .tiers

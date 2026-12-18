@@ -199,8 +199,7 @@ pub fn scan<'c>(
         candidates,
         targets,
     );
-    let mut request = containment::parse(&request_bytes)?;
-    request.exact_short = true;
+    let request = containment::parse(&request_bytes)?;
     let found = request.scan(threads)?;
     let mut hit: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for p in &found.pairs {
@@ -278,8 +277,7 @@ fn positive_control(
             &planted,
             std::slice::from_ref(set),
         );
-        let mut request = containment::parse(&bytes)?;
-        request.exact_short = true;
+        let request = containment::parse(&bytes)?;
         let found = request.scan(threads)?;
         let mut hit: BTreeSet<&str> = BTreeSet::new();
         for p in &found.pairs {
@@ -290,19 +288,19 @@ fn positive_control(
             }
         }
         // Set 0 is the planted copies, set 1 the target set.
-        let ngram_checkable = found.sets[1].indexed;
-        let short_checkable = crate::exact_short::ShortTargets::build(
-            rows.iter().enumerate().map(|(i, (_, t))| (i, t.as_str())),
-            ngram_n as usize,
-        )
-        .rows();
-        let checkable = ngram_checkable + short_checkable;
+        // With the unified code-aware + short-target scan enabled, every target row with at least
+        // one normalized token (both long code hunks and short operator-only patches) is checkable.
+        let ngram_indexed = found.sets[1].indexed;
         let too_short = found.sets[1].too_short;
+        let checkable = request.sets[1]
+            .iter()
+            .filter(|r| !crate::exact_short::code_tokens(r.text).is_empty())
+            .count();
         if checkable == 0 {
             return Err(format!(
-                "target set {name}: none of its {} rows has {ngram_n} words or any short-target \
-                 words, so no candidate can ever match it and a planted copy of each was not \
-                 excluded; a scan of it reports zero exclusions whatever the pool holds",
+                "target set {name}: none of its {} rows has any checkable token, so no candidate \
+                 can ever match it and a planted copy of each was not excluded; a scan of it \
+                 reports zero exclusions whatever the pool holds",
                 rows.len()
             ));
         }
@@ -315,15 +313,16 @@ fn positive_control(
                 .collect();
             return Err(format!(
                 "target set {name}: {} of {checkable} checkable rows' planted copy was not \
-                 excluded by its own row (n {ngram_n}, threshold {threshold}); rows not hit \
-                 (too-short ones included), first {CONTROL_MISSES_NAMED}: {not_hit:?}",
+                 excluded by its own row (n {ngram_n}, threshold {threshold}); rows not hit, \
+                 first {CONTROL_MISSES_NAMED}: {not_hit:?}",
                 checkable.saturating_sub(hit.len())
             ));
         }
         out.insert(
             name.clone(),
             json!({"state": "passed", "planted": rows.len(), "checkable": checkable,
-                   "too_short": too_short, "excluded": hit.len(), "exact_short": true}),
+                   "ngram_indexed": ngram_indexed, "too_short": too_short,
+                   "excluded": hit.len()}),
         );
     }
     Ok(Value::Object(out))
@@ -521,26 +520,25 @@ mod tests {
             Gold::Option(0),
             "train",
         )];
-        let empty_words: Vec<TargetSet> = vec![(
-            "short".to_owned(),
+        let empty: Vec<TargetSet> = vec![(
+            "empty".to_owned(),
             vec![
-                ("s1".to_owned(), "...".to_owned()),
-                ("s2".to_owned(), "---".to_owned()),
+                ("s1".to_owned(), "   // comment only".to_owned()),
+                ("s2".to_owned(), "\n# comment only".to_owned()),
             ],
         )];
-        let Err(err) = decontaminate(8, 0.5, &json!({}), "rows", &rows, &empty_words, 1) else {
+        let Err(err) = decontaminate(8, 0.5, &json!({}), "rows", &rows, &empty, 1) else {
             panic!("a scan that cannot match anything was reported as a scan")
         };
         assert!(
-            err.contains("target set short") && err.contains("none of its"),
+            err.contains("target set empty") && err.contains("planted copy"),
             "{err}"
         );
     }
 
-    /// The control on a set that can match: a planted copy of every target row (both long n-gram
-    /// targets and short exact_short targets) is excluded by its own row, the report says so
-    /// beside `excluded_total`, and the planted rows reach neither the clean rows nor the
-    /// exclusion count.
+    /// The control on a set that can match: a planted copy of every target row (both long and
+    /// short) is excluded by its own row, the report says so beside `excluded_total`, and the
+    /// planted rows reach neither the clean rows nor the exclusion count.
     #[test]
     fn every_checkable_target_rows_planted_copy_is_excluded_and_reported() {
         let rows = vec![
@@ -565,7 +563,7 @@ mod tests {
                     "the quick brown fox jumps over the lazy dog near the river bank today"
                         .to_owned(),
                 ),
-                ("t2".to_owned(), "too short to match".to_owned()),
+                ("t2".to_owned(), "+a != b // fix".to_owned()),
             ],
         )];
         let s = decontaminate(8, 0.5, &json!({}), "rows", &rows, &targets, 1).unwrap();
@@ -573,8 +571,8 @@ mod tests {
         assert_eq!(s.report["excluded_total"], 0);
         assert_eq!(
             s.report["positive_control"]["t"],
-            json!({"state": "passed", "planted": 2, "checkable": 2, "too_short": 1,
-                   "excluded": 2, "exact_short": true})
+            json!({"state": "passed", "planted": 2, "checkable": 2, "ngram_indexed": 1,
+                   "too_short": 1, "excluded": 2})
         );
     }
 
@@ -610,6 +608,32 @@ mod tests {
         assert_eq!(s.clean[0].id, "clean");
         assert_eq!(s.report["excluded_total"], 1);
         assert_eq!(s.report["excluded_by_target"]["t"], 1);
+    }
+
+    #[test]
+    fn a_short_operator_patch_embedded_in_a_pool_candidate_is_excluded() {
+        let rows = vec![
+            cand(
+                "hit",
+                "fn check(a: i32, b: i32) -> bool {\n    if a != b {\n        return true;\n    }\n    false\n}",
+                Gold::Option(0),
+                "train",
+            ),
+            cand(
+                "clean-flipped-op",
+                "fn check(a: i32, b: i32) -> bool {\n    if a == b {\n        return true;\n    }\n    false\n}",
+                Gold::Option(1),
+                "val",
+            ),
+        ];
+        let targets: Vec<TargetSet> = vec![(
+            "code".to_owned(),
+            vec![("p1".to_owned(), "+a != b // security fix".to_owned())],
+        )];
+        let s = decontaminate(8, 0.5, &json!({}), "rows", &rows, &targets, 1).unwrap();
+        let kept: Vec<&str> = s.clean.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(kept, vec!["clean-flipped-op"]);
+        assert_eq!(s.report["excluded_total"], 1);
     }
 
     #[test]

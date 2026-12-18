@@ -15,7 +15,7 @@ use qd_train::run_control::{MonotonicClock, WallClockCap};
 use qd_train::schedule::LrSchedule;
 use qd_train::step::StepProvider;
 use qd_train::trainer::{
-    CheckpointPolicy, Hooks, Objective, ResumeState, TrainConfig, TrainError, train,
+    CheckpointPolicy, Hooks, LappiTrainConfig, Objective, ResumeState, TrainError, train,
 };
 
 const V: usize = 13;
@@ -84,8 +84,8 @@ fn batches(n: u64, seed: u64) -> Vec<Result<ToyBatch, TrainError>> {
     (0..n).map(|i| Ok(batch(i, seed))).collect()
 }
 
-fn config(total: u64, checkpoint: Option<CheckpointPolicy>) -> TrainConfig {
-    TrainConfig {
+fn config(total: u64, checkpoint: Option<CheckpointPolicy>) -> LappiTrainConfig {
+    LappiTrainConfig {
         schedule: LrSchedule::real_ft(LR, total).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,
