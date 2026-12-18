@@ -30,6 +30,7 @@ from .licences import (
     LicenceTier,
     classify,
 )
+from .target_manifest import DEFAULT_TARGET_MANIFEST, REQUIRED_BENCHMARK_SUITES
 
 __all__ = [
     "BENCHMARK_TARGET_PREFIX",
@@ -37,8 +38,10 @@ __all__ = [
     "DECISION_EXACT_CONTENT_FAMILIES",
     "DECISION_FAMILIES",
     "DECISION_POOL_OPT_INS",
+    "DEFAULT_TARGET_MANIFEST",
     "OWN_REPOS_SOURCE_ID",
     "PINNED_SPLIT_KEY",
+    "REQUIRED_BENCHMARK_SUITES",
     "SOURCES",
     "TASK_FAMILIES",
     "Reachability",

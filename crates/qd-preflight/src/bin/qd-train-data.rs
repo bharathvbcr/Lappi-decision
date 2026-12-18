@@ -32,8 +32,12 @@ fn main() -> ExitCode {
         Err(msg) => return usage(&msg),
     };
     println!(
-        "qd-train-data: train={} targets={:?} n={} threshold={}",
+        "qd-train-data: train={} target_manifest={} targets={:?} n={} threshold={}",
         inputs.train.display(),
+        inputs
+            .target_manifest
+            .as_ref()
+            .map_or_else(|| "<none>".to_owned(), |p| p.display().to_string()),
         inputs
             .targets
             .iter()
@@ -57,6 +61,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Inputs, String> {
         train: PathBuf::new(),
         examples: None,
         manifest: None,
+        target_manifest: None,
+        target_dir: None,
         targets: Vec::new(),
         forbid_families: FORBIDDEN_FAMILIES.iter().map(|s| (*s).to_owned()).collect(),
         n: DEFAULT_N,
@@ -72,6 +78,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Inputs, String> {
             "--train" => train = Some(PathBuf::from(value)),
             "--examples" => inputs.examples = Some(PathBuf::from(value)),
             "--manifest" => inputs.manifest = Some(PathBuf::from(value)),
+            "--target-manifest" => inputs.target_manifest = Some(PathBuf::from(value)),
+            "--target-dir" => inputs.target_dir = Some(PathBuf::from(value)),
             "--target" => inputs.targets.push(parse_target(&value)?),
             "--forbid-family" => extra_families.push(value),
             "--n" => inputs.n = value.parse().map_err(|e| format!("--n {value:?}: {e}"))?,
@@ -92,8 +100,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Inputs, String> {
         }
     }
     inputs.train = train.ok_or("--train is required")?;
-    if inputs.targets.is_empty() {
-        return Err("at least one --target NAME=FILE is required".into());
+    if inputs.target_manifest.is_none() && inputs.targets.is_empty() {
+        return Err("at least one --target-manifest FILE or --target NAME=FILE is required".into());
     }
     if !(1..=64).contains(&inputs.n) {
         return Err(format!("--n {} is outside 1..=64", inputs.n));
@@ -118,8 +126,9 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Inputs, String> {
 fn usage(msg: &str) -> ExitCode {
     eprintln!("qd-train-data: {msg}");
     eprintln!(
-        "usage: qd-train-data --train SHARD_DIR|EXAMPLES.jsonl --target NAME=FILE [--target ...] \
-         [--examples FILE] [--manifest FILE] [--forbid-family F] [--n 8] [--threshold 0.5] [--threads N] [--run-target mac|cloud|cloud-train-rows:EXC-ID]"
+        "usage: qd-train-data --train SHARD_DIR|EXAMPLES.jsonl [--target-manifest FILE] [--target-dir DIR] \
+         [--target NAME=FILE ...] [--examples FILE] [--manifest FILE] [--forbid-family F] \
+         [--n 8] [--threshold 0.5] [--threads N] [--run-target mac|cloud|cloud-train-rows:EXC-ID]"
     );
     ExitCode::from(2)
 }

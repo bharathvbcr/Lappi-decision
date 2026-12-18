@@ -102,6 +102,8 @@ fn builder_and_gate_give_the_same_verdict_on_a_shared_case_table() {
         train: examples_path.clone(),
         examples: None,
         manifest: None,
+        target_manifest: None,
+        target_dir: None,
         targets: vec![("bench".into(), targets_path)],
         forbid_families: Vec::new(),
         n: DEFAULT_N,
