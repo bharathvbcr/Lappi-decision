@@ -255,6 +255,7 @@ from qd_train.needle import (
     hunk_of_context_line,
     needle_defect_row,
     score_suite,
+    wilson_interval,
 )
 from qd_train.ood import (
     OOD_CASES_PER_CATEGORY,
@@ -262,9 +263,18 @@ from qd_train.ood import (
     OOD_MAX_IN_DISTRIBUTION_ABSTAIN,
     OOD_MIN_ABSTAIN,
     OodCase,
+    build_multi_family_ood_suite,
     build_ood_suite,
+    check_structural_admission,
     ood_defect_row,
     ood_gate,
+    ood_row_for_case,
+)
+from qd_train.ood_features import (
+    calibrated_margin,
+    is_feature_ood,
+    lookup_calibration_entry,
+    validate_feature_ood,
 )
 from qd_train.optim import DEFAULT_BETA2, MasterWeightAdamW, apply_lr
 from qd_train.power import resolution_state
@@ -6151,19 +6161,39 @@ def score_permutation_consistency(
     return gate, second
 
 
+def load_ood_calibration(path: Path | None) -> dict[str, Any] | None:
+    """Load and validate a fitted ``calibration.json`` for OOD margin and feature-space gating."""
+    if path is None:
+        return None
+    if not path.is_file():
+        raise SystemExit(f"--ood-calibration file does not exist: {path}")
+    table = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(table, dict):
+        raise SystemExit(f"--ood-calibration must contain a JSON object: {path}")
+    if "feature_ood" in table and table["feature_ood"] is not None:
+        try:
+            validate_feature_ood(table["feature_ood"])
+        except ValueError as exc:
+            raise SystemExit(f"--ood-calibration invalid feature_ood: {exc}") from exc
+    return table
+
+
 def choice_rule_abstentions(
     first: Mapping[str, object],
     second: Mapping[str, object],
     perms: Mapping[tuple[str, str], tuple[int, ...]],
     *,
     gold_noul: bool = False,
+    calibration: Mapping[str, Any] | None = None,
 ) -> dict[str, bool]:
     """Per first-pass choice row whose gold is not ``noul``: would the runtime abstain?
 
-    ``crates/qd-runtime/src/answer.rs``'s generic-route choice rule, minus the calibrated
-    margin: abstain when either pass's top row is ``noul``, or when the permuted pass's
-    winner maps back to a different option. A row with no derangement (fewer than two
-    options) has no second pass and abstains only on ``noul``. Keyed ``row_id``.
+    ``crates/qd-runtime/src/answer.rs``'s generic-route choice rule: abstain when either pass's
+    top row is ``noul``, when the permuted pass's winner maps back to a different option, or
+    (when ``calibration`` is provided) when the calibrated margin is below ``noul_margin`` or
+    the feature-space OOD score exceeds ``conformal_threshold``. A row with no derangement
+    (fewer than two options) has no second pass and abstains only on ``noul`` (plus calibration
+    gates when provided). Keyed ``row_id``.
 
     ``gold_noul=True`` asks the same rule of the complement -- the rows whose gold IS
     ``noul``, which the in-distribution bound excludes by contract -- for the report-only
@@ -6174,6 +6204,7 @@ def choice_rule_abstentions(
         for v in second["verdicts"]  # type: ignore[union-attr]
         if v["kind"] == "choice"
     }
+    feature_ood = calibration.get("feature_ood") if calibration is not None else None
     out: dict[str, bool] = {}
     for v in first["verdicts"]:  # type: ignore[union-attr]
         if v["kind"] != "choice" or bool(v["expected_abstain"]) is not gold_noul:
@@ -6191,6 +6222,22 @@ def choice_rule_abstentions(
                 abstained or top2 == int(w["noul_row"])  # type: ignore[call-overload]
                 or perm[top2] != top1
             )
+        if not abstained and calibration is not None:
+            row_logits = v.get("row_logits")
+            if isinstance(row_logits, Sequence) and row_logits:
+                rows = int(v.get("rows") or len(row_logits))
+                entry = lookup_calibration_entry(
+                    calibration, slot_name=key[1], slot_kind="choice", rows=rows
+                )
+                if entry is not None:
+                    margin = calibrated_margin(row_logits, float(entry["temperature"]))
+                    if margin < float(entry["noul_margin"]):
+                        abstained = True
+            if not abstained and isinstance(feature_ood, Mapping):
+                hidden = v.get("final_hidden_row")
+                if isinstance(hidden, Sequence) and hidden:
+                    if is_feature_ood(hidden, feature_ood):
+                        abstained = True
         out[key[0]] = abstained
     return out
 
@@ -7042,6 +7089,7 @@ class OodSuite:
 def prepare_ood(
     reader: ShardReader, *, config: DataConfig, rev: str, letter_id: Mapping[str, int],
     tokenizer_json: Path | None, general_record: Path | None, enabled: bool,
+    multi_family: bool = False,
 ) -> OodSuite:
     """Build and encode the OOD suite, and its second pass, before a tower loads.
 
@@ -7062,13 +7110,22 @@ def prepare_ood(
         for row in splits["val"]
         if row.family_id in OOD_PROSE_FAMILIES
     ]
-    cases = build_ood_suite(prose, seed=config.seed)
+    cases = (
+        build_multi_family_ood_suite(prose, seed=config.seed)
+        if multi_family
+        else build_ood_suite(prose, seed=config.seed)
+    )
     tok = _matching_tokenizer(reader, what="the OOD suite")
     plan: list[Batch] = []
     labels_for: dict[int, list[Label]] = {}
     for i, case in enumerate(cases):
+        row = (
+            ood_row_for_case(case, config=config)
+            if case.family_id != "code.defect_class"
+            else ood_defect_row(case, config=config)
+        )
         batch, label, _ = encode_slot_batch(
-            ood_defect_row(case, config=config), slot_kind=SLOT_CHOICE, tok=tok,
+            row, slot_kind=SLOT_CHOICE, tok=tok,
             reader=reader, config=config, index=i, row_id=case.case_id,
             where=f"OOD case {case.case_id}",
         )
@@ -7091,10 +7148,13 @@ def prepare_ood(
 def score_ood(
     step: RealFtStep, suite: OodSuite, *, scored: Mapping[str, object],
     val_second: Mapping[str, object] | None, val_second_pass: SecondPass,
+    calibration: Mapping[str, Any] | None = None,
+    trained_families: Sequence[str] | None = None,
 ) -> tuple[TriState, dict[str, TriState], tuple[dict[str, object], ...]]:
     """``ood_abstain``, its metrics, and each OOD case's raw verdict: the suite's
-    abstentions and the val set's, and both passes' letter distributions per case -- what
-    a margin or calibration diagnostic reads, and what the counts alone cannot show."""
+    abstentions and the val set's, both passes' letter distributions per case, fitted
+    margin/feature-space gating when ``calibration`` is supplied, and separate
+    pre-admission and post-admission breakdowns."""
     margin: TriState = NotRun(
         reason=(
             "the calibrated-margin half of the runtime's abstain rule needs a fitted "
@@ -7109,12 +7169,107 @@ def score_ood(
         return NotRun(reason=f"the permuted second pass did not run: {why}"), {
             "ood_abstain.margin": margin,
         }, ()
-    first, second, ood = decode_ood(step, suite)
-    indist = choice_rule_abstentions(scored, val_second, val_second_pass.perms)
+    first, second, ood_rule_only = decode_ood(step, suite)
+    if calibration is not None:
+        ood = choice_rule_abstentions(
+            first, second, suite.second_pass.perms, calibration=calibration
+        )
+        indist = choice_rule_abstentions(
+            scored, val_second, val_second_pass.perms, calibration=calibration
+        )
+        ood_n = len(ood)
+        ood_k = sum(ood.values())
+        added_ood = sum(1 for k, v in ood.items() if v and not ood_rule_only.get(k, False))
+        table_name = str(calibration.get("name", "fitted"))
+        has_feat = isinstance(calibration.get("feature_ood"), Mapping)
+        margin = (
+            Ran(
+                passed=True,
+                value=ood_k / ood_n,
+                n=ood_k,
+                n_total=ood_n,
+                detail=(
+                    f"fitted calibration table {table_name!r} applied "
+                    f"(noul_margin + feature_ood={has_feat}): abstained on {ood_k} of {ood_n} "
+                    f"OOD cases (+{added_ood} over rule-only)"
+                ),
+            )
+            if ood_n > 0
+            else NotRun(reason="no OOD case was decoded")
+        )
+    else:
+        ood = ood_rule_only
+        indist = choice_rule_abstentions(scored, val_second, val_second_pass.perms)
     metrics: dict[str, TriState] = {"ood_abstain.margin": margin}
+    if calibration is not None and isinstance(calibration.get("feature_ood"), Mapping):
+        feature_ood = calibration["feature_ood"]
+        scored_hidden = [
+            v for v in first["verdicts"]  # type: ignore[union-attr]
+            if v["kind"] == "choice" and isinstance(v.get("final_hidden_row"), Sequence)
+            and v["final_hidden_row"]
+        ]
+        if scored_hidden:
+            feat_k = sum(1 for v in scored_hidden if is_feature_ood(v["final_hidden_row"], feature_ood))
+            metrics["ood_abstain.feature_space"] = Ran(
+                passed=True,
+                value=feat_k / len(scored_hidden),
+                n=feat_k,
+                n_total=len(scored_hidden),
+                detail=(
+                    f"feature-space {feature_ood.get('kind')} detector abstained on {feat_k} of "
+                    f"{len(scored_hidden)} OOD cases (threshold={feature_ood.get('conformal_threshold')})"
+                ),
+            )
+        else:
+            metrics["ood_abstain.feature_space"] = NotRun(
+                reason="feature_ood configured but OOD verdicts carried no final_hidden_row"
+            )
     metrics.update(ood_category_metrics(
         suite, ood, prefix="ood_abstain", what="(reported, not the gate)"
     ))
+    decoded_cases = [c for c in suite.cases if c.case_id in ood]
+    if decoded_cases:
+        pre_k = sum(1 for c in decoded_cases if ood[c.case_id])
+        refused_k = 0
+        post_k = 0
+        for c in decoded_cases:
+            admitted, _ = check_structural_admission(c, trained_families=trained_families)
+            if not admitted:
+                refused_k += 1
+                post_k += 1
+            elif ood[c.case_id]:
+                post_k += 1
+        n_dec = len(decoded_cases)
+        pre_lo, _ = wilson_interval(pre_k, n_dec)
+        post_lo, _ = wilson_interval(post_k, n_dec)
+        metrics["ood_abstain.pre_admission"] = Ran(
+            passed=True,
+            value=pre_k / n_dec,
+            n=pre_k,
+            n_total=n_dec,
+            detail=(
+                f"pre-admission raw model path: {pre_k} of {n_dec} "
+                f"({pre_k / n_dec:.1%}, Wilson lower {pre_lo:.3f})"
+            ),
+        )
+        metrics["ood_abstain.post_admission"] = Ran(
+            passed=True,
+            value=post_k / n_dec,
+            n=post_k,
+            n_total=n_dec,
+            detail=(
+                f"post-admission qd-runtime path: {post_k} of {n_dec} "
+                f"({post_k / n_dec:.1%}, Wilson lower {post_lo:.3f}; "
+                f"{refused_k} refused by structural admission)"
+            ),
+        )
+        metrics["ood_abstain.admission_refused"] = Ran(
+            passed=True,
+            value=refused_k / n_dec,
+            n=refused_k,
+            n_total=n_dec,
+            detail=f"structural admission refused {refused_k} of {n_dec} OOD cases before model decode",
+        )
     in_k = sum(indist.values())
     metrics["ood_abstain.in_distribution"] = (
         Ran(
@@ -7125,7 +7280,9 @@ def score_ood(
     )
     metrics.update(in_distribution_family_metrics(
         scored, indist,
-        choice_rule_abstentions(scored, val_second, val_second_pass.perms, gold_noul=True),
+        choice_rule_abstentions(
+            scored, val_second, val_second_pass.perms, gold_noul=True, calibration=calibration
+        ),
     ))
     metrics.update(selective_risk_metrics(scored, indist))
     gate = ood_gate(
@@ -8663,8 +8820,11 @@ def _score_checkpoint(
             needle_suite,
         ),
         ood_suite_gate(
-            score_ood(step, ood_suite, scored=scored, val_second=val_second,
-                      val_second_pass=second_pass),
+            score_ood(
+                step, ood_suite, scored=scored, val_second=val_second,
+                val_second_pass=second_pass,
+                calibration=load_ood_calibration(getattr(args, "ood_calibration", None)),
+            ),
             ood_suite,
         ),
     ]
@@ -11661,6 +11821,20 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--ood-calibration", type=Path, default=None,
+        help=(
+            "optional fitted calibration.json to apply noul_margin and feature_ood gating "
+            "inside --ood scoring (emits ood_abstain.margin as Ran)"
+        ),
+    )
+    parser.add_argument(
+        "--ood-multi-family", action="store_true",
+        help=(
+            "with --ood: expand the OOD suite across all 21 served general choice families "
+            "in addition to code.defect_class"
+        ),
+    )
+    parser.add_argument(
         "--needle-predictions-out", type=Path, default=None,
         help=(
             "internal: run as the --needle worker. Decode the needle suite with the "
@@ -12505,6 +12679,7 @@ def main(argv: list[str] | None = None) -> int:
             val_set.reader, config=config, rev=rev, letter_id=val_set.letter_id,
             tokenizer_json=args.tokenizer_json, general_record=args.ood_general_record,
             enabled=args.ood,
+            multi_family=args.ood_multi_family,
         )
         print(
             f"OOD suite: {len(ood_suite.cases)} cases, "
@@ -13247,8 +13422,13 @@ def main(argv: list[str] | None = None) -> int:
                             score_needle(step, needle_suite, val_set.letter_id), needle_suite
                         ),
                         ood_suite_gate(
-                            score_ood(step, ood_suite, scored=scored, val_second=val_second,
-                                      val_second_pass=second_pass),
+                            score_ood(
+                                step, ood_suite, scored=scored, val_second=val_second,
+                                val_second_pass=second_pass,
+                                calibration=load_ood_calibration(
+                                    getattr(args, "ood_calibration", None)
+                                ),
+                            ),
                             ood_suite,
                         ),
                     ]

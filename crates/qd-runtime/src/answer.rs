@@ -440,6 +440,12 @@ fn answer_generic(
             {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
+            if let Some(detector) = ctx.calibration.feature_ood()
+                && let Some(hidden) = first.final_hidden_row.as_deref()
+                && detector.is_ood(hidden)?
+            {
+                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            }
             // Map both winners back to the option they name. The second pass rendered option
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which
             // is the whole point: letter-position bias shows up here as disagreement.
@@ -485,6 +491,12 @@ fn answer_generic(
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
             if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            }
+            if let Some(detector) = ctx.calibration.feature_ood()
+                && let Some(hidden) = logits.final_hidden_row.as_deref()
+                && detector.is_ood(hidden)?
+            {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {
@@ -589,6 +601,7 @@ fn answer_registered(
     let logits = Logits {
         kind: QueryKind::Letters,
         values,
+        final_hidden_row: None,
     };
     let query = SlotQuery {
         slot_name: name,
