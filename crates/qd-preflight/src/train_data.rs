@@ -680,6 +680,147 @@ fn tier_exact_short(
     )
 }
 
+/// Group `(id, prompt_key, gold_class)` rows by canonical `prompt_key`, returning
+/// `(conflicting_groups, conflicting_rows, sample_ids, distinct_prompts)`.
+///
+/// Sample IDs pick one sorted witness per distinct gold class in each conflicting group first,
+/// then fill with remaining sorted IDs so both sides of a contradiction are always visible.
+fn find_prompt_contradictions<'a>(
+    rows: impl IntoIterator<Item = (&'a str, &'a str, &'a str)>,
+) -> (usize, usize, Vec<String>, usize) {
+    let mut by_key: BTreeMap<&str, BTreeMap<&str, Vec<&str>>> = BTreeMap::new();
+    for (id, key, gold) in rows {
+        by_key
+            .entry(key)
+            .or_default()
+            .entry(gold)
+            .or_default()
+            .push(id);
+    }
+    let distinct_prompts = by_key.len();
+    let mut conflicting_groups = 0usize;
+    let mut conflicting_rows = 0usize;
+    let mut sample_ids = Vec::new();
+    for by_gold in by_key.values() {
+        if by_gold.len() <= 1 {
+            continue;
+        }
+        conflicting_groups += 1;
+        let mut witnesses: Vec<&str> = Vec::new();
+        let mut rest: Vec<&str> = Vec::new();
+        for ids in by_gold.values() {
+            conflicting_rows += ids.len();
+            let mut sorted = ids.clone();
+            sorted.sort_unstable();
+            if let Some((&first, tail)) = sorted.split_first() {
+                witnesses.push(first);
+                rest.extend_from_slice(tail);
+            }
+        }
+        witnesses.sort_unstable();
+        rest.sort_unstable();
+        for id in witnesses.into_iter().chain(rest) {
+            sample_ids.push(id.to_owned());
+        }
+    }
+    (
+        conflicting_groups,
+        conflicting_rows,
+        sample_ids,
+        distinct_prompts,
+    )
+}
+
+/// Prompt-consistency tier: verifies that no canonical prompt key `(family_id, rendered_context,
+/// sorted options)` in `examples.jsonl` carries more than one distinct `gold_class`, gated by a
+/// planted-contradiction positive control so a broken detector returns `NOT_RUN` rather than a
+/// false pass.
+fn tier_prompt_consistency(examples: Option<&[pool::ExampleText]>, why: &str) -> Tier {
+    tier_prompt_consistency_with(examples, why, |rows| {
+        find_prompt_contradictions(rows.iter().copied())
+    })
+}
+
+fn tier_prompt_consistency_with<F>(
+    examples: Option<&[pool::ExampleText]>,
+    why: &str,
+    mut detect: F,
+) -> Tier
+where
+    F: FnMut(&[(&str, &str, &str)]) -> (usize, usize, Vec<String>, usize),
+{
+    let name = "prompt_consistency";
+    let Some(examples) = examples else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let mut labeled: Vec<(&str, &str, &str)> = Vec::with_capacity(examples.len());
+    let mut missing_gold = 0usize;
+    for e in examples {
+        match e.gold_class.as_deref() {
+            Some(gc) => labeled.push((e.id.as_str(), e.prompt_key.as_str(), gc)),
+            None => missing_gold += 1,
+        }
+    }
+    if missing_gold > 0 {
+        return Tier::not_run(
+            name,
+            format!(
+                "{missing_gold} of {} row(s) in examples lack gold_option/gold_noul labels; pass \
+                 a pool examples.jsonl to run prompt_consistency",
+                examples.len()
+            ),
+        );
+    }
+    // Positive control: a planted contradictory pair must be detected with both witness IDs.
+    let control_key = pool::canonical_prompt_key(
+        "__qd_preflight_control__",
+        "positive control prompt",
+        &["opt_a".to_owned(), "opt_b".to_owned()],
+    );
+    let control_pair = [
+        ("control-a", control_key.as_str(), "opt_a"),
+        ("control-b", control_key.as_str(), "opt_b"),
+    ];
+    let (ctrl_groups, ctrl_rows, ctrl_ids, _) = detect(&control_pair);
+    if ctrl_groups != 1
+        || ctrl_rows != 2
+        || !ctrl_ids.iter().any(|id| id == "control-a")
+        || !ctrl_ids.iter().any(|id| id == "control-b")
+    {
+        return Tier::not_run(
+            name,
+            format!(
+                "positive control failed: planted contradictory pair returned groups={ctrl_groups} \
+                 rows={ctrl_rows} ids={ctrl_ids:?}"
+            ),
+        );
+    }
+    let (groups, rows, ids, distinct) = detect(&labeled);
+    if groups == 0 {
+        Tier::ran(
+            name,
+            0,
+            Vec::new(),
+            format!(
+                "0 of {} train rows have contradictory gold labels across {distinct} distinct \
+                 canonical prompts; positive control passed (planted contradictory pair detected)",
+                examples.len()
+            ),
+        )
+    } else {
+        Tier::ran(
+            name,
+            rows as u64,
+            ids,
+            format!(
+                "{groups} contradictory canonical prompt group(s) spanning {rows} of {} train \
+                 rows across {distinct} distinct canonical prompts; positive control passed",
+                examples.len()
+            ),
+        )
+    }
+}
+
 /// Run every tier and combine them. Inputs that cannot be read make every tier that needs them
 /// `NOT_RUN` with the reason; a target set that cannot be read makes the whole verdict `NOT_RUN`.
 pub fn check(inputs: &Inputs) -> Verdict {
@@ -757,8 +898,11 @@ pub fn check(inputs: &Inputs) -> Verdict {
         tier_clinc_digest(entries.as_deref(), &entries_why, &targets)
             .unwrap_or_else(|reason| Tier::not_run("clinc_digest", reason)),
     );
-    tiers.push(tier_ngram(examples.as_deref(), &text_why, &targets, inputs));
+    let ngram_tier = tier_ngram(examples.as_deref(), &text_why, &targets, inputs);
+    let ngram_ran = ngram_tier.state.did_run();
+    tiers.push(ngram_tier);
     let (exact_tier, embedded) = tier_exact_short(examples.as_deref(), &text_why, &targets, n);
+    let exact_ran = exact_tier.state.did_run();
     tiers.push(exact_tier);
     let exception = matches!(inputs.run_target, Some(RunTarget::CloudTrainRows { .. }))
         .then(|| read_exception(inputs));
@@ -777,8 +921,8 @@ pub fn check(inputs: &Inputs) -> Verdict {
         manifest_target.as_deref(),
         exception.as_ref(),
     ));
+    tiers.push(tier_prompt_consistency(examples.as_deref(), &text_why));
 
-    let exact_ran = tiers[3].state.did_run();
     let mut coverage = Coverage {
         target_sets: targets.len(),
         short_embedded_rows: embedded.rows,
@@ -797,7 +941,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     }
     coverage.unscanned = coverage.no_words
         + if exact_ran { 0 } else { coverage.short }
-        + if tiers[2].state.did_run() {
+        + if ngram_ran {
             0
         } else {
             coverage.ngram_scannable
@@ -920,11 +1064,16 @@ mod tests {
         options: &[&str],
     ) -> PathBuf {
         let path = dir.join("examples.jsonl");
+        let (gold_option, gold_noul) = match options.first() {
+            Some(first) => (Value::String((*first).to_owned()), false),
+            None => (Value::Null, true),
+        };
         let body: Vec<String> = rows
             .iter()
             .map(|(id, source, family, context)| {
                 json!({"id": id, "source_id": source, "family_id": family,
-                       "context": context, "options": options})
+                       "context": context, "options": options,
+                       "gold_option": gold_option, "gold_noul": gold_noul})
                 .to_string()
             })
             .collect();
@@ -1135,5 +1284,91 @@ mod tests {
             clinc_digest(" set a timer ").expect("digest"),
             "eb804189f137d467"
         );
+    }
+
+    #[test]
+    fn prompt_consistency_passes_clean_and_fails_with_colliding_ids_on_contradiction() {
+        let dir = tmp("prompt-consistency");
+        let clean_path = dir.join("clean.jsonl");
+        let clean_rows = [
+            json!({"id": "r1", "source_id": "x/y", "family_id": "fam.a",
+                   "context": "Q?\n\nsame prompt", "options": ["A", "B"],
+                   "gold_option": "A", "gold_noul": false}),
+            json!({"id": "r2", "source_id": "x/y", "family_id": "fam.a",
+                   "context": "Q?\n\nsame prompt", "options": ["B", "A"],
+                   "gold_option": "A", "gold_noul": false}),
+        ];
+        fs::write(
+            &clean_path,
+            clean_rows
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .expect("clean");
+        let targets = write_targets(&dir);
+        let v_clean = check(&inputs(clean_path, targets.clone()));
+        assert!(v_clean.overall.is_pass(), "{:?}", v_clean.overall);
+        assert_eq!(tier(&v_clean, "prompt_consistency").hits, 0);
+        assert!(tier(&v_clean, "prompt_consistency").state.is_pass());
+
+        // Contradictory canonical prompt (even with reversed options): must fail with both IDs.
+        let bad_path = dir.join("bad.jsonl");
+        let bad_rows = [
+            json!({"id": "c-alpha", "source_id": "x/y", "family_id": "fam.a",
+                   "context": "Q?\n\nconflicting prompt", "options": ["A", "B"],
+                   "gold_option": "A", "gold_noul": false}),
+            json!({"id": "c-beta", "source_id": "x/y", "family_id": "fam.a",
+                   "context": "Q?\n\nconflicting prompt", "options": ["B", "A"],
+                   "gold_option": "B", "gold_noul": false}),
+        ];
+        fs::write(
+            &bad_path,
+            bad_rows
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .expect("bad");
+        let v_bad = check(&inputs(bad_path, targets));
+        assert_eq!(v_bad.exit_code(), EXIT_FAILED);
+        let pc = tier(&v_bad, "prompt_consistency");
+        assert!(!pc.state.is_pass() && pc.state.did_run());
+        assert_eq!(pc.hits, 2);
+        assert_eq!(
+            pc.sample_ids,
+            vec!["c-alpha".to_owned(), "c-beta".to_owned()]
+        );
+    }
+
+    #[test]
+    fn prompt_consistency_is_not_run_when_text_is_absent_or_positive_control_is_broken() {
+        // Absent text -> NOT_RUN with actionable --examples message.
+        let t_absent = tier_prompt_consistency(None, "pass --examples to run text tiers");
+        assert!(!t_absent.state.did_run());
+        assert!(matches!(
+            &t_absent.state,
+            TriState::NotRun { reason } if reason.contains("--examples")
+        ));
+
+        // Broken positive control -> NOT_RUN, never a false pass.
+        let ex = [pool::ExampleText {
+            id: "r1".to_owned(),
+            source_id: "x/y".to_owned(),
+            family_id: "fam.a".to_owned(),
+            text: "clean\nA\nB".to_owned(),
+            prompt_key: pool::canonical_prompt_key("fam.a", "clean", &["A".into(), "B".into()]),
+            gold_class: Some("A".to_owned()),
+        }];
+        let t_broken = tier_prompt_consistency_with(Some(&ex), "", |_| (0, 0, Vec::new(), 1));
+        assert!(!t_broken.state.did_run());
+        assert!(matches!(
+            &t_broken.state,
+            TriState::NotRun { reason } if reason.contains("positive control failed")
+        ));
     }
 }

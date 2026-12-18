@@ -584,10 +584,7 @@ impl<'c> Acc<'c> {
 
 /// The gold's class: its option text, or `noul`.
 pub fn gold_class(c: &Candidate) -> &str {
-    match c.gold {
-        Gold::Option(i) => &c.options[i],
-        Gold::Noul => "noul",
-    }
+    pool::gold_class(c)
 }
 
 /// Drop duplicate ids (counted), then keep one row per exact content (family, rendered context,
@@ -598,48 +595,22 @@ pub fn dedupe(mut rows: Vec<Candidate>) -> (Vec<Candidate>, Value) {
     let before = rows.len();
     rows.dedup_by(|b, a| a.id == b.id);
     let duplicate_ids = before - rows.len();
-    let digest = |c: &Candidate| {
-        let mut opts = c.options.clone();
-        opts.sort();
-        sha256_hex(
-            format!(
-                "{}\u{1f}{}\u{1f}{}",
-                c.family_id,
-                c.rendered_context(),
-                opts.join("\u{1e}")
-            )
-            .as_bytes(),
+    let plan = pool::plan_prompt_dedupe(rows.len(), |i| {
+        (
+            pool::canonical_prompt_key_of(&rows[i]),
+            pool::gold_class(&rows[i]),
+            pool::split_rank(rows[i].split),
         )
-    };
-    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (i, c) in rows.iter().enumerate() {
-        groups.entry(digest(c)).or_default().push(i);
-    }
-    let mut keep = vec![false; rows.len()];
-    let (mut exact, mut conflicting) = (0usize, 0usize);
-    for idx in groups.values() {
-        let classes: BTreeSet<&str> = idx.iter().map(|&i| gold_class(&rows[i])).collect();
-        if classes.len() > 1 {
-            conflicting += idx.len();
-            continue;
-        }
-        let pick = idx
-            .iter()
-            .copied()
-            .find(|&i| rows[i].split == "val")
-            .unwrap_or(idx[0]);
-        keep[pick] = true;
-        exact += idx.len() - 1;
-    }
+    });
     let kept: Vec<Candidate> = rows
         .into_iter()
-        .zip(keep)
-        .filter_map(|(c, k)| k.then_some(c))
+        .zip(plan.outcomes)
+        .filter_map(|(c, o)| matches!(o, pool::DedupeOutcome::Keep).then_some(c))
         .collect();
     (
         kept,
-        json!({"duplicate_ids": duplicate_ids, "exact_duplicates": exact,
-               "conflicting_gold_duplicates_dropped": conflicting}),
+        json!({"duplicate_ids": duplicate_ids, "exact_duplicates": plan.exact_duplicates,
+               "conflicting_gold_duplicates_dropped": plan.conflicting_gold_dropped}),
     )
 }
 

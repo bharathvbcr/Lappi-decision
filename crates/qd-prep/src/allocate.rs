@@ -52,10 +52,25 @@ pub const MAX_POOLS: usize = 64;
 /// Distinct `source_id` and `label_basis` values across every input: they are interned once
 /// each, so this bounds what interning keeps.
 const MAX_INTERNED: usize = 4_096;
-/// Split ranks for the dedupe keep rule: held-out, then val, then train
-/// (`qd_data.dedupe`'s `split_priority`). A pool row is never held-out ([`pool::examples`]
-/// refuses one), so the top rank is named for the rule, not reached.
-const SPLIT_RANK: [(&str, u8); 3] = [("heldout", 2), ("val", 1), ("train", 0)];
+/// Policy for an `as_built` pool that violates `refused_licences` or contains prompt
+/// contradictions (internal or cross-pool).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AsBuiltConflictPolicy {
+    /// Refuse the build with an error naming the pool and colliding/refused rows (default).
+    #[default]
+    Error,
+    /// Drop the refused-licence rows and all member rows of every conflicting prompt group.
+    Drop,
+}
+
+impl AsBuiltConflictPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Error => "error",
+            Self::Drop => "drop",
+        }
+    }
+}
 
 /// What the CLI passes.
 pub struct Inputs {
@@ -86,10 +101,14 @@ pub struct Config {
     /// Families with zero train rows that come through no pool, each with its reason, recorded
     /// for the pipeline to assert (R2: `knowledge.multiple_choice`).
     pub stated_zero: BTreeMap<String, String>,
+    /// Policy for `as_built` pools when `refused_licences` or prompt contradictions are found.
+    pub as_built_conflict_policy: AsBuiltConflictPolicy,
 }
 
 /// Keys a config may carry besides the required ones: prose for the reader.
 const CONFIG_PROSE_KEYS: [&str; 2] = ["basis", "notes"];
+/// Optional policy keys with explicit defaults when omitted.
+const CONFIG_OPTIONAL_KEYS: [&str; 1] = ["as_built_conflict_policy"];
 const CONFIG_KEYS: [&str; 9] = [
     "schema",
     "seed",
@@ -183,7 +202,9 @@ impl Config {
         let unknown: Vec<&String> = top
             .keys()
             .filter(|k| {
-                !CONFIG_KEYS.contains(&k.as_str()) && !CONFIG_PROSE_KEYS.contains(&k.as_str())
+                !CONFIG_KEYS.contains(&k.as_str())
+                    && !CONFIG_PROSE_KEYS.contains(&k.as_str())
+                    && !CONFIG_OPTIONAL_KEYS.contains(&k.as_str())
             })
             .collect();
         if !unknown.is_empty() {
@@ -264,8 +285,10 @@ impl Config {
                     "config: refused_licences.{family} is empty or repeats a licence"
                 ));
             }
-            // A licence rule applies to drawn rows only: an as-built pool passes untouched.
-            if !train_caps.contains_key(family) {
+            // When only capped pools exist, a licence rule can only apply to a capped family.
+            // When an as_built pool is configured, refused_licences may also name an as_built
+            // family (verified against the loaded pools in `build`).
+            if !pools.values().any(|p| p.as_built) && !train_caps.contains_key(family) {
                 return Err(format!(
                     "config: refused_licences names {family:?}, which train_caps does not cap; \
                      a licence is refused only in a capped family"
@@ -273,6 +296,18 @@ impl Config {
             }
             refused_licences.insert(family.clone(), set);
         }
+        let as_built_conflict_policy = match top.get("as_built_conflict_policy") {
+            None => AsBuiltConflictPolicy::Error,
+            Some(val) => match val.as_str() {
+                Some("error") => AsBuiltConflictPolicy::Error,
+                Some("drop") => AsBuiltConflictPolicy::Drop,
+                _ => {
+                    return Err(format!(
+                        "config: as_built_conflict_policy {val} is neither \"error\" nor \"drop\""
+                    ));
+                }
+            },
+        };
         let stated_zero = decisions::str_map(&v, "stated_zero_train_families")?;
         if let Some(f) = stated_zero.keys().find(|f| train_caps.contains_key(*f)) {
             return Err(format!(
@@ -289,6 +324,7 @@ impl Config {
             train_caps,
             refused_licences,
             stated_zero,
+            as_built_conflict_policy,
         };
         if c.val_floor_per_family > c.val_cap_per_family {
             return Err("config: val_floor_per_family exceeds val_cap_per_family".into());
@@ -580,35 +616,6 @@ pub fn largest_remainder(n: usize, avail: &[usize]) -> Vec<usize> {
     take
 }
 
-/// The exact-dedupe key: the row's family, group and rendered text (context and options),
-/// length-prefixed and hashed. `qd_data`'s `identity_key` less its split segment: the split is
-/// what the keep rule chooses between, so it cannot be part of the key.
-fn identity_key(c: &Candidate) -> [u8; 32] {
-    let mut h = Sha256::new();
-    let rendered = c.rendered_context();
-    let parts = [
-        c.family_id.as_str(),
-        c.group_key.as_str(),
-        rendered.as_str(),
-    ];
-    for p in parts
-        .iter()
-        .copied()
-        .chain(c.options.iter().map(String::as_str))
-    {
-        h.update(&(p.len() as u64).to_le_bytes());
-        h.update(p.as_bytes());
-    }
-    h.finish()
-}
-
-fn split_rank(split: &str) -> u8 {
-    SPLIT_RANK
-        .iter()
-        .find(|(s, _)| *s == split)
-        .map_or(0, |(_, r)| *r)
-}
-
 /// The family a stratum belongs to, as [`decisions::select`] reads it.
 fn stratum_family(stratum: &str) -> &str {
     stratum.split('/').next().unwrap_or(stratum)
@@ -765,18 +772,24 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         }
     }
 
-    // The record of each input, then its rows: as-built ones aside, capped ones through the
-    // licence refusals and the exact dedupe across every capped pool.
+    // Every family in refused_licences must belong to a capped family or an as_built pool.
+    for family in cfg.refused_licences.keys() {
+        if !cfg.train_caps.contains_key(family) && !family_pools.contains_key(family) {
+            return Err(format!(
+                "config: refused_licences names {family:?}, which is neither in train_caps nor \
+                 carried by any configured pool"
+            ));
+        }
+    }
+
+    // The record of each input, then its rows: both as-built and capped pools undergo licence
+    // enforcement and canonical prompt conflict-drop before `decisions::select`.
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     digests.insert("config".to_owned(), sha256_hex(&config_bytes));
     let mut pools_record = serde_json::Map::new();
-    let mut as_built_rows: Vec<(usize, usize, Candidate)> = Vec::new();
     let mut refused: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-    // (pool, line index, row, dropped) of every capped row past the licence rule.
-    let mut kept: Vec<(usize, usize, Candidate, bool)> = Vec::new();
-    let mut by_key: BTreeMap<[u8; 32], usize> = BTreeMap::new();
-    let mut dedupe_by_family: BTreeMap<String, Tally> = BTreeMap::new();
-    let (mut cross_pool, mut within_pool) = (0usize, 0usize);
+    // (pool_idx, line_idx, is_as_built, row) for every row past licence enforcement.
+    let mut staged: Vec<(usize, usize, bool, Candidate)> = Vec::new();
     for (p, r) in reads.iter_mut().enumerate() {
         let (name, dir, spec) = order[p];
         let mut fam_split: BTreeMap<&str, Tally> = BTreeMap::new();
@@ -810,12 +823,8 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
             r.manifest_sha256.clone(),
         );
         let rows = std::mem::take(&mut r.rows);
-        if spec.as_built {
-            as_built_rows.extend(rows.into_iter().enumerate().map(|(i, c)| (p, i, c)));
-            continue;
-        }
         for (i, c) in rows.into_iter().enumerate() {
-            if stratum_family(&c.stratum) != c.family_id {
+            if !spec.as_built && stratum_family(&c.stratum) != c.family_id {
                 return Err(format!(
                     "pool {name} row {}: stratum {:?} is not under its family {:?}; the caps \
                      read a stratum's family from its first segment",
@@ -827,6 +836,13 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
                 .get(&c.family_id)
                 .is_some_and(|l| l.contains(&c.licence))
             {
+                if spec.as_built && cfg.as_built_conflict_policy == AsBuiltConflictPolicy::Error {
+                    return Err(format!(
+                        "as_built pool {name} row {} (family {:?}) has refused licence {:?}; \
+                         re-pin the pool or set as_built_conflict_policy to \"drop\"",
+                        c.id, c.family_id, c.licence
+                    ));
+                }
                 *refused
                     .entry(c.family_id.clone())
                     .or_default()
@@ -834,43 +850,82 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
                     .or_default() += 1;
                 continue;
             }
-            let key = identity_key(&c);
-            let Some(k) = by_key.get(&key).copied() else {
-                by_key.insert(key, kept.len());
-                kept.push((p, i, c, false));
-                continue;
-            };
-            // The more protected split survives; among equals the earlier row (pool order,
-            // then file order), so the survivor is a function of the inputs alone.
-            let new_wins = split_rank(c.split) > split_rank(kept[k].2.split);
-            let (winner_pool, loser_pool, loser) = if new_wins {
-                (p, kept[k].0, &kept[k].2)
-            } else {
-                (kept[k].0, p, &c)
-            };
-            if loser_pool == winner_pool {
-                within_pool += 1;
-            } else {
-                cross_pool += 1;
-            }
-            dedupe_by_family
-                .entry(loser.family_id.clone())
-                .or_default()
-                .add(loser.split);
-            if new_wins {
-                kept[k].3 = true;
-                by_key.insert(key, kept.len());
-                kept.push((p, i, c, false));
-            }
+            staged.push((p, i, spec.as_built, c));
         }
     }
     drop(reads);
+
+    // Unified canonical prompt conflict-drop across all pools (as_built and capped).
+    let plan = pool::plan_prompt_dedupe(staged.len(), |idx| {
+        let c = &staged[idx].3;
+        (
+            pool::canonical_prompt_key_of(c),
+            pool::gold_class(c),
+            pool::split_rank(c.split),
+        )
+    });
+    if cfg.as_built_conflict_policy == AsBuiltConflictPolicy::Error {
+        for group in &plan.conflicting_groups {
+            if group.indices.iter().any(|&idx| staged[idx].2) {
+                let sample: Vec<String> = group
+                    .indices
+                    .iter()
+                    .take(8)
+                    .map(|&idx| format!("{}::{}", order[staged[idx].0].0, staged[idx].3.id))
+                    .collect();
+                return Err(format!(
+                    "as_built prompt contradiction on canonical key {}: {} row(s) carry distinct \
+                     gold classes {:?}, sample {:?}; re-pin the pool or set \
+                     as_built_conflict_policy to \"drop\"",
+                    group.prompt_key,
+                    group.indices.len(),
+                    group.gold_classes,
+                    sample
+                ));
+            }
+        }
+    }
+
+    let mut as_built_rows: Vec<(usize, usize, Candidate)> = Vec::new();
     let mut origins: Vec<(usize, usize)> = Vec::new();
     let mut cands: Vec<Candidate> = Vec::new();
-    for (p, i, c, gone) in kept {
-        if !gone {
-            origins.push((p, i));
-            cands.push(c);
+    let mut dedupe_by_family: BTreeMap<String, Tally> = BTreeMap::new();
+    let (mut cross_pool, mut within_pool) = (0usize, 0usize);
+    let mut conflicting_gold_dropped = 0usize;
+    let pool_of: Vec<usize> = staged.iter().map(|(p, ..)| *p).collect();
+    for ((p, i, is_as_built, c), outcome) in staged.into_iter().zip(plan.outcomes) {
+        match outcome {
+            pool::DedupeOutcome::ConflictingGold => {
+                conflicting_gold_dropped += 1;
+                dedupe_by_family
+                    .entry(c.family_id.clone())
+                    .or_default()
+                    .add(c.split);
+            }
+            pool::DedupeOutcome::ExactDuplicate { winner } => {
+                if is_as_built {
+                    // Clean non-conflicting as_built rows pass through byte-identical.
+                    as_built_rows.push((p, i, c));
+                } else {
+                    if pool_of[winner] == p {
+                        within_pool += 1;
+                    } else {
+                        cross_pool += 1;
+                    }
+                    dedupe_by_family
+                        .entry(c.family_id.clone())
+                        .or_default()
+                        .add(c.split);
+                }
+            }
+            pool::DedupeOutcome::Keep => {
+                if is_as_built {
+                    as_built_rows.push((p, i, c));
+                } else {
+                    origins.push((p, i));
+                    cands.push(c);
+                }
+            }
         }
     }
 
@@ -969,7 +1024,7 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         }
     }
     let refused_total: usize = refused.values().flat_map(BTreeMap::values).sum();
-    let dropped_total = cross_pool + within_pool;
+    let dropped_total = cross_pool + within_pool + conflicting_gold_dropped;
     // What `load_decision_pool` checks beside the state: the digests of the rows and of the
     // config that drew them, so a hand-written `applied` has to carry both and the config's.
     let mut allocation = pool::allocation(
@@ -998,13 +1053,15 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         "stated_zero_train_families": cfg.stated_zero,
         "refusals": {"licence": refused, "total": refused_total},
         "dedupe": {
-            "key": "family_id, group_key, rendered context and options (qd_data's identity_key \
-                    less its split), sha256, across every capped pool",
-            "keep_rule": "split_priority: held-out, then val, then train; among equals the \
-                          earlier row in pool then file order",
+            "key": "canonical prompt key: (family_id, rendered_context, sorted options), sha256, \
+                    without gold or group_key, across all pools",
+            "keep_rule": "conflicting gold classes drop the whole group; same-gold duplicates \
+                          keep split_priority (held-out, val, train), then earlier pool/file order",
+            "as_built_conflict_policy": cfg.as_built_conflict_policy.as_str(),
             "dropped_total": dropped_total,
             "dropped_cross_pool": cross_pool,
             "dropped_within_pool": within_pool,
+            "conflicting_gold_duplicates_dropped": conflicting_gold_dropped,
             "dropped_by_family_split": dedupe_by_family.iter()
                 .map(|(f, t)| (f.clone(), t.json())).collect::<serde_json::Map<_, _>>(),
             "near_duplicates": "not searched here: the pipeline's dedupe under --v6-data-rules (R1)",
@@ -1028,8 +1085,8 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
     });
     let summary = format!(
         "qd-prep allocate: {} rows ({} as built, {} drawn of {} candidates); {refused_total} \
-         refused by licence; {dropped_total} dropped as exact duplicates ({cross_pool} across \
-         pools)",
+         refused by licence; {dropped_total} dropped ({cross_pool} cross-pool exact, {within_pool} \
+         within-pool exact, {conflicting_gold_dropped} conflicting gold)",
         ex.rows,
         as_built_rows.len(),
         chosen.len(),

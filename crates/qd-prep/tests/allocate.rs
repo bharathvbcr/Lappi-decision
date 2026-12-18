@@ -679,3 +679,174 @@ fn a_duplicate_key_in_the_config_is_refused() {
         assert!(err.contains("duplicate key"), "{tag}: {err}");
     }
 }
+
+#[test]
+fn conflicting_gold_rows_drop_all_members_across_single_and_cross_pool_before_caps() {
+    let d = scratch("conflict-drop");
+    let mut a = many("a", "fam.one", "fam.one/x", "train", 4);
+    // Single-pool contradiction with different group_key and reversed options.
+    let mut sp1 = row(&R {
+        id: "sp-1",
+        family: "fam.one",
+        stratum: "fam.one/x",
+        split: "train",
+        group: "g-1",
+        licence: "mit",
+        context: "single pool contradictory prompt",
+    });
+    sp1["gold_option"] = json!("alpha");
+    let mut sp2 = row(&R {
+        id: "sp-2",
+        family: "fam.one",
+        stratum: "fam.one/x",
+        split: "val",
+        group: "g-2",
+        licence: "mit",
+        context: "single pool contradictory prompt",
+    });
+    sp2["options"] = json!(["beta", "alpha"]);
+    sp2["gold_option"] = json!("beta");
+    a.push(sp1);
+    a.push(sp2);
+
+    // Cross-pool contradiction with different group_key.
+    let mut cp1 = row(&R {
+        id: "cp-1",
+        family: "fam.one",
+        stratum: "fam.one/x",
+        split: "train",
+        group: "g-cross-a",
+        licence: "mit",
+        context: "cross pool contradictory prompt",
+    });
+    cp1["gold_option"] = json!("alpha");
+    a.push(cp1);
+
+    let mut b = many("b", "fam.one", "fam.one/x", "train", 4);
+    let mut cp2 = row(&R {
+        id: "cp-2",
+        family: "fam.one",
+        stratum: "fam.one/x",
+        split: "val",
+        group: "g-cross-b",
+        licence: "mit",
+        context: "cross pool contradictory prompt",
+    });
+    cp2["gold_option"] = json!("beta");
+    b.push(cp2);
+
+    let (pa, sa) = pool(&d, "pa", &a);
+    let (pb, sb) = pool(&d, "pb", &b);
+    let cfg = config(
+        &d,
+        &[("pa", &sa, "capped"), ("pb", &sb, "capped")],
+        json!({"fam.one": 100}),
+        json!({}),
+    );
+    let out = d.join("out");
+    ok(&run(&cfg, &[("pa", &pa), ("pb", &pb)], &out, 1));
+    let rows = rows_of(&out);
+    assert_eq!(rows.len(), 8, "all 4 conflicting rows dropped before caps");
+    for bad in ["sp-1", "sp-2", "cp-1", "cp-2"] {
+        assert!(rows.iter().all(|r| r["id"] != bad), "{bad} survived");
+    }
+    let m = manifest(&out);
+    assert_eq!(m["dedupe"]["conflicting_gold_duplicates_dropped"], 4);
+}
+
+#[test]
+fn as_built_pools_enforce_refused_licences_and_prompt_contradictions() {
+    // 1. Refused licence in as_built: error by default, dropped under policy "drop".
+    let d = scratch("as-built-licence");
+    let mut rows = many("v", "old.fam", "old.fam/x", "train", 3);
+    rows.push(row(&R {
+        id: "v-sa",
+        family: "old.fam",
+        stratum: "old.fam/x",
+        split: "train",
+        group: "g-sa",
+        licence: "cc-by-sa-4.0",
+        context: "as-built refused licence row",
+    }));
+    let (pv, sv) = pool(&d, "v5", &rows);
+    let cfg_err = config(
+        &d,
+        &[("v5", &sv, "as_built")],
+        json!({}),
+        json!({"refused_licences": {"old.fam": ["cc-by-sa-4.0"]}}),
+    );
+    let out_err = d.join("out-err");
+    let err = refused(&run(&cfg_err, &[("v5", &pv)], &out_err, 1), &out_err);
+    assert!(
+        err.contains("as_built pool v5") && err.contains("cc-by-sa-4.0"),
+        "{err}"
+    );
+
+    let cfg_drop = config(
+        &d,
+        &[("v5", &sv, "as_built")],
+        json!({}),
+        json!({
+            "refused_licences": {"old.fam": ["cc-by-sa-4.0"]},
+            "as_built_conflict_policy": "drop",
+        }),
+    );
+    let out_drop = d.join("out-drop");
+    ok(&run(&cfg_drop, &[("v5", &pv)], &out_drop, 1));
+    let kept = rows_of(&out_drop);
+    assert_eq!(kept.len(), 3);
+    assert!(kept.iter().all(|r| r["id"] != "v-sa"));
+
+    // 2. Prompt contradiction in as_built: error by default, dropped whole under policy "drop".
+    let d2 = scratch("as-built-conflict");
+    let mut rows2 = many("v", "old.fam", "old.fam/x", "train", 2);
+    let mut c1 = row(&R {
+        id: "vc-1",
+        family: "old.fam",
+        stratum: "old.fam/x",
+        split: "train",
+        group: "g1",
+        licence: "mit",
+        context: "as-built contradictory prompt",
+    });
+    c1["gold_option"] = json!("alpha");
+    let mut c2 = row(&R {
+        id: "vc-2",
+        family: "old.fam",
+        stratum: "old.fam/x",
+        split: "val",
+        group: "g2",
+        licence: "mit",
+        context: "as-built contradictory prompt",
+    });
+    c2["gold_option"] = json!("beta");
+    rows2.push(c1);
+    rows2.push(c2);
+    let (pv2, sv2) = pool(&d2, "v5", &rows2);
+
+    let cfg_err2 = config(&d2, &[("v5", &sv2, "as_built")], json!({}), json!({}));
+    let out_err2 = d2.join("out-err");
+    let err2 = refused(&run(&cfg_err2, &[("v5", &pv2)], &out_err2, 1), &out_err2);
+    assert!(
+        err2.contains("as_built prompt contradiction")
+            && err2.contains("vc-1")
+            && err2.contains("vc-2"),
+        "{err2}"
+    );
+
+    let cfg_drop2 = config(
+        &d2,
+        &[("v5", &sv2, "as_built")],
+        json!({}),
+        json!({"as_built_conflict_policy": "drop"}),
+    );
+    let out_drop2 = d2.join("out-drop");
+    ok(&run(&cfg_drop2, &[("v5", &pv2)], &out_drop2, 1));
+    let kept2 = rows_of(&out_drop2);
+    assert_eq!(kept2.len(), 2);
+    assert!(kept2.iter().all(|r| r["id"] != "vc-1" && r["id"] != "vc-2"));
+    assert_eq!(
+        manifest(&out_drop2)["dedupe"]["conflicting_gold_duplicates_dropped"],
+        2
+    );
+}

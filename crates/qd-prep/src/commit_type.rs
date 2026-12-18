@@ -364,12 +364,10 @@ pub fn candidates_capped(
     for t in &view.train {
         refuse_producer(view, t)?;
     }
-    let mut out: Vec<Candidate> = Vec::new();
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut per_repo = serde_json::Map::new();
-    let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
-    for t in &view.train {
-        let mut tally = Tally::default();
+    let mut collected: Vec<(Candidate, usize, bool)> = Vec::new();
+    let mut tallies: Vec<Tally> = (0..view.train.len()).map(|_| Tally::default()).collect();
+    for (repo_idx, t) in view.train.iter().enumerate() {
+        let tally = &mut tallies[repo_idx];
         let mut eligible: Vec<(String, Option<String>, String, usize, bool)> = Vec::new();
         for (sha, parent, message) in commits(&view.code_root, t)? {
             tally.commits += 1;
@@ -430,11 +428,6 @@ pub fn candidates_capped(
                 tally.drop("unassigned_code_point", agent);
                 continue;
             }
-            let digest = sha256_hex(format!("{gold}\u{1f}{context}").as_bytes());
-            if !seen.insert(digest) {
-                tally.drop("exact_duplicate", agent);
-                continue;
-            }
             let split =
                 if decisions::unit_draw(seed, &["commit-type-val", &t.slug, &sha]) < VAL_SHARE {
                     "val"
@@ -463,18 +456,47 @@ pub fn candidates_capped(
                 ));
             }
             taken += 1;
-            tally.kept += 1;
-            if agent {
-                tally.kept_agent += 1;
-            } else {
-                tally.kept_human += 1;
-            }
-            *by_type.entry(KNOWN_TYPES[gold]).or_default() += 1;
-            out.push(c);
-            if out.len() > MAX_ROWS {
+            collected.push((c, repo_idx, agent));
+            if collected.len() > MAX_ROWS {
                 return Err(format!("more than {MAX_ROWS} rows; refusing"));
             }
         }
+    }
+    let plan = pool::plan_prompt_dedupe(collected.len(), |i| {
+        let c = &collected[i].0;
+        (
+            pool::canonical_prompt_key_of(c),
+            pool::gold_class(c),
+            pool::split_rank(c.split),
+        )
+    });
+    let mut out: Vec<Candidate> = Vec::new();
+    let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
+    for ((c, repo_idx, agent), outcome) in collected.into_iter().zip(plan.outcomes) {
+        let tally = &mut tallies[repo_idx];
+        match outcome {
+            pool::DedupeOutcome::Keep => {
+                tally.kept += 1;
+                if agent {
+                    tally.kept_agent += 1;
+                } else {
+                    tally.kept_human += 1;
+                }
+                if let Gold::Option(g) = c.gold {
+                    *by_type.entry(KNOWN_TYPES[g]).or_default() += 1;
+                }
+                out.push(c);
+            }
+            pool::DedupeOutcome::ExactDuplicate { .. } => {
+                tally.drop("exact_duplicate", agent);
+            }
+            pool::DedupeOutcome::ConflictingGold => {
+                tally.drop("conflicting_gold_duplicate", agent);
+            }
+        }
+    }
+    let mut per_repo = serde_json::Map::new();
+    for (t, tally) in view.train.iter().zip(tallies) {
         per_repo.insert(
             t.repo.clone(),
             json!({
@@ -491,6 +513,10 @@ pub fn candidates_capped(
         "kept_by_type": by_type,
         "per_repo_cap": per_repo_cap,
         "val_share": VAL_SHARE,
+        "dedupe": {
+            "exact_duplicates": plan.exact_duplicates,
+            "conflicting_gold_duplicates_dropped": plan.conflicting_gold_dropped,
+        },
         "heldout_repos_not_read": view.heldout,
         "refused_producers": REFUSED_PRODUCERS,
         "heldout_blob_ids_checked": heldout_blobs.len(),
@@ -626,5 +652,105 @@ mod tests {
         assert!(!is_agent_authored(
             "fix: x\n\nbody mentions Co-Authored-By inline"
         ));
+    }
+
+    #[test]
+    fn identical_diffs_with_conflicting_commit_types_drop_all_member_rows() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "qd-prep-ct-conflict-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let mk = |name: &str| {
+            let p = root.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            let p_run = p.clone();
+            let run = move |args: &[&str]| {
+                let out = std::process::Command::new("git")
+                    .current_dir(&p_run)
+                    .args(args)
+                    .env("GIT_AUTHOR_NAME", "T")
+                    .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                    .env("GIT_COMMITTER_NAME", "T")
+                    .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                    .output()
+                    .unwrap();
+                assert!(
+                    out.status.success(),
+                    "{:?}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8(out.stdout).unwrap().trim().to_owned()
+            };
+            run(&["init", "-q"]);
+            run(&[
+                "remote",
+                "add",
+                "origin",
+                &format!("https://github.com/bharathvbcr/{name}.git"),
+            ]);
+            (p, run)
+        };
+
+        let (ra, run_a) = mk("repo-a");
+        std::fs::write(ra.join("shared.txt"), b"identical change\n").unwrap();
+        run_a(&["add", "shared.txt"]);
+        run_a(&["commit", "-q", "-m", "feat: add shared"]);
+        std::fs::write(ra.join("same.txt"), b"same gold\n").unwrap();
+        run_a(&["add", "same.txt"]);
+        run_a(&["commit", "-q", "-m", "docs: add same"]);
+        std::fs::write(ra.join("unique.txt"), b"unique change\n").unwrap();
+        run_a(&["add", "unique.txt"]);
+        let head_a = {
+            run_a(&["commit", "-q", "-m", "refactor: add unique"]);
+            run_a(&["rev-parse", "HEAD"])
+        };
+
+        let (rb, run_b) = mk("repo-b");
+        std::fs::write(rb.join("shared.txt"), b"identical change\n").unwrap();
+        run_b(&["add", "shared.txt"]);
+        run_b(&["commit", "-q", "-m", "fix: add shared"]);
+        std::fs::write(rb.join("same.txt"), b"same gold\n").unwrap();
+        run_b(&["add", "same.txt"]);
+        let head_b = {
+            run_b(&["commit", "-q", "-m", "docs: add same"]);
+            run_b(&["rev-parse", "HEAD"])
+        };
+
+        let view = View {
+            code_root: root.clone(),
+            train: vec![
+                crate::own_swift::TrainRepo {
+                    repo: "repo-a".to_owned(),
+                    slug: "bharathvbcr/repo-a".to_owned(),
+                    head: head_a,
+                },
+                crate::own_swift::TrainRepo {
+                    repo: "repo-b".to_owned(),
+                    slug: "bharathvbcr/repo-b".to_owned(),
+                    head: head_b,
+                },
+            ],
+            heldout: Vec::new(),
+            all_repos: vec!["repo-a".to_owned(), "repo-b".to_owned()],
+            struck: Vec::new(),
+        };
+        let (rows, report) = candidates(&view, 7, &BTreeSet::new()).unwrap();
+        // shared.txt has conflicting golds (feat vs fix) -> both dropped!
+        // same.txt has identical gold (docs) -> 1 kept, 1 exact_duplicate!
+        // unique.txt -> 1 kept!
+        assert_eq!(rows.len(), 2, "{report}");
+        assert!(
+            rows.iter().all(|c| !c.context.contains("identical change")),
+            "conflicting diff survived: {rows:?}"
+        );
+        assert_eq!(report["dedupe"]["conflicting_gold_duplicates_dropped"], 2);
+        assert_eq!(report["dedupe"]["exact_duplicates"], 1);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

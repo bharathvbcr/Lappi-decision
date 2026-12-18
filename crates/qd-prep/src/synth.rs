@@ -597,11 +597,53 @@ fn assemble_sides(cfg: &Config, drafts: &[Draft], heldout: bool) -> Result<Assem
         _ => 2,
     });
     let source_id = cfg.kind.source_id();
-    let mut seen = BTreeSet::new();
     let mut refused: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut kept_drafts: Vec<(&Draft, &'static str)> = Vec::new();
     let mut candidates = Vec::new();
-    for (d, side) in order {
+
+    // Canonical prompt keys and gold classes for every draft with a valid gold index;
+    // out-of-range golds are left for `structural_refusal` below.
+    let mut valid_indices: Vec<usize> = Vec::new();
+    let mut prompt_keys: Vec<String> = Vec::new();
+    let mut gold_classes: Vec<&str> = Vec::new();
+    let mut ranks: Vec<u8> = Vec::new();
+    for (idx, (d, side)) in order.iter().enumerate() {
+        if let Ok(gc) = pool::gold_class_of(&d.options, &d.gold) {
+            let rendered = if decisions::BARE_CONTEXT_FAMILIES.contains(&d.family_id) {
+                d.context.clone()
+            } else {
+                format!("{}\n\n{}", d.question, d.context)
+            };
+            valid_indices.push(idx);
+            prompt_keys.push(pool::canonical_prompt_key(
+                d.family_id,
+                &rendered,
+                &d.options,
+            ));
+            gold_classes.push(gc);
+            ranks.push(pool::split_rank(side));
+        }
+    }
+    let plan = pool::plan_prompt_dedupe(valid_indices.len(), |k| {
+        (prompt_keys[k].clone(), gold_classes[k], ranks[k])
+    });
+    let mut outcomes = vec![pool::DedupeOutcome::Keep; order.len()];
+    for (k, &orig_idx) in valid_indices.iter().enumerate() {
+        outcomes[orig_idx] = plan.outcomes[k];
+    }
+
+    for ((d, side), outcome) in order.into_iter().zip(outcomes) {
+        match outcome {
+            pool::DedupeOutcome::ConflictingGold => {
+                *refused.entry("conflicting_gold_duplicate").or_default() += 1;
+                continue;
+            }
+            pool::DedupeOutcome::ExactDuplicate { .. } => {
+                *refused.entry("exact_duplicate").or_default() += 1;
+                continue;
+            }
+            pool::DedupeOutcome::Keep => {}
+        }
         let mut canonical = d.options.clone();
         canonical.sort();
         let digest = sha256_hex(
@@ -614,10 +656,6 @@ fn assemble_sides(cfg: &Config, drafts: &[Draft], heldout: bool) -> Result<Assem
             )
             .as_bytes(),
         );
-        if !seen.insert(digest.clone()) {
-            *refused.entry("exact_duplicate").or_default() += 1;
-            continue;
-        }
         if (side == HELDOUT) != heldout {
             if side == HELDOUT {
                 *refused.entry("heldout_template").or_default() += 1;
@@ -1726,5 +1764,41 @@ pub(crate) mod tests {
         assert_eq!(p["state"], "ran");
         assert!(p["val_accuracy"].as_f64().unwrap() >= 0.95, "{p}");
         assert_eq!(p["passed"], false);
+    }
+
+    #[test]
+    fn conflicting_gold_drafts_drop_all_member_rows() {
+        let mut ds = Vec::new();
+        for (ci, class) in ["alpha", "beta", "gamma"].iter().enumerate() {
+            for t in 0..4 {
+                ds.push(draft(
+                    &format!("{class}-t{t}"),
+                    class,
+                    ci,
+                    &format!("unique context {class}-{t}"),
+                ));
+            }
+        }
+        // Two drafts with identical canonical prompt (and even reversed options) but different gold.
+        ds.push(draft("alpha-t0", "alpha", 0, "contradictory context"));
+        let mut conflicting = draft("beta-t0", "beta", 1, "contradictory context");
+        conflicting.options.reverse();
+        conflicting.gold = Gold::Option(1); // "beta" stays at index 1 in ["gamma", "beta", "alpha"]
+        ds.push(conflicting);
+
+        // Two drafts with identical canonical prompt and SAME gold -> 1 kept, 1 exact_duplicate.
+        ds.push(draft("gamma-t0", "gamma", 2, "duplicate same gold"));
+        ds.push(draft("gamma-t1", "gamma", 2, "duplicate same gold"));
+
+        let c = cfg(Kind::Email);
+        let a = assemble(&c, &ds).unwrap();
+        assert!(
+            a.candidates
+                .iter()
+                .all(|cand| cand.context != "contradictory context"),
+            "conflicting draft survived"
+        );
+        assert_eq!(a.report["refused"]["conflicting_gold_duplicate"], 2);
+        assert_eq!(a.report["refused"]["exact_duplicate"], 1);
     }
 }

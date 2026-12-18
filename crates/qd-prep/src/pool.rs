@@ -78,14 +78,154 @@ pub fn read_target_file(
     Ok(((name.to_owned(), rows), got))
 }
 
+/// The gold class string for a `Gold::Noul` row (`convert::gold_class`).
+pub const GOLD_NOUL_CLASS: &str = "noul";
+
+/// Split priority for deduplication keep rules: held-out, then val, then train.
+pub fn split_rank(split: &str) -> u8 {
+    match split {
+        "heldout" => 2,
+        "val" => 1,
+        _ => 0,
+    }
+}
+
+/// The gold's class: its option text, or [`GOLD_NOUL_CLASS`].
+pub fn gold_class(c: &Candidate) -> &str {
+    match c.gold {
+        Gold::Option(i) => &c.options[i],
+        Gold::Noul => GOLD_NOUL_CLASS,
+    }
+}
+
+/// Resolve the gold's class from raw `options` and `gold`, returning an error if `Gold::Option`
+/// is out of range.
+pub fn gold_class_of<'a>(options: &'a [String], gold: &Gold) -> Result<&'a str, String> {
+    match *gold {
+        Gold::Option(i) => options.get(i).map(String::as_str).ok_or_else(|| {
+            format!(
+                "gold option index {i} out of range ({} options)",
+                options.len()
+            )
+        }),
+        Gold::Noul => Ok(GOLD_NOUL_CLASS),
+    }
+}
+
+/// Canonical prompt key over `(family_id, rendered_context, sorted options)` — without `gold` or
+/// `group_key`. Matches `convert::dedupe`'s digest.
+pub fn canonical_prompt_key(family_id: &str, rendered_context: &str, options: &[String]) -> String {
+    let mut opts = options.to_vec();
+    opts.sort();
+    sha256_hex(
+        format!(
+            "{family_id}\u{1f}{rendered_context}\u{1f}{}",
+            opts.join("\u{1e}")
+        )
+        .as_bytes(),
+    )
+}
+
+/// Canonical prompt key for a [`Candidate`].
+pub fn canonical_prompt_key_of(c: &Candidate) -> String {
+    canonical_prompt_key(&c.family_id, &c.rendered_context(), &c.options)
+}
+
+/// Outcome for one row in [`plan_prompt_dedupe`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DedupeOutcome {
+    Keep,
+    ExactDuplicate { winner: usize },
+    ConflictingGold,
+}
+
+/// One contradictory canonical prompt group: all member indices and their distinct gold classes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConflictGroup {
+    pub prompt_key: String,
+    pub indices: Vec<usize>,
+    pub gold_classes: Vec<String>,
+}
+
+/// Result of [`plan_prompt_dedupe`]: per-row outcomes, aggregate counts, and conflicting groups.
+#[derive(Clone, Debug)]
+pub struct DedupePlan {
+    pub outcomes: Vec<DedupeOutcome>,
+    pub exact_duplicates: usize,
+    pub conflicting_gold_dropped: usize,
+    pub conflicting_groups: Vec<ConflictGroup>,
+}
+
+/// Group `0..len` by canonical prompt key and resolve each group without ever picking a winner
+/// among contradictory gold classes:
+/// - Any group with more than one distinct `gold_class` marks EVERY member [`DedupeOutcome::ConflictingGold`].
+/// - Any group with a single `gold_class` keeps the member with the highest `split_rank` (ties
+///   broken by earliest index) and marks the rest [`DedupeOutcome::ExactDuplicate`].
+pub fn plan_prompt_dedupe<'a, F>(len: usize, mut inspect: F) -> DedupePlan
+where
+    F: FnMut(usize) -> (String, &'a str, u8),
+{
+    let mut groups: BTreeMap<String, Vec<(usize, &'a str, u8)>> = BTreeMap::new();
+    for i in 0..len {
+        let (key, class, rank) = inspect(i);
+        groups.entry(key).or_default().push((i, class, rank));
+    }
+    let mut outcomes = vec![DedupeOutcome::Keep; len];
+    let mut exact_duplicates = 0usize;
+    let mut conflicting_gold_dropped = 0usize;
+    let mut conflicting_groups = Vec::new();
+    for (prompt_key, members) in groups {
+        let classes: BTreeSet<&str> = members.iter().map(|&(_, c, _)| c).collect();
+        if classes.len() > 1 {
+            conflicting_gold_dropped += members.len();
+            let indices: Vec<usize> = members.iter().map(|&(i, _, _)| i).collect();
+            for &i in &indices {
+                outcomes[i] = DedupeOutcome::ConflictingGold;
+            }
+            conflicting_groups.push(ConflictGroup {
+                prompt_key,
+                indices,
+                gold_classes: classes.into_iter().map(str::to_owned).collect(),
+            });
+            continue;
+        }
+        // Highest split_rank wins; among equals, earliest index wins.
+        let mut winner = members[0].0;
+        let mut best_rank = members[0].2;
+        for &(idx, _, rank) in &members[1..] {
+            if rank > best_rank {
+                winner = idx;
+                best_rank = rank;
+            }
+        }
+        for &(idx, _, _) in &members {
+            if idx == winner {
+                outcomes[idx] = DedupeOutcome::Keep;
+            } else {
+                outcomes[idx] = DedupeOutcome::ExactDuplicate { winner };
+                exact_duplicates += 1;
+            }
+        }
+    }
+    DedupePlan {
+        outcomes,
+        exact_duplicates,
+        conflicting_gold_dropped,
+        conflicting_groups,
+    }
+}
+
 /// One row of an `examples.jsonl` as the scan reads it: what the model is shown, which is
-/// [`decisions::Candidate::text`] (the rendered context, then every option, one per line).
+/// [`decisions::Candidate::text`] (the rendered context, then every option, one per line), plus
+/// its canonical prompt key and optional gold class for consistency checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExampleText {
     pub id: String,
     pub source_id: String,
     pub family_id: String,
     pub text: String,
+    pub prompt_key: String,
+    pub gold_class: Option<String>,
 }
 
 /// Every row of an `examples.jsonl` (`example_json`'s shape), none dropped: a row that cannot be
@@ -102,23 +242,53 @@ pub fn read_example_texts(
         if !seen.insert(id.clone()) {
             return Err(format!("{what}: id {id:?} repeats an earlier line"));
         }
-        let mut text = decisions::get_str(&r, "context", &what)?.to_owned();
-        let options = r
+        let context = decisions::get_str(&r, "context", &what)?;
+        let options_arr = r
             .get("options")
             .and_then(Value::as_array)
             .ok_or_else(|| format!("{what}: \"options\" is not a list"))?;
-        for o in options {
+        let mut options = Vec::with_capacity(options_arr.len());
+        let mut text = context.to_owned();
+        for o in options_arr {
+            let s = o
+                .as_str()
+                .ok_or_else(|| format!("{what}: an option is not a string"))?;
+            options.push(s.to_owned());
             text.push('\n');
-            text.push_str(
-                o.as_str()
-                    .ok_or_else(|| format!("{what}: an option is not a string"))?,
-            );
+            text.push_str(s);
         }
+        let family_id = decisions::get_str(&r, "family_id", &what)?.to_owned();
+        let prompt_key = canonical_prompt_key(&family_id, context, &options);
+        let gold_class = match (r.get("gold_noul"), r.get("gold_option")) {
+            (None, None) => None,
+            (Some(noul_v), Some(opt_v)) => {
+                let noul = noul_v
+                    .as_bool()
+                    .ok_or_else(|| format!("{what}: \"gold_noul\" is not a bool"))?;
+                match (noul, opt_v) {
+                    (true, Value::Null) => Some(GOLD_NOUL_CLASS.to_owned()),
+                    (false, Value::String(g)) => {
+                        if !options.iter().any(|o| o == g) {
+                            return Err(format!("{what}: gold_option {g:?} is not an option"));
+                        }
+                        Some(g.clone())
+                    }
+                    _ => return Err(format!("{what}: gold_noul and gold_option disagree")),
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "{what}: gold_noul and gold_option must both be present or both absent"
+                ));
+            }
+        };
         rows.push(ExampleText {
             id,
             source_id: decisions::get_str(&r, "source_id", &what)?.to_owned(),
-            family_id: decisions::get_str(&r, "family_id", &what)?.to_owned(),
+            family_id,
             text,
+            prompt_key,
+            gold_class,
         });
         Ok(())
     })?;
@@ -658,5 +828,96 @@ mod tests {
         assert!(read_targets(&pins, &twice).is_err());
         let other = [("b".to_owned(), PathBuf::from("/x"))];
         assert!(read_targets(&pins, &other).is_err());
+    }
+
+    #[test]
+    fn canonical_prompt_key_ignores_option_order_group_key_and_gold() {
+        let mut a = cand("a", "same context", Gold::Option(0), "train");
+        let mut b = cand("b", "same context", Gold::Option(1), "val");
+        b.group_key = "different-group".to_owned();
+        b.options = vec!["beta".into(), "alpha".into()];
+        assert_eq!(canonical_prompt_key_of(&a), canonical_prompt_key_of(&b));
+        a.family_id = "other.family".to_owned();
+        assert_ne!(canonical_prompt_key_of(&a), canonical_prompt_key_of(&b));
+    }
+
+    #[test]
+    fn plan_prompt_dedupe_drops_whole_conflicting_group_and_prefers_val_for_same_gold() {
+        let rows = [
+            cand("c1", "conflict", Gold::Option(0), "train"),
+            cand("c2", "conflict", Gold::Option(1), "val"),
+            cand("d1", "same-gold", Gold::Option(0), "train"),
+            cand("d2", "same-gold", Gold::Option(0), "val"),
+            cand("u1", "unique", Gold::Noul, "train"),
+        ];
+        let plan = plan_prompt_dedupe(rows.len(), |i| {
+            (
+                canonical_prompt_key_of(&rows[i]),
+                gold_class(&rows[i]),
+                split_rank(rows[i].split),
+            )
+        });
+        assert_eq!(plan.conflicting_gold_dropped, 2);
+        assert_eq!(plan.exact_duplicates, 1);
+        assert_eq!(plan.outcomes[0], DedupeOutcome::ConflictingGold);
+        assert_eq!(plan.outcomes[1], DedupeOutcome::ConflictingGold);
+        assert_eq!(
+            plan.outcomes[2],
+            DedupeOutcome::ExactDuplicate { winner: 3 }
+        );
+        assert_eq!(plan.outcomes[3], DedupeOutcome::Keep);
+        assert_eq!(plan.outcomes[4], DedupeOutcome::Keep);
+    }
+
+    #[test]
+    fn read_example_texts_parses_prompt_key_and_gold_class_and_refuses_malformed_gold() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir =
+            std::env::temp_dir().join(format!("qd-prep-pool-ex-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("good.jsonl");
+        let lines = [
+            json!({"id": "r1", "source_id": "s", "family_id": "f", "context": "Q\n\nctx",
+                   "options": ["a", "b"], "gold_option": "a", "gold_noul": false}),
+            json!({"id": "r2", "source_id": "s", "family_id": "f", "context": "Q\n\nctx",
+                   "options": ["b", "a"], "gold_option": null, "gold_noul": true}),
+            json!({"id": "r3", "source_id": "s", "family_id": "f", "context": "bare",
+                   "options": []}),
+        ];
+        std::fs::write(
+            &good,
+            lines
+                .iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .unwrap();
+        let (rows, _) = read_example_texts(&good).unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].prompt_key, rows[1].prompt_key);
+        assert_eq!(rows[0].gold_class.as_deref(), Some("a"));
+        assert_eq!(rows[1].gold_class.as_deref(), Some("noul"));
+        assert_eq!(rows[2].gold_class, None);
+
+        let bad = dir.join("bad.jsonl");
+        std::fs::write(
+            &bad,
+            json!({"id": "r1", "source_id": "s", "family_id": "f", "context": "ctx",
+                   "options": ["a", "b"], "gold_option": "c", "gold_noul": false})
+            .to_string()
+                + "\n",
+        )
+        .unwrap();
+        assert!(
+            read_example_texts(&bad)
+                .unwrap_err()
+                .contains("is not an option")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
