@@ -1,0 +1,88 @@
+//! The base file is hashed once on the host (`provider::hashed_base`) and opened by path later,
+//! so a file changed in between must be refused before any device opens: the identity the run
+//! checked against its arm would otherwise not be the weights it trains over.
+//!
+//! Synthetic: a copy of the tiny published fixture in a scratch directory.
+
+#![cfg(target_os = "macos")]
+
+mod tiny_published;
+
+use std::io::Write;
+use std::path::PathBuf;
+
+use ojas_qwen35::Snapshot;
+use qd_train_metal::args::{Operands, Preflight};
+use qd_train_metal::provider;
+
+fn scratch(tag: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("qd-base-recheck-{tag}-{}", std::process::id()));
+    let _ignored = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    for f in ["config.json", "init.safetensors"] {
+        std::fs::copy(tiny_published::dir().join(f), d.join(f)).unwrap();
+    }
+    d
+}
+
+fn snapshot(d: &std::path::Path) -> Snapshot {
+    Snapshot::from_files(&d.join("config.json"), &d.join("init.safetensors")).unwrap()
+}
+
+/// A nominal pre-flight (not a measurement): the refusal comes before it is read.
+fn plan() -> Preflight {
+    Preflight {
+        label: "tiny-published nominal upper bound (not measured)".to_owned(),
+        resident_bytes: 64 << 20,
+        points: vec![(16, 128 << 20), (4096, 256 << 20)],
+        device_budget_bytes: 4 << 30,
+    }
+}
+
+/// The snapshot is the one the run took before the change: a grown file no longer parses as one.
+fn refused(snap: &Snapshot, base: provider::HashedBase) -> String {
+    match provider::open_full(snap, base, Operands::ExactF32, 16, &[16], &plan()) {
+        Ok(_) => panic!("a base changed after its hash opened"),
+        Err(e) => e.to_string(),
+    }
+}
+
+#[test]
+fn a_base_grown_after_its_hash_is_refused_before_the_device_opens() {
+    let d = scratch("grown");
+    let snap = snapshot(&d);
+    let base = provider::hashed_base(&snap).unwrap();
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(d.join("init.safetensors"))
+        .unwrap()
+        .write_all(b" ")
+        .unwrap();
+    let e = refused(&snap, base);
+    assert!(e.contains("changed since it was hashed"), "{e}");
+}
+
+/// A same-size replacement whose modification time is set back to the original's is told by
+/// its inode.
+#[test]
+fn a_base_swapped_for_a_same_size_file_with_the_old_mtime_is_refused() {
+    let d = scratch("swapped");
+    let path = d.join("init.safetensors");
+    let snap = snapshot(&d);
+    let base = provider::hashed_base(&snap).unwrap();
+    let old_mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+    let mut bytes = std::fs::read(&path).unwrap();
+    let last = bytes.len() - 1;
+    bytes[last] ^= 1;
+    let tmp = d.join("init.safetensors.new");
+    std::fs::write(&tmp, &bytes).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&tmp)
+        .unwrap()
+        .set_modified(old_mtime)
+        .unwrap();
+    std::fs::rename(&tmp, &path).unwrap();
+    let e = refused(&snap, base);
+    assert!(e.contains("changed since it was hashed"), "{e}");
+}

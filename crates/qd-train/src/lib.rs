@@ -44,3 +44,6 @@ pub mod tristate;
 // definition of each and no copy here to drift. `pyjson` is a Lappi adapter over ojas's: see
 // its module doc.
 pub use ojas_train::lappi::{adamw, mock, recipe, run_control, schedule, step, trainer};
+/// The base-identity checks every trainer calls before its device opens, owned by qd-export so
+/// the export and the merge share them (lane QB, 2026-12-05).
+pub use qd_export::identity;

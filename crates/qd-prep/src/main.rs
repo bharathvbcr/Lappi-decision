@@ -205,6 +205,9 @@ enum Command {
     /// Why the job split's repost closure emptied train: the frozen rule re-run beside exact
     /// and boilerplate-free variants (`qd_prep::job_dedupe_audit::run`).
     JobDedupeAudit(JobDedupeAuditIo),
+    /// The label-free flip set for the quantised arms (lane QB, R9c): one row per posting per slot
+    /// from the single pools, no trained posting key, no label (`qd_prep::label_free::run`).
+    LabelFreeSet(LabelFreeSetIo),
     /// A shard set from lane T's context-window pre-pass (`qd_prep::window_shards`): the
     /// pre-pass ids plus each gold letter's id, written through `qd_train::shard_writer`.
     Shards(ShardsIo),
@@ -330,6 +333,26 @@ struct JobPoolIo {
     /// The sha256 the split `report.json` must hash to.
     #[arg(long)]
     split_report_sha256: String,
+    /// The directory to create; refused if it carries a held-out marker, or exists.
+    #[arg(long)]
+    out_dir: PathBuf,
+}
+
+/// `qd-prep label-free-set`'s inputs. Every one is required; none has a default.
+#[derive(clap::Args, Debug)]
+struct LabelFreeSetIo {
+    /// A trained rows file (the agreed pool's `rows.jsonl`); repeat for more. Its keys leave every slot.
+    #[arg(long, required = true)]
+    trained: Vec<PathBuf>,
+    /// The sha256 of each --trained file, in the same order.
+    #[arg(long, required = true)]
+    trained_sha256: Vec<String>,
+    /// A pool rows file, in priority order (a posting's first line wins); repeat for more.
+    #[arg(long, required = true)]
+    pool: Vec<PathBuf>,
+    /// The sha256 of each --pool file, in the same order.
+    #[arg(long, required = true)]
+    pool_sha256: Vec<String>,
     /// The directory to create; refused if it carries a held-out marker, or exists.
     #[arg(long)]
     out_dir: PathBuf,
@@ -886,6 +909,32 @@ fn run_shards_manifest(io: &ShardsManifestIo) -> Result<String, String> {
     ))
 }
 
+fn label_free_set(io: &LabelFreeSetIo) -> Result<String, String> {
+    use qd_prep::label_free::{Inputs, Pinned, run};
+    let pair = |paths: &[PathBuf], shas: &[String], what: &str| -> Result<Vec<Pinned>, String> {
+        if paths.len() != shas.len() {
+            return Err(format!(
+                "{} --{what} files but {} --{what}-sha256 pins",
+                paths.len(),
+                shas.len()
+            ));
+        }
+        Ok(paths
+            .iter()
+            .zip(shas)
+            .map(|(p, s)| Pinned {
+                path: p.clone(),
+                sha256: s.clone(),
+            })
+            .collect())
+    };
+    run(&Inputs {
+        trained: pair(&io.trained, &io.trained_sha256, "trained")?,
+        pools: pair(&io.pool, &io.pool_sha256, "pool")?,
+        out_dir: io.out_dir.clone(),
+    })
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
     let result = match &args.command {
@@ -947,6 +996,7 @@ fn main() -> ExitCode {
             out_dir: &io.out_dir,
             heldout_out_dir: &io.heldout_out_dir,
         }),
+        Command::LabelFreeSet(io) => label_free_set(io),
         Command::JobPool(io) => qd_prep::job_pool::run(&qd_prep::job_pool::Inputs {
             pairs_dir: &io.pairs_dir,
             pairs_report_sha256: &io.pairs_report_sha256,

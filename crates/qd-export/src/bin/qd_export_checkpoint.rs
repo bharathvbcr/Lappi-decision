@@ -3,7 +3,7 @@
 //!
 //! ```text
 //! qd-export-checkpoint --checkpoint OUT/checkpoints/ckpt-120 --ledger ledger/mac-ojas-<run>.jsonl \
-//!                      --row-id ROW --out EXPORT
+//!                      --row-id ROW --registration REGISTRATION.json --arm ARM --out EXPORT
 //! qd-merge-lora --base-snapshot SNAPSHOT --adapter EXPORT/adapter.safetensors \
 //!               --export-manifest EXPORT/export-manifest.json --export-manifest-sha256 HEX --out MERGED
 //! ```
@@ -17,6 +17,7 @@ use clap::Parser;
 
 use qd_export::RefusalKind;
 use qd_export::checkpoint_export::{CheckpointExportRequest, export_checkpoint};
+use qd_export::identity::ArmSelection;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -34,6 +35,12 @@ struct Cli {
     /// That row's row_id.
     #[arg(long, value_name = "ID")]
     row_id: String,
+    /// The arm registration (`lappi-arm-registration.v1`) naming the checkpoint's training base.
+    #[arg(long, value_name = "JSON")]
+    registration: PathBuf,
+    /// The registered arm the checkpoint was trained as.
+    #[arg(long, value_name = "ID")]
+    arm: String,
     /// The directory to create. It must not exist.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
@@ -45,6 +52,10 @@ fn main() -> ExitCode {
         checkpoint: cli.checkpoint,
         ledger: cli.ledger,
         row_id: cli.row_id,
+        arm: ArmSelection {
+            registration: cli.registration,
+            arm: cli.arm,
+        },
         out: cli.out,
     };
     match export_checkpoint(&req) {

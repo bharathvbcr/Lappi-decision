@@ -1,0 +1,317 @@
+# lane QB RED hold (qb-red), 2026-12-05 20:32-20:34Z. R0 = 899c1b51 (tests on c2fac840 code), R1 = c91d5048.
+# Pre-rebase SHAs: R0 = the RED-stage tests commit, R1 = the identity-owner commit (both rebased onto 02b99ec4 since). Paths sanitized.
+queue at 20:24Z
+mac_heavy: 2026-12-05T20:24:55Z 'qb-red' waiting 0s for the lock
+mac_heavy: 2026-12-05T20:29:57Z 'qb-red' waiting 300s for the lock
+mac_heavy: 2026-12-05T20:32:57Z 'qb-red' holds the lock (waited 480s; load 10.25, 970 processes)
+=== R0-trainer: 899c1b51 qd-train-metal tests: the base-identity cases of lane QB (RED stage): T1-T5 drive parse and run from a command line naming --registration/--arm; E4, M1/M3, M2/M3 and M5 characterise the refusals c2fac840 already makes for a twin base told only by sha256
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.189
+   Compiling syn v3.0.5
+   Compiling serde_core v1.0.229
+   Compiling ojas-core v0.1.0 (<lappi>/build/ojas/ojas-core)
+   Compiling cfg-if v1.0.4
+   Compiling strsim v0.11.1
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling memchr v2.8.3
+   Compiling ojas-io v0.1.0 (<lappi>/build/ojas/ojas-io)
+   Compiling objc2 v0.6.4
+   Compiling typenum v1.20.1
+   Compiling hybrid-array v0.4.15
+   Compiling objc2-encode v4.1.0
+   Compiling utf8parse v0.2.2
+   Compiling zmij v1.0.23
+   Compiling bitflags v2.13.2
+   Compiling anstyle-parse v1.0.0
+   Compiling serde_json v1.0.151
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling thiserror v2.0.20
+   Compiling itoa v1.0.18
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling anstream v1.0.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling thiserror-impl v2.0.20
+   Compiling syn v2.0.119
+   Compiling const-oid v0.10.2
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.0
+   Compiling clap_builder v4.6.6
+   Compiling clap_derive v4.6.4
+   Compiling digest v0.11.3
+   Compiling block2 v0.6.2
+   Compiling ojas-train v0.1.0 (<lappi>/build/ojas/ojas-train)
+   Compiling cpufeatures v0.3.1
+   Compiling crossbeam-utils v0.8.23
+   Compiling sha2 v0.11.0
+   Compiling clap v4.6.6
+   Compiling objc2-core-foundation v0.3.2
+   Compiling qd-lang v0.1.0 (<repo>/crates/qd-lang)
+   Compiling base64 v0.23.1
+   Compiling ident_case v1.0.1
+   Compiling fnv v1.0.7
+   Compiling crossbeam-epoch v0.9.21
+   Compiling tessl v0.2.0 (<lappi>/build/tessl)
+   Compiling getrandom v0.3.4
+   Compiling zerocopy v0.8.57
+   Compiling darling_core v0.20.11
+   Compiling objc2-foundation v0.3.2
+   Compiling qd-runtime v0.1.0 (<repo>/crates/qd-runtime)
+   Compiling dispatch2 v0.3.1
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.12
+   Compiling crossbeam-deque v0.8.8
+   Compiling cc v1.4.5
+   Compiling objc2-metal v0.3.2
+   Compiling qd-export v0.1.0 (<repo>/crates/qd-export)
+   Compiling darling_macro v0.20.11
+   Compiling ojas-kernels v0.1.0 (<lappi>/build/ojas/ojas-kernels)
+   Compiling rayon-core v1.13.0
+   Compiling pkg-config v0.3.34
+   Compiling rustversion v1.0.23
+   Compiling ojas-simd v0.1.0 (<lappi>/build/ojas/ojas-simd)
+   Compiling onig_sys v69.9.3
+   Compiling ojas-cpu v0.1.0 (<lappi>/build/ojas/ojas-cpu)
+   Compiling darling v0.20.11
+   Compiling qd-train v0.1.0 (<repo>/crates/qd-train)
+   Compiling ojas-device v0.1.0 (<lappi>/build/ojas/ojas-device)
+   Compiling version_check v0.9.5
+   Compiling anyhow v1.0.104
+   Compiling either v1.18.0
+   Compiling ahash v0.8.12
+   Compiling qd-prep v0.1.0 (<repo>/crates/qd-prep)
+   Compiling ojas-autograd v0.1.0 (<lappi>/build/ojas/ojas-autograd)
+   Compiling derive_builder_core v0.20.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling ojas-data v0.1.0 (<lappi>/build/ojas/ojas-data)
+   Compiling rand_core v0.9.5
+   Compiling aho-corasick v1.1.5
+   Compiling ojas-metal v0.1.0 (<lappi>/build/ojas/ojas-metal)
+   Compiling esaxx-rs v0.1.10
+   Compiling minimal-lexical v0.2.1
+   Compiling regex-syntax v0.8.11
+   Compiling paste v1.0.15
+   Compiling once_cell v1.21.4
+   Compiling regex-automata v0.4.18
+   Compiling nom v7.1.3
+   Compiling rand_chacha v0.9.0
+   Compiling ojas-model v0.1.0 (<lappi>/build/ojas/ojas-model)
+   Compiling castaway v0.2.4
+   Compiling derive_builder_macro v0.20.2
+   Compiling rayon v1.12.0
+   Compiling itertools v0.14.0
+   Compiling monostate-impl v0.1.18
+   Compiling libloading v0.8.9
+   Compiling base64 v0.13.1
+   Compiling static_assertions v1.1.0
+   Compiling pastey v0.2.3
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling smallvec v1.16.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling ryu v1.0.23
+   Compiling spm_precompiled v0.1.4
+   Compiling compact_str v0.9.1
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling macro_rules_attribute v0.2.3
+   Compiling rayon-cond v0.4.0
+   Compiling qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+   Compiling monostate v0.1.18
+   Compiling derive_builder v0.20.2
+   Compiling onig v6.5.3
+   Compiling ojas-qwen35 v0.1.0 (<lappi>/build/ojas/ojas-qwen35)
+   Compiling rand v0.9.5
+   Compiling regex v1.13.1
+   Compiling dary_heap v0.3.9
+   Compiling unicode_categories v0.1.1
+   Compiling log v0.4.34
+   Compiling tokenizers v0.22.2
+   Compiling qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+   Compiling qd-metal v0.1.0 (<repo>/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 55.13s
+     Running tests/identity_refusal.rs (<scratch>
+
+running 7 tests
+test an_unknown_arm_and_a_draft_registration_are_refused ... FAILED
+test t1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas ... FAILED
+test t2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas ... FAILED
+test t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas ... FAILED
+test t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin ... FAILED
+test t4_the_matching_source_passes_identity_and_reaches_the_next_check ... FAILED
+test t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs ... FAILED
+
+failures:
+
+---- an_unknown_arm_and_a_draft_registration_are_refused stdout ----
+
+thread 'an_unknown_arm_and_a_draft_registration_are_refused' (229434667) panicked at crates/qd-train-metal/tests/identity_refusal.rs:128:19:
+the command line with --registration/--arm does not parse: Usage("unknown argument \"--registration\"")
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- t1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas stdout ----
+
+thread 't1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas' (229434668) panicked at crates/qd-train-metal/tests/identity_refusal.rs:128:19:
+the command line with --registration/--arm does not parse: Usage("unknown argument \"--registration\"")
+
+---- t2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas stdout ----
+
+thread 't2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas' (229434686) panicked at crates/qd-train-metal/tests/identity_refusal.rs:128:19:
+the command line with --registration/--arm does not parse: Usage("unknown argument \"--registration\"")
+
+---- t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas stdout ----
+
+thread 't3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas' (229434687) panicked at crates/qd-train-metal/tests/identity_refusal.rs:128:19:
+the command line with --registration/--arm does not parse: Usage("unknown argument \"--registration\"")
+
+---- t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin stdout ----
+
+thread 't3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin' (229434699) panicked at crates/qd-train-metal/tests/identity_refusal.rs:128:19:
+the command line with --registration/--arm does not parse: Usage("unknown argument \"--registration\"")
+
+---- t4_the_matching_source_passes_identity_and_reaches_the_next_check stdout ----
+
+thread 't4_the_matching_source_passes_identity_and_reaches_the_next_check' (229434700) panicked at crates/qd-train-metal/tests/identity_refusal.rs:128:19:
+the command line with --registration/--arm does not parse: Usage("unknown argument \"--registration\"")
+
+---- t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs stdout ----
+T5 GOLDEN (c2fac840, no --registration/--arm): b2cd38f7e610b821aa4f0c48bf6d1b49bf3ff5458abaf42a208cf2cc7ec9dd2c
+
+thread 't5_the_bf16_recipe_is_byte_identical_with_the_new_inputs' (229434719) panicked at crates/qd-train-metal/tests/identity_refusal.rs:214:10:
+the command line with --registration/--arm parses: Usage("unknown argument \"--registration\"")
+
+
+failures:
+    an_unknown_arm_and_a_draft_registration_are_refused
+    t1_a_twin_snapshot_under_the_bf16_arm_is_refused_naming_both_shas
+    t2_the_source_snapshot_under_the_q8_arm_is_refused_naming_both_shas
+    t3_the_q8_twin_under_the_q4_arm_is_refused_naming_both_shas
+    t3b_the_matching_twin_passes_identity_and_is_refused_at_this_pin
+    t4_the_matching_source_passes_identity_and_reaches_the_next_check
+    t5_the_bf16_recipe_is_byte_identical_with_the_new_inputs
+
+test result: FAILED. 0 passed; 7 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+error: test failed, to rerun pass `-p qd-train-metal --test identity_refusal`
+=== R0-trainer exit 101
+=== R0-merged: 899c1b51 qd-train-metal tests: the base-identity cases of lane QB (RED stage): T1-T5 drive parse and run from a command line naming --registration/--arm; E4, M1/M3, M2/M3 and M5 characterise the refusals c2fac840 already makes for a twin base told only by sha256
+   Compiling qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.29s
+     Running tests/merged_release_d17_cpu.rs (<scratch>
+
+running 8 tests
+test a_trainer_written_checkpoint_exports_merges_and_reads_out_its_d17 ... ok
+test a_merged_release_scores_the_d17_distribution_of_the_lora_composed_forward ... ok
+test e4_a_checkpoint_whose_base_is_not_its_rows_is_refused ... ok
+test an_eval_pre_pass_is_scored_on_the_cpu_with_logits_for_every_row ... ok
+test m1_a_twin_trained_export_does_not_merge_into_the_source ... ok
+test m2_a_source_trained_export_does_not_merge_into_the_twin ... ok
+test m5_a_release_merged_on_the_twin_fails_verification_against_the_source ... ok
+test the_flat_layout_reads_the_same_adapter_and_every_other_shape_is_refused ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.75s
+
+=== R0-merged exit 0
+=== R1-trainer: c91d5048 qd-train-metal tests: the pin, LoRA-refusal and adversarial command lines name --registration and --arm, now required
+   Compiling qd-export v0.1.0 (<repo>/crates/qd-export)
+   Compiling qd-train v0.1.0 (<repo>/crates/qd-train)
+   Compiling qd-prep v0.1.0 (<repo>/crates/qd-prep)
+   Compiling qd-preflight v0.1.0 (<repo>/crates/qd-preflight)
+   Compiling qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+error[E0308]: mismatched types
+   --> crates/qd-train-metal/src/args.rs:297:33
+    |
+297 |   const TAKES_VALUE: [&str; 35] = [
+    |  ____________________----------___^
+    | |                    |
+    | |                    expected because of the type of the constant
+298 | |     "--purpose",
+299 | |     "--optimizer-recipe",
+300 | |     "--answer-ids",
+...   |
+334 | |     "--lower-layers-lr-scale",
+335 | | ];
+    | |_^ expected an array with a size of 35, found one with a size of 37
+    |
+help: consider specifying the actual array length
+    |
+297 - const TAKES_VALUE: [&str; 35] = [
+297 + const TAKES_VALUE: [&str; 37] = [
+    |
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `qd-train-metal` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+=== R1-trainer exit 101
+=== R1-merged: c91d5048 qd-train-metal tests: the pin, LoRA-refusal and adversarial command lines name --registration and --arm, now required
+   Compiling qd-train-metal v0.1.0 (<repo>/crates/qd-train-metal)
+   Compiling qd-metal v0.1.0 (<repo>/crates/qd-metal)
+error[E0308]: mismatched types
+   --> crates/qd-train-metal/src/args.rs:297:33
+    |
+297 |   const TAKES_VALUE: [&str; 35] = [
+    |  ____________________----------___^
+    | |                    |
+    | |                    expected because of the type of the constant
+298 | |     "--purpose",
+299 | |     "--optimizer-recipe",
+300 | |     "--answer-ids",
+...   |
+334 | |     "--lower-layers-lr-scale",
+335 | | ];
+    | |_^ expected an array with a size of 35, found one with a size of 37
+    |
+help: consider specifying the actual array length
+    |
+297 - const TAKES_VALUE: [&str; 35] = [
+297 + const TAKES_VALUE: [&str; 37] = [
+    |
+
+For more information about this error, try `rustc --explain E0308`.
+error: could not compile `qd-train-metal` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+=== R1-merged exit 101
+=== R1-identity-unit: c91d5048 qd-train-metal tests: the pin, LoRA-refusal and adversarial command lines name --registration and --arm, now required
+   Compiling qd-export v0.1.0 (<repo>/crates/qd-export)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.53s
+     Running unittests src/lib.rs (<scratch>
+
+running 7 tests
+test identity::tests::a_good_registration_reads_every_arm ... ok
+test identity::tests::a_draft_is_refused_by_name_status_or_flag ... ok
+test identity::tests::the_export_checks_the_sha_then_the_record ... ok
+test identity::tests::a_pending_or_malformed_sha_and_inconsistent_quant_are_refused ... FAILED
+test identity::tests::the_header_round_trips_and_partial_or_bad_keys_are_refused ... ok
+test identity::tests::the_merge_ties_header_base_pins_and_arm ... FAILED
+test identity::tests::the_trainer_checks_the_sha_before_the_pin ... ok
+
+failures:
+
+---- identity::tests::a_pending_or_malformed_sha_and_inconsistent_quant_are_refused stdout ----
+
+thread 'identity::tests::a_pending_or_malformed_sha_and_inconsistent_quant_are_refused' (229446861) panicked at crates/qd-export/src/identity.rs:657:87:
+called `Result::unwrap_err()` on an `Ok` value: ArmRegistration { path: "<tmp>", sha256: "b39b4bcb843350f67a0f530d4aeba49e14c6126949bbaec6b4ef77166c70320c", name: "synthetic", arms: {"2b.bf16": Arm { id: "2b.bf16", role: Source, base_sha256: "1111111111111111111111111111111111111111111111111111111111111111", quant: None }, "2b.q4.affine-g64": Arm { id: "2b.q4.affine-g64", role: Twin, base_sha256: "3333333333333333333333333333333333333333333333333333333333333333", quant: Some(ArmQuant { scheme: "affine", bits: 4, group_size: 64 }) }, "2b.q8.affine-g64": Arm { id: "2b.q8.affine-g64", role: Twin, base_sha256: "2222222222222222222222222222222222222222222222222222222222222222", quant: Some(ArmQuant { scheme: "affine", bits: 8, group_size: 64 }) }, "2b.q8.resident": Arm { id: "2b.q8.resident", role: Resident, base_sha256: "2222222222222222222222222222222222222222222222222222222222222222", quant: Some(ArmQuant { scheme: "affine", bits: 8, group_size: 64 }) }} }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- identity::tests::the_merge_ties_header_base_pins_and_arm stdout ----
+
+thread 'identity::tests::the_merge_ties_header_base_pins_and_arm' (229446866) panicked at crates/qd-export/src/identity.rs:618:68:
+called `Result::unwrap()` on an `Err` value: Format { path: "<tmp>", msg: "not JSON: EOF while parsing a value at line 1 column 0" }
+
+
+failures:
+    identity::tests::a_pending_or_malformed_sha_and_inconsistent_quant_are_refused
+    identity::tests::the_merge_ties_header_base_pins_and_arm
+
+test result: FAILED. 5 passed; 2 failed; 0 ignored; 0 measured; 15 filtered out; finished in 0.00s
+
+error: test failed, to rerun pass `-p qd-export --lib`
+=== R1-identity-unit exit 101
+=== RED done
+mac_heavy: 2026-12-05T20:34:21Z 'qb-red' finished with exit 0
+mac_heavy exit 0
+
+[exited with code 0]

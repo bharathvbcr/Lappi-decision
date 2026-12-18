@@ -151,6 +151,7 @@ fn build(tag: &str, d17: bool, alpha: u32) -> Built {
         rank: R,
         alpha,
         pins_from: None,
+        arm: None,
         out: release.clone(),
     })
     .expect("merge");

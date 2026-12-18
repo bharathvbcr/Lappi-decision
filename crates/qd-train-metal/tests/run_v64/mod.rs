@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use qd_train::ft_data::HeadInitPin;
+use qd_train::identity::ArmSelection;
 use qd_train_metal::args::{Operands, Preflight, TrainArgs};
 use qd_train_metal::provider::TESSL_DIR;
 
@@ -94,8 +95,11 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
     let meta: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fixture.join("oracle/meta.json")).unwrap())
             .unwrap();
+    let snapshot = snapshot(root);
+    let arm = source_arm(root, &snapshot);
     TrainArgs {
-        snapshot: snapshot(root),
+        snapshot,
+        arm,
         data_root: fixture.clone(),
         shards: fixture.join("shards/train"),
         manifest: fixture.join("data/pool/train.json"),
@@ -129,6 +133,28 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
             device_budget_bytes: 1 << 30,
         }),
         purpose: None,
+    }
+}
+
+/// The arm these runs bind to: a synthetic `lappi-arm-registration.v1` under `root` with one source
+/// arm, `test.bf16`, whose training base is `snapshot`'s weights file (hashed here).
+pub fn source_arm(root: &Path, snapshot: &Path) -> ArmSelection {
+    let sha: String = qd_export::safetensors::sha256_file(&snapshot.join("model.safetensors"))
+        .unwrap()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let reg = serde_json::json!({
+        "format": "lappi-arm-registration.v1",
+        "name": "run-v64-synthetic",
+        "status": "synthetic test fixture",
+        "arms": {"test.bf16": {"train_base": {"role": "source", "safetensors_sha256": sha}, "quant": null}},
+    });
+    let path = root.join("registration.json");
+    std::fs::write(&path, serde_json::to_vec_pretty(&reg).unwrap()).unwrap();
+    ArmSelection {
+        registration: path,
+        arm: "test.bf16".to_owned(),
     }
 }
 

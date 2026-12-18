@@ -237,20 +237,41 @@ pub(crate) fn read_small(path: &Path, kind: RefusalKind) -> Result<Vec<u8>> {
     read_bounded(path, kind, MAX_SMALL_FILE_BYTES)
 }
 
-/// Read a file whole, refused from its length alone, before a byte is read, when past `limit`.
+/// Read a file whole, bounded. The path and then the opened handle must be a regular file (the
+/// path first, because opening a FIFO blocks until a writer appears; the handle because the path
+/// can be swapped in between); the length is refused past `limit` before a byte is read; and the
+/// read itself stops one byte past `limit`, so a file that grows after the check is refused, not
+/// read whole.
 pub(crate) fn read_bounded(path: &Path, kind: RefusalKind, limit: u64) -> Result<Vec<u8>> {
-    let meta =
-        std::fs::metadata(path).map_err(|e| refuse(kind, format!("{}: {e}", path.display())))?;
+    use std::io::Read;
+    let io = |e: std::io::Error| refuse(kind, format!("{}: {e}", path.display()));
+    let not_file = || refuse(kind, format!("{} is not a file", path.display()));
+    let over = |n: u64| {
+        refuse(
+            kind,
+            format!("{}: {n} bytes exceeds {limit}", path.display()),
+        )
+    };
+    if !std::fs::metadata(path).map_err(io)?.is_file() {
+        return Err(not_file());
+    }
+    let file = std::fs::File::open(path).map_err(io)?;
+    let meta = file.metadata().map_err(io)?;
     if !meta.is_file() {
-        return Err(refuse(kind, format!("{} is not a file", path.display())));
+        return Err(not_file());
     }
     if meta.len() > limit {
-        return Err(refuse(
-            kind,
-            format!("{}: {} bytes exceeds {limit}", path.display(), meta.len()),
-        ));
+        return Err(over(meta.len()));
     }
-    std::fs::read(path).map_err(|e| refuse(kind, format!("{}: {e}", path.display())))
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io)?;
+    let n = len64(&bytes)?;
+    if n > limit {
+        return Err(over(n));
+    }
+    Ok(bytes)
 }
 
 pub(crate) fn len64(bytes: &[u8]) -> Result<u64> {

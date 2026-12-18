@@ -1,0 +1,37 @@
+{
+  "format": "lappi-arm-registration.v1",
+  "name": "lappi-d-qbase-DRAFT-2026-12-05",
+  "status": "DRAFT. NOT IN FORCE. The arms table of lappi-d-qbase.DRAFT.json in the machine format qd_export::identity reads. Refused while it is a draft; the twin shas are PENDING until lane QA's quant-base manifests exist, and a pending sha binds nothing.",
+  "draft": true,
+  "arms": {
+    "2b.bf16": {
+      "train_base": {
+        "role": "source",
+        "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d"
+      },
+      "quant": null
+    },
+    "2b.q8.affine-g64": {
+      "train_base": {
+        "role": "twin",
+        "safetensors_sha256": "PENDING (quant-base.json twin.sha256, lane QA)"
+      },
+      "quant": {
+        "scheme": "affine",
+        "bits": 8,
+        "group_size": 64
+      }
+    },
+    "2b.q4.affine-g64": {
+      "train_base": {
+        "role": "twin",
+        "safetensors_sha256": "PENDING (quant-base.json twin.sha256, lane QA)"
+      },
+      "quant": {
+        "scheme": "affine",
+        "bits": 4,
+        "group_size": 64
+      }
+    }
+  }
+}
