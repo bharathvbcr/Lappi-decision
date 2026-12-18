@@ -29,7 +29,7 @@ from .caller_records import assert_no_caller_records
 from .config import DEFAULT_MAX_CANDIDATE_PAIRS, POOL_MAX_CANDIDATE_PAIRS, DataConfig
 from .dedupe import EXACT_CONTENT, NEAR_DUPLICATE_POLICY_KEY
 from .general import _checked_options
-from .licences import admit_licence
+from .licences import admit_licence_for
 from .loaders import MalformedRowRefusal, TypedDecisionRow, parse_typed_decision
 from .mixture import RowRefused, _request, _row
 from .rows import LOSS_WEIGHT_KEY, DataRow, GoldAnswer
@@ -320,6 +320,13 @@ def pool_data_config(config: DataConfig | None = None) -> DataConfig:
     do not move."""
     base = DataConfig() if config is None else config
     opted = {**DECISION_POOL_OPT_INS, **base.licence.admitted_sources_by_human}
+    admitted_licences = {
+        "synthetic-by-rule": (
+            "owner ruling 2026-10-08: rule-generated synthetic pool families admitted "
+            "for general-decision pool builds"
+        ),
+        **base.licence.admitted_by_human,
+    }
     bound = (
         POOL_MAX_CANDIDATE_PAIRS
         if base.max_candidate_pairs == DEFAULT_MAX_CANDIDATE_PAIRS
@@ -329,7 +336,7 @@ def pool_data_config(config: DataConfig | None = None) -> DataConfig:
         base,
         licence=dataclasses.replace(
             base.licence,
-            admitted_by_human=dict(base.licence.admitted_by_human),
+            admitted_by_human=admitted_licences,
             admitted_sources_by_human=opted,
         ),
         max_candidate_pairs=bound,
@@ -352,7 +359,13 @@ def rewrite_typed_decision(
             reason_code="licence_differs_from_source", expected=source.declared_licence,
             actual=raw.licence, detail=f"{where}: the source carries no per-row licence",
         )
-    admit_licence(raw.licence, config=config.licence, source=where)
+    admit_licence_for(
+        raw.licence,
+        visibility=config.adapter_visibility,
+        config=config.licence,
+        source=where,
+        source_id=raw.source_id,
+    )
     options = _checked_options(raw.options, where=where)
     pinned = source.pinned_split_of(raw.split)
     repo_key = f"{family_id}-{pinned}:{raw.group_key}"

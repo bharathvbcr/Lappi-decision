@@ -69,6 +69,45 @@ pub const SAMPLE_IDS: usize = 8;
 const SHARE_ALIKE_MARKER: &str = "by-sa";
 /// A licence id carrying this is a research-only grant (`qd_data.licences.RESEARCH_ONLY_MARKERS`).
 const RESEARCH_ONLY_MARKER: &str = "research-only";
+/// Rule-synthetic dataset licence (`qd_data.licences.LICENCE_POLICY["synthetic-by-rule"]`),
+/// which requires explicit human opt-in rather than global ALLOW.
+pub const SYNTHETIC_BY_RULE_MARKER: &str = "synthetic-by-rule";
+
+/// Every domain registered in `qd_data.sources.SourceDomain` (checked by `schema_compat`).
+pub const KNOWN_DOMAINS: [&str; 10] = [
+    "code_audit",
+    "security",
+    "general_chat",
+    "knowledge_qa",
+    "intent_routing",
+    "structured_decision",
+    "nli_verification",
+    "tool_calling",
+    "retrieval",
+    "caller_app",
+];
+
+/// Domains admitted by default under the audit profile (`qd_data.sources.AUDIT_ALLOWED_DOMAINS`).
+pub const DEFAULT_ALLOWED_DOMAINS: [&str; 2] = ["code_audit", "security"];
+
+/// Every provenance registered in `qd_data.sources.SourceProvenance` (checked by `schema_compat`).
+pub const KNOWN_PROVENANCES: [&str; 6] = [
+    "human_curated",
+    "owner_authored",
+    "verified_mutation",
+    "rule_synthetic",
+    "llm_synthetic_verified",
+    "llm_synthetic_unverified",
+];
+
+/// Provenances admitted by default under the audit profile
+/// (`qd_data.sources.AUDIT_ALLOWED_PROVENANCES`).
+pub const DEFAULT_ALLOWED_PROVENANCES: [&str; 3] =
+    ["human_curated", "owner_authored", "verified_mutation"];
+
+/// Unverified or rule-synthetic provenances refused by default under the audit profile.
+pub const UNVERIFIED_SYNTHETIC_PROVENANCES: [&str; 2] =
+    ["rule_synthetic", "llm_synthetic_unverified"];
 
 /// The J5 arm's exception (Fable's ruling of 2026-11-19, item 5); stopped, see [`STOPPED_EXCEPTIONS`].
 pub const J5_EXCEPTION_ID: &str = "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS";
@@ -154,6 +193,37 @@ pub fn is_research_only(licence_id: &str) -> bool {
     licence_key(licence_id).contains(RESEARCH_ONLY_MARKER)
 }
 
+/// True when a licence id is restricted to private adapters (mirrors
+/// `qd_data.licences.private_only_reason`).
+pub fn is_private_only_licence(licence_id: &str) -> bool {
+    is_share_alike(licence_id) || is_research_only(licence_id)
+}
+
+/// True when a licence id is `synthetic-by-rule`, which requires explicit human opt-in.
+pub fn is_synthetic_by_rule_licence(licence_id: &str) -> bool {
+    licence_key(licence_id) == SYNTHETIC_BY_RULE_MARKER
+}
+
+pub fn is_known_domain(domain: &str) -> bool {
+    KNOWN_DOMAINS.contains(&domain.trim())
+}
+
+pub fn is_known_provenance(provenance: &str) -> bool {
+    KNOWN_PROVENANCES.contains(&provenance.trim())
+}
+
+pub fn is_disallowed_domain(domain: &str) -> bool {
+    !DEFAULT_ALLOWED_DOMAINS.contains(&domain.trim())
+}
+
+pub fn is_disallowed_provenance(provenance: &str) -> bool {
+    !DEFAULT_ALLOWED_PROVENANCES.contains(&provenance.trim())
+}
+
+pub fn is_unverified_synthetic_provenance(provenance: &str) -> bool {
+    UNVERIFIED_SYNTHETIC_PROVENANCES.contains(&provenance.trim())
+}
+
 /// True when every field of a row that names the `vani-agreed` source (by [`is_vani_agreed`])
 /// names exactly `vani-agreed`, byte for byte: no sub-source (`vani-agreed/sonnet-single`), no
 /// case or spacing variant. False when no field names it at all, so a caller asks this only of a
@@ -194,12 +264,23 @@ pub struct Findings {
     pub share_alike: Tally,
     pub research_only: Tally,
     pub vani_agreed: Tally,
+    pub disallowed_domain: Tally,
+    pub disallowed_provenance: Tally,
+    pub missing_metadata: Tally,
 }
 
 impl Findings {
     /// True when a public adapter may not be trained on this pool.
     pub fn restricted_for_public(&self) -> bool {
         self.share_alike.count + self.research_only.count + self.vani_agreed.count > 0
+    }
+
+    /// True when any row violated default audit domain/provenance gates or lacked metadata.
+    pub fn has_domain_or_provenance_violation(&self) -> bool {
+        self.disallowed_domain.count
+            + self.disallowed_provenance.count
+            + self.missing_metadata.count
+            > 0
     }
 
     fn describe(&self) -> String {
@@ -239,6 +320,19 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
             .map_err(|_| PolicyError("entry count overflows".into()))?,
         ..Findings::default()
     };
+    let admitted_sources: std::collections::BTreeSet<&str> = doc
+        .get("admitted_sources_by_human")
+        .and_then(Value::as_object)
+        .map(|obj| {
+            obj.iter()
+                .filter_map(|(k, v)| {
+                    v.as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(|_| k.as_str())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     for (i, entry) in entries.iter().enumerate() {
         let (Some(source), Some(licence)) = (
             str_field(entry, "source_id"),
@@ -258,6 +352,23 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
         let named_source = str_field(entry, "source");
         if entry_is_vani_agreed(source, licence, named_source) {
             found.vani_agreed.add(&id);
+        }
+        let source_opted_in = admitted_sources.contains(source);
+        match str_field(entry, "domain").map(str::trim) {
+            Some(d) if !d.is_empty() => {
+                if !is_known_domain(d) || (is_disallowed_domain(d) && !source_opted_in) {
+                    found.disallowed_domain.add(&id);
+                }
+            }
+            _ => found.missing_metadata.add(&id),
+        }
+        match str_field(entry, "provenance").map(str::trim) {
+            Some(p) if !p.is_empty() => {
+                if !is_known_provenance(p) || (is_disallowed_provenance(p) && !source_opted_in) {
+                    found.disallowed_provenance.add(&id);
+                }
+            }
+            _ => found.missing_metadata.add(&id),
         }
     }
     // The histogram is the manifest's own account of what it holds; a licence it counts that the

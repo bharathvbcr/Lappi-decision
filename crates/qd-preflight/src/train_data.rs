@@ -48,8 +48,10 @@ use serde_json::{Value, json};
 pub use crate::tristate::{TriState, aggregate};
 
 use crate::pool_policy::{
-    J5_AGREED_ROWS_SHA256, RunTarget, STOPPED_EXCEPTIONS, VaniRow, check_cloud_train_rows,
-    check_run_target, is_exact_vani_agreed, is_vani_agreed, merge_targets,
+    J5_AGREED_ROWS_SHA256, RunTarget, STOPPED_EXCEPTIONS, VaniRow, Visibility,
+    check_cloud_train_rows, check_run_target, is_disallowed_domain, is_disallowed_provenance,
+    is_exact_vani_agreed, is_known_domain, is_known_provenance, is_private_only_licence,
+    is_synthetic_by_rule_licence, is_vani_agreed, merge_targets, parse_visibility,
 };
 
 /// The exit code of a verdict that found a benchmark target in the train set.
@@ -202,6 +204,9 @@ struct Entry {
     id: String,
     source_id: String,
     family_id: String,
+    licence_id: Option<String>,
+    domain: Option<String>,
+    provenance: Option<String>,
     /// The row is a `vani-agreed` row ([`is_vani_agreed`]).
     vani_agreed: bool,
     /// Every field of it that names `vani-agreed` names exactly that, no sub-source
@@ -219,6 +224,10 @@ struct ManifestEntry {
     source: Option<String>,
     #[serde(default)]
     licence_id: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    provenance: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -229,6 +238,17 @@ struct Manifest {
     /// Where the run this manifest feeds trains, when the manifest says (`"mac"` or `"cloud"`).
     #[serde(default)]
     run_target: Option<String>,
+    #[serde(default)]
+    adapter_visibility: Option<Value>,
+    #[serde(default)]
+    admitted_sources_by_human: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct ManifestMeta {
+    run_target: Option<String>,
+    adapter_visibility: Option<Value>,
+    admitted_sources: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -241,7 +261,7 @@ struct Header {
 fn read_manifest(
     set: &Path,
     explicit: Option<&Path>,
-) -> Result<(Vec<Entry>, Option<String>), String> {
+) -> Result<(Vec<Entry>, ManifestMeta), String> {
     let header_path = set.join("header.json");
     let header: Header = read_json(&header_path)?;
     let manifest_path = match explicit {
@@ -275,7 +295,15 @@ fn read_manifest(
             manifest.entries.len()
         ));
     }
-    let run_target = manifest.run_target;
+    let meta = ManifestMeta {
+        run_target: manifest.run_target,
+        adapter_visibility: manifest.adapter_visibility,
+        admitted_sources: manifest
+            .admitted_sources_by_human
+            .into_iter()
+            .filter_map(|(k, v)| (!v.trim().is_empty()).then_some(k))
+            .collect(),
+    };
     let entries = manifest
         .entries
         .into_iter()
@@ -291,9 +319,12 @@ fn read_manifest(
             id: e.row_id,
             source_id: e.source_id,
             family_id: e.family_id,
+            licence_id: e.licence_id,
+            domain: e.domain,
+            provenance: e.provenance,
         })
         .collect();
-    Ok((entries, run_target))
+    Ok((entries, meta))
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
@@ -740,6 +771,176 @@ where
     )
 }
 
+/// Fail-closed domain and provenance gate mirroring `qd_data.sources` and `pool_policy`:
+/// - Missing or empty `domain` or `provenance` metadata on any entry makes the tier `NOT_RUN`
+///   (never silently cleared).
+/// - Unknown or disallowed `domain` / `provenance`, or `synthetic-by-rule` without an explicit
+///   `admitted_sources_by_human` opt-in for that source, fails the tier with offending row ids.
+fn tier_domain_provenance(
+    entries: Option<&[Entry]>,
+    why: &str,
+    admitted_sources: &BTreeSet<String>,
+) -> Tier {
+    let name = "domain_provenance";
+    let Some(entries) = entries else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let mut missing = Vec::new();
+    let mut hit_ids = Vec::new();
+    let (mut bad_domain, mut bad_prov, mut bad_synth) = (0u64, 0u64, 0u64);
+    for e in entries {
+        let domain = e.domain.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let prov = e
+            .provenance
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let (Some(d), Some(p)) = (domain, prov) else {
+            missing.push(e.id.clone());
+            continue;
+        };
+        let opted_in = admitted_sources.contains(&e.source_id);
+        let mut row_failed = false;
+        if !is_known_domain(d) || (is_disallowed_domain(d) && !opted_in) {
+            bad_domain += 1;
+            row_failed = true;
+        }
+        if !is_known_provenance(p) || (is_disallowed_provenance(p) && !opted_in) {
+            bad_prov += 1;
+            row_failed = true;
+        }
+        if e.licence_id
+            .as_deref()
+            .is_some_and(is_synthetic_by_rule_licence)
+            && !opted_in
+        {
+            bad_synth += 1;
+            row_failed = true;
+        }
+        if row_failed {
+            hit_ids.push(e.id.clone());
+        }
+    }
+    if !hit_ids.is_empty() {
+        return Tier::ran(
+            name,
+            hit_ids.len() as u64,
+            hit_ids,
+            format!(
+                "{} of {} train rows failed domain/provenance gates (disallowed_domain={bad_domain}, \
+                 disallowed_provenance={bad_prov}, synthetic_without_opt_in={bad_synth}, \
+                 missing_metadata={})",
+                bad_domain.max(bad_prov).max(bad_synth),
+                entries.len(),
+                missing.len()
+            ),
+        );
+    }
+    if !missing.is_empty() {
+        let sample: Vec<&str> = missing
+            .iter()
+            .take(SAMPLE_IDS)
+            .map(String::as_str)
+            .collect();
+        return Tier::not_run(
+            name,
+            format!(
+                "{} of {} train manifest entries lack domain or provenance metadata (first {:?}); \
+                 refusing to clear unlabelled provenance",
+                missing.len(),
+                entries.len(),
+                sample
+            ),
+        );
+    }
+    Tier::ran(
+        name,
+        0,
+        Vec::new(),
+        format!(
+            "all {} train rows passed domain and provenance gates",
+            entries.len()
+        ),
+    )
+}
+
+/// Fail-closed adapter-visibility gate mirroring `pool_policy::check_visibility`:
+/// an absent `adapter_visibility` field reads as `public`; an unrecognised value or an entry
+/// missing `licence_id` makes the tier `NOT_RUN`.
+fn tier_adapter_visibility(
+    entries: Option<&[Entry]>,
+    why: &str,
+    visibility_raw: Option<&Value>,
+) -> Tier {
+    let name = "adapter_visibility";
+    let Some(entries) = entries else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let visibility = match parse_visibility(visibility_raw) {
+        Ok(v) => v,
+        Err(e) => return Tier::not_run(name, format!("adapter_visibility: {e}")),
+    };
+    let mut missing_licence = Vec::new();
+    let mut restricted_ids = Vec::new();
+    for e in entries {
+        let Some(lic) = e
+            .licence_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            missing_licence.push(e.id.clone());
+            continue;
+        };
+        if visibility == Visibility::Public && (is_private_only_licence(lic) || e.vani_agreed) {
+            restricted_ids.push(e.id.clone());
+        }
+    }
+    if !restricted_ids.is_empty() {
+        return Tier::ran(
+            name,
+            restricted_ids.len() as u64,
+            restricted_ids.clone(),
+            format!(
+                "adapter_visibility is public (or absent, which reads as public), and {} of {} \
+                 train rows carry a private-only licence or vani-agreed source",
+                restricted_ids.len(),
+                entries.len()
+            ),
+        );
+    }
+    if !missing_licence.is_empty() {
+        let sample: Vec<&str> = missing_licence
+            .iter()
+            .take(SAMPLE_IDS)
+            .map(String::as_str)
+            .collect();
+        return Tier::not_run(
+            name,
+            format!(
+                "{} of {} train manifest entries lack licence_id (first {:?}); refusing to clear \
+                 adapter_visibility without per-row licences",
+                missing_licence.len(),
+                entries.len(),
+                sample
+            ),
+        );
+    }
+    Tier::ran(
+        name,
+        0,
+        Vec::new(),
+        format!(
+            "adapter_visibility is {} and all {} train rows are admissible",
+            match visibility {
+                Visibility::Public => "public",
+                Visibility::Private => "private",
+            },
+            entries.len()
+        ),
+    )
+}
+
 /// Run every tier and combine them. Inputs that cannot be read make every tier that needs them
 /// `NOT_RUN` with the reason; a target set that cannot be read makes the whole verdict `NOT_RUN`.
 pub fn check(inputs: &Inputs) -> Verdict {
@@ -765,7 +966,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     let is_dir = inputs.train.is_dir();
     let mut entries: Option<Vec<Entry>> = None;
     let mut entries_why = String::new();
-    let mut manifest_target: Option<String> = None;
+    let mut manifest_meta = ManifestMeta::default();
     let mut examples: Option<Vec<pool::ExampleText>> = None;
     let mut text_why = String::new();
     let examples_path = if is_dir {
@@ -786,9 +987,9 @@ pub fn check(inputs: &Inputs) -> Verdict {
     }
     if is_dir {
         match read_manifest(&inputs.train, inputs.manifest.as_deref()) {
-            Ok((e, declared)) => {
+            Ok((e, meta)) => {
                 entries = Some(e);
-                manifest_target = declared;
+                manifest_meta = meta;
             }
             Err(reason) => entries_why = format!("cannot read the train manifest: {reason}"),
         }
@@ -801,6 +1002,9 @@ pub fn check(inputs: &Inputs) -> Verdict {
                     id: r.id.clone(),
                     source_id: r.source_id.clone(),
                     family_id: r.family_id.clone(),
+                    licence_id: None,
+                    domain: None,
+                    provenance: None,
                 })
                 .collect(),
         );
@@ -825,7 +1029,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     // Under the exception the target the manifest declares is the export manifest's, not a train
     // manifest's: the export manifest is no shard set's manifest and has no snapshot hash.
     if let Some(Ok(m)) = exception.as_ref().map(|e| &e.manifest) {
-        manifest_target = m
+        manifest_meta.run_target = m
             .get("run_target")
             .and_then(Value::as_str)
             .map(str::to_owned);
@@ -834,10 +1038,22 @@ pub fn check(inputs: &Inputs) -> Verdict {
         entries.as_deref(),
         &entries_why,
         inputs.run_target.clone(),
-        manifest_target.as_deref(),
+        manifest_meta.run_target.as_deref(),
         exception.as_ref(),
     ));
     tiers.push(tier_secret_pii_screen(examples.as_deref(), &text_why));
+    if is_dir {
+        tiers.push(tier_domain_provenance(
+            entries.as_deref(),
+            &entries_why,
+            &manifest_meta.admitted_sources,
+        ));
+        tiers.push(tier_adapter_visibility(
+            entries.as_deref(),
+            &entries_why,
+            manifest_meta.adapter_visibility.as_ref(),
+        ));
+    }
 
     let exact_ran = tiers[3].state.did_run();
     let mut coverage = Coverage {
@@ -1268,5 +1484,133 @@ mod tests {
         }];
         let broken = tier_secret_pii_screen_with(Some(&sample), "", |_| None);
         assert!(!broken.state.did_run(), "{:?}", broken.state);
+    }
+
+    fn write_shard_fixture(dir: &Path, manifest: Value) -> (PathBuf, PathBuf) {
+        let set = dir.join("shards").join("train");
+        fs::create_dir_all(&set).expect("set");
+        fs::write(set.join("header.json"), r#"{"data_snapshot_hash": "abc"}"#).expect("header");
+        let pool_dir = dir.join("data").join("pool");
+        fs::create_dir_all(&pool_dir).expect("pool");
+        fs::write(pool_dir.join("train.json"), manifest.to_string()).expect("manifest");
+        let ex = write_examples(
+            dir,
+            &[(
+                "r1",
+                "bigcode/commitpackft",
+                "code.commit_intent",
+                "clean rust parser diff with no benchmark overlap",
+            )],
+        );
+        (set, ex)
+    }
+
+    #[test]
+    fn domain_provenance_and_adapter_visibility_tiers_fail_closed_on_shard_manifests() {
+        // 1. Clean audit shard passes both new tiers.
+        let dir = tmp("dp-clean");
+        let (set, ex) = write_shard_fixture(
+            &dir,
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "public",
+                "entries": [{
+                    "row_id": "r1",
+                    "source_id": "bigcode/commitpackft",
+                    "family_id": "code.commit_intent",
+                    "licence_id": "mit",
+                    "domain": "code_audit",
+                    "provenance": "human_curated"
+                }]
+            }),
+        );
+        let mut inp = inputs(set, write_targets(&dir));
+        inp.examples = Some(ex);
+        let v = check(&inp);
+        assert!(v.overall.is_pass(), "{:?}", v.overall);
+        assert!(tier(&v, "domain_provenance").state.is_pass());
+        assert!(tier(&v, "adapter_visibility").state.is_pass());
+
+        // 2. Disallowed domain or provenance fails domain_provenance.
+        let dir2 = tmp("dp-disallowed");
+        let (set2, ex2) = write_shard_fixture(
+            &dir2,
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 2,
+                "adapter_visibility": "public",
+                "entries": [
+                    {
+                        "row_id": "bad-chat",
+                        "source_id": "nvidia/HelpSteer2",
+                        "family_id": "pairwise.helpfulness",
+                        "licence_id": "cc-by-4.0",
+                        "domain": "general_chat",
+                        "provenance": "human_curated"
+                    },
+                    {
+                        "row_id": "bad-synth",
+                        "source_id": "n4ze3m/typed-decisions-synth",
+                        "family_id": "synth.general",
+                        "licence_id": "mit",
+                        "domain": "structured_decision",
+                        "provenance": "llm_synthetic_unverified"
+                    }
+                ]
+            }),
+        );
+        let mut inp2 = inputs(set2, write_targets(&dir2));
+        inp2.examples = Some(ex2);
+        let v2 = check(&inp2);
+        assert_eq!(v2.exit_code(), EXIT_FAILED);
+        assert_eq!(tier(&v2, "domain_provenance").hits, 2);
+
+        // 3. Public adapter with cc-by-sa-4.0 fails adapter_visibility.
+        let dir3 = tmp("dp-bysa");
+        let (set3, ex3) = write_shard_fixture(
+            &dir3,
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "entries": [{
+                    "row_id": "bysa-1",
+                    "source_id": "code-search-net/code_search_net",
+                    "family_id": "csn.func_match",
+                    "licence_id": "cc-by-sa-4.0",
+                    "domain": "code_audit",
+                    "provenance": "human_curated"
+                }]
+            }),
+        );
+        let mut inp3 = inputs(set3, write_targets(&dir3));
+        inp3.examples = Some(ex3);
+        let v3 = check(&inp3);
+        assert_eq!(v3.exit_code(), EXIT_FAILED);
+        assert_eq!(tier(&v3, "adapter_visibility").hits, 1);
+
+        // 4. Explicit human opt-in admits synthetic-by-rule / caller_app.
+        let dir4 = tmp("dp-optin");
+        let (set4, ex4) = write_shard_fixture(
+            &dir4,
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "public",
+                "admitted_sources_by_human": {"lappi/synth-email": "human opt-in"},
+                "entries": [{
+                    "row_id": "synth-1",
+                    "source_id": "lappi/synth-email",
+                    "family_id": "email.category",
+                    "licence_id": "synthetic-by-rule",
+                    "domain": "caller_app",
+                    "provenance": "rule_synthetic"
+                }]
+            }),
+        );
+        let mut inp4 = inputs(set4, write_targets(&dir4));
+        inp4.examples = Some(ex4);
+        let v4 = check(&inp4);
+        assert!(v4.overall.is_pass(), "{:?}", v4.overall);
     }
 }

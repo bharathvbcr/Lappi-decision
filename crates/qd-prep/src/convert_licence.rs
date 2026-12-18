@@ -51,7 +51,7 @@ pub const POLICY: [(&str, Tier); 27] = [
     ("owner-granted", A),
     ("oanc", A),
     ("odc-by-1.0", A),
-    ("synthetic-by-rule", A),
+    ("synthetic-by-rule", H),
     ("agpl-3.0", H),
     ("lgpl-2.1", H),
     ("epl-1.0", H),
@@ -67,7 +67,7 @@ pub const POLICY: [(&str, Tier); 27] = [
 ];
 
 /// `qd_data.licences._ALIASES`.
-pub const ALIASES: [(&str, &str); 10] = [
+pub const ALIASES: [(&str, &str); 26] = [
     ("apache 2.0", "apache-2.0"),
     ("apache-2", "apache-2.0"),
     ("apache2.0", "apache-2.0"),
@@ -78,6 +78,27 @@ pub const ALIASES: [(&str, &str); 10] = [
     ("mit license", "mit"),
     ("the unlicense", "unlicense"),
     ("public domain", "cc0-1.0"),
+    // Unambiguous permissive display names observed in nebius/SWE-rebench `license_name`.
+    // Ambiguous strings ("BSD", "BSD License", "BSD 4-Clause ...", dual licences) stay unaliased.
+    ("apache license 2.0", "apache-2.0"),
+    (
+        "bsd 3-clause \"new\" or \"revised\" license",
+        "bsd-3-clause",
+    ),
+    ("bsd 2-clause \"simplified\" license", "bsd-2-clause"),
+    ("bsd 3-clause", "bsd-3-clause"),
+    ("bsd 3-clause license", "bsd-3-clause"),
+    ("new bsd license", "bsd-3-clause"),
+    ("3-clause bsd license", "bsd-3-clause"),
+    ("modified bsd license", "bsd-3-clause"),
+    ("revised bsd license", "bsd-3-clause"),
+    ("bsd license (3 clause)", "bsd-3-clause"),
+    ("bsd-3 clause", "bsd-3-clause"),
+    ("bsd 2-clause license", "bsd-2-clause"),
+    ("bsd-2 license", "bsd-2-clause"),
+    ("isc license", "isc"),
+    ("creative commons zero v1.0 universal", "cc0-1.0"),
+    ("cc0 1.0 universal", "cc0-1.0"),
 ];
 
 /// Dataset-level licences this conversion states but `qd_data.licences` has not registered.
@@ -193,11 +214,15 @@ mod tests {
     fn aliases_and_whitespace_are_python_s_and_no_more() {
         assert_eq!(classify("  MIT   License "), ("mit".to_owned(), A));
         assert_eq!(classify("The Unlicense"), ("unlicense".to_owned(), A));
-        // Not a Python alias, so not one here: a human registers it, the mirror follows.
+        // Unambiguous SWE-rebench permissive display names are mirrored from Python.
+        assert_eq!(
+            classify("BSD 3-Clause \"New\" or \"Revised\" License"),
+            ("bsd-3-clause".to_owned(), A)
+        );
+        assert_eq!(classify("Apache License 2.0"), ("apache-2.0".to_owned(), A));
+        // Ambiguous or unregistered names stay needs_human_call.
         assert_eq!(classify("MIT License (Expat)").1, H);
-        assert_eq!(classify("BSD 3-Clause \"New\" or \"Revised\" License").1, H);
         assert_eq!(classify("BSD License").1, H);
-        assert_eq!(classify("Apache License 2.0").1, H);
     }
 
     #[test]
@@ -213,17 +238,17 @@ mod tests {
 
     #[test]
     fn the_human_registered_dataset_licences_are_admitted_and_named() {
-        for (raw, id) in [
-            ("ODC-BY-1.0", "odc-by-1.0"),
-            ("oanc", "oanc"),
-            ("Synthetic-By-Rule", "synthetic-by-rule"),
-        ] {
+        for (raw, id) in [("ODC-BY-1.0", "odc-by-1.0"), ("oanc", "oanc")] {
             assert_eq!(
                 gate(Some(raw)),
                 Ok(Verdict::Admitted(id.to_owned())),
                 "{raw}"
             );
         }
+        assert_eq!(
+            gate(Some("Synthetic-By-Rule")),
+            Err("licence_needs_human_call:synthetic-by-rule".to_owned())
+        );
         assert!(
             gate(Some("other"))
                 .unwrap_err()

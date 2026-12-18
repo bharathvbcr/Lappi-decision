@@ -33,7 +33,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Final, Self
@@ -46,7 +46,7 @@ from .licences import parse_visibility
 from .mixture import MixtureResult
 from .rows import DataRow, row_content_hash
 from .schema import canonical_json, slot_shape_keys
-from .sources import DECISION_FAMILIES, admitted_sources, refusal_report
+from .sources import DECISION_FAMILIES, admitted_sources, refusal_report, source_by_id
 from .split import SplitReport
 
 __all__ = [
@@ -92,6 +92,12 @@ class ManifestEntry:
     #: read from a manifest written before the shape existed; ``qd-export`` refuses such a
     #: manifest rather than guess.
     slot_shape: tuple[str, ...] | None = None
+    #: Task domain and provenance recorded from ``qd_data.sources.SOURCES`` outside
+    #: :meth:`hashed_body`, so recording them moves no existing ``data_snapshot_hash``.
+    #: ``None`` when read from a legacy manifest written before these fields existed;
+    #: Rust preflight fails closed (``NotRun``) when either is absent.
+    domain: str | None = None
+    provenance: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -106,6 +112,8 @@ class ManifestEntry:
             "licence_id": self.licence_id,
             "obligations": list(self.obligations),
             "slot_shape": None if self.slot_shape is None else list(self.slot_shape),
+            "domain": self.domain,
+            "provenance": self.provenance,
         }
 
     @classmethod
@@ -125,6 +133,8 @@ class ManifestEntry:
                 None if raw.get("slot_shape") is None
                 else tuple(str(k) for k in raw["slot_shape"])
             ),
+            domain=None if raw.get("domain") is None else str(raw["domain"]),
+            provenance=None if raw.get("provenance") is None else str(raw["provenance"]),
         )
 
     def hashed_body(self) -> dict[str, Any]:
@@ -169,6 +179,10 @@ class Manifest:
     #: the release binds the file by its sha256 instead. A manifest written before the field
     #: existed reads as ``"public"``.
     adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT
+    #: Explicit per-source human opt-ins with justifications, recorded outside
+    #: :meth:`hashed_body` so Rust preflight can audit opted-in sources without moving
+    #: legacy ``data_snapshot_hash`` digests.
+    admitted_sources_by_human: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.adapter_visibility, str):
@@ -253,6 +267,7 @@ class Manifest:
             "split_report": self.split_json,
             "status": self.status.to_json(),
             "provenance": dict(sorted(self.provenance.items())),
+            "admitted_sources_by_human": dict(sorted(self.admitted_sources_by_human.items())),
             "val_without_train": self.val_without_train,
             "slot_shape_digest": self.slot_shape_digest(),
             "entries": [e.to_json() for e in self.entries],
@@ -312,6 +327,10 @@ class Manifest:
                 if raw.get("adapter_visibility") is None
                 else raw["adapter_visibility"]
             ),
+            admitted_sources_by_human={
+                str(k): str(v)
+                for k, v in dict(raw.get("admitted_sources_by_human") or {}).items()
+            },
         )
         recorded = raw.get("data_snapshot_hash")
         derived = manifest.snapshot_hash()
@@ -332,6 +351,7 @@ class Manifest:
 
 
 def _entry(row: DataRow, split_name: str) -> ManifestEntry:
+    src = source_by_id(row.source_id)
     return ManifestEntry(
         row_id=row.row_id,
         content_hash=row_content_hash(row),
@@ -344,6 +364,8 @@ def _entry(row: DataRow, split_name: str) -> ManifestEntry:
         licence_id=row.licence_id,
         obligations=row.obligations,
         slot_shape=slot_shape_keys(row.request.slots),
+        domain=src.domain.value,
+        provenance=src.provenance.value,
     )
 
 
@@ -401,10 +423,32 @@ def build_manifests(
     # that never touched the pool (lead review 2026-10-03).
     pool_sources = {source_id for _, source_id, _ in DECISION_FAMILIES}
     admitted = tuple(sorted(
-        s.source_id for s in admitted_sources(config.licence)
+        s.source_id
+        for s in admitted_sources(
+            config.licence,
+            profile=config.profile,
+            visibility=config.adapter_visibility,
+            allowed_domains=config.allowed_domains,
+            allowed_provenances=config.allowed_provenances,
+        )
         if s.source_id not in pool_sources or s.source_id in mixture.n_input
     ))
-    refused = {k: tuple(v) for k, v in refusal_report(config.licence).items()}
+    raw_refused = refusal_report(
+        config.licence,
+        profile=config.profile,
+        visibility=config.adapter_visibility,
+        allowed_domains=config.allowed_domains,
+        allowed_provenances=config.allowed_provenances,
+    )
+    refused = {
+        k: tuple(v)
+        for k, v in raw_refused.items()
+        if not (
+            k in pool_sources
+            and k not in mixture.n_input
+            and source_by_id(k).declared_licence == "synthetic-by-rule"
+        )
+    }
 
     by_family = {
         name: _histogram(split_report.rows_by_split.get(name, ()), "family_id")
@@ -421,7 +465,7 @@ def build_manifests(
             config_fingerprint=dict(config.fingerprint()),
             admitted_source_ids=admitted,
             refused_sources=refused,
-            held_out_families=tuple(sorted(config.held_out_families)),
+            held_out_families=tuple(sorted(config.held_out_families or ())),
             licence_histogram=_histogram(rows, "licence_id"),
             obligations={r.licence_id: r.obligations for r in rows},
             host_histogram=_histogram(rows, "host"),
@@ -432,6 +476,7 @@ def build_manifests(
             provenance=prov,
             val_without_train=without_train,
             adapter_visibility=adapter_visibility,
+            admitted_sources_by_human=dict(sorted(config.licence.admitted_sources_by_human.items())),
         )
     return out
 
