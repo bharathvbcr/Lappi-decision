@@ -56,11 +56,16 @@
 //! impact: this narrows access only; no row that was refused before is admitted, and every export
 //! the exception admitted is now refused.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde::Deserialize;
 use qd_train::pool_rule::{CLOUD_TRAIN_ROWS_PREFIX, entry_is_vani_agreed};
 pub use qd_train::pool_rule::{
     PolicyError, RunTarget, VANI_AGREED_SOURCE, Visibility, is_vani_agreed, parse_visibility,
 };
 use serde_json::Value;
+use sha2::Digest;
 
 /// Most row ids a finding names.
 pub const SAMPLE_IDS: usize = 8;
@@ -439,3 +444,475 @@ pub fn check_run_target(
         )),
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Shared training policy contract and profile evaluation
+
+/// Supported schema version of the checked-in training policy contract.
+pub const POLICY_SCHEMA_VERSION: u32 = 1;
+
+/// Default relative path (from repository root) of the checked-in policy contract.
+pub const DEFAULT_POLICY_REL_PATH: &str = "docs/training-policy.json";
+
+/// Maximum policy file size accepted (16 MiB).
+const MAX_POLICY_BYTES: u64 = 16 << 20;
+
+/// Closed set of valid task domains in the policy contract.
+pub const KNOWN_DOMAINS: &[&str] = &[
+    "code_audit",
+    "general_chat",
+    "knowledge_qa",
+    "intent_routing",
+    "career_triage",
+];
+
+/// Closed set of valid synthetic-provenance classes in the policy contract.
+pub const KNOWN_PROVENANCES: &[&str] = &[
+    "human_verified",
+    "mutation_verified",
+    "rule_synthetic",
+    "llm_synthetic_unverified",
+];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceClassification {
+    pub domain: String,
+    pub provenance: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrainingProfile {
+    pub description: String,
+    pub visibility: Visibility,
+    pub allowed_domains: BTreeSet<String>,
+    pub allowed_provenances: BTreeSet<String>,
+    pub visibility_restricted_licences: BTreeSet<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PolicyContract {
+    pub schema_version: u32,
+    pub sha256: String,
+    pub sources: BTreeMap<String, SourceClassification>,
+    pub profiles: BTreeMap<String, TrainingProfile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPolicyContract {
+    schema_version: u32,
+    sources: BTreeMap<String, RawSourceClassification>,
+    profiles: BTreeMap<String, RawTrainingProfile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawSourceClassification {
+    domain: String,
+    provenance: String,
+    #[serde(default)]
+    #[allow(dead_code)]
+    notes: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTrainingProfile {
+    description: String,
+    visibility: String,
+    allowed_domains: Vec<String>,
+    allowed_provenances: Vec<String>,
+    visibility_restricted_licences: Vec<String>,
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn parse_visibility_str(raw: &str, context: &str) -> Result<Visibility, PolicyError> {
+    match raw {
+        "public" => Ok(Visibility::Public),
+        "private" => Ok(Visibility::Private),
+        other => Err(PolicyError(format!(
+            "{context}: visibility must be \"public\" or \"private\", got {other:?}"
+        ))),
+    }
+}
+
+impl PolicyContract {
+    /// Parse and strictly verify a training policy JSON contract from raw bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, PolicyError> {
+        let raw: RawPolicyContract = serde_json::from_slice(bytes)
+            .map_err(|e| PolicyError(format!("malformed training policy JSON: {e}")))?;
+        if raw.schema_version != POLICY_SCHEMA_VERSION {
+            return Err(PolicyError(format!(
+                "unsupported training policy schema_version {}; expected {POLICY_SCHEMA_VERSION}",
+                raw.schema_version
+            )));
+        }
+        if raw.sources.is_empty() {
+            return Err(PolicyError(
+                "training policy contract has no sources".into(),
+            ));
+        }
+        if raw.profiles.is_empty() {
+            return Err(PolicyError(
+                "training policy contract has no profiles".into(),
+            ));
+        }
+
+        let mut sources = BTreeMap::new();
+        for (source_id, entry) in raw.sources {
+            if source_id.trim().is_empty() {
+                return Err(PolicyError(
+                    "training policy contract contains an empty source_id".into(),
+                ));
+            }
+            if !KNOWN_DOMAINS.contains(&entry.domain.as_str()) {
+                return Err(PolicyError(format!(
+                    "source {source_id:?} has unknown domain {:?}; known: {KNOWN_DOMAINS:?}",
+                    entry.domain
+                )));
+            }
+            if !KNOWN_PROVENANCES.contains(&entry.provenance.as_str()) {
+                return Err(PolicyError(format!(
+                    "source {source_id:?} has unknown provenance {:?}; known: {KNOWN_PROVENANCES:?}",
+                    entry.provenance
+                )));
+            }
+            sources.insert(
+                source_id,
+                SourceClassification {
+                    domain: entry.domain,
+                    provenance: entry.provenance,
+                },
+            );
+        }
+
+        let mut profiles = BTreeMap::new();
+        for (profile_name, p) in raw.profiles {
+            if profile_name.trim().is_empty() {
+                return Err(PolicyError(
+                    "training policy contract contains an empty profile name".into(),
+                ));
+            }
+            if p.description.trim().is_empty() {
+                return Err(PolicyError(format!(
+                    "profile {profile_name:?} must have a non-empty description"
+                )));
+            }
+            let visibility =
+                parse_visibility_str(&p.visibility, &format!("profile {profile_name:?}"))?;
+            if p.allowed_domains.is_empty() {
+                return Err(PolicyError(format!(
+                    "profile {profile_name:?} has empty allowed_domains"
+                )));
+            }
+            let mut allowed_domains = BTreeSet::new();
+            for d in p.allowed_domains {
+                if !KNOWN_DOMAINS.contains(&d.as_str()) {
+                    return Err(PolicyError(format!(
+                        "profile {profile_name:?} names unknown allowed_domain {d:?}; known: {KNOWN_DOMAINS:?}"
+                    )));
+                }
+                allowed_domains.insert(d);
+            }
+            if p.allowed_provenances.is_empty() {
+                return Err(PolicyError(format!(
+                    "profile {profile_name:?} has empty allowed_provenances"
+                )));
+            }
+            let mut allowed_provenances = BTreeSet::new();
+            for prov in p.allowed_provenances {
+                if !KNOWN_PROVENANCES.contains(&prov.as_str()) {
+                    return Err(PolicyError(format!(
+                        "profile {profile_name:?} names unknown allowed_provenance {prov:?}; known: {KNOWN_PROVENANCES:?}"
+                    )));
+                }
+                allowed_provenances.insert(prov);
+            }
+            let mut visibility_restricted_licences = BTreeSet::new();
+            for lic in p.visibility_restricted_licences {
+                let key = licence_key(&lic);
+                if key.is_empty() {
+                    return Err(PolicyError(format!(
+                        "profile {profile_name:?} contains an empty licence in visibility_restricted_licences"
+                    )));
+                }
+                visibility_restricted_licences.insert(key);
+            }
+            profiles.insert(
+                profile_name,
+                TrainingProfile {
+                    description: p.description,
+                    visibility,
+                    allowed_domains,
+                    allowed_provenances,
+                    visibility_restricted_licences,
+                },
+            );
+        }
+
+        Ok(PolicyContract {
+            schema_version: raw.schema_version,
+            sha256: sha256_hex(bytes),
+            sources,
+            profiles,
+        })
+    }
+
+    /// Load and validate a training policy JSON file from disk.
+    pub fn load(path: &Path) -> Result<Self, PolicyError> {
+        let md = std::fs::metadata(path)
+            .map_err(|e| PolicyError(format!("cannot stat {}: {e}", path.display())))?;
+        if md.len() > MAX_POLICY_BYTES {
+            return Err(PolicyError(format!(
+                "{} is {} bytes; the bound is {MAX_POLICY_BYTES}",
+                path.display(),
+                md.len()
+            )));
+        }
+        let bytes = std::fs::read(path)
+            .map_err(|e| PolicyError(format!("cannot read {}: {e}", path.display())))?;
+        Self::from_bytes(&bytes)
+    }
+}
+
+/// Violations found when evaluating a manifest against a named training profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProfileFindings {
+    pub profile: String,
+    pub policy_sha256: String,
+    pub effective_visibility: Visibility,
+    pub rows: u64,
+    pub unregistered_sources: Tally,
+    pub disallowed_domains: Tally,
+    pub disallowed_provenances: Tally,
+    pub restricted_licences: Tally,
+}
+
+impl ProfileFindings {
+    pub fn total_violations(&self) -> u64 {
+        self.unregistered_sources.count
+            + self.disallowed_domains.count
+            + self.disallowed_provenances.count
+            + self.restricted_licences.count
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.total_violations() == 0
+    }
+
+    pub fn sample_ids(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for sample in [
+            &self.unregistered_sources.sample,
+            &self.disallowed_domains.sample,
+            &self.disallowed_provenances.sample,
+            &self.restricted_licences.sample,
+        ] {
+            for id in sample {
+                if out.len() >= SAMPLE_IDS {
+                    return out;
+                }
+                out.push(id.clone());
+            }
+        }
+        out
+    }
+
+    pub fn describe(&self) -> String {
+        if self.is_clean() {
+            format!(
+                "profile {:?} (policy sha256 {}, visibility {:?}) cleared all {} rows",
+                self.profile, self.policy_sha256, self.effective_visibility, self.rows
+            )
+        } else {
+            format!(
+                "profile {:?} (policy sha256 {}, visibility {:?}) rejected {} violation(s) across {} rows: \
+                 {} unregistered_sources {:?}, {} disallowed_domains {:?}, \
+                 {} disallowed_provenances {:?}, {} restricted_licences {:?}",
+                self.profile,
+                self.policy_sha256,
+                self.effective_visibility,
+                self.total_violations(),
+                self.rows,
+                self.unregistered_sources.count,
+                self.unregistered_sources.sample,
+                self.disallowed_domains.count,
+                self.disallowed_domains.sample,
+                self.disallowed_provenances.count,
+                self.disallowed_provenances.sample,
+                self.restricted_licences.count,
+                self.restricted_licences.sample,
+            )
+        }
+    }
+}
+
+fn is_restricted_licence_for_profile(profile: &TrainingProfile, licence: &str) -> bool {
+    let key = licence_key(licence);
+    profile.visibility_restricted_licences.contains(&key)
+        || is_share_alike(licence)
+        || is_research_only(licence)
+        || is_vani_agreed(licence)
+}
+
+/// Evaluate every entry of a train manifest JSON object against `profile_name` in `contract`.
+///
+/// Fails closed on:
+/// - empty or unknown `profile_name`
+/// - `training_profile` in `doc` disagreeing with `profile_name`
+/// - `training_policy_sha256` in `doc` disagreeing with `contract.sha256`
+/// - missing/empty `entries` or any entry lacking string `source_id` and `licence_id`
+/// - unregistered `source_id`, disallowed domain, disallowed provenance, or visibility-restricted
+///   licence (including in `licence_histogram`).
+pub fn evaluate_manifest_profile(
+    contract: &PolicyContract,
+    profile_name: &str,
+    doc: &Value,
+    extra_visibility: Option<Visibility>,
+) -> Result<ProfileFindings, PolicyError> {
+    if profile_name.trim().is_empty() {
+        return Err(PolicyError("training profile name is empty".into()));
+    }
+    let Some(profile) = contract.profiles.get(profile_name) else {
+        let known: Vec<&str> = contract.profiles.keys().map(String::as_str).collect();
+        return Err(PolicyError(format!(
+            "unknown training profile {profile_name:?}; known profiles: {known:?}"
+        )));
+    };
+
+    if let Some(recorded_profile) = doc.get("training_profile").filter(|v| !v.is_null()) {
+        match recorded_profile.as_str() {
+            Some(s) if s == profile_name => {}
+            Some(s) => {
+                return Err(PolicyError(format!(
+                    "manifest records training_profile {s:?}, which disagrees with requested profile {profile_name:?}"
+                )));
+            }
+            None => {
+                return Err(PolicyError(format!(
+                    "manifest training_profile must be a string, got {recorded_profile}"
+                )));
+            }
+        }
+    }
+
+    if let Some(recorded_sha) = doc.get("training_policy_sha256").filter(|v| !v.is_null()) {
+        match recorded_sha.as_str() {
+            Some(s) if s == contract.sha256 => {}
+            Some(s) => {
+                return Err(PolicyError(format!(
+                    "manifest records training_policy_sha256 {s:?}, which does not match policy contract sha256 {:?}",
+                    contract.sha256
+                )));
+            }
+            None => {
+                return Err(PolicyError(format!(
+                    "manifest training_policy_sha256 must be a string, got {recorded_sha}"
+                )));
+            }
+        }
+    }
+
+    let manifest_vis = parse_visibility(doc.get("adapter_visibility"))?;
+    let effective_visibility = if profile.visibility == Visibility::Private
+        && manifest_vis == Visibility::Private
+        && extra_visibility.unwrap_or(Visibility::Private) == Visibility::Private
+    {
+        Visibility::Private
+    } else {
+        Visibility::Public
+    };
+
+    let entries = doc
+        .get("entries")
+        .and_then(Value::as_array)
+        .ok_or_else(|| PolicyError("the manifest has no entries array to scan".into()))?;
+    if entries.is_empty() {
+        return Err(PolicyError(
+            "the manifest has no entries: a pool of nothing names nothing to clear".into(),
+        ));
+    }
+
+    let mut findings = ProfileFindings {
+        profile: profile_name.to_owned(),
+        policy_sha256: contract.sha256.clone(),
+        effective_visibility,
+        rows: u64::try_from(entries.len())
+            .map_err(|_| PolicyError("entry count overflows".into()))?,
+        unregistered_sources: Tally::default(),
+        disallowed_domains: Tally::default(),
+        disallowed_provenances: Tally::default(),
+        restricted_licences: Tally::default(),
+    };
+
+    let mut seen_restricted_keys: BTreeSet<String> = BTreeSet::new();
+    for (i, entry) in entries.iter().enumerate() {
+        let (Some(source), Some(licence)) =
+            (str_field(entry, "source_id"), str_field(entry, "licence_id"))
+        else {
+            return Err(PolicyError(format!(
+                "entry {i} has no string source_id and licence_id; a row that cannot be read is not a row that was cleared"
+            )));
+        };
+        let id = str_field(entry, "row_id").map_or_else(|| format!("#{i}"), str::to_owned);
+        match contract.sources.get(source) {
+            None => {
+                findings
+                    .unregistered_sources
+                    .add(&format!("{id}({source})"));
+            }
+            Some(cls) => {
+                if !profile.allowed_domains.contains(&cls.domain) {
+                    findings
+                        .disallowed_domains
+                        .add(&format!("{id}({source}:{})", cls.domain));
+                }
+                if !profile.allowed_provenances.contains(&cls.provenance) {
+                    findings
+                        .disallowed_provenances
+                        .add(&format!("{id}({source}:{})", cls.provenance));
+                }
+            }
+        }
+        if effective_visibility == Visibility::Public {
+            let named_source = str_field(entry, "source");
+            if is_restricted_licence_for_profile(profile, licence)
+                || is_vani_agreed(source)
+                || named_source.is_some_and(is_vani_agreed)
+            {
+                seen_restricted_keys.insert(licence_key(licence));
+                findings
+                    .restricted_licences
+                    .add(&format!("{id}({licence})"));
+            }
+        }
+    }
+
+    if effective_visibility == Visibility::Public
+        && let Some(hist) = doc.get("licence_histogram").and_then(Value::as_object)
+    {
+        for (licence, n) in hist {
+            let nonzero = n.as_u64().is_none_or(|n| n > 0);
+            if !nonzero {
+                continue;
+            }
+            let key = licence_key(licence);
+            if is_restricted_licence_for_profile(profile, licence)
+                && !seen_restricted_keys.contains(&key)
+            {
+                findings
+                    .restricted_licences
+                    .add(&format!("licence_histogram[{licence}]"));
+            }
+        }
+    }
+
+    Ok(findings)
+}
+

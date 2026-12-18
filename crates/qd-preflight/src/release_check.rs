@@ -795,24 +795,28 @@ pub struct Inputs<'a> {
     pub examples: &'a [DocExample],
     pub refusals: &'a BTreeSet<String>,
     pub min_answered: usize,
+    /// Optional training policy profile name (`--profile`). When set (or when `policy_path` is
+    /// set, or the train manifest records `training_profile`), `training_profile` evaluates the
+    /// train manifest against the shared policy contract and fails closed if missing, unknown,
+    /// or violated.
+    pub profile: Option<&'a str>,
+    /// Optional path to the shared training policy JSON contract (`--policy`).
+    pub policy_path: Option<&'a Path>,
+    /// Default policy contract path resolved from `--repo` (`<repo>/docs/training-policy.json`).
+    pub default_policy_path: Option<&'a Path>,
 }
 
 /// Bound on the train manifest this check reads (`qd_export::export::MAX_TRAIN_MANIFEST_BYTES`).
 const MAX_TRAIN_MANIFEST_BYTES: u64 = 1 << 30;
 
-/// `adapter_visibility`: a **public** release must not have been trained on a BY-SA, research-only
-/// or `vani-agreed` row (v2 plan section 6, gate 4; rulings 6 and 7). The rows are read from the
-/// train manifest the release records, whose bytes must hash to the release's recorded sha256 (a
-/// different manifest says nothing about these weights). A release whose manifest does not say
-/// `private`, in the train manifest and the release manifest alike, is public: an absent field
-/// is read as the stricter value. A manifest that cannot be read is `NOT_RUN`, never a pass.
-fn adapter_visibility_check(r: &ReleaseView) -> Check {
-    const NAME: &str = "adapter_visibility";
+/// Read and hash-verify the train manifest referenced by `r`. Returns `Ok((doc, path))` or a
+/// `Check` failure/NotRun under `name`.
+fn load_verified_train_manifest(r: &ReleaseView, name: &'static str) -> std::result::Result<(Value, PathBuf), Check> {
     let Some(raw_path) = r.train_manifest_path.as_deref() else {
-        return Check::fail(
-            NAME,
+        return Err(Check::fail(
+            name,
             "the release manifest records no train_manifest.path, so what the weights were trained on cannot be read to decide who may receive them",
-        );
+        ));
     };
     let mut path = PathBuf::from(raw_path);
     if path.is_relative() && !path.exists() {
@@ -820,53 +824,68 @@ fn adapter_visibility_check(r: &ReleaseView) -> Check {
     }
     let bytes = match std::fs::metadata(&path) {
         Ok(md) if md.len() > MAX_TRAIN_MANIFEST_BYTES => {
-            return Check::not_run(
-                NAME,
+            return Err(Check::not_run(
+                name,
                 format!(
                     "{} is {} bytes; the bound is {MAX_TRAIN_MANIFEST_BYTES}",
                     path.display(),
                     md.len()
                 ),
-            );
+            ));
         }
         Ok(_) => match std::fs::read(&path) {
             Ok(b) => b,
             Err(e) => {
-                return Check::not_run(
-                    NAME,
+                return Err(Check::not_run(
+                    name,
                     format!("cannot read the train manifest {}: {e}", path.display()),
-                );
+                ));
             }
         },
         Err(e) => {
-            return Check::not_run(
-                NAME,
+            return Err(Check::not_run(
+                name,
                 format!("cannot read the train manifest {}: {e}", path.display()),
-            );
+            ));
         }
     };
     let sha = sha256_hex(&bytes);
     match r.train_manifest_sha256.as_deref() {
         Some(recorded) if recorded == sha => {}
         Some(recorded) => {
-            return Check::fail(
-                NAME,
+            return Err(Check::fail(
+                name,
                 format!(
                     "the train manifest at {} has sha256 {sha}, but the release records {recorded}: it is not the manifest these weights came from",
                     path.display()
                 ),
-            );
+            ));
         }
         None => {
-            return Check::fail(
-                NAME,
+            return Err(Check::fail(
+                name,
                 "the release manifest records no train_manifest.sha256, so the manifest read cannot be bound to these weights",
-            );
+            ));
         }
     }
     let doc: Value = match serde_json::from_slice(&bytes) {
         Ok(d) => d,
-        Err(e) => return Check::fail(NAME, format!("{} is not JSON: {e}", path.display())),
+        Err(e) => return Err(Check::fail(name, format!("{} is not JSON: {e}", path.display()))),
+    };
+    Ok((doc, path))
+}
+
+/// `adapter_visibility`: a **public** release must not have been trained on a BY-SA, research-only
+/// or `vani-agreed` row (v2 plan section 6, gate 4; rulings 6 and 7). The rows are read from the
+/// train manifest the release records, whose bytes must hash to the release's recorded sha256 (a
+/// different manifest says nothing about these weights). A release whose manifest does not say
+/// `private`, in the train manifest and the release manifest alike, is public: an absent field
+/// is read as the stricter value. A manifest that cannot be read is `NOT_RUN`, never a pass.
+fn adapter_visibility_check(r: &ReleaseView) -> (Check, Option<(Value, PathBuf)>) {
+    const NAME: &str = "adapter_visibility";
+    let (doc, path) = match load_verified_train_manifest(r, NAME) {
+        Ok(loaded) => loaded,
+        Err(check) => return (check, None),
     };
     let visibility = match (
         pool_policy::parse_visibility(doc.get("adapter_visibility")),
@@ -876,15 +895,95 @@ fn adapter_visibility_check(r: &ReleaseView) -> Check {
             Visibility::Private
         }
         (Ok(_), Ok(_)) => Visibility::Public,
-        (Err(e), _) | (_, Err(e)) => return Check::fail(NAME, e.to_string()),
+        (Err(e), _) | (_, Err(e)) => return (Check::fail(NAME, e.to_string()), Some((doc, path))),
     };
     let findings = match pool_policy::scan_manifest(&doc) {
         Ok(f) => f,
-        Err(e) => return Check::fail(NAME, format!("{}: {e}", path.display())),
+        Err(e) => {
+            return (
+                Check::fail(NAME, format!("{}: {e}", path.display())),
+                Some((doc, path)),
+            );
+        }
     };
-    match pool_policy::check_visibility(&findings, visibility) {
+    let check = match pool_policy::check_visibility(&findings, visibility) {
         Ok(detail) => Check::pass(NAME, detail),
         Err(detail) => Check::fail(NAME, detail),
+    };
+    (check, Some((doc, path)))
+}
+
+/// `training_profile`: evaluate the release's verified train manifest against a named profile in
+/// the shared JSON training policy contract. Fails closed when a profile is missing, unknown,
+/// mismatched with the manifest's `training_profile` or `training_policy_sha256`, or violated.
+fn training_profile_check(
+    r: &ReleaseView,
+    loaded: Option<&(Value, PathBuf)>,
+    cli_profile: Option<&str>,
+    policy_path: Option<&Path>,
+    default_policy_path: Option<&Path>,
+) -> Check {
+    const NAME: &str = "training_profile";
+    let (doc, path) = match loaded {
+        Some(pair) => pair,
+        None => {
+            return match load_verified_train_manifest(r, NAME) {
+                Ok(_) => unreachable!(),
+                Err(check) => check,
+            };
+        }
+    };
+    let manifest_profile = match doc.get("training_profile").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(other) => {
+            return Check::fail(
+                NAME,
+                format!("manifest training_profile must be a string, got {other}"),
+            );
+        }
+    };
+    let active_profile = match (cli_profile, manifest_profile) {
+        (Some(cli), Some(man)) if cli != man => {
+            return Check::fail(
+                NAME,
+                format!(
+                    "CLI --profile {cli:?} disagrees with manifest training_profile {man:?}"
+                ),
+            );
+        }
+        (Some(cli), _) => cli,
+        (None, Some(man)) => man,
+        (None, None) => {
+            return Check::fail(
+                NAME,
+                "no training profile specified (--profile or manifest training_profile); failing closed",
+            );
+        }
+    };
+    let release_vis = match pool_policy::parse_visibility(r.adapter_visibility.as_ref()) {
+        Ok(v) => v,
+        Err(e) => return Check::fail(NAME, e.to_string()),
+    };
+    let resolved_policy = policy_path
+        .or(default_policy_path)
+        .unwrap_or_else(|| Path::new(pool_policy::DEFAULT_POLICY_REL_PATH));
+    let contract = match pool_policy::PolicyContract::load(resolved_policy) {
+        Ok(c) => c,
+        Err(e) => {
+            return Check::fail(
+                NAME,
+                format!(
+                    "cannot load training policy {}: {e}",
+                    resolved_policy.display()
+                ),
+            );
+        }
+    };
+    match pool_policy::evaluate_manifest_profile(&contract, active_profile, doc, Some(release_vis)) {
+        Ok(findings) if findings.is_clean() => Check::pass(NAME, findings.describe()),
+        Ok(findings) => Check::fail(NAME, findings.describe()),
+        Err(e) => Check::fail(NAME, format!("{}: {e}", path.display())),
     }
 }
 
@@ -941,7 +1040,21 @@ pub fn run_checks(inp: &Inputs<'_>) -> (Vec<Check>, Option<Vec<Coverage>>) {
         ),
     });
 
-    checks.push(adapter_visibility_check(r));
+    let (vis_check, loaded_manifest) = adapter_visibility_check(r);
+    checks.push(vis_check);
+    let manifest_has_profile = loaded_manifest
+        .as_ref()
+        .and_then(|(doc, _)| doc.get("training_profile"))
+        .is_some_and(|v| !v.is_null());
+    if inp.profile.is_some() || inp.policy_path.is_some() || manifest_has_profile {
+        checks.push(training_profile_check(
+            r,
+            loaded_manifest.as_ref(),
+            inp.profile,
+            inp.policy_path,
+            inp.default_policy_path,
+        ));
+    }
 
     // Path: a replay that fell back in-process is not the product path.
     let sidecar = res.records.iter().filter(|x| !x.via_socket()).count();

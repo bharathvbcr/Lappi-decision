@@ -63,6 +63,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Inputs, String> {
         threshold: DEFAULT_THRESHOLD,
         threads: std::thread::available_parallelism().map_or(1, |p| p.get().min(16)),
         run_target: None,
+        profile: None,
+        policy_path: None,
     };
     let mut extra_families: Vec<String> = Vec::new();
     let mut it = args;
@@ -83,6 +85,8 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Inputs, String> {
             "--run-target" => {
                 inputs.run_target = Some(RunTarget::parse(&value).map_err(|e| e.to_string())?);
             }
+            "--profile" => inputs.profile = Some(value),
+            "--policy" => inputs.policy_path = Some(PathBuf::from(value)),
             "--threads" => {
                 inputs.threads = value
                     .parse()

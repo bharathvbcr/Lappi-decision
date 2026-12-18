@@ -19,7 +19,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
-from .licences import DEFAULT_LICENCE_CONFIG, LicenceConfig
+from .licences import DEFAULT_LICENCE_CONFIG, AdapterVisibility, LicenceConfig
 from .sources import (
     AUDIT_PROFILE,
     AUDIT_TASK_FAMILIES,
@@ -179,6 +179,10 @@ class DataConfig:
     #: (``SplitReport.task_holdout_content_disjoint``). Not in :meth:`fingerprint`: it changes
     #: whether a build is accepted, not the rows built.
     refuse_task_holdout_content_overlap: bool = True
+    #: Adapter visibility enforced by per-row ``admit_licence_for`` checks in rewriters.
+    #: Outside :meth:`fingerprint`: recording or checking visibility moves no existing
+    #: ``data_snapshot_hash``.
+    adapter_visibility: AdapterVisibility = AdapterVisibility.PRIVATE
 
     def __post_init__(self) -> None:
         if not isinstance(self.seed, int) or isinstance(self.seed, bool):
@@ -287,6 +291,11 @@ class DataConfig:
             raise TypeError(
                 "refuse_task_holdout_content_overlap must be bool, got "
                 f"{type(self.refuse_task_holdout_content_overlap).__name__}"
+            )
+        if not isinstance(self.adapter_visibility, AdapterVisibility):
+            raise TypeError(
+                "adapter_visibility must be AdapterVisibility, got "
+                f"{type(self.adapter_visibility).__name__}"
             )
 
     @property

@@ -48,8 +48,9 @@ use serde_json::{Value, json};
 pub use crate::tristate::{TriState, aggregate};
 
 use crate::pool_policy::{
-    J5_AGREED_ROWS_SHA256, RunTarget, STOPPED_EXCEPTIONS, VaniRow, check_cloud_train_rows,
-    check_run_target, is_exact_vani_agreed, is_vani_agreed, merge_targets,
+    DEFAULT_POLICY_REL_PATH, J5_AGREED_ROWS_SHA256, PolicyContract, RunTarget, STOPPED_EXCEPTIONS,
+    VaniRow, check_cloud_train_rows, check_run_target, evaluate_manifest_profile,
+    is_exact_vani_agreed, is_vani_agreed, merge_targets,
 };
 
 /// The exit code of a verdict that found a benchmark target in the train set.
@@ -88,6 +89,14 @@ pub struct Inputs {
     /// Where the run trains (`--run-target`). `None` is unstated, which refuses any `vani-agreed`
     /// row ([`tier_mac_only`]).
     pub run_target: Option<RunTarget>,
+    /// Optional training policy profile name (`--profile`). When set (or when `policy_path` is
+    /// set, or the train manifest records `training_profile`), the `training_profile` tier
+    /// evaluates every entry against the shared JSON policy contract and fails closed if missing,
+    /// unknown, or violated.
+    pub profile: Option<String>,
+    /// Path to the shared JSON training policy contract (`--policy`); defaults to
+    /// `docs/training-policy.json`.
+    pub policy_path: Option<PathBuf>,
 }
 
 /// One tier's result: its tri-state, how many train rows it found, and a few of their ids.
@@ -241,7 +250,7 @@ struct Header {
 fn read_manifest(
     set: &Path,
     explicit: Option<&Path>,
-) -> Result<(Vec<Entry>, Option<String>), String> {
+) -> Result<(Vec<Entry>, Option<String>, Value), String> {
     let header_path = set.join("header.json");
     let header: Header = read_json(&header_path)?;
     let manifest_path = match explicit {
@@ -257,7 +266,9 @@ fn read_manifest(
                 )
             })?,
     };
-    let manifest: Manifest = read_json(&manifest_path)?;
+    let raw_doc: Value = read_json(&manifest_path)?;
+    let manifest: Manifest = serde_json::from_value(raw_doc.clone())
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
     if manifest.data_snapshot_hash != header.data_snapshot_hash {
         return Err(format!(
             "{} records data_snapshot_hash {} but {} pins {}: not this shard set's manifest",
@@ -293,7 +304,112 @@ fn read_manifest(
             family_id: e.family_id,
         })
         .collect();
-    Ok((entries, run_target))
+    Ok((entries, run_target, raw_doc))
+}
+
+/// Synthesize a manifest JSON object from an `examples.jsonl` file so `evaluate_manifest_profile`
+/// can evaluate it identically to a train manifest.
+fn manifest_doc_from_examples_jsonl(path: &Path) -> Result<Value, String> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut entries = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let v: Value = serde_json::from_str(trimmed)
+            .map_err(|e| format!("{}:{}: {e}", path.display(), idx + 1))?;
+        let mut obj = serde_json::Map::new();
+        if let Some(id) = v
+            .get("row_id")
+            .or_else(|| v.get("id"))
+            .and_then(Value::as_str)
+        {
+            obj.insert("row_id".into(), Value::String(id.to_owned()));
+        }
+        if let Some(src) = v.get("source_id").and_then(Value::as_str) {
+            obj.insert("source_id".into(), Value::String(src.to_owned()));
+        }
+        if let Some(lic) = v
+            .get("licence_id")
+            .or_else(|| v.get("licence"))
+            .and_then(Value::as_str)
+        {
+            obj.insert("licence_id".into(), Value::String(lic.to_owned()));
+        }
+        entries.push(Value::Object(obj));
+    }
+    Ok(json!({ "entries": entries }))
+}
+
+/// Evaluate the train manifest against the selected training profile in the shared policy
+/// contract. Fails closed when the profile is missing, unknown, unreadable, or violated.
+fn tier_training_profile(
+    manifest_doc: Option<&Value>,
+    why: &str,
+    cli_profile: Option<&str>,
+    policy_path: Option<&Path>,
+) -> Tier {
+    let name = "training_profile";
+    let Some(doc) = manifest_doc else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let manifest_profile = match doc.get("training_profile").filter(|v| !v.is_null()) {
+        None => None,
+        Some(Value::String(s)) => Some(s.as_str()),
+        Some(other) => {
+            return Tier::ran(
+                name,
+                1,
+                Vec::new(),
+                format!("manifest training_profile must be a string, got {other}"),
+            );
+        }
+    };
+    let active_profile = match (cli_profile, manifest_profile) {
+        (Some(cli), Some(man)) if cli != man => {
+            return Tier::ran(
+                name,
+                1,
+                Vec::new(),
+                format!(
+                    "CLI --profile {cli:?} disagrees with manifest training_profile {man:?}"
+                ),
+            );
+        }
+        (Some(cli), _) => cli,
+        (None, Some(man)) => man,
+        (None, None) => {
+            return Tier::ran(
+                name,
+                1,
+                Vec::new(),
+                "no training profile specified (--profile or manifest training_profile); failing closed"
+                    .into(),
+            );
+        }
+    };
+    let path = policy_path.unwrap_or_else(|| Path::new(DEFAULT_POLICY_REL_PATH));
+    let contract = match PolicyContract::load(path) {
+        Ok(c) => c,
+        Err(e) => {
+            return Tier::not_run(
+                name,
+                format!("cannot load training policy {}: {e}", path.display()),
+            );
+        }
+    };
+    match evaluate_manifest_profile(&contract, active_profile, doc, None) {
+        Ok(findings) if findings.is_clean() => Tier::ran(name, 0, Vec::new(), findings.describe()),
+        Ok(findings) => Tier::ran(
+            name,
+            findings.total_violations(),
+            findings.sample_ids(),
+            findings.describe(),
+        ),
+        Err(e) => Tier::ran(name, 1, Vec::new(), e.to_string()),
+    }
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
@@ -766,6 +882,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     let mut entries: Option<Vec<Entry>> = None;
     let mut entries_why = String::new();
     let mut manifest_target: Option<String> = None;
+    let mut manifest_doc: Option<Value> = None;
     let mut examples: Option<Vec<pool::ExampleText>> = None;
     let mut text_why = String::new();
     let examples_path = if is_dir {
@@ -786,9 +903,10 @@ pub fn check(inputs: &Inputs) -> Verdict {
     }
     if is_dir {
         match read_manifest(&inputs.train, inputs.manifest.as_deref()) {
-            Ok((e, declared)) => {
+            Ok((e, declared, doc)) => {
                 entries = Some(e);
                 manifest_target = declared;
+                manifest_doc = Some(doc);
             }
             Err(reason) => entries_why = format!("cannot read the train manifest: {reason}"),
         }
@@ -804,6 +922,23 @@ pub fn check(inputs: &Inputs) -> Verdict {
                 })
                 .collect(),
         );
+        if inputs.manifest.is_some()
+            && !matches!(inputs.run_target, Some(RunTarget::CloudTrainRows { .. }))
+        {
+            if let Some(mpath) = inputs.manifest.as_deref() {
+                match read_json::<Value>(mpath) {
+                    Ok(doc) => manifest_doc = Some(doc),
+                    Err(reason) => {
+                        entries_why = format!("cannot read the train manifest: {reason}")
+                    }
+                }
+            }
+        } else if inputs.profile.is_some() || inputs.policy_path.is_some() {
+            match manifest_doc_from_examples_jsonl(&inputs.train) {
+                Ok(doc) => manifest_doc = Some(doc),
+                Err(reason) => entries_why = reason,
+            }
+        }
     } else {
         entries_why = text_why.clone();
     }
@@ -838,6 +973,18 @@ pub fn check(inputs: &Inputs) -> Verdict {
         exception.as_ref(),
     ));
     tiers.push(tier_secret_pii_screen(examples.as_deref(), &text_why));
+    let manifest_has_profile = manifest_doc
+        .as_ref()
+        .and_then(|d| d.get("training_profile"))
+        .is_some_and(|v| !v.is_null());
+    if inputs.profile.is_some() || inputs.policy_path.is_some() || manifest_has_profile {
+        tiers.push(tier_training_profile(
+            manifest_doc.as_ref(),
+            &entries_why,
+            inputs.profile.as_deref(),
+            inputs.policy_path.as_deref(),
+        ));
+    }
 
     let exact_ran = tiers[3].state.did_run();
     let mut coverage = Coverage {
@@ -1004,6 +1151,8 @@ mod tests {
             threshold: DEFAULT_THRESHOLD,
             threads: 2,
             run_target: None,
+            profile: None,
+            policy_path: None,
         }
     }
 
