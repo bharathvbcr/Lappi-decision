@@ -73,12 +73,14 @@ pub fn build_repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-/// The tessl checkout qd-metal's path dependency resolves to (`crates/qd-metal/../../../tessl`).
+/// The tessl checkout qd-metal's path dependency resolves to (`crates/qd-metal/../../../ojas/extensions/tessl`).
 pub fn tessl_dir() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("..")
+        .join("ojas")
+        .join("extensions")
         .join("tessl");
     std::fs::canonicalize(&p).unwrap_or(p)
 }

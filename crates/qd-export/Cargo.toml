@@ -45,4 +45,4 @@ thiserror.workspace = true
 # so the Linux cross-build never sees Metal.
 [dev-dependencies]
 qd-metal = { path = "../qd-metal" }
-tessl = { path = "../../../tessl" }
+tessl = { path = "../../../ojas/extensions/tessl" }

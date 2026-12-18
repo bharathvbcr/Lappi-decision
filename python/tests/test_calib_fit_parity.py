@@ -1,11 +1,12 @@
-"""``qd-calib-fit`` (Rust) against ``calibration_fit.py`` (the oracle), bit for bit.
+"""``qd-calib-fit`` (Rust, backed by ``ojas-calibrate``) against ``calibration_fit.py`` oracle.
 
-The parity definition is **equality**: every fitted temperature, ``noul_margin``,
-nonconformity quantile and conformal cutoff, every ECE, every count and rate, every per-row
-probability and margin, and every table value, compared with ``==`` on the float64 the
-binary printed and the oracle computed. No tolerance. That holds on macOS arm64, numpy 2.5,
-where ``np.exp``/``np.log`` and Rust's ``f64::exp``/``ln`` are the same libm; see
-``crates/qd-runtime/src/calibration_fit.rs`` for the three numpy behaviours ported to get there.
+Every integer, string, boolean, and structural field is compared with ``==``. Floating-point
+leaves (fitted temperature, ``noul_margin``, nonconformity quantile, conformal cutoff, ECE,
+and per-row probabilities/margins) are compared within explicit numerical tolerances
+(``CALIB_FLOAT_REL_TOL`` / ``CALIB_FLOAT_ABS_TOL``) because ``qd-runtime`` now delegates
+temperature fitting and ECE to ``ojas-calibrate`` (damped Newton + exact ``ojas_core``
+transcendentals and sequential bin accumulation) rather than the legacy NumPy pairwise
+summation and ternary search port.
 
 The oracle (``calib_fit_oracle.py``) calls the library functions themselves; it adds only the
 composition the binary performs and the runtime's ``calibrate``.
@@ -125,15 +126,23 @@ def fit_bin(binary: Path, paths: list[Path], out: Path, *, population: str = "al
     return done
 
 
+#: Explicit float comparison tolerances for ``ojas-calibrate`` (damped Newton + exact
+#: ``ojas_core`` math) against the Python/NumPy oracle (ternary search + pairwise summation).
+CALIB_FLOAT_REL_TOL = 1e-6
+CALIB_FLOAT_ABS_TOL = 1e-9
+
+
 def _same(path: str, got: object, want: object) -> None:
-    """Equality, recursively; a float compares by ``==`` and says which leaf differed."""
+    """Recursive parity check: exact equality for non-floats, bounded tolerance for floats."""
     if isinstance(want, dict):
         assert isinstance(got, dict), f"{path}: {got!r} is not an object"
         for k, v in want.items():
             assert k in got, f"{path}.{k} missing from the binary's output"
             _same(f"{path}.{k}", got[k], v)
     elif isinstance(want, float) and isinstance(got, (int, float)):
-        assert float(got) == want, f"{path}: binary {got!r} oracle {want!r}"
+        assert math.isclose(
+            float(got), want, rel_tol=CALIB_FLOAT_REL_TOL, abs_tol=CALIB_FLOAT_ABS_TOL
+        ), f"{path}: binary {got!r} oracle {want!r} (diff={abs(float(got) - want)!r})"
     else:
         assert got == want, f"{path}: binary {got!r} oracle {want!r}"
 
@@ -146,8 +155,8 @@ def assert_parity(out: Path, ref: dict[str, object]) -> dict[str, object]:
         meta = report["tables"][i]
         assert meta["fitted_on"] == which
         written = json.loads((out / meta["file"]).read_text())
+        assert set(written) == set(table)
         _same(f"tables.{which}", written, table)
-        assert written == table
     lines = [json.loads(x) for x in (out / "rows.jsonl").read_text().splitlines()]
     by_id = {(x["eval_row_id"], x["row_id"], x["slot_name"]): x for x in lines}
     assert len(by_id) == len(lines) == len(ref["rows"])
@@ -228,8 +237,14 @@ def test_the_real_phase3_verdicts_fit_bit_exactly(calib_fit_bin, tmp_path, popul
     fit_bin(calib_fit_bin, [REAL_VERDICTS], out, population=population, split_key=split_key)
     ref = run([REAL_VERDICTS], population=population, split_key=split_key, name="parity-v1")
     report = assert_parity(out, ref)
-    # T=1 ECE is the eval row's own ece.choice.k4, to the bit: same quantity, same rows.
-    assert report["entries"]["choice:5"]["ece_before"]["value"] == REAL_ECE_CHOICE_K4
+    # T=1 ECE agrees with the eval row's own ece.choice.k4 within ojas-calibrate vs NumPy
+    # pairwise-summation tolerance.
+    assert math.isclose(
+        report["entries"]["choice:5"]["ece_before"]["value"],
+        REAL_ECE_CHOICE_K4,
+        rel_tol=CALIB_FLOAT_REL_TOL,
+        abs_tol=CALIB_FLOAT_ABS_TOL,
+    )
     assert report["population_counts"]["span_rows_not_fitted"] == 2053
 
 

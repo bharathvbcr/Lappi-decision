@@ -304,6 +304,7 @@ fn one_loop_step_is_exactly_the_composed_step() {
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
+        weight_decay: 0.0,
         grad_scale: coef,
     };
     let n = p.parameters().len();
@@ -377,6 +378,7 @@ fn weight_decay_reaches_every_entry_norms_included() {
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
+        weight_decay: 0.0,
         grad_scale: 1.0,
     };
     p.adamw_step(
@@ -491,6 +493,7 @@ fn the_heads_first_step_after_a_letter_only_step_bias_corrects_with_its_own_coun
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
+        weight_decay: 0.0,
         grad_scale: coef,
     };
     let n = p.parameters().len();
@@ -1083,6 +1086,7 @@ fn a_layer_wise_rate_is_refused_before_the_first_step_on_a_provider_without_one(
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
+        weight_decay: 0.0,
         grad_scale: s.clip_coefficient,
     };
     for (entry, rate) in [(1usize, s.lr * 0.1), (2, s.lr), (0, s.lr)] {

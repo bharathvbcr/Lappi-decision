@@ -775,6 +775,49 @@ def tf32_state() -> dict[str, Any]:
     }
 
 
+#: Accepted values of ``CUBLAS_WORKSPACE_CONFIG`` required by cuBLAS for deterministic CUDA runs.
+VALID_CUBLAS_WORKSPACE_CONFIGS: Final[tuple[str, ...]] = (":4096:8", ":16:8")
+
+
+def validate_cublas_workspace_config() -> str:
+    """Refuse CUDA runs whose ``CUBLAS_WORKSPACE_CONFIG`` is unset or unsupported."""
+    val = os.environ.get("CUBLAS_WORKSPACE_CONFIG")
+    if val not in VALID_CUBLAS_WORKSPACE_CONFIGS:
+        raise JobLoraRefusal(
+            "CUBLAS_WORKSPACE_CONFIG must be one of "
+            f"{VALID_CUBLAS_WORKSPACE_CONFIGS} for deterministic CUDA runs (got {val!r})"
+        )
+    return val
+
+
+def configure_determinism(device: str) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Enable deterministic algorithms, validate ``CUBLAS_WORKSPACE_CONFIG``, and enforce TF32
+    off across all CUDA driver modes. Returns ``(determinism_state, tf32_state_or_none)``."""
+    import torch
+
+    tf32: dict[str, Any] | None = None
+    cublas_cfg: str | None = None
+    if device == "cuda":
+        cublas_cfg = validate_cublas_workspace_config()
+        tf32 = set_tf32("off")
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+    torch.use_deterministic_algorithms(True)
+    if not torch.are_deterministic_algorithms_enabled():
+        raise JobLoraRefusal("torch.use_deterministic_algorithms(True) did not take effect")
+    determinism: dict[str, Any] = {
+        "deterministic_algorithms": bool(torch.are_deterministic_algorithms_enabled()),
+        "cublas_workspace_config": cublas_cfg,
+        "cudnn_deterministic": (
+            bool(torch.backends.cudnn.deterministic) if device == "cuda" else None
+        ),
+        "cudnn_benchmark": (
+            bool(torch.backends.cudnn.benchmark) if device == "cuda" else None
+        ),
+    }
+    return determinism, tf32
+
+
 def set_tf32(mode: str) -> dict[str, Any]:
     """Set the TF32 flags (``as-found`` sets nothing) and read them back; a read-back that is not
     the asked state refuses."""
@@ -1737,6 +1780,8 @@ def environment(device: str) -> dict[str, Any]:
         "torch": torch.__version__,
         "cuda": torch.version.cuda,
         "device": device,
+        "deterministic_algorithms": bool(torch.are_deterministic_algorithms_enabled()),
+        "cublas_workspace_config": os.environ.get("CUBLAS_WORKSPACE_CONFIG"),
         **{
             p: ver(p)
             for p in (
@@ -1751,6 +1796,7 @@ def environment(device: str) -> dict[str, Any]:
     }
     if device == "cuda":
         env["gpu"] = torch.cuda.get_device_name(0)
+        env["tf32"] = tf32_state()
     return env
 
 
@@ -1873,9 +1919,9 @@ def _run_mode(
 
     rows = adm.rows
     quick2 = reg.binding is QUICK2_BINDING
-    # The successor's CUDA side runs with TF32 off, set and read back before step 0
-    # (amendment_2026_11_19_gate_readings_and_row_pins.death_before_logits_reading.tf32).
-    tf32 = set_tf32("off") if quick2 and cfg.device == "cuda" else None
+    # Enforce deterministic algorithms on all devices, and validate CUBLAS_WORKSPACE_CONFIG +
+    # disable TF32 (with read-back) across all CUDA driver modes before step 0.
+    determinism, tf32 = configure_determinism(cfg.device)
     if quick2 and cfg.mode == "smoke-logits" and cfg.device == "mps":
         return mps_gate_logits(cfg, adm, budget, spec_from_checkpoint)
     widest = max(len(r.ids) for r in rows)
@@ -1889,10 +1935,9 @@ def _run_mode(
     model = loaded.tower.model
     check_rows_fit_vocab(rows, loaded.tower.vocab_size)
     common = _common(loaded, budget)
+    common["determinism"] = determinism
     if tf32 is not None:
         common["tf32"] = tf32
-    if cfg.device == "cpu":
-        torch.use_deterministic_algorithms(True)
     if cfg.mode == "smoke-parity":
         t0 = time.monotonic()
         vecs = forward_rows(

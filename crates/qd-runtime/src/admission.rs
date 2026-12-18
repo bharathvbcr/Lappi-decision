@@ -103,7 +103,8 @@ use crate::schema::DecisionRequest;
 
 /// Where the caller finds the shape each family is asked in; named in every
 /// [`Refusal::SlotShapeNotTrained`].
-pub const CONTRACT_SHAPES_SECTION: &str = "docs/caller-contract.md section 4 (Ask only trained shapes)";
+pub const CONTRACT_SHAPES_SECTION: &str =
+    "docs/caller-contract.md section 4 (Ask only trained shapes)";
 
 /// The task whose contexts are held to the trained diff shape. The family id of
 /// `python/qd_data/defect_class.py::DEFECT_FAMILY_ID`; a request's `task` is its family id
@@ -619,7 +620,12 @@ mod tests {
         let recorded = shapes_of("fam.a", &[&["choice:5", "span"], &["choice:3"]]);
         admit_shape("fam.a", &keys(&["choice:5", "span"]), &recorded).expect("recorded");
         admit_shape("fam.a", &keys(&["choice:3"]), &recorded).expect("recorded");
-        for sent in [&["choice:5"][..], &["choice:5", "span", "span"], &["span"], &[]] {
+        for sent in [
+            &["choice:5"][..],
+            &["choice:5", "span", "span"],
+            &["span"],
+            &[],
+        ] {
             match admit_shape("fam.a", &keys(sent), &recorded) {
                 Err(Refusal::SlotShapeNotTrained {
                     task,
@@ -647,14 +653,12 @@ mod tests {
     fn the_shape_check_does_not_run_without_a_record_and_says_so() {
         admit_shape("fam.a", &keys(&["choice:99"]), &TrainedShapes::NotRecorded)
             .expect("not checked");
-        admit_shape("fam.a", &keys(&["choice:99"]), &TrainedShapes::NoRelease).expect("not checked");
+        admit_shape("fam.a", &keys(&["choice:99"]), &TrainedShapes::NoRelease)
+            .expect("not checked");
         assert!(!TrainedShapes::NotRecorded.is_checked());
         assert!(!TrainedShapes::NoRelease.is_checked());
         assert!(shapes_of("fam.a", &[&["span"]]).is_checked());
-        assert_eq!(
-            TrainedShapes::of_release(None),
-            TrainedShapes::NotRecorded
-        );
+        assert_eq!(TrainedShapes::of_release(None), TrainedShapes::NotRecorded);
     }
 
     #[test]
@@ -664,8 +668,19 @@ mod tests {
             assert!(is_slot_key(good), "{good}");
         }
         for bad in [
-            "", "choice", "choice:", "choice:0", "choice:05", "choice:+5", "choice:5 ", "Choice:5",
-            "span:1", "bins:5", "choice:-1", "choice:5:5", "score:4294967296",
+            "",
+            "choice",
+            "choice:",
+            "choice:0",
+            "choice:05",
+            "choice:+5",
+            "choice:5 ",
+            "Choice:5",
+            "span:1",
+            "bins:5",
+            "choice:-1",
+            "choice:5:5",
+            "score:4294967296",
         ] {
             assert!(!is_slot_key(bad), "{bad:?}");
         }
