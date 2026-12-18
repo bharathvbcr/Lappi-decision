@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  preflight-ci:
+    name: Portable Preflight CI (qd-train-launch ci)
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout Lappi-decision
+        uses: actions/checkout@v4
+        with:
+          path: Lappi-decision
+          fetch-depth: 0
+
+      - name: Read pinned ojas commit from upstream.lock.json
+        id: lock
+        working-directory: Lappi-decision
+        run: |
+          OJAS_COMMIT=$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["commit"])')
+          echo "ojas_commit=${OJAS_COMMIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout pinned ojas sibling
+        uses: actions/checkout@v4
+        with:
+          repository: bharathvbcr/ojas
+          ref: ${{ steps.lock.outputs.ojas_commit }}
+          path: ojas
+
+      - name: Checkout tessl sibling
+        uses: actions/checkout@v4
+        with:
+          repository: bharathvbcr/tessl
+          path: tessl
+
+      - name: Install Rust toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: Lappi-decision
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Provision torch-free Python environment
+        working-directory: Lappi-decision
+        run: uv sync --extra dev --frozen
+
+      - name: Run portable preflight CI profile
+        working-directory: Lappi-decision
+        run: |
+          cargo run --quiet --manifest-path Cargo.toml -p qd-preflight --bin qd-train-launch -- \
+            ci --repo "$PWD" --json

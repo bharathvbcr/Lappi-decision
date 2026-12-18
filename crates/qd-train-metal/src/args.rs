@@ -166,6 +166,9 @@ pub struct TrainArgs {
     /// `--purpose parity` (Fable's ruling 3): read a parity shard set, which every other
     /// reader refuses, and refuse the training set. `None` is a training run.
     pub purpose: Option<String>,
+    /// `--preflight-attestation FILE`: signed/digest-bound preflight attestation emitted by
+    /// `qd-train-launch`. Falls back to `QD_PREFLIGHT_ATTESTATION` if omitted.
+    pub preflight_attestation: Option<PathBuf>,
 }
 
 impl TrainArgs {
@@ -289,7 +292,8 @@ pub const USAGE: &str = "qd-train-metal \
 /// The one flag that takes no value: run although ojas is not at the locked commit.
 pub const UNPINNED_OJAS: &str = "--unpinned-ojas";
 
-const TAKES_VALUE: [&str; 35] = [
+const TAKES_VALUE: [&str; 36] = [
+    "--preflight-attestation",
     "--purpose",
     "--optimizer-recipe",
     "--answer-ids",
@@ -654,6 +658,7 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
         lora,
         preflight,
         purpose,
+        preflight_attestation: get("--preflight-attestation").map(PathBuf::from),
     })
 }
 

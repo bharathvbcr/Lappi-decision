@@ -129,6 +129,7 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
             device_budget_bytes: 1 << 30,
         }),
         purpose: None,
+        preflight_attestation: None,
     }
 }
 

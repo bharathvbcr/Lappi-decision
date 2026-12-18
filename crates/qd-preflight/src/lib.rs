@@ -4,8 +4,12 @@
 //! `qd-pin` gate and `qd-train-metal`'s refusal resolve a sibling's commit through one
 //! implementation rather than two that could drift.
 
+pub mod artifacts;
+pub mod attestation;
 pub mod base_fresh;
 pub mod cite;
+pub mod cuda;
+pub mod launcher;
 pub mod parity_judge;
 pub mod pin;
 pub mod pool_policy;

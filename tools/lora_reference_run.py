@@ -98,6 +98,8 @@ from real_tokenizer_pipeline import data_rules
 from qd_data.config import DataConfig
 from qd_data.schema import NOUL_LETTER, OPTION_LETTERS
 from qd_train import lora
+from qd_train.artifacts import SHARD_PURPOSES
+from qd_train.attestation import PreflightAttestationRefusal, verify_preflight_attestation
 from qd_train.backbone import (
     BackboneContractViolation,
     linear_attention_on_reference_path,
@@ -105,7 +107,6 @@ from qd_train.backbone import (
     remap_text_tower,
 )
 from qd_train.data_access import _file_sha256, assert_path_not_held_out, open_training_data
-from qd_train.pool_rule import this_host
 from qd_train.heads import SpanPointerHead
 from qd_train.ledger import (
     SHARD_NOT_COVERED_METRIC,
@@ -115,8 +116,8 @@ from qd_train.ledger import (
     shard_coverage_state,
 )
 from qd_train.memory import ADAMW_BF16, ADAMW_FP32, CheckpointRefused, spec_from_checkpoint
+from qd_train.pool_rule import this_host
 from qd_train.run_control import RunControl, WallClockCap
-from qd_train.artifacts import SHARD_PURPOSES
 from qd_train.shards import ShardReader, assert_shard_files_trainable
 from qd_train.trainer import train_ft
 from qd_train.tristate import NotRun, Ran
@@ -194,6 +195,9 @@ class LoraRunConfig:
     #: reader refuses, and refuse the training set. ``None`` is a training-set run. Refused with
     #: the campaign pre-registration: a parity set is never a LoRA-2B registered row's data.
     purpose: str | None = None
+    #: Path to the preflight attestation JSON emitted by ``qd-train-launch`` (or via
+    #: ``QD_PREFLIGHT_ATTESTATION``).
+    preflight_attestation: Path | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -204,6 +208,7 @@ class LoraRunResult:
     checkpoint: Path
     loss_log: Path
     digests: dict[str, str | int]
+    preflight_attestation_sha256: str = ""
 
 
 def check_device_dtype(device: str, dtype: str) -> None:
@@ -451,11 +456,20 @@ def check_prereg_bound(cfg: LoraRunConfig) -> None:
     )
 
 
-def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
-    """The single entry check, before any file is opened or tensor read: device/dtype pair,
-    bounds, outputs not yet present, v6 data rules, rule 3 over every path, and the
-    pre-registration binding (``qd-prereg-bind``, run as a subprocess, last because it is the only
-    check that spawns a process). Returns the v6 ``DataConfig`` it checked with."""
+def check_preflight_attestation(cfg: LoraRunConfig) -> str:
+    """Validate the preflight attestation emitted by ``qd-train-launch`` before opening tensors."""
+    try:
+        return verify_preflight_attestation(
+            cfg.preflight_attestation,
+            expected_trainer="lora_reference_run",
+            manifest_path=cfg.manifest,
+            shard_dir=cfg.out / "shards" / "train",
+        ).attestation_sha256
+    except PreflightAttestationRefusal as exc:
+        raise LoraDriverRefusal(f"preflight attestation refused: {exc}") from exc
+
+
+def _validate_inputs_with_attestation(cfg: LoraRunConfig) -> tuple[DataConfig, str]:
     check_device_dtype(cfg.device, cfg.dtype)
     check_prereg_admits_device(cfg)
     check_bounds(cfg)
@@ -463,12 +477,22 @@ def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
     config = check_data_rules(cfg.data_config if cfg.data_config is not None else DataConfig())
     check_not_held_out(cfg, config)
     check_prereg_bound(cfg)
+    attestation_sha256 = check_preflight_attestation(cfg)
+    return config, attestation_sha256
+
+
+def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
+    """The single entry check, before any file is opened or tensor read: device/dtype pair,
+    bounds, outputs not yet present, v6 data rules, rule 3 over every path, the
+    pre-registration binding (``qd-prereg-bind``), and the preflight attestation. Returns the
+    v6 ``DataConfig`` it checked with."""
+    config, _attestation_sha256 = _validate_inputs_with_attestation(cfg)
     return config
 
 
 def run(cfg: LoraRunConfig) -> LoraRunResult:
     """Run the reference arm once. See the module docstring."""
-    config = validate_inputs(cfg)
+    config, attestation_sha256 = _validate_inputs_with_attestation(cfg)
     if cfg.device == "cpu":
         # Bit-identical reruns on the CPU pin (the reference's whole point).
         torch.use_deterministic_algorithms(True)
@@ -581,6 +605,7 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         "plan_seed": plan_seed,
         "train_shard_hash": reader.header.shard_hash(),
         "train_manifest_sha256": manifest_sha256,
+        "preflight_attestation_sha256": attestation_sha256,
     }
 
     # --- ledger -------------------------------------------------------------------------------
@@ -712,6 +737,7 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
         checkpoint=cfg.checkpoint,
         loss_log=cfg.loss_log,
         digests=digests,
+        preflight_attestation_sha256=attestation_sha256,
     )
 
 
@@ -746,6 +772,9 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
     p.add_argument("--purpose", choices=list(SHARD_PURPOSES[1:]), default=None,
                    help="read a purpose-marked shard set (Fable's ruling 3), which every other "
                         "reader refuses; refused with the campaign pre-registration")
+    p.add_argument("--preflight-attestation", type=Path, default=None,
+                   help="path to the preflight attestation JSON emitted by qd-train-launch "
+                        "(or set QD_PREFLIGHT_ATTESTATION)")
     a = p.parse_args(argv)
     return LoraRunConfig(
         out=a.out, backbone=a.backbone, tokenizer_json=a.tokenizer_json,
@@ -756,6 +785,7 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
         wall_clock_cap_s=a.wall_clock_cap_s, batch_tokens=a.batch_tokens,
         expect_rev=a.expect_rev, expect_base_sha256=a.expect_base_sha256, tag=a.tag,
         prereg_bind_bin=a.prereg_bind_bin, prereg=a.prereg, purpose=a.purpose,
+        preflight_attestation=a.preflight_attestation,
     )
 
 

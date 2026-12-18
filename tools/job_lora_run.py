@@ -1451,6 +1451,7 @@ class RunConfig:
     adapter_sha256: str | None = None
     reference_vec: Path | None = None
     prior_ledger: Path | None = None
+    preflight_attestation: Path | None = None
 
 
 def check_config(cfg: RunConfig, reg: Registration, adm: RowsAdmission) -> list[str]:
@@ -1688,6 +1689,55 @@ def refuse_held_out_paths(*paths: Path) -> None:
             ) from exc
 
 
+def admit_training_doors(rows_dir: Path, *, repo_root: Path = REPO) -> None:
+    """Route ``rows_dir`` through ``open_training_data`` and ``assert_shard_trainable``.
+
+    Called after preflight attestation validation so the manifest and shard doors enforce Rule 3
+    and provenance invariants before any training tensors are opened.
+    """
+    from qd_data.config import DataConfig
+    from qd_data.errors import HeldOutViolation
+    from qd_train.artifacts import ShardContractViolation, ShardHeader, assert_shard_trainable
+    from qd_train.data_access import open_training_data
+    from qd_train.pool_rule import this_host
+
+    config = DataConfig()
+    refuse_held_out_paths(rows_dir)
+
+    manifest_path = Path(rows_dir) / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise JobLoraRefusal(f"{manifest_path}: unreadable manifest ({exc})") from exc
+        if isinstance(raw, dict) and "entries" in raw:
+            try:
+                open_training_data(
+                    manifest_path, config=config, repo_root=repo_root, run_target=this_host()
+                )
+            except (HeldOutViolation, ValueError) as exc:
+                raise JobLoraRefusal(
+                    f"{manifest_path}: open_training_data refused ({exc})"
+                ) from exc
+
+    for candidate in (Path(rows_dir), Path(rows_dir) / "shards" / "train"):
+        header_path = candidate / "header.json"
+        if header_path.is_file():
+            try:
+                header = ShardHeader.from_json(json.loads(header_path.read_text(encoding="utf-8")))
+                assert_shard_trainable(header, config=config, path=candidate, repo_root=repo_root)
+            except (
+                OSError,
+                json.JSONDecodeError,
+                ValueError,
+                HeldOutViolation,
+                ShardContractViolation,
+            ) as exc:
+                raise JobLoraRefusal(
+                    f"{candidate}: assert_shard_trainable refused ({exc})"
+                ) from exc
+
+
 def check_out_fresh(out: Path) -> None:
     for name in ("loss-log.jsonl", "loss-log.jsonl.partial", "vec.f32", "logits.f32", "index.json"):
         if os.path.lexists(Path(out) / name):
@@ -1755,7 +1805,13 @@ def environment(device: str) -> dict[str, Any]:
 
 
 def base_row(
-    cfg: RunConfig, reg: Registration, adm: RowsAdmission, kind: str, departures: list[str]
+    cfg: RunConfig,
+    reg: Registration,
+    adm: RowsAdmission,
+    kind: str,
+    departures: list[str],
+    *,
+    preflight_attestation_sha256: str = "",
 ) -> dict[str, Any]:
     b = reg.binding
     reasons = [
@@ -1773,6 +1829,7 @@ def base_row(
         "exception": b.exception if adm.scope in b.in_force_scopes else None,
         "registration": {"path": b.rel, "sha256": reg.sha256, "name": b.name},
         "rows_manifest_sha256": adm.manifest_sha256,
+        "preflight_attestation_sha256": preflight_attestation_sha256,
         "rows_scope": adm.scope,
         "rows": adm.manifest["counts"],
         "rows_files": adm.manifest["files"],
@@ -1792,8 +1849,22 @@ def run(
     cfg: RunConfig, *, spec_from_checkpoint: Callable[[Path], Any] | None = None
 ) -> dict[str, Any]:
     """Admit, then run one mode. Returns the terminal row."""
+    from qd_train.attestation import PreflightAttestationRefusal, verify_preflight_attestation
+
+    try:
+        attestation = verify_preflight_attestation(
+            cfg.preflight_attestation,
+            expected_trainer="job_lora_run",
+            manifest_path=cfg.rows_dir / "manifest.json",
+            shard_dir=cfg.rows_dir,
+        )
+        attestation_sha256 = attestation.attestation_sha256
+    except PreflightAttestationRefusal as exc:
+        raise JobLoraRefusal(f"preflight attestation refused: {exc}") from exc
+
     if cfg.mode == "train":
         refuse_held_out_paths(cfg.rows_dir, cfg.out, *(p for p in [cfg.prior_ledger] if p))
+        admit_training_doors(cfg.rows_dir)
     reg = load_registration(cfg.registration)
     adm = admit_rows(cfg.rows_dir, reg)
     departures = check_config(cfg, reg, adm)
@@ -1809,7 +1880,9 @@ def run(
     kind = f"{reg.binding.kind_prefix}-{cfg.mode}"
     ledger = cfg.out / "ledger.jsonl"
     cfg.out.mkdir(parents=True, exist_ok=True)
-    head = base_row(cfg, reg, adm, kind, departures)
+    head = base_row(
+        cfg, reg, adm, kind, departures, preflight_attestation_sha256=attestation_sha256
+    )
     run_id = str(uuid.uuid4())
     t0 = time.monotonic()
     started = {
@@ -2047,6 +2120,11 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--prior-ledger", type=Path, default=None,
         help="quick2 seeds 1 and 2: the ledger holding the prior seeds and the projection",
     )
+    p.add_argument(
+        "--preflight-attestation", type=Path, default=None,
+        help="path to the preflight attestation JSON emitted by qd-train-launch "
+        "(or set QD_PREFLIGHT_ATTESTATION)",
+    )
     return p.parse_args(argv)
 
 
@@ -2105,6 +2183,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         adapter_sha256=a.adapter_sha256,
         reference_vec=a.reference_vec,
         prior_ledger=a.prior_ledger,
+        preflight_attestation=a.preflight_attestation,
     )
     row = run(cfg)
     print(json.dumps(row, indent=2, sort_keys=True))

@@ -23,6 +23,7 @@ set -uo pipefail
 
 PY=/home/ubuntu/qd-venv/bin/python
 TOOL=/home/ubuntu/qwen-decision/tools/rung0_real_run.py
+LAUNCHER=${QD_TRAIN_LAUNCH:-qd-train-launch}
 CACHE=/home/ubuntu/control-cache
 REV=0632f693d3b765b726499e7b4bf19c67959b75cb
 
@@ -30,7 +31,8 @@ run_arm() {
   local tag="$1" corpus="$2" source="$3" ledger="$4"
   local log=/home/ubuntu/fourway-"$tag".log
   echo "######## $tag  corpus=$corpus  context-source=$source  started $(date -u +%FT%TZ) ########" > "$log"
-  "$PY" -u "$TOOL" \
+  "$LAUNCHER" train --trainer rung0_real_run --shard-dir "$corpus" --manifest "$corpus"/manifest.json -- \
+    "$PY" -u "$TOOL" \
     --examples "$corpus"/examples.jsonl \
     --manifest-in "$corpus"/manifest.json \
     --rev "$REV" \
