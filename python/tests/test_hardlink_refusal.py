@@ -55,7 +55,7 @@ def _pool_file(snap, name: str = "rows.jsonl") -> Path:
 
 def test_control_single_name_files_are_admitted_and_count_one(train_shards) -> None:
     snap, out, _ = train_shards
-    ShardReader(out, config=snap.config, repo_root=snap.root)
+    ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     pool = _pool_file(snap)
     assert check_training_path(pool, config=snap.config, repo_root=snap.root).count == 1
 
@@ -93,7 +93,7 @@ def test_a_shard_member_hardlinked_to_held_out_data_is_refused_by_the_sweep(trai
     with pytest.raises(HeldOutViolation, match="st_nlink = 2"):
         assert_shard_files_trainable(out, config=snap.config, repo_root=snap.root)
     with pytest.raises(HeldOutViolation, match="st_nlink = 2"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 def test_a_training_side_twin_pair_is_admitted_and_counted(train_shards) -> None:

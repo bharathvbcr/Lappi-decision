@@ -126,8 +126,8 @@ def test_an_attestation_without_a_corpus_object_is_refused(
 def test_a_list_from_a_scan_without_the_exact_short_tier_is_refused(
     tmp_path: Path, exact: object,
 ) -> None:
-    """Owner ruling 2026-10-19 (Fable Q22 (b)) + exact-short-v2: a scan blind to targets under
-    n words or not promoting qualifying embedded short targets is refused."""
+    """A scan blind to targets under n words or using the superseded exact-short-v1 rule
+    cannot satisfy the unified code-aware gate."""
     listed = _listed(tmp_path, UNBOUNDED)
     att = json.loads((tmp_path / ATTESTATION_NAME).read_text(encoding="utf-8"))
     if exact is None:
@@ -136,4 +136,14 @@ def test_a_list_from_a_scan_without_the_exact_short_tier_is_refused(
         att["exact_short"] = exact
     (tmp_path / ATTESTATION_NAME).write_text(json.dumps(att), encoding="utf-8")
     with pytest.raises(ExclusionRefusal, match=f"{EXACT_SHORT_RULE_NAME} tier"):
+        read_exclusions(listed, corpus=UNBOUNDED)
+
+
+def test_old_v2_attestation_is_refused(tmp_path: Path) -> None:
+    """Old v6 / version-2 attestations cannot satisfy the version-3 code-aware gate."""
+    listed = _listed(tmp_path, UNBOUNDED)
+    att = json.loads((tmp_path / ATTESTATION_NAME).read_text(encoding="utf-8"))
+    att["version"] = 2
+    (tmp_path / ATTESTATION_NAME).write_text(json.dumps(att), encoding="utf-8")
+    with pytest.raises(ExclusionRefusal, match="version"):
         read_exclusions(listed, corpus=UNBOUNDED)

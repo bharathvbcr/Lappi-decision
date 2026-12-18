@@ -67,17 +67,36 @@ pub const POLICY: [(&str, Tier); 27] = [
 ];
 
 /// `qd_data.licences._ALIASES`.
-pub const ALIASES: [(&str, &str); 10] = [
+pub const ALIASES: [(&str, &str); 26] = [
+    ("3-clause bsd license", "bsd-3-clause"),
     ("apache 2.0", "apache-2.0"),
+    ("apache license 2.0", "apache-2.0"),
     ("apache-2", "apache-2.0"),
     ("apache2.0", "apache-2.0"),
+    ("bsd 2-clause \"simplified\" license", "bsd-2-clause"),
+    ("bsd 2-clause license", "bsd-2-clause"),
+    ("bsd 3-clause", "bsd-3-clause"),
+    (
+        "bsd 3-clause \"new\" or \"revised\" license",
+        "bsd-3-clause",
+    ),
+    ("bsd 3-clause license", "bsd-3-clause"),
+    ("bsd license (3 clause)", "bsd-3-clause"),
     ("bsd-2", "bsd-2-clause"),
+    ("bsd-2 license", "bsd-2-clause"),
     ("bsd-3", "bsd-3-clause"),
+    ("bsd-3 clause", "bsd-3-clause"),
     ("cc0", "cc0-1.0"),
+    ("cc0 1.0 universal", "cc0-1.0"),
     ("cc-0", "cc0-1.0"),
+    ("creative commons zero v1.0 universal", "cc0-1.0"),
+    ("isc license", "isc"),
     ("mit license", "mit"),
-    ("the unlicense", "unlicense"),
+    ("modified bsd license", "bsd-3-clause"),
+    ("new bsd license", "bsd-3-clause"),
     ("public domain", "cc0-1.0"),
+    ("revised bsd license", "bsd-3-clause"),
+    ("the unlicense", "unlicense"),
 ];
 
 /// Dataset-level licences this conversion states but `qd_data.licences` has not registered.
@@ -193,11 +212,29 @@ mod tests {
     fn aliases_and_whitespace_are_python_s_and_no_more() {
         assert_eq!(classify("  MIT   License "), ("mit".to_owned(), A));
         assert_eq!(classify("The Unlicense"), ("unlicense".to_owned(), A));
-        // Not a Python alias, so not one here: a human registers it, the mirror follows.
+        // SWE-rebench permissive display names registered in qd_data.licences and mirrored here.
+        assert_eq!(classify("Apache License 2.0"), ("apache-2.0".to_owned(), A));
+        assert_eq!(
+            classify("BSD 3-Clause \"New\" or \"Revised\" License"),
+            ("bsd-3-clause".to_owned(), A)
+        );
+        assert_eq!(
+            classify("BSD 2-Clause \"Simplified\" License"),
+            ("bsd-2-clause".to_owned(), A)
+        );
+        assert_eq!(classify("ISC License"), ("isc".to_owned(), A));
+        assert_eq!(
+            classify("Creative Commons Zero v1.0 Universal"),
+            ("cc0-1.0".to_owned(), A)
+        );
+        // Ambiguous, 4-clause, copyleft, or unaliased names remain needs_human_call.
         assert_eq!(classify("MIT License (Expat)").1, H);
-        assert_eq!(classify("BSD 3-Clause \"New\" or \"Revised\" License").1, H);
         assert_eq!(classify("BSD License").1, H);
-        assert_eq!(classify("Apache License 2.0").1, H);
+        assert_eq!(
+            classify("BSD 4-Clause \"Original\" or \"Old\" License").1,
+            H
+        );
+        assert_eq!(classify("Mozilla Public License 2.0").1, H);
     }
 
     #[test]

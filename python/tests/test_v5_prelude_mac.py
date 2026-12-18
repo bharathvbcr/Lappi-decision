@@ -111,7 +111,11 @@ def _run(corpus, argv: list[str], mp: pytest.MonkeyPatch, **kw) -> dict:  # noqa
 
 def _reader(corpus) -> ShardReader:  # noqa: F811
     return ShardReader(
-        corpus.out / "shards" / "train", config=DataConfig(), repo_root=corpus.out, expect_rev=REV
+        corpus.out / "shards" / "train",
+        manifest=corpus.out / "data" / "pool" / "train.json",
+        config=DataConfig(),
+        repo_root=corpus.out,
+        expect_rev=REV,
     )
 
 

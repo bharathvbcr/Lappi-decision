@@ -99,18 +99,17 @@ pub fn normalize_code_lexical(text: &str) -> String {
         // 5. Triple-quoted strings (`"""..."""`, `'''...'''`), double-quoted (`"..."`),
         //    backtick strings (`` `...` ``), and single-quoted (`'...'` when not an apostrophe
         //    or Rust lifetime).
-        if b == b'"'
+        if (b == b'"'
             || b == b'`'
             || (b == b'\''
                 && !last_char.is_some_and(is_word_char)
-                && !is_rust_lifetime(bytes, i, last_char))
+                && !is_rust_lifetime(bytes, i, last_char)))
+            && let Some(after) = consume_string_literal(bytes, i, b)
         {
-            if let Some(after) = consume_string_literal(bytes, i, b) {
-                push_token(&mut out, "STR");
-                last_char = Some(' ');
-                i = after;
-                continue;
-            }
+            push_token(&mut out, "STR");
+            last_char = Some(' ');
+            i = after;
+            continue;
         }
 
         // 6. Standalone ASCII numeric literals (not part of an identifier like `idx2`).
@@ -178,7 +177,7 @@ fn python_string_prefix_end(bytes: &[u8], i: usize) -> Option<usize> {
     if i + 2 < bytes.len()
         && is_prefix(bytes[i])
         && is_prefix(bytes[i + 1])
-        && bytes[i].to_ascii_lowercase() != bytes[i + 1].to_ascii_lowercase()
+        && !bytes[i].eq_ignore_ascii_case(&bytes[i + 1])
         && matches!(bytes[i + 2], b'"' | b'\'')
     {
         return Some(i + 2);
@@ -203,11 +202,7 @@ fn consume_string_literal(bytes: &[u8], start: usize, quote: u8) -> Option<usize
                 i += 2;
                 continue;
             }
-            if i + 2 < len
-                && bytes[i] == quote
-                && bytes[i + 1] == quote
-                && bytes[i + 2] == quote
-            {
+            if i + 2 < len && bytes[i] == quote && bytes[i + 1] == quote && bytes[i + 2] == quote {
                 return Some(i + 3);
             }
             i += 1;
@@ -315,7 +310,8 @@ mod tests {
 
     #[test]
     fn strips_line_and_block_comments_and_collapses_whitespace() {
-        let code = "fn add(a: i32, /* inline */ b: i32) -> i32 {\n    // compute sum\n    a + b\n}\n";
+        let code =
+            "fn add(a: i32, /* inline */ b: i32) -> i32 {\n    // compute sum\n    a + b\n}\n";
         assert_eq!(
             normalize_code_lexical(code),
             "fn add(a: i32, b: i32) -> i32 { a + b }"

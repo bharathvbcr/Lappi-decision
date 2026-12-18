@@ -59,12 +59,12 @@ use std::sync::Mutex;
 
 use crate::blake2b::Keyed;
 use crate::code_norm::{LEXICAL_NORM_RULE, LEXICAL_NORM_VERSION, normalize_code_lexical};
-use crate::exact_short::{EXACT_SHORT_RULE, ShortTargets};
+use crate::exact_short::{EXACT_SHORT_RULE, ShortTargets, code_tokens, token_kgrams};
 use crate::pyunicode;
 use crate::sha256::{Sha256, sha256_hex};
 use crate::wire::Cursor;
 
-pub const INPUT_MAGIC: &[u8; 8] = b"QDPCTIN1";
+pub const INPUT_MAGIC: &[u8; 8] = b"QDPCTIN2";
 /// A full v5 request is every rendered train, val and held-out slot: a few GB of text.
 pub const MAX_INPUT_BYTES: u64 = 32 << 30;
 /// `qd_train.replay.MAX_ROWS_PER_SIDE`: rows per set.
@@ -76,7 +76,7 @@ pub const MAX_SETS: u32 = 64;
 pub const MAX_CHECKS: u32 = 64;
 /// One string's bytes; a rendered prompt is at most a few hundred kilobytes.
 pub const MAX_STR_BYTES: u32 = 64 << 20;
-pub const ATTESTATION_VERSION: u32 = 2;
+pub const ATTESTATION_VERSION: u32 = 3;
 pub const PAIRS_NAME: &str = "pairs.tsv";
 pub const EXCLUSIONS_NAME: &str = "exclusions.txt";
 pub const ATTESTATION_NAME: &str = "attestation.json";
@@ -119,15 +119,14 @@ pub struct Row<'b> {
 #[derive(Debug)]
 pub struct Request<'b> {
     pub n: usize,
+    pub code_k: usize,
     pub threshold: f64,
     pub corpus: &'b str,
     pub export: &'b str,
     /// The corpus object's `decisions_pool_same_family_not_enforced`, or empty (module doc).
     pub same_family_not_enforced: Vec<String>,
-    /// Whether the exact-short tier ([`crate::exact_short`]) runs: true for every parsed request
-    /// (the builder's scan, owner ruling 2026-10-19). The decision-pool decontamination
-    /// (`crate::pool`) clears it: its candidates and its manifests are the n-gram rule's, and
-    /// the ruling is about the LoRA-2B train set, not the pool builders.
+    /// Whether the unified short-target and code k-gram tier ([`crate::exact_short`]) runs.
+    /// Enabled by default for every parsed request, including pool builders and replay.
     pub exact_short: bool,
     pub checks: Vec<Check>,
     pub set_names: Vec<&'b str>,
@@ -228,6 +227,10 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
     let n = c.u32("n")?;
     if !(1..=MAX_N).contains(&n) {
         return Err(format!("n {n} is outside 1..={MAX_N}"));
+    }
+    let code_k = c.u32("code_k")?;
+    if !(1..=MAX_N).contains(&code_k) {
+        return Err(format!("code_k {code_k} is outside 1..={MAX_N}"));
     }
     let raw = c.take(8, "threshold")?;
     let threshold = f64::from_le_bytes(buf[raw].try_into().map_err(|_| "threshold")?);
@@ -368,6 +371,7 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
     }
     Ok(Request {
         n: n as usize,
+        code_k: code_k as usize,
         threshold,
         corpus,
         export,
@@ -400,29 +404,23 @@ impl Hasher for PassThrough {
 
 type GramMap<V> = HashMap<u64, V, BuildHasherDefault<PassThrough>>;
 
-/// `word_ngrams(text, n)`: the distinct n-gram digests, sorted. Each digest is the 8-byte
-/// BLAKE2b read big-endian, a bijection of the oracle's `bytes`.
+/// Code-aware n-grams of `text`: strips unified-diff markers and comments, keeps operators and
+/// punctuation tokens for code inputs, and falls back to lowercased Unicode `\w+` words for prose
+/// so prose punctuation variations do not drop n-gram recall. Returns distinct sorted 64-bit
+/// BLAKE2b digests.
 pub fn word_ngrams(text: &str, n: usize, hasher: &Keyed) -> Result<Vec<u64>, String> {
-    let lowered = pyunicode::lower(text);
-    let words = pyunicode::words(&lowered);
-    if words.len() < n {
-        return Ok(Vec::new());
+    let tokens = code_tokens(text);
+    if crate::exact_short::has_code_operator(&tokens) {
+        token_kgrams(&tokens, n, hasher)
+    } else {
+        let stripped = crate::exact_short::strip_diff_and_comments(text);
+        let lowered = pyunicode::lower(&stripped);
+        let words: Vec<String> = pyunicode::words(&lowered)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        token_kgrams(&words, n, hasher)
     }
-    let mut out = Vec::with_capacity(words.len() + 1 - n);
-    let mut joined = String::new();
-    for window in words.windows(n) {
-        joined.clear();
-        for (i, w) in window.iter().enumerate() {
-            if i > 0 {
-                joined.push(' ');
-            }
-            joined.push_str(w);
-        }
-        out.push(hasher.u64_be(joined.as_bytes())?);
-    }
-    out.sort_unstable();
-    out.dedup();
-    Ok(out)
 }
 
 /// Lexical-normalized word n-grams: runs pure-Rust [`normalize_code_lexical`] (stripping
@@ -637,80 +635,104 @@ impl Request<'_> {
             }
             let grams = per_row(rows, self.n, threads)?;
             let checkable: Vec<usize> = (0..rows.len()).filter(|&i| !grams[i].is_empty()).collect();
-            if checkable.is_empty() {
+            let shorts = ShortTargets::build_with_code_k(
+                rows.iter().enumerate().map(|(i, r)| (i, r.text)),
+                self.n,
+                self.code_k,
+            );
+            if checkable.is_empty() && (!self.exact_short || shorts.is_empty()) {
                 return Err(format!(
-                    "target set {name}: none of its {} rows has {} words, so no source row can \
-                     ever match it and a planted copy of each was not found; a scan of it \
-                     reports zero hits whatever the corpus holds",
+                    "target set {name}: none of its {} rows has {} tokens (or a checkable short \
+                     target), so no source row can ever match it and a planted copy of each was \
+                     not found; a scan of it reports zero hits whatever the corpus holds",
                     rows.len(),
                     self.n
                 ));
             }
-            // An even stride over the checkable rows, so a long set is sampled across its whole
-            // key range rather than at its head.
-            let planted: Vec<Row<'_>> = if checkable.len() <= CONTROL_MAX_ROWS {
-                checkable.iter().map(|&i| rows[i].clone()).collect()
-            } else {
-                (0..CONTROL_MAX_ROWS)
-                    .map(|k| rows[checkable[k * checkable.len() / CONTROL_MAX_ROWS]].clone())
-                    .collect()
-            };
-            let control = Request {
-                n: self.n,
-                threshold: self.threshold,
-                corpus: self.corpus,
-                export: self.export,
-                same_family_not_enforced: Vec::new(),
-                exact_short: false,
-                checks: Vec::new(),
-                set_names: vec!["positive-control", name],
-                scans: vec![Scan {
-                    source: 0,
-                    target: 1,
-                    enforced: true,
-                }],
-                sets: vec![planted.clone(), rows.clone()],
-            };
-            let found = control.scan_unguarded(threads)?;
-            let mut hit: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-            for p in &found.pairs {
-                let copy = control.sets[0][p.source_row].key;
-                if copy == control.sets[1][p.target_row].key {
-                    hit.insert(copy);
-                }
-            }
-            if hit.len() != planted.len() {
-                let missed: Vec<&str> = planted
-                    .iter()
-                    .map(|r| r.key)
-                    .filter(|k| !hit.contains(k))
-                    .take(8)
-                    .collect();
-                return Err(format!(
-                    "target set {name}: {} of {} planted copies were not found by their own row \
-                     (n {}, threshold {}); first missed: {missed:?}",
-                    planted.len() - hit.len(),
-                    planted.len(),
-                    self.n,
-                    self.threshold
-                ));
-            }
-            // The exact-short tier's own control: one planted copy per distinct short target
-            // text must be found as its own row, or a zero count of exact hits says nothing.
-            let shorts =
-                ShortTargets::build(rows.iter().enumerate().map(|(i, r)| (i, r.text)), self.n);
-            let (mut short_planted, mut short_hit) = (0, 0);
-            if self.exact_short && !shorts.is_empty() {
-                let firsts: Vec<usize> = shorts.iter().map(|(_, ix)| ix[0]).collect();
-                let copies: Vec<Row<'_>> = if firsts.len() <= CONTROL_MAX_ROWS {
-                    firsts.iter().map(|&i| rows[i].clone()).collect()
+            let (mut planted_len, mut hit_len) = (0usize, 0usize);
+            if !checkable.is_empty() {
+                // An even stride over the checkable rows, so a long set is sampled across its whole
+                // key range rather than at its head.
+                let planted: Vec<Row<'_>> = if checkable.len() <= CONTROL_MAX_ROWS {
+                    checkable.iter().map(|&i| rows[i].clone()).collect()
                 } else {
                     (0..CONTROL_MAX_ROWS)
-                        .map(|k| rows[firsts[k * firsts.len() / CONTROL_MAX_ROWS]].clone())
+                        .map(|k| rows[checkable[k * checkable.len() / CONTROL_MAX_ROWS]].clone())
                         .collect()
                 };
                 let control = Request {
                     n: self.n,
+                    code_k: self.code_k,
+                    threshold: self.threshold,
+                    corpus: self.corpus,
+                    export: self.export,
+                    same_family_not_enforced: Vec::new(),
+                    exact_short: false,
+                    checks: Vec::new(),
+                    set_names: vec!["positive-control", name],
+                    scans: vec![Scan {
+                        source: 0,
+                        target: 1,
+                        enforced: true,
+                    }],
+                    sets: vec![planted.clone(), rows.clone()],
+                };
+                let found = control.scan_unguarded(threads)?;
+                let mut hit: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
+                for p in &found.pairs {
+                    let copy = control.sets[0][p.source_row].key;
+                    if copy == control.sets[1][p.target_row].key {
+                        hit.insert(copy);
+                    }
+                }
+                if hit.len() != planted.len() {
+                    let missed: Vec<&str> = planted
+                        .iter()
+                        .map(|r| r.key)
+                        .filter(|k| !hit.contains(k))
+                        .take(8)
+                        .collect();
+                    return Err(format!(
+                        "target set {name}: {} of {} planted copies were not found by their own \
+                         row (n {}, threshold {}); first missed: {missed:?}",
+                        planted.len() - hit.len(),
+                        planted.len(),
+                        self.n,
+                        self.threshold
+                    ));
+                }
+                planted_len = planted.len();
+                hit_len = hit.len();
+            }
+            // The short-target + code k-gram tier's own control: one planted copy per distinct
+            // short target text (embedded inside a wrapper) must be found as its own row.
+            let (mut short_planted, mut short_hit) = (0, 0);
+            if self.exact_short && !shorts.is_empty() {
+                let firsts: Vec<usize> = shorts.iter().map(|(_, ix)| ix[0]).collect();
+                let selected: Vec<usize> = if firsts.len() <= CONTROL_MAX_ROWS {
+                    firsts
+                } else {
+                    (0..CONTROL_MAX_ROWS)
+                        .map(|k| firsts[k * firsts.len() / CONTROL_MAX_ROWS])
+                        .collect()
+                };
+                let wrapped: Vec<String> = selected
+                    .iter()
+                    .map(|&i| format!("// wrapper before\n{}\n// wrapper after", rows[i].text))
+                    .collect();
+                let copies: Vec<Row<'_>> = selected
+                    .iter()
+                    .zip(&wrapped)
+                    .map(|(&i, text)| Row {
+                        key: rows[i].key,
+                        identity: rows[i].identity,
+                        family: rows[i].family,
+                        text: text.as_str(),
+                    })
+                    .collect();
+                let control = Request {
+                    n: self.n,
+                    code_k: self.code_k,
                     threshold: self.threshold,
                     corpus: self.corpus,
                     export: self.export,
@@ -749,86 +771,13 @@ impl Request<'_> {
                 }
                 short_planted = copies.len();
                 short_hit = got.len();
-
-                // Embedded short-target positive control: qualifying short targets embedded
-                // as one line inside a longer row must also be detected and hit.
-                let embedded_firsts: Vec<usize> =
-                    shorts.qualifying_embedded_iter().map(|(_, ix)| ix[0]).collect();
-                if !embedded_firsts.is_empty() {
-                    let embedded_sample: Vec<usize> = if embedded_firsts.len() <= CONTROL_MAX_ROWS {
-                        embedded_firsts
-                    } else {
-                        (0..CONTROL_MAX_ROWS)
-                            .map(|k| embedded_firsts[k * embedded_firsts.len() / CONTROL_MAX_ROWS])
-                            .collect()
-                    };
-                    let wrapped_texts: Vec<String> = embedded_sample
-                        .iter()
-                        .map(|&i| {
-                            format!(
-                                "positive control prefix line\n\n{}\n\npositive control suffix line",
-                                rows[i].text
-                            )
-                        })
-                        .collect();
-                    let embedded_copies: Vec<Row<'_>> = embedded_sample
-                        .iter()
-                        .zip(&wrapped_texts)
-                        .map(|(&i, wrapped)| Row {
-                            key: rows[i].key,
-                            identity: rows[i].identity,
-                            family: rows[i].family,
-                            text: wrapped.as_str(),
-                        })
-                        .collect();
-                    let embedded_control = Request {
-                        n: self.n,
-                        threshold: self.threshold,
-                        corpus: self.corpus,
-                        export: self.export,
-                        same_family_not_enforced: Vec::new(),
-                        exact_short: true,
-                        checks: Vec::new(),
-                        set_names: vec!["positive-control-embedded-short", name],
-                        scans: vec![Scan {
-                            source: 0,
-                            target: 1,
-                            enforced: true,
-                        }],
-                        sets: vec![embedded_copies.clone(), rows.clone()],
-                    };
-                    let embedded_found = embedded_control.scan_unguarded(threads)?;
-                    let mut embedded_got: std::collections::BTreeSet<&str> =
-                        std::collections::BTreeSet::new();
-                    for p in &embedded_found.pairs {
-                        let copy = embedded_control.sets[0][p.source_row].key;
-                        if copy == embedded_control.sets[1][p.target_row].key {
-                            embedded_got.insert(copy);
-                        }
-                    }
-                    if embedded_got.len() != embedded_copies.len() {
-                        let missed: Vec<&str> = embedded_copies
-                            .iter()
-                            .map(|r| r.key)
-                            .filter(|k| !embedded_got.contains(k))
-                            .take(8)
-                            .collect();
-                        return Err(format!(
-                            "target set {name}: {} of {} planted embedded short-target copies \
-                             were not found by their own row (exact-short embedded tier); first \
-                             missed: {missed:?}",
-                            embedded_copies.len() - embedded_got.len(),
-                            embedded_copies.len()
-                        ));
-                    }
-                }
             }
             out.push(Control {
                 target_set: name.to_owned(),
                 rows: rows.len(),
                 checkable: checkable.len(),
-                planted: planted.len(),
-                hit: hit.len(),
+                planted: planted_len,
+                hit: hit_len,
                 short_planted,
                 short_hit,
             });
@@ -849,14 +798,17 @@ impl Request<'_> {
             indexes.insert(t, build_index(&self.sets[t], self.n, threads)?);
             norm_indexes.insert(t, build_norm_index(&self.sets[t], self.n, threads)?);
         }
-        // The exact-short tier's targets: matches both whole-text short rows and qualifying
-        // embedded short-target lines inside longer rows (`crate::exact_short`).
+        // The unified short-target + short code k-gram tier (`crate::exact_short`): runs on
+        // EVERY source row (both short rows and longer files where a short patch is embedded).
         let shorts: BTreeMap<usize, ShortTargets> = targets
             .iter()
             .map(|&t| {
                 let rows = self.sets[t].iter().enumerate().map(|(i, r)| (i, r.text));
                 if self.exact_short {
-                    (t, ShortTargets::build(rows, self.n))
+                    (
+                        t,
+                        ShortTargets::build_with_code_k(rows, self.n, self.code_k),
+                    )
                 } else {
                     (t, ShortTargets::default())
                 }
@@ -878,7 +830,7 @@ impl Request<'_> {
             let mut chunks: Vec<Vec<Pair>> = vec![Vec::new(); rows.len().div_ceil(CHUNK_ROWS)];
             let items: Vec<(usize, &mut Vec<Pair>)> = chunks.iter_mut().enumerate().collect();
             let threshold = self.threshold;
-            let exact_short = self.exact_short;
+            let run_exact_short = self.exact_short;
             let indexes = &indexes;
             let norm_indexes = &norm_indexes;
             let shorts = &shorts;
@@ -896,7 +848,7 @@ impl Request<'_> {
                     let ng = &norm_grams[r];
                     for &(scan_i, scan) in scans {
                         merged.clear();
-                        // 1. Raw word n-gram containment (preserves exact oracle counts).
+                        // 1. Raw code-aware / word n-gram containment.
                         if !g.is_empty() {
                             let index = &indexes[&scan.target];
                             counts.clear();
@@ -908,9 +860,9 @@ impl Request<'_> {
                                 }
                             }
                             for (&t, &c) in &counts {
-                                let size = index.size[t as usize];
-                                if f64::from(c) / f64::from(size) >= threshold {
-                                    merged.insert(t as usize, (c, size));
+                                let denom = index.size[t as usize];
+                                if f64::from(c) / f64::from(denom) >= threshold {
+                                    merged.insert(t as usize, (c, denom));
                                 }
                             }
                         }
@@ -926,25 +878,34 @@ impl Request<'_> {
                                 }
                             }
                             for (&t, &c) in &norm_counts {
-                                let size = nindex.size[t as usize];
-                                if f64::from(c) / f64::from(size) >= threshold {
-                                    merged.entry(t as usize).or_insert((c, size));
+                                let denom = nindex.size[t as usize];
+                                if f64::from(c) / f64::from(denom) >= threshold {
+                                    merged.entry(t as usize).or_insert((c, denom));
                                 }
                             }
                         }
-                        // 3. Exact-short tier: whole-text and qualifying embedded short targets.
-                        if exact_short {
-                            for t in shorts[&scan.target].matching_rows(rows[r].text) {
-                                merged.entry(t).or_insert((0, 0));
+                        // 3. Unified short-target + short code k-gram tier.
+                        if run_exact_short {
+                            for (t, shared, denom) in
+                                shorts[&scan.target].match_rows(rows[r].text, threshold)
+                            {
+                                merged
+                                    .entry(t)
+                                    .and_modify(|e| {
+                                        if e.1 == 0 && denom > 0 {
+                                            *e = (shared, denom);
+                                        }
+                                    })
+                                    .or_insert((shared, denom));
                             }
                         }
-                        // Target rows are in key order, so BTreeMap iteration is deterministic.
-                        out.extend(merged.iter().map(|(&t, &(shared, target_ngrams))| Pair {
+                        // BTreeMap iterates in ascending target_row order (= target key order).
+                        out.extend(merged.iter().map(|(&t, &(c, d))| Pair {
                             scan: scan_i,
                             source_row: r,
                             target_row: t,
-                            shared,
-                            target_ngrams,
+                            shared: c,
+                            target_ngrams: d,
                         }));
                     }
                 }
@@ -1187,14 +1148,20 @@ impl Request<'_> {
                     ));
                 }
                 let (src, tgt) = (&found.sets[scan.source], &found.sets[scan.target]);
-                if tgt.indexed == 0 {
+                let tgt_has_short = self.exact_short
+                    && found
+                        .controls
+                        .iter()
+                        .find(|c| c.target_set == set(scan.target))
+                        .is_some_and(|c| c.short_planted > 0);
+                if tgt.indexed == 0 && !tgt_has_short {
                     reasons.push(format!(
                         "enforced target {:?} has no row with a {}-gram: nothing was compared",
                         set(scan.target),
                         self.n
                     ));
                 }
-                if src.indexed == 0 {
+                if src.indexed == 0 && !(self.exact_short && src.rows > 0) {
                     reasons.push(format!(
                         "source {:?} has no row with a {}-gram: nothing was checked",
                         set(scan.source),
@@ -1297,9 +1264,10 @@ impl Request<'_> {
         let exact_per_set: Vec<(String, Json)> = exact_targets
             .iter()
             .map(|&t| {
-                let shorts = ShortTargets::build(
+                let shorts = ShortTargets::build_with_code_k(
                     self.sets[t].iter().enumerate().map(|(i, r)| (i, r.text)),
                     self.n,
+                    self.code_k,
                 );
                 let control = found.controls.iter().find(|c| c.target_set == set(t));
                 (
@@ -1323,6 +1291,7 @@ impl Request<'_> {
             Json::Obj(vec![
                 ("rule", Json::Str(EXACT_SHORT_RULE.to_string())),
                 ("n", Json::Int(self.n as u64)),
+                ("code_k", Json::Int(self.code_k as u64)),
                 ("pairs", Json::Int(exact_pairs)),
                 ("targets", Json::Map(exact_per_set)),
             ])
@@ -1403,6 +1372,7 @@ impl Request<'_> {
                 ]),
             ),
             ("n", Json::Int(self.n as u64)),
+            ("code_k", Json::Int(self.code_k as u64)),
             ("threshold", Json::Float(self.threshold)),
             (
                 "unicode_version",
@@ -1479,6 +1449,7 @@ pub fn run(buf: &[u8], threads: usize) -> Result<Written, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exact_short::DEFAULT_CODE_K;
 
     fn s(out: &mut Vec<u8>, v: &str) {
         out.extend_from_slice(&(v.len() as u32).to_le_bytes());
@@ -1505,6 +1476,7 @@ mod tests {
     ) -> Vec<u8> {
         let mut out = INPUT_MAGIC.to_vec();
         out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&(DEFAULT_CODE_K as u32).to_le_bytes());
         out.extend_from_slice(&0.5f64.to_le_bytes());
         s(&mut out, corpus);
         s(&mut out, "{}");
@@ -1580,15 +1552,15 @@ mod tests {
         );
     }
 
-    /// M15. A target set whose every row is under n words can never be matched, so its scan
-    /// reports zero hits whatever the source holds. `scan_unguarded` is the pre-fix behaviour
-    /// (zero pairs, `Ok`); `scan` must refuse it instead.
+    /// M15. A target set whose every row has no checkable tokens (e.g. only comments/whitespace)
+    /// can never be matched, so its scan reports zero hits whatever the source holds.
+    /// `scan_unguarded` is the pre-fix behaviour (zero pairs, `Ok`); `scan` must refuse it.
     #[test]
     fn a_scan_whose_targets_cannot_match_is_refused_not_reported_as_zero_hits() {
         let rows = [
             (0, "s1", "sid-1", "fam.x", LONG_A),
-            (1, "t1", "tid-1", "fam.x", "too short"),
-            (1, "t2", "tid-2", "fam.x", "also short"),
+            (1, "t1", "tid-1", "fam.x", "   // comment only"),
+            (1, "t2", "tid-2", "fam.x", "\n# another comment"),
         ];
         let buf = request(&["src", "tgt"], &[(0, 1, true)], &[], &rows);
         let req = parse(&buf).expect("parses");
@@ -1600,7 +1572,7 @@ mod tests {
             "zero hits, indistinguishable from a clean corpus"
         );
         let err = req.scan(1).expect_err("the guarded scan refuses");
-        assert!(err.contains("none of its 2 rows has 8 words"), "{err}");
+        assert!(err.contains("none of its 2 rows has 8 tokens"), "{err}");
         assert!(
             run(&buf, 1).is_err(),
             "the CLI path goes through the same scan"
@@ -1632,11 +1604,10 @@ mod tests {
         );
     }
 
-    /// The exact-short tier (owner ruling 2026-10-19): a source row whose WHOLE text equals a
-    /// target under n words is a hit and is excluded; the same words inside a longer row are
-    /// not. Fails on the code before the tier (no pair for `s1`, no `exact_short` block).
+    /// The code-aware exact-short tier (v2): both whole-row matches AND embedded line/code-kgram
+    /// matches for short targets are excluded, while non-matching rows stay clean.
     #[test]
-    fn a_source_row_equal_to_a_short_target_is_excluded_and_an_embedded_one_is_not() {
+    fn a_source_row_equal_to_or_embedding_a_short_target_is_excluded() {
         let rows = [
             (0, "s1", "sid-1", "intent.domain", "THANK you!"),
             (0, "s2", "sid-2", "intent.domain", "please thank you now"),
@@ -1648,8 +1619,23 @@ mod tests {
                 "fam.x",
                 "a longer row\nthank you\nmore text",
             ),
+            (
+                0,
+                "s5",
+                "sid-5",
+                "code.defect",
+                "def check(a, b):\n    if a != b:\n        return True",
+            ),
+            (
+                0,
+                "s6",
+                "sid-6",
+                "code.defect",
+                "def check(a, b):\n    if a == b:\n        return True",
+            ),
             (1, "t1", "tid-1", "fam.x", LONG_A),
             (1, "t2", "tid-2", "intent.domain", "Thank you"),
+            (1, "t3", "tid-3", "code.defect", "+a != b // fix bug"),
         ];
         let buf = request(
             &["train", "tgt"],
@@ -1660,17 +1646,26 @@ mod tests {
         let w = run(&buf, 2).expect("runs");
         let tsv = String::from_utf8(w.pairs_tsv).expect("utf8");
         let lines: Vec<&str> = tsv.lines().skip(1).collect();
-        assert_eq!(lines.len(), 1, "{tsv}");
+        assert_eq!(lines.len(), 3, "{tsv}");
         assert!(
             lines[0].starts_with("train\ts1\tsid-1\tintent.domain\ttgt\tt2\tintent.domain\t0\t0"),
             "{tsv}"
         );
-        assert_eq!(w.exclusions, b"sid-1\n");
+        assert!(
+            lines[1].starts_with("train\ts4\tsid-4\tfam.x\ttgt\tt2\tintent.domain\t0\t0"),
+            "{tsv}"
+        );
+        assert!(
+            lines[2].starts_with("train\ts5\tsid-5\tcode.defect\ttgt\tt3\tcode.defect\t1\t1"),
+            "{tsv}"
+        );
+        assert_eq!(w.exclusions, b"sid-1\nsid-4\nsid-5\n");
         let att = String::from_utf8(w.attestation).expect("utf8");
+        assert!(att.contains("\"version\": 3"), "{att}");
         assert!(att.contains("\"exact_short\": {"), "{att}");
-        assert!(att.contains("\"short_target_rows\": 1"), "{att}");
-        assert!(att.contains("\"control_planted\": 1"), "{att}");
-        assert!(att.contains("\"control_hit\": 1"), "{att}");
+        assert!(att.contains("\"short_target_rows\": 2"), "{att}");
+        assert!(att.contains("\"control_planted\": 2"), "{att}");
+        assert!(att.contains("\"control_hit\": 2"), "{att}");
         assert!(att.contains("exact-short-v2"), "{att}");
         assert!(att.contains("\"lex-norm-v1\""), "{att}");
         assert!(att.contains("\"clean\": true"), "{att}");
@@ -1728,7 +1723,7 @@ def has_close_elements(numbers: List[float], threshold: float) -> bool:
     }
 
     #[test]
-    fn embedded_short_target_above_threshold_is_excluded_while_one_word_line_is_not() {
+    fn embedded_short_target_line_is_excluded_while_clean_row_is_not() {
         let rows = [
             (
                 0,
@@ -1739,14 +1734,19 @@ def has_close_elements(numbers: List[float], threshold: float) -> bool:
             ),
             (
                 0,
-                "s-oneword",
-                "sid-oneword",
+                "s-clean",
+                "sid-clean",
                 "intent.domain",
-                "which intent is this\nyes\nother unrelated context words here today",
+                "which intent is this\nsome unrelated line\nother unrelated context words here today",
             ),
             (1, "t-long", "tid-long", "tgt", LONG_A),
-            (1, "t-short", "tid-short", "tgt", "Set a timer for ten minutes"),
-            (1, "t-one", "tid-one", "tgt", "yes"),
+            (
+                1,
+                "t-short",
+                "tid-short",
+                "tgt",
+                "Set a timer for ten minutes",
+            ),
         ];
         let buf = request(
             &["train", "tgt"],
@@ -1827,9 +1827,9 @@ def has_close_elements(numbers: List[float], threshold: float) -> bool:
         assert!(not_clean(&[("a", 1)], &rows), "failed");
         assert!(not_clean(&[("a", 0)], &rows), "not run");
         assert!(not_clean(&[], &rows), "unstated");
-        let short_target = [
+        let empty_target = [
             (0, "t", "id", "f", LONG_A),
-            (1, "v", "vid", "f", "too short"),
+            (1, "v", "vid", "f", "   // comment only"),
         ];
         // Once reported "not clean" in the attestation; the positive control (M15) now refuses
         // the scan outright, which is stronger: no attestation exists to be misread.
@@ -1839,7 +1839,7 @@ def has_close_elements(numbers: List[float], threshold: float) -> bool:
                     &["train", "val"],
                     &[(0, 1, true)],
                     &[("a", 2)],
-                    &short_target
+                    &empty_target
                 ),
                 1
             )
@@ -1884,7 +1884,7 @@ def has_close_elements(numbers: List[float], threshold: float) -> bool:
         .unwrap_err();
         assert!(err.contains("unassigned"), "{err}");
         let mut zero_threshold = good.clone();
-        zero_threshold[12..20].copy_from_slice(&0.0f64.to_le_bytes());
+        zero_threshold[16..24].copy_from_slice(&0.0f64.to_le_bytes());
         assert!(parse(&zero_threshold).unwrap_err().contains("threshold"));
     }
 

@@ -230,6 +230,9 @@ def _stubbed_run(
     """``run`` over 3 pairs of this repository's history at a pinned revision, with the
     tokenizer, census and writer stood in: what is under test is the order of the checks
     between the census and the first write."""
+    # The exclusion bundle (PR #35) is a precondition tested in test_pipeline_decontam_sidecar.py;
+    # this test reads a later refusal, so the bundle check is stood in.
+    monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     monkeypatch.setattr(
         pipeline,
@@ -313,6 +316,9 @@ def test_a_v6_train_split_holding_an_mmlu_row_is_refused(
     monkeypatch.setattr(pipeline, "exclusions_then_contrast", lambda *a, **k: pipeline.PostSplit(
         report, None, (), None, None
     ))
+    # The exclusion bundle (PR #35) is a precondition tested in test_pipeline_decontam_sidecar.py;
+    # this test reads a later refusal, so the bundle check is stood in.
+    monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
     monkeypatch.setattr(pipeline, "write_shards", lambda *a, **k: pytest.fail("wrote"))
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     with pytest.raises(SystemExit, match=r"knowledge\.multiple_choice row\(s\) in the train"):

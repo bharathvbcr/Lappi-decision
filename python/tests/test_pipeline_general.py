@@ -253,6 +253,9 @@ def test_a_consistency_pass_that_could_not_run_stops_the_run_at_stage_one(
     pass still cannot run."""
     monkeypatch.setattr(pipeline.RealTokenizer, "load", lambda **_: _StubTokenizer())
     monkeypatch.setattr(pipeline, "PIPELINE_MAX_CONSISTENCY_ROWS", 0)
+    # The exclusion bundle (PR #35) is a precondition tested in test_pipeline_decontam_sidecar.py;
+    # this test reads a later refusal, so the bundle check is stood in.
+    monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
     with pytest.raises(SystemExit, match="could not run its consistency pass"):
         pipeline.run(out=tmp_path, max_pairs=2, blank_line_runs=False, rev="HEAD")
 

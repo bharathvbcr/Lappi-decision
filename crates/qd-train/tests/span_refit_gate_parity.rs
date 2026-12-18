@@ -32,13 +32,19 @@ fn rust_gives_every_fixture_line_its_expected_verdict() {
                 accepted += 1;
             }
             "refuse" => {
-                assert!(verdict.is_err(), "{name}: Rust accepted what Python refuses");
+                assert!(
+                    verdict.is_err(),
+                    "{name}: Rust accepted what Python refuses"
+                );
                 refused += 1;
             }
             other => panic!("{name}: expect {other:?}"),
         }
     }
-    assert!(accepted >= 5 && refused >= 6, "{accepted} accept, {refused} refuse");
+    assert!(
+        accepted >= 5 && refused >= 6,
+        "{accepted} accept, {refused} refuse"
+    );
 }
 
 #[test]
@@ -69,5 +75,9 @@ fn the_fixtures_new_sha_is_the_one_rust_names() {
         .as_str()
         .unwrap()
         .to_string();
-    assert!(SPAN_REFIT_SPAN_NULL_SCORER_SHAS.iter().all(|s| line.contains(s)));
+    assert!(
+        SPAN_REFIT_SPAN_NULL_SCORER_SHAS
+            .iter()
+            .all(|s| line.contains(s))
+    );
 }
