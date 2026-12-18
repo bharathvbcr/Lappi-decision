@@ -66,8 +66,8 @@ impl TensorInfo {
 
 pub struct SafeTensors {
     path: PathBuf,
-    file: SafeTensorsFile,
-    tensors: BTreeMap<String, TensorInfo>,
+    files: Vec<(PathBuf, SafeTensorsFile)>,
+    tensors: BTreeMap<String, (usize, TensorInfo)>,
 }
 
 fn bad(path: &Path, msg: impl std::fmt::Display) -> MetalError {
@@ -76,32 +76,65 @@ fn bad(path: &Path, msg: impl std::fmt::Display) -> MetalError {
 
 impl SafeTensors {
     pub fn open(path: &Path) -> Result<Self> {
-        // A refusal's detail already names the path.
-        let file = SafeTensorsFile::open(path).map_err(|r| MetalError::Weights(r.detail))?;
+        Self::open_many(&[path.to_path_buf()])
+    }
+
+    /// Open one or more safetensors shards as a unified tensor map. Rejects empty shard lists,
+    /// duplicate tensor names across shards, packed side tensors (`.scales`/`.biases`), and
+    /// unsupported dtypes.
+    pub fn open_many(paths: &[PathBuf]) -> Result<Self> {
+        if paths.is_empty() {
+            return Err(MetalError::Weights(
+                "no safetensors files provided to open".into(),
+            ));
+        }
+        let mut files = Vec::with_capacity(paths.len());
         let mut tensors = BTreeMap::new();
-        for (name, t) in file.tensors() {
-            let dtype = Dtype::parse(t.dtype.as_str()).ok_or_else(|| {
-                bad(
-                    path,
-                    format!(
-                        "{name}: dtype {} is not one this reader loads (BF16, F16, F32)",
-                        t.dtype.as_str()
-                    ),
-                )
-            })?;
-            tensors.insert(
-                name.clone(),
-                TensorInfo {
-                    dtype,
-                    shape: t.shape.clone(),
-                    start: t.start,
-                    end: t.end,
-                },
-            );
+        for (shard_idx, path) in paths.iter().enumerate() {
+            // A refusal's detail already names the path.
+            let file = SafeTensorsFile::open(path).map_err(|r| MetalError::Weights(r.detail))?;
+            for (name, t) in file.tensors() {
+                if name.ends_with(".scales") || name.ends_with(".biases") {
+                    return Err(bad(
+                        path,
+                        format!("{name}: packed quantized side tensors are not supported"),
+                    ));
+                }
+                let dtype = Dtype::parse(t.dtype.as_str()).ok_or_else(|| {
+                    bad(
+                        path,
+                        format!(
+                            "{name}: dtype {} is not one this reader loads (BF16, F16, F32)",
+                            t.dtype.as_str()
+                        ),
+                    )
+                })?;
+                if tensors
+                    .insert(
+                        name.clone(),
+                        (
+                            shard_idx,
+                            TensorInfo {
+                                dtype,
+                                shape: t.shape.clone(),
+                                start: t.start,
+                                end: t.end,
+                            },
+                        ),
+                    )
+                    .is_some()
+                {
+                    return Err(bad(
+                        path,
+                        format!("duplicate tensor {name} across safetensors shards"),
+                    ));
+                }
+            }
+            files.push((path.clone(), file));
         }
         Ok(Self {
-            path: path.to_path_buf(),
-            file,
+            path: paths[0].clone(),
+            files,
             tensors,
         })
     }
@@ -117,6 +150,7 @@ impl SafeTensors {
     pub fn info(&self, name: &str) -> Result<&TensorInfo> {
         self.tensors
             .get(name)
+            .map(|(_, info)| info)
             .ok_or_else(|| bad(&self.path, format!("no tensor named {name}")))
     }
 
@@ -140,10 +174,14 @@ impl SafeTensors {
 
     /// Read a tensor's raw bytes into `dst`, which must be exactly its size.
     pub fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()> {
-        let info = self.info(name)?;
+        let (shard_idx, info) = self
+            .tensors
+            .get(name)
+            .ok_or_else(|| bad(&self.path, format!("no tensor named {name}")))?;
+        let (shard_path, file) = &self.files[*shard_idx];
         if dst.len() != info.nbytes() {
             return Err(bad(
-                &self.path,
+                shard_path,
                 format!(
                     "{name}: {} bytes, destination holds {}",
                     info.nbytes(),
@@ -151,14 +189,12 @@ impl SafeTensors {
                 ),
             ));
         }
-        let owned = self
-            .file
+        let owned = file
             .tensors()
             .get(name)
-            .ok_or_else(|| bad(&self.path, format!("no tensor named {name}")))?;
-        self.file
-            .read_tensor_range(owned, 0, dst)
-            .map_err(|r| bad(&self.path, format!("{name}: {}", r.detail)))
+            .ok_or_else(|| bad(shard_path, format!("no tensor named {name}")))?;
+        file.read_tensor_range(owned, 0, dst)
+            .map_err(|r| bad(shard_path, format!("{name}: {}", r.detail)))
     }
 
     /// A bf16 tensor of `shape`, as raw bit patterns.

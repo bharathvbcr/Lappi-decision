@@ -253,6 +253,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cudarc"
+version = "0.19.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
+dependencies = [
+ "libloading 0.9.1",
+]
+
+[[package]]
 name = "darling"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -467,6 +476,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -606,6 +625,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojas-cuda"
+version = "0.1.0"
+dependencies = [
+ "cudarc",
+ "ojas-core",
+ "ojas-device",
+ "ojas-io",
+ "ojas-kernels",
+]
+
+[[package]]
 name = "ojas-data"
 version = "0.1.0"
 dependencies = [
@@ -627,6 +657,13 @@ version = "0.1.0"
 dependencies = [
  "ojas-core",
  "ojas-simd",
+]
+
+[[package]]
+name = "ojas-kernels"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
 ]
 
 [[package]]
@@ -652,6 +689,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojas-nn"
+version = "0.1.0"
+dependencies = [
+ "ojas-autograd",
+ "ojas-core",
+ "ojas-io",
+]
+
+[[package]]
 name = "ojas-qwen35"
 version = "0.1.0"
 dependencies = [
@@ -670,6 +716,7 @@ name = "ojas-train"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
+ "ojas-data",
  "ojas-device",
  "ojas-io",
 ]
@@ -742,6 +789,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "qd-cuda"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-cpu",
+ "ojas-cuda",
+ "ojas-io",
+ "ojas-nn",
+ "qd-runtime",
+ "serde_json",
+ "thiserror",
+ "tokenizers",
 ]
 
 [[package]]
@@ -823,7 +885,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "libloading",
+ "libloading 0.8.9",
  "qd-export",
  "qd-prep",
  "qd-train",
@@ -1139,7 +1201,7 @@ dependencies = [
 
 [[package]]
 name = "tessl"
-version = "0.3.0"
+version = "0.2.0"
 dependencies = [
  "block2",
  "dispatch2",
