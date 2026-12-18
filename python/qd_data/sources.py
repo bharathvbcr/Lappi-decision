@@ -521,9 +521,10 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "train repositories of a `qd-prep own-repos` manifest at their pinned heads; the "
             "context is each commit's unified diff, the gold its conventional-commit prefix. "
             "GitPulse is the held-out eval of the family and is refused as a producer. No "
-            "caller record is read"
+            "caller record is read. Unpinned so qd_data.split.assign_repo assigns each "
+            "repository once across own-repos families"
         ),
-        pinned_splits=_DECISION_POOL_SPLITS,
+        pinned_splits=(),
     ),
 )
 

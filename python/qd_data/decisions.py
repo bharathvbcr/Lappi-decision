@@ -355,7 +355,7 @@ def rewrite_typed_decision(
     admit_licence(raw.licence, config=config.licence, source=where)
     options = _checked_options(raw.options, where=where)
     pinned = source.pinned_split_of(raw.split)
-    repo_key = f"{family_id}-{pinned}:{raw.group_key}"
+    repo_key = raw.group_key if pinned is None else f"{family_id}-{pinned}:{raw.group_key}"
     digest = hashlib.blake2b(
         "\x1f".join((raw.context, *options)).encode("utf-8"), digest_size=8
     ).hexdigest()
@@ -377,7 +377,7 @@ def rewrite_typed_decision(
         metadata={
             "stratum": raw.stratum,
             "label_basis": raw.label_basis,
-            PINNED_SPLIT_KEY: str(pinned),
+            **({PINNED_SPLIT_KEY: str(pinned)} if pinned is not None else {}),
             # Exact-content dedupe, outside the MinHash search (DECISION_EXACT_CONTENT_FAMILIES).
             **(
                 {NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT}

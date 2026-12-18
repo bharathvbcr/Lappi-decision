@@ -43,6 +43,7 @@ from qd_train.tristate import NotRun
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "crates" / "qd-prep" / "tests" / "fixtures" / "dedupe-parity.json"
 REQUEST_MAGIC = b"QDPDDIN1"
+REQUEST_MAGIC_V2 = b"QDPDDIN2"
 REPLY_MAGIC = b"QDPDDOK1"
 MINHASH_MAGIC = b"QDPMHIN1"
 KEEP_CODES = {"lexical": 0, DEDUPE_KEEP_SPLIT_PRIORITY: 1}
@@ -147,6 +148,7 @@ def _case(name: str, rows: list[DataRow], config: DataConfig, max_pairs: int) ->
         "rows": banding.rows,
         "min_agreement_permille": banding.min_agreement_permille,
         "keep_rule": KEEP_CODES[config.dedupe_keep_rule],
+        "dedupe_within_repo": config.dedupe_within_repo,
         "max_pairs": max_pairs,
         "expect": _expect(dedupe(rows, config=config, max_candidate_pairs=max_pairs)),
     }
@@ -171,16 +173,18 @@ def build_fixture() -> dict[str, Any]:
 
 def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
                    case: dict[str, Any]) -> bytes:
-    """A ``QDPDDIN1`` request (``crates/qd-prep/src/dedupe.rs``)."""
+    """A ``QDPDDIN2`` request (``crates/qd-prep/src/dedupe.rs``)."""
     keys = [u["key"].encode("utf-8", "surrogatepass") for u in units]
     repos = [u["repo"].encode("utf-8", "surrogatepass") for u in units]
     n = len(units)
     key = bytes.fromhex(family["key_hex"])
     k = len(family["a"])
+    within = 1 if case.get("dedupe_within_repo", False) else 0
     parts = [
-        REQUEST_MAGIC,
-        struct.pack("<dIIIIQQ", case["threshold"], case["bands"], case["rows"],
-                    case["min_agreement_permille"], case["keep_rule"], case["max_pairs"], n),
+        REQUEST_MAGIC_V2,
+        struct.pack("<dIIIIBQQ", case["threshold"], case["bands"], case["rows"],
+                    case["min_agreement_permille"], case["keep_rule"], within,
+                    case["max_pairs"], n),
         struct.pack(f"<{n}I", *map(len, keys)), b"".join(keys),
         struct.pack(f"<{n}I", *map(len, repos)), b"".join(repos),
         bytes(u["split_rank"] for u in units),
@@ -236,12 +240,12 @@ def test_the_committed_fixture_is_the_references_answer() -> None:
 
 def test_the_fixture_separates_the_rules() -> None:
     """Vacuity guard: the two keep rules disagree on every cross-split component, the truncated
-    case truncates, and the within-repo pair is counted, not merged."""
+    case truncates, and the within-repo pair is counted in both and merged only in v6."""
     cases = {c["name"]: c["expect"] for c in build_fixture()["cases"]}
     v5, v6 = cases["v5-lexical"], cases["v6-split-priority-prefiltered"]
     assert [c["kept"] for c in v5["clusters"]] != [c["kept"] for c in v6["clusters"]]
     assert {c["kept"].split("::")[0] for c in v6["clusters"]} == {
-        "org/b-val", "org/d-heldout", "org/i-train"
+        "org/b-val", "org/d-heldout", "org/g", "org/i-train"
     }
     assert all(c["kept"].split("::")[0].endswith("-train") for c in v5["clusters"])
     assert v5["n_within_repo_pairs"] == v6["n_within_repo_pairs"] == 1

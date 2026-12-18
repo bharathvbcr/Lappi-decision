@@ -62,3 +62,115 @@ def test_a_pinned_value_outside_splits_is_refused() -> None:
     assert "validation" not in SPLITS
     with pytest.raises(ValueError, match="is not one"):
         split(dedupe(bad, config=config), config=config)
+
+
+def test_same_repo_commits_and_defect_class_share_split_and_pass_repo_disjoint() -> None:
+    from qd_data.decisions import TypedDecisionRow, pool_data_config, rewrite_typed_decision
+    from qd_data.rows import DataRow, GoldAnswer
+    from qd_data.schema import ChoiceSlot, Request
+    from qd_train.tristate import Ran
+
+    config = pool_data_config()
+    commits = [
+        rewrite_typed_decision(
+            TypedDecisionRow(
+                example_id=f"commit-type:alice/repo:{sha}",
+                source_id="lappi/own-commits",
+                family_id="gitpulse.commit_type",
+                stratum="gitpulse.commit_type/feat",
+                split="train",
+                group_key="alice/repo",
+                licence="owner-granted",
+                context=f"diff --git a/f{i}.py b/f{i}.py\n+val_{i} = {i}\n",
+                slot_name="commit_type",
+                options=("feat", "fix"),
+                gold_option="feat",
+                gold_noul=False,
+                label_basis="by_construction",
+            ),
+            family_id="gitpulse.commit_type",
+            index=i,
+            config=config,
+        )
+        for i, sha in enumerate(("111111111111", "222222222222"))
+    ]
+    defect_row = DataRow(
+        row_id="defect:alice/repo:a.py:0",
+        source_id="bharathvbcr/own-repositories",
+        host="local",
+        family_id="code.defect_class",
+        repo_key="alice/repo",
+        identity_key="alice/repo::a.py",
+        licence_id="owner-granted",
+        obligations=(),
+        request=Request(
+            task="code.defect_class",
+            context=b"def check():\n    return 42\n",
+            question="Which defect?",
+            slots=(ChoiceSlot(name="defect", options=("none", "bug")),),
+            example_id="defect:alice/repo:a.py:0",
+        ),
+        gold=(GoldAnswer(slot_name="defect", value="none"),),
+        dedupe_text="def check():\n    return 42\n",
+    )
+    report = split(dedupe([*commits, defect_row], config=config), config=config)
+    splits = {a.repo_split for a in report.assignments}
+    expected = assign_repo(
+        "alice/repo",
+        seed=config.seed,
+        train_fraction=config.train_fraction,
+        val_fraction=config.val_fraction,
+    )
+    assert splits == {expected}
+    assert isinstance(report.repo_disjoint, Ran) and report.repo_disjoint.passed is True
+
+
+@pytest.mark.parametrize(
+    ("train_key", "val_key"),
+    [
+        ("decision:commit-type:alice/repo@111111111111",
+         "decision:commit-type:alice/repo@222222222222"),
+        ("gitpulse.commit_type-train:alice/repo@111111111111",
+         "gitpulse.commit_type-val:alice/repo@222222222222"),
+        ("alice/repo", "gitpulse.commit_type-val:alice/repo"),
+    ],
+)
+def test_adversarial_same_canonical_repo_across_splits_fails_repo_disjoint(
+    train_key: str, val_key: str
+) -> None:
+    from qd_data.rows import DataRow, GoldAnswer
+    from qd_data.schema import ChoiceSlot, Request
+    from qd_train.tristate import Ran
+
+    config = DataConfig()
+
+    def _adv_row(row_id: str, repo_key: str, pinned: str, body: str) -> DataRow:
+        return DataRow(
+            row_id=row_id,
+            source_id="lappi/own-commits",
+            host="local",
+            family_id="gitpulse.commit_type",
+            repo_key=repo_key,
+            identity_key=f"{repo_key}::{row_id}",
+            licence_id="owner-granted",
+            obligations=(),
+            request=Request(
+                task="gitpulse.commit_type",
+                context=body.encode("utf-8"),
+                question="q?",
+                slots=(ChoiceSlot(name="commit_type", options=("feat", "fix")),),
+                example_id=row_id,
+            ),
+            gold=(GoldAnswer(slot_name="commit_type", value="feat"),),
+            dedupe_text=body,
+            metadata={PINNED_SPLIT_KEY: pinned},
+        )
+
+    rows = [
+        _adv_row("r-train", train_key, "train", "alpha beta gamma delta epsilon zeta"),
+        _adv_row("r-val", val_key, "val", "one two three four five six seven"),
+    ]
+    report = split(dedupe(rows, config=config), config=config)
+    assert isinstance(report.repo_disjoint, Ran)
+    assert report.repo_disjoint.passed is False
+    assert "alice/repo" in report.repo_disjoint.detail

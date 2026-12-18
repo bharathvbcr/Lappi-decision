@@ -17,10 +17,12 @@
 //! exact-content path stay in Python, which owns them; this computes what the reference
 //! computes from them. Python is the oracle: `python/tests/test_qd_prep_dedupe_parity.py`.
 //!
-//! Request (`QDPDDIN1`), little-endian throughout:
+//! Request (`QDPDDIN1` legacy v1, or `QDPDDIN2` with `dedupe_within_repo: u8`), little-endian
+//! throughout:
 //!
 //! ```text
 //! magic 8 | threshold f64 | bands u32 | rows u32 | min_agreement_permille u32 | keep_rule u32
+//!         | [dedupe_within_repo u8 (QDPDDIN2 only; 0=false, 1=true; QDPDDIN1 implies false)]
 //!         | max_pairs u64 | n_units u64
 //!         | n_units x u32 key lengths | the keys' bytes, concatenated
 //!         | n_units x u32 repo lengths | the repos' bytes, concatenated
@@ -47,6 +49,7 @@ use crate::lsh;
 use crate::wire::{self, Cursor};
 
 pub const INPUT_MAGIC: &[u8; 8] = b"QDPDDIN1";
+pub const INPUT_MAGIC_V2: &[u8; 8] = b"QDPDDIN2";
 pub const OUTPUT_MAGIC: &[u8; 8] = b"QDPDDOK1";
 /// The embedded MinHash request's bound plus room for the keys and repos.
 pub const MAX_INPUT_BYTES: u64 = wire::MAX_INPUT_BYTES + (1 << 30);
@@ -65,6 +68,7 @@ pub struct Request<'b> {
     pub rows: usize,
     pub min_agreement_permille: u32,
     pub keep_rule: u32,
+    pub dedupe_within_repo: bool,
     pub max_pairs: u64,
     pub keys: Vec<&'b [u8]>,
     pub repos: Vec<&'b [u8]>,
@@ -118,13 +122,18 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
         ));
     }
     let mut c = Cursor::new(buf);
-    let magic = c.take(8, "the magic")?;
-    if &buf[magic] != INPUT_MAGIC {
+    let magic = &buf[c.take(8, "the magic")?];
+    let has_within_repo_flag = if magic == INPUT_MAGIC {
+        false
+    } else if magic == INPUT_MAGIC_V2 {
+        true
+    } else {
         return Err(format!(
-            "input does not start with {:?}",
-            String::from_utf8_lossy(INPUT_MAGIC)
+            "input does not start with {:?} or {:?}",
+            String::from_utf8_lossy(INPUT_MAGIC),
+            String::from_utf8_lossy(INPUT_MAGIC_V2),
         ));
-    }
+    };
     let threshold = f64::from_bits(c.u64("threshold")?);
     if !(threshold > 0.0 && threshold <= 1.0) {
         return Err(format!("threshold {threshold} is outside (0, 1]"));
@@ -154,6 +163,19 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
              {KEEP_SPLIT_PRIORITY} (split_priority)"
         ));
     }
+    let dedupe_within_repo = if has_within_repo_flag {
+        match buf[c.take(1, "dedupe_within_repo")?][0] {
+            0 => false,
+            1 => true,
+            other => {
+                return Err(format!(
+                    "dedupe_within_repo {other} is neither 0 (false) nor 1 (true)"
+                ));
+            }
+        }
+    } else {
+        false
+    };
     let max_pairs = c.u64("max_pairs")?;
     if max_pairs > lsh::MAX_PAIRS {
         return Err(format!(
@@ -202,6 +224,7 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
         rows: rows as usize,
         min_agreement_permille,
         keep_rule,
+        dedupe_within_repo,
         max_pairs,
         keys,
         repos,
@@ -266,6 +289,7 @@ impl Request<'_> {
 
         let mut forest = UnionFind((0..n as u32).collect());
         let mut edges: Vec<(u32, u32, f64)> = Vec::new();
+        let mut n_cross = 0u64;
         let mut n_within = 0u64;
         for &(a, b) in &pairs {
             let (sa, sb) = (&sets[a as usize], &sets[b as usize]);
@@ -288,7 +312,11 @@ impl Request<'_> {
             }
             if self.repos[a as usize] == self.repos[b as usize] {
                 n_within += 1;
-                continue;
+                if !self.dedupe_within_repo {
+                    continue;
+                }
+            } else {
+                n_cross += 1;
             }
             edges.push((a, b, j));
             forest.union(a, b);
@@ -339,7 +367,7 @@ impl Request<'_> {
         Ok(Outcome {
             truncated,
             n_candidate_pairs: pairs.len() as u64,
-            n_cross_repo_pairs: edges.len() as u64,
+            n_cross_repo_pairs: n_cross,
             n_within_repo_pairs: n_within,
             clusters,
         })

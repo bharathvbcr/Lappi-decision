@@ -81,6 +81,7 @@ __all__ = [
     "SplitAssignment",
     "SplitReport",
     "assign_repo",
+    "canonical_repo_key",
     "commitpackft_repo_families",
     "composed_file_blocks",
     "content_disjoint_families",
@@ -232,6 +233,26 @@ def squad_title_repo_key(title: str) -> str:
     one repository's rows rather than as a cross-repo duplicate to drop.
     """
     return f"squad-title:{title}"
+
+
+def canonical_repo_key(repo_key: str) -> str:
+    """Canonical repository key for disjointness checks.
+
+    Strips synthetic decision prefixes (such as ``<family>-<split>:`` or
+    ``decision:commit-type:``) and commit suffixes (``@<sha>``) when the wrapped
+    identifier is a canonical ``owner/repo`` repository slug, so synthetic wrappers
+    cannot hide same-repository split leaks. Non-repository keys (such as MMLU
+    subjects, CSQA concepts, SQuAD titles, CLINC intents, or synthetic template keys)
+    are returned unchanged.
+    """
+    if repo_key.startswith("squad-title:"):
+        return repo_key
+    tail = repo_key.rsplit(":", 1)[-1]
+    base = tail.split("@", 1)[0]
+    parts = base.split("/")
+    if len(parts) == 2 and all(parts) and not any(ch.isspace() for ch in base):
+        return base
+    return repo_key
 
 
 def assign_repo(
@@ -522,7 +543,9 @@ def split(
         rows_by_split[a.split].append(by_id[a.row_id])
 
     repo_ok = _key_disjointness(
-        tuple(assignments), {r.row_id: r.repo_key for r in rows}, label="repo_key"
+        tuple(assignments),
+        {r.row_id: canonical_repo_key(r.repo_key) for r in rows},
+        label="repo_key",
     )
     identity_ok = _key_disjointness(
         tuple(assignments), {r.row_id: r.identity_key for r in rows}, label="identity_key"

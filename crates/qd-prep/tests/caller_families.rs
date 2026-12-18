@@ -882,6 +882,79 @@ fn gitpulse_is_refused_by_case_by_directory_by_origin_and_a_substituted_slug() {
 }
 
 #[test]
+fn commit_type_emits_canonical_slug_unsplit_and_drops_conflicting_duplicate_diffs() {
+    let root = scratch("ct-slug-conflict");
+    let a = mk_repo_at(&root, "repo-a", "alice/repo");
+    // Two distinct commits in alice/repo: both must emit split="train" and group_key="alice/repo".
+    commit_file(&a, "one.txt", b"first\n", "feat: add first");
+    commit_file(&a, "two.txt", b"second\n", "docs: add second");
+    // Identical diff across two repos with conflicting labels: both must be dropped.
+    commit_file(&a, "shared.txt", b"same diff body\n", "feat: add shared");
+    // Identical diff across two repos with matching labels: keep one, drop one as exact_duplicate.
+    commit_file(
+        &a,
+        "same_label.txt",
+        b"matching label body\n",
+        "test: add matching",
+    );
+
+    let b = mk_repo_at(&root, "repo-b", "bob/repo");
+    commit_file(
+        &b,
+        "shared.txt",
+        b"same diff body\n",
+        "fix: conflicting label",
+    );
+    commit_file(
+        &b,
+        "same_label.txt",
+        b"matching label body\n",
+        "test: same label again",
+    );
+    commit_file(&b, "unique_b.txt", b"bob unique\n", "chore: bob chore");
+
+    let view = view_of(&root, &[("repo-a", "alice/repo"), ("repo-b", "bob/repo")]);
+    let (rows, report) = commit_type::candidates(&view, 7, &no_blobs()).unwrap();
+
+    // All surviving rows must have split == "train" and bare canonical slug group_key (no @sha).
+    assert!(!rows.is_empty());
+    for row in &rows {
+        assert_eq!(row.split, "train");
+        assert!(
+            !row.group_key.contains('@'),
+            "group_key must not contain @sha: {}",
+            row.group_key
+        );
+        assert!(row.group_key == "alice/repo" || row.group_key == "bob/repo");
+    }
+    // Conflicting diff ("same diff body") must be completely absent from surviving rows.
+    assert!(
+        rows.iter().all(|r| !r.context.contains("same diff body")),
+        "conflicting duplicate diff must drop every copy"
+    );
+    // Matching-label duplicate diff ("matching label body") must appear exactly once.
+    let matching_count = rows
+        .iter()
+        .filter(|r| r.context.contains("matching label body"))
+        .count();
+    assert_eq!(matching_count, 1);
+    // Total kept: 2 (one.txt, two.txt) + 1 (same_label.txt) + 1 (unique_b.txt) = 4.
+    assert_eq!(rows.len(), 4);
+    assert_eq!(
+        report["per_repo"]["repo-a"]["dropped"]["conflicting_duplicate_label"], 1,
+        "{report}"
+    );
+    assert_eq!(
+        report["per_repo"]["repo-b"]["dropped"]["conflicting_duplicate_label"], 1,
+        "{report}"
+    );
+    assert_eq!(
+        report["per_repo"]["repo-b"]["dropped"]["exact_duplicate"], 1,
+        "{report}"
+    );
+}
+
+#[test]
 fn queries_under_the_apps_routing_floor_are_refused_and_counted() {
     let d = scratch("floor");
     let path = route_config(
