@@ -13,9 +13,7 @@ use qd_runtime::calibration::CalibrationTable;
 use qd_runtime::hex;
 
 use crate::bf16::{BadValue, FloatSource, check_finite_f32, to_bf16};
-use crate::layout::{
-    D17_PREFIX, D17_ROWS, D17_TENSOR, Layout, SPAN_PREFIX, TEXT_PREFIX, TOWER_PREFIX,
-};
+use crate::layout::{D17_PREFIX, D17_ROWS, D17_TENSOR, Layout, SPAN_PREFIX, TOWER_PREFIX};
 use crate::refusal::{Refusal, RefusalKind, Result};
 use crate::safetensors::{
     CHUNK_BYTES, Dtype, PlannedTensor, SafeTensorsFile, TensorInfo, Writer, sha256_file,
@@ -1731,6 +1729,7 @@ fn write_release(
     };
 
     // model.safetensors: every tower tensor as BF16 under the loader's name.
+    let text_prefix = plan.layout.tower_prefix.as_str();
     let by_short: BTreeMap<&str, &TowerTensor> =
         plan.tower.iter().map(|t| (t.short.as_str(), t)).collect();
     let weights_path = dir.join(WEIGHTS_FILE);
@@ -1739,7 +1738,7 @@ fn write_release(
         plan.tower
             .iter()
             .map(|t| PlannedTensor {
-                name: format!("{TEXT_PREFIX}{}", t.short),
+                name: format!("{text_prefix}{}", t.short),
                 dtype: Dtype::Bf16,
                 shape: t.source.shape.clone(),
             })
@@ -1749,10 +1748,10 @@ fn write_release(
     let mut converted = Vec::with_capacity(CHUNK_BYTES);
     let (mut rounded, mut copied) = (0usize, 0usize);
     for planned in w.order() {
-        let short = planned.name.strip_prefix(TEXT_PREFIX).ok_or_else(|| {
+        let short = planned.name.strip_prefix(text_prefix).ok_or_else(|| {
             refuse(
                 RefusalKind::Io,
-                format!("writer planned {} outside {TEXT_PREFIX}", planned.name),
+                format!("writer planned {} outside {text_prefix}", planned.name),
             )
         })?;
         let t = by_short.get(short).ok_or_else(|| {
@@ -1850,7 +1849,7 @@ fn write_release(
             "crate": "qd-metal",
             "config": CONFIG_FILE,
             "weights": WEIGHTS_FILE,
-            "tensor_prefix": TEXT_PREFIX,
+            "tensor_prefix": text_prefix,
             "tokenizer": TOKENIZER_FILE,
             "span_head": format!("{SPAN_HEAD_FILE} (qd-metal's span module serves it, from the `span_head` block below)"),
             "d17": format!("{D17_FILE} (optional; qd-metal serves embed[answer ids] + D17)"),
