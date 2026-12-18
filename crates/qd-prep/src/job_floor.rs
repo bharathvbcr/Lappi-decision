@@ -441,7 +441,7 @@ pub fn build(c: &FloorConfig, door: &PostingDoor) -> Result<Floor, String> {
         };
         let mut clean_rows = Vec::with_capacity(generated_rows);
         let mut clean_drafts = Vec::with_capacity(generated_rows);
-        for (row, draft) in raw_rows.into_iter().zip(generated.drafts.into_iter()) {
+        for (row, draft) in raw_rows.into_iter().zip(generated.drafts) {
             let verdict = *screen_cache
                 .entry(row.context_sha256.clone())
                 .or_insert_with(|| screen_context(door, &row.context));
