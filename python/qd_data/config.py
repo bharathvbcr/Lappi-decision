@@ -151,14 +151,20 @@ class DataConfig:
     #: by intent), which is how the v5r shards came to hold benchmark test items. In
     #: :meth:`fingerprint` only when set, so a :meth:`legacy_v5` config hashes as v5's did.
     benchmark_eval_splits_are_targets: bool = True
+    #: Partition ``bigcode/commitpackft`` repositories between the held-out ``code.language_id``
+    #: family and the trained ``code.commit_intent`` / ``code.change_scope`` families
+    #: (:func:`qd_data.split.commitpackft_repo_families`, Q13). On by default in v6 so
+    #: commitpackft training rows do not leak held-out ``code.language_id`` content; ``False`` in
+    #: :meth:`legacy_v5` so pinned v5 manifests and characterization builds remain reproducible.
+    #: In :meth:`fingerprint` only when set, so a :meth:`legacy_v5` config hashes as v5's did.
+    commitpackft_repo_partition: bool = True
     #: Make a training-shard row that shares source content with a held-out task family's row
-    #: fail the split status (M12, GAP-PORTED-HELDOUT-FAMILY-CONTENT-OVERLAPS-TRAIN). Off by
-    #: default: the mixture feeds one commitpackft row to trained families and to the held-out
-    #: ``code.language_id`` at once, so turning it on fails every such build until a human rules
-    #: how the raw rows are partitioned (rule 2: that moves the held-out population). The overlap
-    #: is reported either way (``SplitReport.task_holdout_content_disjoint``). Not in
-    #: :meth:`fingerprint`: it changes whether a build is accepted, not the rows built.
-    refuse_task_holdout_content_overlap: bool = False
+    #: fail the split status (M12, GAP-PORTED-HELDOUT-FAMILY-CONTENT-OVERLAPS-TRAIN). On by
+    #: default in v6 alongside :attr:`commitpackft_repo_partition`, and ``False`` in
+    #: :meth:`legacy_v5`. The overlap is reported either way
+    #: (``SplitReport.task_holdout_content_disjoint``). Not in :meth:`fingerprint`: it changes
+    #: whether a build is accepted, not the rows built.
+    refuse_task_holdout_content_overlap: bool = True
 
     def __post_init__(self) -> None:
         if not isinstance(self.seed, int) or isinstance(self.seed, bool):
@@ -245,6 +251,16 @@ class DataConfig:
                 "benchmark_eval_splits_are_targets must be bool, got "
                 f"{type(self.benchmark_eval_splits_are_targets).__name__}"
             )
+        if not isinstance(self.commitpackft_repo_partition, bool):
+            raise TypeError(
+                "commitpackft_repo_partition must be bool, got "
+                f"{type(self.commitpackft_repo_partition).__name__}"
+            )
+        if not isinstance(self.refuse_task_holdout_content_overlap, bool):
+            raise TypeError(
+                "refuse_task_holdout_content_overlap must be bool, got "
+                f"{type(self.refuse_task_holdout_content_overlap).__name__}"
+            )
 
     @property
     def training_families(self) -> tuple[str, ...]:
@@ -278,13 +294,16 @@ class DataConfig:
             body["benchmark_eval_splits_are_targets"] = True
         if self.pairwise_length_band is not None:
             body["pairwise_length_band"] = list(self.pairwise_length_band)
+        if self.commitpackft_repo_partition:
+            body["commitpackft_repo_partition"] = True
         return body
 
     def with_rules(self, *, v6: bool) -> DataConfig:
         """This config under v6's data rules (``v6=True``: the split-aware dedupe keep, the LSH
-        prefilter, MMLU and CLINC evaluation splits as targets) or v5's (``v6=False``). The one
-        owner of what the two rule sets are; ``real_tokenizer_pipeline.data_rules`` and
-        :meth:`legacy_v5` delegate here."""
+        prefilter, MMLU and CLINC evaluation splits as targets, commitpackft repo partitioning and
+        the task-holdout content-overlap gate) or v5's (``v6=False``). The one owner of what the
+        two rule sets are; ``real_tokenizer_pipeline.data_rules`` and :meth:`legacy_v5` delegate
+        here."""
         if v6:
             return replace(
                 self,
@@ -292,6 +311,8 @@ class DataConfig:
                 lsh_min_agreement_permille=V6_LSH_MIN_AGREEMENT_PERMILLE,
                 benchmark_eval_splits_are_targets=True,
                 pairwise_length_band=V6_PAIRWISE_LENGTH_BAND,
+                commitpackft_repo_partition=True,
+                refuse_task_holdout_content_overlap=True,
             )
         return replace(
             self,
@@ -299,6 +320,8 @@ class DataConfig:
             lsh_min_agreement_permille=0,
             benchmark_eval_splits_are_targets=False,
             pairwise_length_band=None,
+            commitpackft_repo_partition=False,
+            refuse_task_holdout_content_overlap=False,
         )
 
     @classmethod

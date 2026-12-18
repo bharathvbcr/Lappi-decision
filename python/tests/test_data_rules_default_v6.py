@@ -44,6 +44,8 @@ def test_the_default_config_is_v6() -> None:
     assert config.dedupe_keep_rule == DEDUPE_KEEP_SPLIT_PRIORITY
     assert config.lsh_min_agreement_permille == V6_LSH_MIN_AGREEMENT_PERMILLE
     assert config.benchmark_eval_splits_are_targets is True
+    assert config.commitpackft_repo_partition is True
+    assert config.refuse_task_holdout_content_overlap is True
 
 
 def test_the_default_fingerprint_names_every_v6_rule() -> None:
@@ -51,6 +53,7 @@ def test_the_default_fingerprint_names_every_v6_rule() -> None:
     assert fingerprint["dedupe_keep_rule"] == DEDUPE_KEEP_SPLIT_PRIORITY
     assert fingerprint["lsh_min_agreement_permille"] == V6_LSH_MIN_AGREEMENT_PERMILLE
     assert fingerprint["benchmark_eval_splits_are_targets"] is True
+    assert fingerprint["commitpackft_repo_partition"] is True
 
 
 def test_legacy_v5_is_v5_and_fingerprints_as_every_pinned_v5_manifest_recorded() -> None:
@@ -58,6 +61,8 @@ def test_legacy_v5_is_v5_and_fingerprints_as_every_pinned_v5_manifest_recorded()
     assert legacy.dedupe_keep_rule == DEDUPE_KEEP_LEXICAL
     assert legacy.lsh_min_agreement_permille == 0
     assert legacy.benchmark_eval_splits_are_targets is False
+    assert legacy.commitpackft_repo_partition is False
+    assert legacy.refuse_task_holdout_content_overlap is False
     assert json.loads(json.dumps(legacy.fingerprint())) == V5_FINGERPRINT
 
 

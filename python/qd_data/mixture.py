@@ -107,7 +107,13 @@ from .sources import (
     source_by_id,
     task_family_by_id,
 )
-from .split import SQUAD_TITLE_FAMILIES, squad_title_family, squad_title_repo_key
+from .split import (
+    COMMITPACKFT_REPO_FAMILIES,
+    SQUAD_TITLE_FAMILIES,
+    commitpackft_repo_families,
+    squad_title_family,
+    squad_title_repo_key,
+)
 
 if TYPE_CHECKING:
     # qd_data.general imports this module's `_request`/`_row` funnel, so its runtime
@@ -368,6 +374,18 @@ def rewrite_commitpackft(
             actual=raw.repos,
             detail="a row with no split unit cannot be split at the repo level",
         )
+    if config.commitpackft_repo_partition and family_id in COMMITPACKFT_REPO_FAMILIES:
+        # Q13 (GAP-PORTED-HELDOUT-FAMILY-CONTENT-OVERLAPS-TRAIN): each commitpackft repository
+        # feeds either the held-out code.language_id family or the trained code families, never
+        # both, so training rows do not share source files with the held-out family.
+        owners = commitpackft_repo_families(repo, seed=config.seed)
+        if family_id not in owners:
+            raise RowRefused(
+                reason_code="commitpackft_repo_reserved_for_other_family",
+                expected=", ".join(owners),
+                actual=family_id,
+                detail=f"repo {repo!r} belongs to {owners}",
+            )
     identity = f"{repo}::{raw.new_file}"
     # No enumeration index in the id: a pull at a different offset would renumber
     # every row, and although `row_id` is excluded from the content hash, an id that
@@ -1473,6 +1491,16 @@ def build_mixture(
                     and isinstance(raw, SquadRow)
                     and raw.title.strip()
                     and squad_title_family(raw.title, seed=config.seed) != family_id
+                ):
+                    routed += 1
+                    continue
+                if (
+                    config.commitpackft_repo_partition
+                    and family_id in COMMITPACKFT_REPO_FAMILIES
+                    and isinstance(raw, CommitPackFtRow)
+                    and raw.primary_repo.strip()
+                    and family_id
+                    not in commitpackft_repo_families(raw.primary_repo, seed=config.seed)
                 ):
                     routed += 1
                     continue
