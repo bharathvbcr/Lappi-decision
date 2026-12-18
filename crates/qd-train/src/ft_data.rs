@@ -24,6 +24,7 @@
 use std::path::Path;
 
 use qd_export::safetensors::{Dtype, SafeTensorsFile};
+use qd_export::span_head_names::{self, SPAN_HEAD_PREFIX, Spelling};
 
 use crate::objective::{self, FtBatch, LetterTarget};
 use crate::run_control::ConsumedPrefix;
@@ -345,9 +346,9 @@ impl objective::SpanHead for HostSpanHead {
 
 /// The span head's initial weights from a safetensors file, and the sha256 of its bytes (the
 /// digest rung (d)'s arms compare first). The file holds exactly the four f32 tensors of
-/// [`PARAMETER_NAMES`] at their shapes, all bare or all under `span_head.` (the export's
-/// prefix); anything else -- another dtype, a missing, extra or misshapen tensor, a mixed
-/// prefix, a non-finite value -- is refused.
+/// [`PARAMETER_NAMES`] at their shapes, all bare or all under `span_head.` (the rule is
+/// [`qd_export::span_head_names`], shared with the checkpoint export); anything else -- another
+/// dtype, a missing, extra or misshapen tensor, a mixed prefix, a non-finite value -- is refused.
 pub fn load_span_head(
     path: &Path,
     hidden_size: usize,
@@ -358,26 +359,47 @@ pub fn load_span_head(
     let sha = hex(&file
         .sha256()
         .map_err(|e| TrainError::Refused(format!("{at}: {e}")))?);
-    let names: Vec<&String> = file.tensors().keys().collect();
-    let prefix = if names.iter().all(|n| n.starts_with("span_head.")) {
-        "span_head."
-    } else {
-        ""
+    let names: Vec<&str> = file.tensors().keys().map(String::as_str).collect();
+    let mut have: Vec<&str> = names.clone();
+    have.sort_unstable();
+    let set = match names
+        .iter()
+        .find(|n| span_head_names::classify(n).is_none())
+    {
+        Some(n) => Err(format!("{n:?} is not a span-head tensor")),
+        None => span_head_names::span_head_set(names.iter().copied()),
+    };
+    let prefix = match set {
+        Ok(Some((spelling, mut params))) => {
+            params.sort_unstable();
+            let mut sorted_want = PARAMETER_NAMES.to_vec();
+            sorted_want.sort_unstable();
+            if params == sorted_want {
+                Ok(match spelling {
+                    Spelling::Bare => "",
+                    Spelling::Prefixed => SPAN_HEAD_PREFIX,
+                })
+            } else {
+                Err("a parameter is missing or not the head's".to_owned())
+            }
+        }
+        Ok(None) => Err("no span-head tensor".to_owned()),
+        Err(e) => Err(e),
+    };
+    let prefix = match prefix {
+        Ok(p) => p,
+        Err(detail) => {
+            return refuse(format!(
+                "{at} holds {have:?}; a span-head init holds exactly {:?}, all bare or all under \
+                 'span_head.': {detail}",
+                PARAMETER_NAMES
+            ));
+        }
     };
     let want: Vec<String> = PARAMETER_NAMES
         .iter()
         .map(|n| format!("{prefix}{n}"))
         .collect();
-    let mut have: Vec<String> = names.iter().map(|n| (*n).clone()).collect();
-    have.sort();
-    let mut sorted_want = want.clone();
-    sorted_want.sort();
-    if have != sorted_want {
-        return refuse(format!(
-            "{at} holds {have:?}; a span-head init holds exactly {:?}, all bare or all under 'span_head.'",
-            PARAMETER_NAMES
-        ));
-    }
     let names: [&str; 4] = [&want[0], &want[1], &want[2], &want[3]];
     let head = read_span_head(&file, &at, names, hidden_size)?;
     Ok((head, sha))

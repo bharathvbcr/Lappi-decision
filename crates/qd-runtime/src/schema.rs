@@ -407,7 +407,7 @@ pub enum ConformalSet {
 /// `docs/schema-api.md` named this in its own "what this document still does not specify" list —
 /// *"no field-presence rules — in particular whether `value` is absent iff `noul`"*. It is now
 /// specified, here, in the type.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SlotAnswer {
     /// `None` exactly when `noul` is true. Serialized as an explicit `null`, never omitted: a
     /// missing key and a null key would be two spellings of one state.
@@ -417,9 +417,38 @@ pub struct SlotAnswer {
     pub score: f64,
     pub noul: bool,
     pub degraded: bool,
+    /// The calibrated probability of each named option of a `choice` answer, in request order,
+    /// with the reserved `noul` row's mass left out (so the list sums to `1 - p_noul`). Set by the
+    /// procedure on an answered `choice` slot only.
+    ///
+    /// **In process only.** It is neither serialized nor read back, so the socket's schema is
+    /// untouched and a reply parsed from the wire carries `None`. It exists so an adapter that
+    /// speaks a dialect with a probability field (the Jev HTTP adapter) reports the model's own
+    /// number rather than one reconstructed from the margin.
+    #[serde(skip)]
+    pub option_probabilities: Option<Vec<f64>>,
+}
+
+/// Equality is the wire value: the five serialized fields. [`SlotAnswer::option_probabilities`] is an
+/// in-process sidecar that a round trip through the wire drops, so it is not part of what makes two
+/// answers the same answer (the golden corpus compares a runtime-built reply with its parsed form).
+impl PartialEq for SlotAnswer {
+    fn eq(&self, other: &Self) -> bool {
+        self.value == other.value
+            && self.conformal_set == other.conformal_set
+            && self.score == other.score
+            && self.noul == other.noul
+            && self.degraded == other.degraded
+    }
 }
 
 impl SlotAnswer {
+    /// Attach the in-process option probabilities. See [`SlotAnswer::option_probabilities`].
+    pub fn with_option_probabilities(mut self, probabilities: Vec<f64>) -> Self {
+        self.option_probabilities = Some(probabilities);
+        self
+    }
+
     /// An answered slot. `noul` is false by construction, so the caller cannot pass a value and an
     /// abstention together.
     pub fn answered(value: SlotValue, conformal_set: Option<ConformalSet>, score: f64) -> Self {
@@ -429,6 +458,7 @@ impl SlotAnswer {
             score,
             noul: false,
             degraded: false,
+            option_probabilities: None,
         }
     }
 
@@ -441,6 +471,7 @@ impl SlotAnswer {
             score,
             noul: true,
             degraded,
+            option_probabilities: None,
         }
     }
 
@@ -497,6 +528,7 @@ impl<'de> Deserialize<'de> for SlotAnswer {
             score: wire.score,
             noul: wire.noul,
             degraded: wire.degraded,
+            option_probabilities: None,
         };
         match answer.contradiction() {
             Some(why) => Err(serde::de::Error::custom(format!("slot answer {why}"))),

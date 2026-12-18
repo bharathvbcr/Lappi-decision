@@ -486,6 +486,38 @@ pub fn expected_calibration_error(
     Ok((ece, populated))
 }
 
+/// J1's ECE bin count (`campaign/job-model-preregistered.json` `metrics.ece`): 15 equal-mass bins.
+pub const ECE_EQUAL_MASS_BINS: usize = 15;
+
+/// J1's ECE (`metrics.ece`; `amendment_2026_11_15_j4_step_11` `metrics_detail.ece`) over
+/// `(probability, row index, correct)`: rows sorted by probability ascending, ties by row index;
+/// bin i takes sorted rows `floor(i n / 15)` to `floor((i + 1) n / 15) - 1`; a bin with no row is
+/// skipped. `None` on no row. The one owner: `qd-heads`' step-11 metrics and `qd-metal`'s D3
+/// quantisation gate both call it. (`expected_calibration_error` above is the other, equal-width,
+/// definition the calibration fit is pinned to; the two answer different registrations.)
+pub fn ece_equal_mass(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
+    let n = rows.len();
+    if n == 0 {
+        return None;
+    }
+    rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut e = 0.0;
+    for i in 0..ECE_EQUAL_MASS_BINS {
+        let (lo, hi) = (
+            i * n / ECE_EQUAL_MASS_BINS,
+            (i + 1) * n / ECE_EQUAL_MASS_BINS,
+        );
+        if hi <= lo {
+            continue;
+        }
+        let bin = &rows[lo..hi];
+        let conf: f64 = bin.iter().map(|r| r.0).sum::<f64>() / bin.len() as f64;
+        let acc = bin.iter().filter(|r| r.2).count() as f64 / bin.len() as f64;
+        e += (bin.len() as f64 / n as f64) * (acc - conf).abs();
+    }
+    Some(e)
+}
+
 /// What `ece_gate` returns, as data.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EceState {

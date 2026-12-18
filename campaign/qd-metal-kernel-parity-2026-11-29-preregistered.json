@@ -1,0 +1,103 @@
+{
+  "format": "lappi-probe-preregistration.v1",
+  "name": "qd-metal-kernel-parity-2026-11-29",
+  "written_utc": "2026-11-29",
+  "status": "Binding from its commit. Written before any qd-metal forward on the registered rows; no Q logits exist for them when this is committed. The only qd-metal forward run so far is the wiring smoke on 64 synthetic-only train rows (not a registered set): AUDIT/job-model-2026-11-09/qd-metal-letter-logits-2026-11-29/wiring-smoke-result.md.",
+  "label_on_every_row": "quick; probe; cannot promote (rules 2, 8); measures qd-metal's served letter decisions against the torch MPS bf16 scorer's on the same weights and token ids",
+  "ruled_by": "Fable's ruling 2026-11-29 (AUDIT/job-model-2026-11-09/qd-metal-letter-logits-2026-11-29/fable-ruling-2026-11-29-parity-bounds.md) on the draft in the same directory, under the owner's 'continue' (2026-11-29) on the plan AUDIT/job-model-2026-11-09/qd-metal-lora-plan-2026-11-29.md (amended 2026-11-29)",
+  "question": "On the same weights (the bf16-merged snapshot) and the same token ids, how far are qd-metal's served letter decisions from the torch MPS bf16 scorer's, and is that kernel gap below the merge's own perturbation?",
+  "not_the_question": "It does not reopen lora-merge-probe-2026-11-29 (registration sha256 3fdf8028011c2f4875b91f68ab50d7a027992aa2e1912674664614915a09cc69): that verdict, fail, stands. No C2 number changes the merge verdict. No LoRA code; no label is read; no held-out test set is read.",
+  "data_root": "/Users/bharath/Code/research/Lappi-decision (the main checkout; its gitignored build/ holds the rows, the merged snapshot and the torch logits). Every path below is relative to it.",
+  "weights": {
+    "snapshot": "build/job-model-2026-11-09/lora-merge/seed0-epoch3",
+    "model_sha256": "c7a3c4f5eed103fce6634ddcea0390d5744d62a281c3ac181f19ea47eb2925b5"
+  },
+  "arms": {
+    "T": "torch MPS bf16 on the merged snapshot: arm M of lora-merge-probe-2026-11-29, on disk, not rerun",
+    "U": "torch MPS bf16, base + the seed-0 epoch-3 adapter: arm U of the same probe, on disk (the scorer's decisions)",
+    "Q": "qd-metal on the merged snapshot, served readout: Model::score at the last position (final norm and the tied bf16 embedding, all f32: build/tessl/kernels/qwen35_score.metal:89), batch 1, seq = the row's length, no padding",
+    "Qb": "descriptive only: the same forward read out as torch does (Model::final_hidden, the final-norm state rounded to bf16, dotted with the bf16 embedding rows in f32)"
+  },
+  "known_differences": "Besides the kernels: torch ran batched with right padding and an attention mask (tools/job_lora_run.py:668), Q runs each row alone with no padding; torch rounds the final-norm state to bf16 before the readout, Q does not (Qb measures that part). Both are part of the measured gap.",
+  "pins": {
+    "code_commit": "43eb9e68 on branch v2/lora-merge (qd-metal-letter-logits, tools/qd_metal_parity_probe.py)",
+    "binary": "qd-metal-letter-logits, cargo build --release -p qd-metal at 43eb9e68, CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2merge",
+    "binary_sha256": "6768b268a771eb6d67756e3605aea5906fe795a3570165033781cd77d7034c87",
+    "tessl": "path dependency ../../../tessl from the worktree, i.e. build/tessl -> build/tessl-pin-31f81446 (a pinned copy, not a git checkout); its build is inside the binary sha256",
+    "mac": "metal (Apple M5 Pro), macOS 27.2.1 (26B131)",
+    "prior_registration_sha256": "3fdf8028011c2f4875b91f68ab50d7a027992aa2e1912674664614915a09cc69",
+    "prior_ledger": "ledger/lora-merge-probe-2026-11-29.jsonl"
+  },
+  "sets": {
+    "val": {
+      "rows_dir": "build/job-model-2026-11-09/heldout/quick2/val/rows",
+      "rows_sha256": "57106f492a5424eadcfd7cfa275024c948ba9c8fb0191b8acffd5aa46c78aa72",
+      "manifest_sha256": "4fbaf510db8ded6eb0ae47429458d6a6e9245234aca1a1a40cfb93ab366f7539",
+      "n_by_slot": {
+        "career.jd_role_fit": 91,
+        "career.jd_seniority": 91,
+        "career.jd_sponsorship": 91,
+        "career.jd_work_mode": 91
+      },
+      "T_logits": "build/job-model-2026-11-09/heldout/lora-merge-probe-2026-11-29/val/M.logits.f32",
+      "T_sha256": "e30b446690031d15de999e557daab6a5cf08ed81c7dbdab075521dbda5d3b57e",
+      "U_logits": "build/job-model-2026-11-09/heldout/lora-merge-probe-2026-11-29/val/U.logits.f32",
+      "U_sha256": "d2aee7d60fd9c5b457ab024002fa8eb0168e381f5ac7792bb9c1a322226d8721",
+      "out": "build/job-model-2026-11-09/heldout/qd-metal-kernel-parity-2026-11-29/val",
+      "bound": "none: reported, unbounded (91 x 0.005 is under one flip)"
+    },
+    "gate": {
+      "rows_dir": "build/job-model-2026-11-09/lora-quick2/gate-rows",
+      "rows_sha256": "e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229",
+      "manifest_sha256": "9c4e6fb5c511423b9b1ab0653c4c644d7fd49519d5248957393b8a80755b9d70",
+      "n_by_slot": {
+        "career.jd_role_fit": 1099,
+        "career.jd_seniority": 1035,
+        "career.jd_sponsorship": 931,
+        "career.jd_work_mode": 779
+      },
+      "T_logits": "build/job-model-2026-11-09/lora-merge-probe-2026-11-29/gate/M.logits.f32",
+      "T_sha256": "a822dc6f27df0df295aff0719b23df9aececf62d78b1ac2e63e75249c5c156f1",
+      "U_logits": "build/job-model-2026-11-09/lora-merge-probe-2026-11-29/gate/U.logits.f32",
+      "U_sha256": "457280fa62737f337669f092c65a2448e422f4e0966935bbc17ea7c74de77e80",
+      "out": "build/job-model-2026-11-09/qd-metal-kernel-parity-2026-11-29/gate",
+      "bound": "per slot flips <= floor(0.005 n): role_fit 5, seniority 5, sponsorship 4, work_mode 3"
+    }
+  },
+  "readout": "per row, argmax over the first k letter logits (ties to the lower index); a flip is a row whose argmax differs between the two arms; |dlogp| is |log_softmax(a) - log_softmax(b)| over the first k letters (tools/lora_merge_probe.py slot_reports)",
+  "comparisons": {
+    "C1_Q_vs_T": "bounded on gate only (sets.gate.bound); val reported",
+    "C2_Q_vs_U": "descriptive only (Fable's ruling 3); no C2 number changes the merge verdict",
+    "Qb_vs_T": "descriptive",
+    "Qb_vs_Q": "descriptive"
+  },
+  "gap_rule": {
+    "constant": 0.020462,
+    "constant_from": "ledger/lora-merge-probe-2026-11-29.jsonl, the gate lora-merge-probe-set row: U vs M",
+    "pooling": "pooled = sum over the four gate slots of mean_abs_dlogp x n, divided by the summed n (tools/qd_metal_parity_probe.py pooled_mean), for C1 on gate",
+    "rule": "C1 fails if any gate slot is past its bound; otherwise pooled >= constant is gap_at_or_above, pooled < constant is gap_below"
+  },
+  "meaning": {
+    "gap_below": "C1 holds and qd-metal's kernel gap on these weights is below the merge's perturbation: runtime LoRA in qd-metal (plan pieces 1-4) may proceed; its own parity (plan 6b) takes this registration's bound",
+    "gap_at_or_above": "C1 holds but qd-metal's kernel gap is at least the merge's perturbation: runtime LoRA cannot be expected to beat the merge on a flip bound. Stop pieces 1-4; ask the owner whether the serve requirement is a cross-backend bound against the scorer",
+    "c1_fail": "qd-metal does not reproduce the scorer on these rows in any form. Stop the qd-metal serve path for this adapter; Qb says only where to look (readout or kernels) and gives no verdict"
+  },
+  "stops": "Structural only, no verdict: a sha256 mismatch on the binary, the rows, a manifest, the weights or the T/U logits (all checked before the forward); a row count, k, slot or ordinal differing from T's or U's index; a non-finite logit; a refusal; a death (memguard, the mac_heavy cap, the wall-clock cap). A result past the bound is a fail at any size.",
+  "ledger": {
+    "file": "ledger/qd-metal-kernel-parity-2026-11-29.jsonl",
+    "kinds": [
+      "qd-metal-kernel-parity-set (one per set)",
+      "qd-metal-kernel-parity-verdict",
+      "qd-metal-kernel-parity-stopped"
+    ]
+  },
+  "run": "bash tools/mac_heavy.sh qdm-kernel-parity /Users/bharath/.venvs/ml/bin/python tools/qd_metal_parity_probe.py --bin <the pinned binary> --code-commit <this registration's commit> --data-root /Users/bharath/Code/research/Lappi-decision",
+  "limits": "one adapter's merged weights (seed 0, epoch 3); val is 91 rows per slot; the gate rows are synthetic, train-distribution; T and U ran under torch MPS bf16 only; one qd-metal run per set",
+  "wall_clock_cap_s": 10800,
+  "runs_under": "tools/mac_heavy.sh (its footprint cap and memguard's 32 GiB per-process line); the comparator runs the binary once per set, one model loaded at a time",
+  "no_rerun": "one run per set; a death is reported; a rerun needs a dated amendment committed alone",
+  "kill_and_stop": {
+    "rule_2": "no bound, set, arm, constant or meaning in this file moves after its commit",
+    "amendments": "a new dated key committed alone; never an edit"
+  }
+}

@@ -1,0 +1,13 @@
+# letter_rows_cpu against the code before src/lib.rs names letter_rows (expected: does not compile)
+mac_heavy: 2026-11-29T15:27:04Z 'qdm-letter-failfirst' holds the lock (waited 0s; load 11.57, 1302 processes); running: env CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2merge cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/Cargo.toml -p qd-metal --test letter_rows_cpu -- --test-threads=2
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-metal)
+error[E0432]: unresolved import `qd_metal::letter_rows`
+ --> crates/qd-metal/tests/letter_rows_cpu.rs:6:15
+  |
+6 | use qd_metal::letter_rows::{
+  |               ^^^^^^^^^^^ could not find `letter_rows` in `qd_metal`
+
+For more information about this error, try `rustc --explain E0432`.
+error: could not compile `qd-metal` (test "letter_rows_cpu") due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+mac_heavy: 2026-11-29T15:27:08Z 'qdm-letter-failfirst' finished with exit 101

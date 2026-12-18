@@ -1,0 +1,234 @@
+# cmd: MAC_HEAVY_MAX_WAIT_S=28800 MAC_HEAVY_MAX_LOAD=24 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb bash tools/mac_heavy.sh laneb-qdmetal-test cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-metal --no-fail-fast
+# exit 0
+mac_heavy: 2026-12-04T22:19:02Z 'laneb-qdmetal-test' waiting 0s for the lock; holder: label=laneC-metalcheck pid=89393 start=2026-12-04T22:18:50Z cwd=/Users/bharath/Code/research/Lappi-decision/build/wt-laneC-loss-weight 
+mac_heavy: 2026-12-04T22:19:22Z 'laneb-qdmetal-test' holds the lock (waited 20s; load 7.85, 1073 processes); running: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-metal --no-fail-fast
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export)
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-train)
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 9.54s
+     Running unittests src/lib.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/2594301561e5584f/out/qd_metal-2594301561e5584f)
+
+running 48 tests
+test backend::tests::continuation_ids_refuses_a_merged_boundary_and_an_empty_suffix ... ignored, needs the model snapshot's tokenizer
+test backend::tests::the_backend_handle_is_send_and_sync ... ok
+test backend::tests::the_batch_path_is_only_two_readonly_letter_queries_of_equal_rows ... ok
+test decision::tests::the_bench_score_row_does_not_wrap ... ok
+test backend::tests::a_pointer_head_and_a_prefill_handle_are_refused_before_any_forward ... ok
+test backend::tests::unequal_or_empty_continuations_are_not_packed_and_the_score_row_does_not_wrap ... ok
+test decision::tests::equal_length_passes_pack_as_one_batch_and_unequal_ones_do_not ... ok
+test decision::tests::statistics_are_min_and_median ... ok
+test backend::tests::a_changed_digest_changes_the_bytes_the_runtime_hashes ... ok
+test backend::tests::state_record_round_trips_and_refuses_foreign_bytes ... ok
+test choice::tests::one_prefill_scores_four_slots_in_full_precision ... ok
+test decision::tests::the_retired_arms_are_refused ... ok
+test decision::tests::interleaving_rotates_so_no_arm_always_runs_first ... ok
+test decision::tests::a_repeated_t_is_refused ... ok
+test decision::tests::bad_arguments_are_refused_not_defaulted ... ok
+test ledger::tests::only_mac_qd_metal_ledgers_are_writable ... ok
+test decision::tests::the_ruling_spelling_parses_and_defaults_are_the_rulings ... ok
+test ledger::tests::backbone_commit_is_the_python_spelling ... ok
+test decision::tests::a_run_must_say_where_its_row_goes ... ok
+test config::tests::parses_the_2b_config ... ok
+test ledger::tests::recipe_hash_is_the_sha256_of_pythons_dumps ... ok
+test ledger::tests::a_tree_digest_moves_with_head_and_with_each_dirty_file ... ok
+test model::digest_record_tests::the_v1_record_matches_an_independent_oracle ... ok
+test model::digest_record_tests::prefix_state_bytes_match_the_measured_states ... ok
+test parity_row::tests::a_nan_is_counted_wherever_main_parity_would_have_hidden_it ... ok
+test model::digest_record_tests::the_scratch_of_a_default_max_tokens_state_is_kept ... ok
+test decision::tests::the_runtime_is_a_run_flag_defaulting_to_the_workers ... ok
+test parity_row::tests::worst_refuses_to_fold_a_missing_value_into_zero ... ok
+test decision::tests::the_second_pass_is_the_runtimes_permuted_suffix ... ok
+test decision::tests::the_bench_context_is_the_frozen_v1_file ... ok
+test tokenizer::tests::answer_rows_end_on_noul ... ok
+test weights::tests::transpose_puts_out_features_on_columns ... ok
+test weights::tests::attn_packing_agrees_with_the_layout_getters ... ok
+test weights::tests::norms_are_offset_by_one ... ok
+test weights::tests::the_2b_reads_exactly_its_320_text_tensors ... ok
+test weights::tests::gdn_packing_agrees_with_the_layout_getters ... ok
+test weights::tests::weight_hash_is_order_independent_and_name_sensitive ... ok
+test safetensors::tests::reads_tensors_and_widens_to_f32 ... ok
+test choice::tests::a_release_without_choice_heads_loads_none_and_int8_is_refused ... ok
+test config::tests::refuses_what_the_kernels_do_not_implement ... ok
+test safetensors::tests::refuses_truncated_files ... ok
+test choice::tests::one_prefill_yields_four_full_precision_slot_scores ... ok
+test ledger::tests::build_output_is_named_not_hashed_and_a_source_tree_is_hashed_by_content ... ok
+test safetensors::tests::refuses_malformed_headers ... ok
+test backend::tests::continuation_ids_refuses_empty_overflow_mismatch_and_a_non_continuation ... ok
+test tokenizer::tests::untrusted_text_does_not_emit_an_added_tool_call_token ... ok
+test decision::tests::the_context_search_never_asks_render_for_more_than_its_cap ... ok
+test ledger::tests::the_running_tessl_checkout_is_readable ... ok
+
+test result: ok. 47 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.06s
+
+     Running unittests src/bin/bench.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/39d6766d6306f988/out/qd_metal_bench-39d6766d6306f988)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/letter_logits.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/f5a6fbbf348d51fd/out/qd_metal_letter_logits-f5a6fbbf348d51fd)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/letter_parity.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/97d4e6f7cb2b4a57/out/qd_metal_letter_parity-97d4e6f7cb2b4a57)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/parity.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/247319a824a988d1/out/qd_metal_parity-247319a824a988d1)
+
+running 2 tests
+test gate_tests::a_nan_hidden_state_fails_the_relative_gate ... ok
+test gate_tests::an_all_nan_gpu_output_fails_the_absolute_gate ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/record_parity.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/f9bfe34c95dc4e30/out/qd_metal_record_parity-f9bfe34c95dc4e30)
+
+running 1 test
+test tests::the_gate_never_writes_into_ledger_itself ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/serve.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/e7978fb691241d56/out/qd_metal_serve-e7978fb691241d56)
+
+running 5 tests
+test tests::the_idle_timeout_default_is_qd_runtimes_not_a_new_one ... ok
+test tests::the_default_max_tokens_is_within_the_digest_scratch_retain_bound ... ok
+test tests::the_release_is_required ... ok
+test tests::a_directory_that_is_not_a_release_binds_nothing ... ok
+test tests::a_zero_bound_is_refused_before_anything_binds ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/d17_cpu.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/d91a840a2538585f/out/d17_cpu-d91a840a2538585f)
+
+running 4 tests
+test d17_rows_equal_pythons_answer_row_delta_and_a_zero_row_is_the_embedding_bit_for_bit ... ok
+test a_d17_that_is_not_17_rows_f32_finite_and_alone_is_refused ... ok
+test d17_names_which_row_is_which_letter_and_a_mismatch_is_refused ... ok
+test d17_is_loaded_only_when_the_manifest_binds_it ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/gpu.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/fed79890f7ed9244/out/gpu-fed79890f7ed9244)
+
+running 7 tests
+test gpu_backend_readonly_decode_leaves_the_runtime_hash_unchanged ... ignored, GPU + model snapshot
+test gpu_continuations_read_the_snapshot_and_never_write_it ... ignored, GPU + model snapshot
+test gpu_prefix_state_digest_v1_is_pinned ... ignored, GPU + model snapshot
+test gpu_product_path_host_cost_vs_model ... ignored, GPU + model snapshot
+test gpu_row_counts_past_u32_are_refused_as_input ... ignored, GPU + model snapshot
+test gpu_two_suffixes_as_one_batch_match_batch_one ... ignored, GPU + model snapshot
+test gpu_write_back_moves_only_the_new_state ... ignored, GPU + model snapshot
+
+test result: ok. 0 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/gpu_d17.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/844057e2b797fef0/out/gpu_d17-844057e2b797fef0)
+
+running 3 tests
+test gpu_a_release_with_d17_serves_the_letter_rows_through_the_backend ... ignored, GPU
+test gpu_d17_zero_reproduces_todays_scores_bit_for_bit_and_a_real_d17_equals_pythons_rows ... ignored, GPU
+test gpu_snapshot_d17_zero_is_the_tied_embedding_on_the_real_2b ... ignored, GPU + model snapshot
+
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/gpu_span.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/d445f32033bafc58/out/gpu_span-d445f32033bafc58)
+
+running 4 tests
+test gpu_a_context_whose_lines_cannot_be_mapped_refuses_its_span_slot_and_still_answers_choice ... ignored, GPU
+test gpu_a_head_the_loader_refuses_answers_span_queries_with_the_reason_and_leaves_choice_alone ... ignored, GPU
+test gpu_a_span_decode_on_the_fixture_request_is_answered_and_equals_pythons_head ... ignored, GPU
+test gpu_the_head_reads_the_final_norm_hidden_state_not_the_residual_stream ... ignored, GPU
+
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/ledger_rows.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/cb61364be625734d/out/ledger_rows-cb61364be625734d)
+
+running 11 tests
+test no_usable_python_fails_rather_than_skips - should panic ... ok
+test a_linked_worktree_resolves_the_main_checkouts_venv ... ok
+test a_run_cut_short_is_a_capped_sample_not_a_completed_row ... ok
+test the_one_product_arm_still_records_bit_identity ... ok
+test samples_that_differ_by_one_bit_are_recorded_as_not_identical ... ok
+test a_complete_identical_run_is_the_only_completed_row ... ok
+test a_row_never_lands_outside_mac_qd_metal ... ok
+test python_refuses_a_row_edited_after_it_was_written ... ok
+test the_product_path_row_reports_the_delta_and_its_caveats ... ok
+test decision_and_parity_rows_are_rows_python_verifies ... ok
+test a_product_path_row_completes_only_when_every_check_held ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.61s
+
+     Running tests/letter_rows_cpu.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/9362c7ba1b559326/out/letter_rows_cpu-9362c7ba1b559326)
+
+running 13 tests
+test the_bf16_state_readout_is_the_torch_dot_in_f32 ... ok
+test latency_percentiles_are_nearest_rank ... ok
+test rows_under_a_held_out_segment_need_an_output_under_one ... ok
+test the_writer_refuses_what_it_cannot_lay_out ... ok
+test eval_rows_and_gate_rows_parse_and_no_label_is_kept ... ok
+test the_rows_file_must_hash_to_its_pin ... ok
+test bad_rows_are_refused ... ok
+test an_arm_reads_back_what_write_arm_wrote_and_a_pin_binds_it ... ok
+test the_arm_file_is_n_by_kmax_with_minus_inf_past_k_and_is_never_overwritten ... ok
+test a_shift_shared_by_every_option_moves_rel_l2_but_no_log_probability ... ok
+test the_comparison_follows_its_stated_definitions ... ok
+test the_torch_scorers_index_is_read_and_a_bad_layout_is_refused ... ok
+test arms_over_different_rows_are_not_compared ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+
+     Running tests/serve_cpu.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/f313a657c8c4d4ea/out/serve_cpu-f313a657c8c4d4ea)
+
+running 7 tests
+test what_is_not_a_release_is_refused_before_anything_serves ... ok
+test a_backend_that_is_not_the_releases_tower_is_unavailable_never_an_answer ... ok
+test a_backend_that_fails_to_start_is_unavailable ... ok
+test a_release_bound_to_its_backend_answers_through_the_service ... ok
+test the_socket_answers_what_the_service_answers ... ok
+test a_release_of_another_prompt_format_is_refused_before_anything_serves ... ok
+test the_product_path_refuses_a_task_the_release_did_not_train ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running tests/snapshot_cpu.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/4317a23b9e6d4b9a/out/snapshot_cpu-4317a23b9e6d4b9a)
+
+running 5 tests
+test snapshot_decision_inputs_reproduce_rows_1_and_2 ... ignored, needs the model snapshot
+test snapshot_decision_prompts_fill_each_t_from_below ... ignored, needs the model snapshot
+test snapshot_header_and_tensor_set_match_the_config ... ignored, needs the model snapshot
+test snapshot_layers_pack_to_the_kernel_layouts ... ignored, needs the model snapshot
+test snapshot_tokenizer_letters_are_single_tokens ... ignored, needs the model snapshot
+
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/span_cpu.rs (/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb/debug/build/qd-metal/29ebc9fa177d2300/out/span_cpu-29ebc9fa177d2300)
+
+running 13 tests
+test a_line_start_maps_to_the_first_token_whose_span_contains_its_first_byte ... ok
+test the_final_norm_is_zero_centred_rms_then_bf16 ... ok
+test a_whitespace_only_last_line_maps_when_a_token_holds_it_and_is_refused_when_none_does ... ok
+test collapsed_lines_malformed_offsets_and_unordered_line_starts_are_refused ... ok
+test the_context_region_and_its_lines_follow_the_runtimes_rule ... ok
+test scores_refuse_a_query_or_candidate_block_of_the_wrong_size_and_serve_a_context_with_no_lines ... ok
+test a_head_that_is_not_exactly_four_f32_finite_tensors_of_the_towers_width_is_refused ... ok
+test the_head_scores_equal_pythons_span_pointer_head_on_every_fixture_case ... ok
+test a_span_head_file_that_is_missing_names_the_missing_file ... ok
+test a_named_seeds_head_is_served_and_a_directory_with_no_head_is_absent ... ok
+test a_blended_head_is_refused_unless_the_manifest_says_it_was_preregistered_as_the_primary_row ... ok
+test an_averaged_head_needs_the_committed_preregistration_and_verified_shared_init_evidence ... ok
+test a_head_of_unknown_provenance_a_stale_manifest_or_a_swapped_file_is_refused_with_the_reason ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.43s
+
+   Doc-tests qd_metal
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+mac_heavy: 2026-12-04T22:19:37Z 'laneb-qdmetal-test' finished with exit 0

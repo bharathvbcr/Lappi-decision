@@ -148,6 +148,32 @@ pub struct CheckedPrepass {
     pub rows_in_sha256: String,
 }
 
+/// One eval pre-pass row, cross-checked: what a scorer reads. No label and no loss weight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvalPrepassRow {
+    pub row_id: String,
+    /// The row's task family (its `slot` field).
+    pub family: String,
+    /// The family's slot name in the registration.
+    pub slot_name: String,
+    /// The option count (noul not counted), checked against the request's options.
+    pub k: u64,
+    /// The pre-pass's prompt ids, as served.
+    pub prompt_ids: Vec<u32>,
+    /// The eval split the export names.
+    pub split: String,
+}
+
+/// An eval pre-pass directory, cross-checked ([`check_eval_prepass`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckedEvalPrepass {
+    pub rows: Vec<EvalPrepassRow>,
+    pub window: WindowProvenance,
+    pub tokenizer_sha256: String,
+    /// The summary's `rows_in_sha256`: the eval export's `rows.jsonl` the pre-pass read.
+    pub rows_in_sha256: String,
+}
+
 /// The rows of a pre-pass, checked, as the writer takes them, and the window they were cut to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Prepass {
@@ -202,8 +228,100 @@ fn get_str<'v>(o: &'v Map<String, Value>, k: &str, at: &str) -> Result<&'v str, 
         .ok_or_else(|| format!("{at}: {k} is missing or not a string"))
 }
 
-/// Read and cross-check a pre-pass directory.
+/// What a pre-pass row carries beside the keys every row has: a training row its `label` and
+/// `loss_weight`; an eval row (`qd-heads r1-eval-export`, scored and never trained on) neither,
+/// and its `split` instead, so no reference reaches a scorer through these files.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RowKind {
+    Train,
+    Eval,
+}
+
+/// One cross-checked row, before its kind's fields are required.
+struct CoreRow {
+    row_id: String,
+    family: String,
+    slot_name: String,
+    source: String,
+    k: u64,
+    label: Option<u64>,
+    loss_weight: Option<f64>,
+    split: Option<String>,
+    prompt_ids: Vec<u32>,
+    line_sha256: String,
+}
+
+struct CheckedCore {
+    rows: Vec<CoreRow>,
+    window: WindowProvenance,
+    tokenizer_sha256: String,
+    rows_in_sha256: String,
+}
+
+/// Read and cross-check a pre-pass directory of training rows.
 pub fn check_prepass(dir: &Path, families: &[(&str, &str)]) -> Result<CheckedPrepass, String> {
+    let core = check_core(dir, families, RowKind::Train)?;
+    let rows = core
+        .rows
+        .into_iter()
+        .map(|r| {
+            Ok(PrepassRow {
+                label: r.label.ok_or("a training row without its label")?,
+                loss_weight: r
+                    .loss_weight
+                    .ok_or("a training row without its loss weight")?,
+                row_id: r.row_id,
+                family: r.family,
+                slot_name: r.slot_name,
+                source: r.source,
+                prompt_ids: r.prompt_ids,
+                line_sha256: r.line_sha256,
+            })
+        })
+        .collect::<Result<Vec<_>, &str>>()
+        .map_err(str::to_owned)?;
+    Ok(CheckedPrepass {
+        rows,
+        window: core.window,
+        tokenizer_sha256: core.tokenizer_sha256,
+        rows_in_sha256: core.rows_in_sha256,
+    })
+}
+
+/// Read and cross-check a pre-pass directory of eval rows (`qd-window-rows --path eval` over a
+/// `qd-heads r1-eval-export`): every check [`check_prepass`] makes except the training fields,
+/// and in their place a row carrying a `label` or a `loss_weight` is refused (eval rows are
+/// label-free; references are joined by `row_id` after scoring), a row without a `split` is
+/// refused, and so is a pre-pass whose summary is not the eval path's.
+pub fn check_eval_prepass(
+    dir: &Path,
+    families: &[(&str, &str)],
+) -> Result<CheckedEvalPrepass, String> {
+    let core = check_core(dir, families, RowKind::Eval)?;
+    let rows = core
+        .rows
+        .into_iter()
+        .map(|r| {
+            Ok(EvalPrepassRow {
+                split: r.split.ok_or("an eval row without its split")?,
+                row_id: r.row_id,
+                family: r.family,
+                slot_name: r.slot_name,
+                k: r.k,
+                prompt_ids: r.prompt_ids,
+            })
+        })
+        .collect::<Result<Vec<_>, &str>>()
+        .map_err(str::to_owned)?;
+    Ok(CheckedEvalPrepass {
+        rows,
+        window: core.window,
+        tokenizer_sha256: core.tokenizer_sha256,
+        rows_in_sha256: core.rows_in_sha256,
+    })
+}
+
+fn check_core(dir: &Path, families: &[(&str, &str)], kind: RowKind) -> Result<CheckedCore, String> {
     let rows_bytes = read_bounded(&dir.join("rows.jsonl"), MAX_FILE_BYTES)?;
     let window_bytes = read_bounded(&dir.join("window.jsonl"), MAX_FILE_BYTES)?;
     let summary_bytes = read_bounded(&dir.join("summary.json"), MAX_SUMMARY_BYTES)?;
@@ -259,12 +377,34 @@ pub fn check_prepass(dir: &Path, families: &[(&str, &str)]) -> Result<CheckedPre
         if !SOURCES.contains(&source) {
             return Err(format!("{at}: source {source:?} is not real or synthetic"));
         }
-        let weight = row
-            .get("loss_weight")
-            .and_then(Value::as_f64)
-            .filter(|w| w.is_finite())
-            .ok_or_else(|| format!("{at}: loss_weight is missing or not a finite number"))?;
-        let label = get_u64(row, "label", &at)?;
+        let (weight, label, split) = match kind {
+            RowKind::Train => {
+                let weight = row
+                    .get("loss_weight")
+                    .and_then(Value::as_f64)
+                    .filter(|w| w.is_finite())
+                    .ok_or_else(|| {
+                        format!("{at}: loss_weight is missing or not a finite number")
+                    })?;
+                (Some(weight), Some(get_u64(row, "label", &at)?), None)
+            }
+            RowKind::Eval => {
+                if let Some(key) = ["label", "loss_weight"]
+                    .into_iter()
+                    .find(|k| row.contains_key(*k))
+                {
+                    return Err(format!(
+                        "{at}: an eval row carries {key:?}; eval rows are label-free (references \
+                         are joined by row_id after scoring), so this is not an eval export"
+                    ));
+                }
+                let split = get_str(row, "split", &at)?;
+                if split.trim().is_empty() {
+                    return Err(format!("{at}: an empty split"));
+                }
+                (None, None, Some(split.to_owned()))
+            }
+        };
         let k = get_u64(row, "k", &at)?;
         let wire = row
             .get("request")
@@ -303,7 +443,9 @@ pub fn check_prepass(dir: &Path, families: &[(&str, &str)]) -> Result<CheckedPre
                 options.len()
             ));
         }
-        if label >= k {
+        if let Some(label) = label
+            && label >= k
+        {
             return Err(format!("{at}: label {label} is not one of the {k} options"));
         }
 
@@ -363,14 +505,16 @@ pub fn check_prepass(dir: &Path, families: &[(&str, &str)]) -> Result<CheckedPre
         truncated_rows += u64::from(truncated);
         tokens_cut_total += cut;
         max_kept = max_kept.max(kept);
-        checked.push(PrepassRow {
+        checked.push(CoreRow {
             row_id: row_id.to_owned(),
             family: family.to_owned(),
             slot_name: slot_name.to_owned(),
             source: source.to_owned(),
+            k,
             label,
-            prompt_ids: ids,
             loss_weight: weight,
+            split,
+            prompt_ids: ids,
             line_sha256: line_sha256[i].clone(),
         });
     }
@@ -380,6 +524,11 @@ pub fn check_prepass(dir: &Path, families: &[(&str, &str)]) -> Result<CheckedPre
         return Err(format!("{s}: format is not {ROWS_FORMAT:?}"));
     }
     let path = get_str(&summary, "window_path", s)?.to_owned();
+    if kind == RowKind::Eval && path != "eval" {
+        return Err(format!(
+            "{s}: window_path is {path:?}; eval rows are fitted to the registration's eval window"
+        ));
+    }
     let tokens = get_u64(&summary, "window_tokens", s)?;
     for (key, want) in [
         ("rows", rows.len() as u64),
@@ -421,7 +570,7 @@ pub fn check_prepass(dir: &Path, families: &[(&str, &str)]) -> Result<CheckedPre
             r.prompt_ids.len() + 1
         ));
     }
-    Ok(CheckedPrepass {
+    Ok(CheckedCore {
         rows: checked,
         window: WindowProvenance {
             path,

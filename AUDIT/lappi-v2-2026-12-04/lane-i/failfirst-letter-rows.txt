@@ -1,0 +1,45 @@
+mac_heavy: 2026-12-05T00:01:10Z 'lane-i-failfirst2' waiting 0s for the lock; holder: label=lane-t-red pid=1817 start=2026-12-05T00:01:07Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T00:03:30Z 'lane-i-failfirst2' holds the lock (waited 140s; load 16.65, 1120 processes); running: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/Cargo.toml -p qd-metal --test letter_rows_cpu
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.57s
+     Running tests/letter_rows_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/9362c7ba1b559326/out/letter_rows_cpu-9362c7ba1b559326)
+
+running 15 tests
+test the_bf16_state_readout_is_the_torch_dot_in_f32 ... ok
+test rows_under_a_held_out_segment_need_an_output_under_one ... ok
+test latency_percentiles_are_nearest_rank ... ok
+test eval_rows_and_gate_rows_parse_and_no_label_is_kept ... ok
+test the_writer_refuses_what_it_cannot_lay_out ... ok
+test the_rows_file_must_hash_to_its_pin ... ok
+test bad_rows_are_refused ... ok
+test an_arm_reads_back_what_write_arm_wrote_and_a_pin_binds_it ... ok
+test the_arm_file_is_n_by_kmax_with_minus_inf_past_k_and_is_never_overwritten ... ok
+test a_shift_shared_by_every_option_moves_rel_l2_but_no_log_probability ... ok
+test arms_over_different_rows_are_not_compared ... ok
+test the_comparison_follows_its_stated_definitions ... ok
+test arms_with_different_row_counts_are_refused_by_count ... FAILED
+test the_torch_scorers_index_is_read_and_a_bad_layout_is_refused ... ok
+test arms_scored_on_different_rows_files_are_not_compared ... FAILED
+
+failures:
+
+---- arms_with_different_row_counts_are_refused_by_count stdout ----
+
+thread 'arms_with_different_row_counts_are_refused_by_count' (186237843) panicked at crates/qd-metal/tests/letter_rows_cpu.rs:430:5:
+the two arms list different row ordinals
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+---- arms_scored_on_different_rows_files_are_not_compared stdout ----
+
+thread 'arms_scored_on_different_rows_files_are_not_compared' (186237842) panicked at crates/qd-metal/tests/letter_rows_cpu.rs:412:36:
+arms over different rows files were compared: ParityReport { overall: ParityStats { n: 2, argmax_agree: 2, max_rel_l2: 0.0, max_rel_l2_ordinal: 4, mean_rel_l2: 0.0, pooled_rel_l2: 0.0, max_abs_dlogp: 0.0, mean_abs_dlogp: 0.0, max_logprob_rel_l2: 0.0 }, per_slot: {"career.jd_role_fit": ParityStats { n: 1, argmax_agree: 1, max_rel_l2: 0.0, max_rel_l2_ordinal: 4, mean_rel_l2: 0.0, pooled_rel_l2: 0.0, max_abs_dlogp: 0.0, mean_abs_dlogp: 0.0, max_logprob_rel_l2: 0.0 }, "career.jd_work_mode": ParityStats { n: 1, argmax_agree: 1, max_rel_l2: 0.0, max_rel_l2_ordinal: 9, mean_rel_l2: 0.0, pooled_rel_l2: 0.0, max_abs_dlogp: 0.0, mean_abs_dlogp: 0.0, max_logprob_rel_l2: 0.0 }}, disagreements: [] }
+
+
+failures:
+    arms_scored_on_different_rows_files_are_not_compared
+    arms_with_different_row_counts_are_refused_by_count
+
+test result: FAILED. 13 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+error: test failed, to rerun pass `-p qd-metal --test letter_rows_cpu`
+mac_heavy: 2026-12-05T00:03:37Z 'lane-i-failfirst2' finished with exit 101

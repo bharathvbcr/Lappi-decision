@@ -12,7 +12,7 @@ use serde_json::Value;
 
 pub const RESAMPLES: usize = 2_000;
 pub const BOOTSTRAP_SEED: u64 = 20_261_111;
-pub const ECE_BINS: usize = 15;
+pub const ECE_BINS: usize = qd_runtime::calibration_fit::ECE_EQUAL_MASS_BINS;
 /// `metrics.decidability`: a headline class needs this many Sonnet-reference positives in a cell.
 pub const MIN_POSITIVES: usize = 100;
 pub const TARGETS: [f64; 2] = [0.90, 0.80];
@@ -176,24 +176,10 @@ pub fn draws(n_clusters: &[usize]) -> Vec<Vec<Vec<usize>>> {
 /// ECE over `(probability, row index, correct)`: rows sorted by probability ascending, ties by
 /// row index; bin i takes sorted rows `floor(i n / 15)` to `floor((i + 1) n / 15) - 1`; a bin
 /// with no row is skipped. `None` on no row.
+///
+/// Delegates to [`qd_runtime::calibration_fit::ece_equal_mass`], the one owner of this definition.
 pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
-    let n = rows.len();
-    if n == 0 {
-        return None;
-    }
-    rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut e = 0.0;
-    for i in 0..ECE_BINS {
-        let (lo, hi) = (i * n / ECE_BINS, (i + 1) * n / ECE_BINS);
-        if hi <= lo {
-            continue;
-        }
-        let bin = &rows[lo..hi];
-        let conf: f64 = bin.iter().map(|r| r.0).sum::<f64>() / bin.len() as f64;
-        let acc = bin.iter().filter(|r| r.2).count() as f64 / bin.len() as f64;
-        e += (bin.len() as f64 / n as f64) * (acc - conf).abs();
-    }
-    Some(e)
+    qd_runtime::calibration_fit::ece_equal_mass(rows)
 }
 
 /// A class's operating point on test: answered = top-1 is the class and its calibrated

@@ -1,0 +1,267 @@
+mac_heavy: 2026-12-05T00:07:11Z 'lane-i-verify1' waits without the lock: machine busy (load 33.10, max 24; 1142 processes, max 2500)
+/Users/bharath/Code/research/Lappi-decision/tools/mac_heavy.sh: line 448: /Users/bharath/Code/research/Lappi-decision/build/mac-heavy.lock.d/owner: No such file or directory
+mac_heavy: 2026-12-05T00:09:51Z 'lane-i-verify1' waiting 160s for the lock; holder: unknown
+mac_heavy: 2026-12-05T00:13:32Z 'lane-i-verify1' holds the lock (waited 380s; load 15.57, 1018 processes); running: bash /private/tmp/claude-501/s/254037474184/scratchpad/lane-i-batch1.sh
+STEP test-qd-metal
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-runtime)
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-export)
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-train)
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-prep)
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 20.16s
+     Running unittests src/bin/quant_gate.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/7cb775459f0bb749/out/qd_metal_quant_gate-7cb775459f0bb749)
+
+running 1 test
+test tests::the_peak_footprint_line_of_time_l_is_read ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/letter_rows_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/f572082ae6906246/out/letter_rows_cpu-f572082ae6906246)
+
+running 15 tests
+test the_bf16_state_readout_is_the_torch_dot_in_f32 ... ok
+test latency_percentiles_are_nearest_rank ... ok
+test rows_under_a_held_out_segment_need_an_output_under_one ... ok
+test eval_rows_and_gate_rows_parse_and_no_label_is_kept ... ok
+test the_writer_refuses_what_it_cannot_lay_out ... ok
+test the_rows_file_must_hash_to_its_pin ... ok
+test bad_rows_are_refused ... ok
+test the_arm_file_is_n_by_kmax_with_minus_inf_past_k_and_is_never_overwritten ... ok
+test an_arm_reads_back_what_write_arm_wrote_and_a_pin_binds_it ... ok
+test arms_with_different_row_counts_are_refused_by_count ... ok
+test a_shift_shared_by_every_option_moves_rel_l2_but_no_log_probability ... ok
+test arms_over_different_rows_are_not_compared ... ok
+test the_comparison_follows_its_stated_definitions ... ok
+test the_torch_scorers_index_is_read_and_a_bad_layout_is_refused ... ok
+test arms_scored_on_different_rows_files_are_not_compared ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+     Running tests/quant_gate_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/17098ae30f144574/out/quant_gate_cpu-17098ae30f144574)
+
+running 19 tests
+test the_registration_block_is_read_strictly ... ok
+test eval_rows_without_labels_are_not_gold ... ok
+test a_label_outside_the_arms_options_is_refused ... ok
+test ece_matches_a_hand_worked_fixture ... ok
+test a_missing_or_extra_precision_is_refused ... ok
+test a_seeded_flip_fixture_reports_its_flip_counts_exactly_and_fails ... ok
+test a_repeated_bf16_arm_is_refused_since_it_would_make_a_zero_floor ... FAILED
+test flips_inside_the_floor_are_within_the_bound ... ok
+test the_gate_reuses_letter_rows_compare_for_its_flips ... ok
+test without_measured_peak_and_latency_rows_there_is_no_admission_verdict ... ok
+test an_arm_scored_on_other_rows_is_refused ... ok
+test a_tight_ece_bound_fails_on_ece_alone ... ok
+test fewer_than_three_seeds_is_refused_for_want_of_a_noise_floor ... ok
+test an_arm_with_another_row_count_is_refused ... ok
+test an_arm_under_another_readout_is_refused ... ok
+test a_quantised_arm_carrying_its_seeds_bf16_model_pin_is_refused ... ok
+test the_binary_fails_a_seeded_flip_fixture_with_exit_1_and_exact_counts ... ok
+test the_binary_refuses_with_exit_2_without_a_registered_bound_or_a_noise_floor ... ok
+test the_binary_reads_within_bound_with_exit_0_and_not_run_with_exit_3 ... ok
+
+failures:
+
+---- a_repeated_bf16_arm_is_refused_since_it_would_make_a_zero_floor stdout ----
+
+thread 'a_repeated_bf16_arm_is_refused_since_it_would_make_a_zero_floor' (186764568) panicked at crates/qd-metal/tests/quant_gate_cpu.rs:69:82:
+called `Result::unwrap()` on an `Err` value: "/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/qd-metal-quant-gate-21985-dup-seed/bf16-s6.logits.f32 exists; an output is never overwritten"
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    a_repeated_bf16_arm_is_refused_since_it_would_make_a_zero_floor
+
+test result: FAILED. 18 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+
+error: test failed, to rerun pass `-p qd-metal --test quant_gate_cpu`
+error: 1 target failed:
+    `-p qd-metal --test quant_gate_cpu`
+EXIT test-qd-metal 101
+STEP test-qd-runtime
+   Compiling serde_core v1.0.229
+   Compiling libc v0.2.189
+   Compiling serde v1.0.229
+   Compiling cpufeatures v0.3.1
+   Compiling sha2 v0.11.0
+   Compiling serde_json v1.0.151
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-lang)
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-runtime)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.80s
+     Running unittests src/lib.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-runtime/c1b59a3da0b09f87/out/qd_runtime-c1b59a3da0b09f87)
+
+running 15 tests
+test calibration_fit::tests::a_span_row_the_pointer_decode_could_not_produce_is_refused ... ok
+test calibration_fit::tests::pairwise_sum_is_sequential_below_eight_and_blocked_above ... ok
+test calibration_fit::tests::a_span_row_is_scored_by_answer_rs_rule ... ok
+test calibration_fit::tests::pairwise_sum_splits_above_the_block_at_a_multiple_of_eight ... ok
+test calibration_fit::tests::noul_margin_is_the_lowest_margin_reaching_the_target_or_the_largest ... ok
+test calibration_fit::tests::non_finite_logits_and_bad_gold_rows_are_refused ... ok
+test calibration_fit::tests::the_conformal_index_is_numpys_higher_method ... ok
+test calibration_fit::tests::ece_is_not_run_below_the_floor_and_puts_confidence_one_in_the_last_bin ... ok
+test calibration_fit::tests::a_span_fit_over_too_few_pointers_is_not_run_rather_than_passed ... ok
+test calibration_fit::tests::an_entry_never_wrong_or_never_right_has_no_interior_temperature ... ok
+test calibration_fit::tests::the_span_summary_records_ece_where_the_export_gate_reads_it ... ok
+test calibration_fit::tests::a_calibrated_span_fit_passes_its_check_and_a_miscalibrated_one_does_not ... ok
+test calibration_fit::tests::a_span_entry_is_fitted_and_its_temperature_is_the_ragged_nll_minimum ... ok
+test calibration_fit::tests::the_table_holds_the_probability_cutoff_not_the_nonconformity_quantile ... ok
+test calibration_fit::tests::fit_temperature_recovers_a_known_distortion ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 39 filtered out; finished in 0.71s
+
+EXIT test-qd-runtime 0
+STEP clippy
+    Checking libc v0.2.189
+    Checking serde_core v1.0.229
+    Checking cfg-if v1.0.4
+    Checking memchr v2.8.3
+    Checking typenum v1.20.1
+    Checking hybrid-array v0.4.15
+    Checking serde v1.0.229
+    Checking utf8parse v0.2.2
+    Checking colorchoice v1.0.5
+    Checking anstyle-parse v1.0.0
+    Checking anstyle v1.0.14
+    Checking itoa v1.0.18
+    Checking anstyle-query v1.1.5
+    Checking is_terminal_polyfill v1.70.2
+    Checking zmij v1.0.23
+    Checking anstream v1.0.0
+    Checking crypto-common v0.2.2
+    Checking block-buffer v0.12.1
+    Checking strsim v0.11.1
+    Checking const-oid v0.10.2
+    Checking clap_lex v1.1.0
+    Checking digest v0.11.3
+    Checking clap_builder v4.6.6
+    Checking thiserror v2.0.20
+    Checking serde_json v1.0.151
+    Checking cpufeatures v0.3.1
+    Checking sha2 v0.11.0
+    Checking clap v4.6.6
+    Checking qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-lang)
+    Checking base64 v0.23.1
+    Checking objc2-encode v4.1.0
+    Checking qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-runtime)
+    Checking bitflags v2.13.2
+   Compiling darling_core v0.20.11
+    Checking objc2 v0.6.4
+    Checking crossbeam-utils v0.8.23
+    Checking crossbeam-epoch v0.9.21
+    Checking getrandom v0.3.4
+   Compiling darling_macro v0.20.11
+    Checking zerocopy v0.8.57
+   Compiling darling v0.20.11
+    Checking block2 v0.6.2
+    Checking crossbeam-deque v0.8.8
+    Checking either v1.18.0
+    Checking ojas-core v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-core)
+    Checking ojas-io v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-io)
+    Checking rayon-core v1.13.0
+    Checking ppv-lite86 v0.2.21
+   Compiling derive_builder_core v0.20.2
+    Checking objc2-core-foundation v0.3.2
+    Checking rand_core v0.9.5
+    Checking aho-corasick v1.1.5
+    Checking minimal-lexical v0.2.1
+    Checking regex-syntax v0.8.11
+    Checking once_cell v1.21.4
+    Checking nom v7.1.3
+    Checking regex-automata v0.4.18
+    Checking rand_chacha v0.9.0
+    Checking objc2-foundation v0.3.2
+   Compiling derive_builder_macro v0.20.2
+    Checking castaway v0.2.4
+    Checking onig_sys v69.9.3
+    Checking rayon v1.12.0
+    Checking itertools v0.14.0
+    Checking dispatch2 v0.3.1
+    Checking smallvec v1.16.2
+    Checking unicode-segmentation v1.13.3
+    Checking ryu v1.0.23
+    Checking base64 v0.13.1
+    Checking static_assertions v1.1.0
+    Checking compact_str v0.9.1
+    Checking spm_precompiled v0.1.4
+    Checking unicode-normalization-alignments v0.1.12
+    Checking macro_rules_attribute v0.2.3
+    Checking monostate v0.1.18
+    Checking rayon-cond v0.4.0
+    Checking ahash v0.8.12
+    Checking onig v6.5.3
+    Checking derive_builder v0.20.2
+    Checking regex v1.13.1
+    Checking rand v0.9.5
+    Checking esaxx-rs v0.1.10
+    Checking ojas-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-train)
+    Checking qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-export)
+    Checking dary_heap v0.3.9
+    Checking unicode_categories v0.1.1
+    Checking log v0.4.34
+    Checking tokenizers v0.22.2
+    Checking objc2-metal v0.3.2
+    Checking qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-train)
+    Checking qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-prep)
+    Checking tessl v0.2.0 (/Users/bharath/Code/research/Lappi-decision/build/tessl)
+error: the loop variable `i` is used to index `initial`
+   --> crates/qd-prep/src/job_dedupe_audit.rs:376:14
+    |
+376 |     for i in 0..n {
+    |              ^^^^
+    |
+note: for this index operation
+   --> crates/qd-prep/src/job_dedupe_audit.rs:379:26
+    |
+379 |             best[root] = initial[i];
+    |                          ^^^^^^^^^^
+    = help: for further information visit https://rust-lang.github.io/rust-clippy/rust-1.100.0/index.html#needless_range_loop
+    = note: `-D clippy::needless-range-loop` implied by `-D warnings`
+    = help: to override `-D warnings` add `#[allow(clippy::needless_range_loop)]`
+help: consider using an iterator and `.enumerate()`
+    |
+376 -     for i in 0..n {
+376 +     for (i, <item>) in initial.iter().enumerate().take(n) {
+    |
+
+error: could not compile `qd-prep` (lib) due to 1 previous error
+warning: build failed, waiting for other jobs to finish...
+EXIT clippy 101
+STEP test-qd-heads
+   Compiling ojas-kernels v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-kernels)
+   Compiling ojas-simd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-simd)
+   Compiling ojas-cpu v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-cpu)
+   Compiling ojas-device v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-device)
+   Compiling ojas-data v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-data)
+   Compiling ojas-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-metal)
+   Compiling anyhow v1.0.104
+   Compiling ojas-autograd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-autograd)
+   Compiling ojas-model v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-model)
+   Compiling ojas-qwen35 v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-qwen35)
+   Compiling libloading v0.8.9
+   Compiling qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-preflight)
+   Compiling qd-span-extract v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-span-extract)
+   Compiling qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-heads)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 17.09s
+     Running tests/decisions.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-heads/95b0bd21ecf8c605/out/decisions-95b0bd21ecf8c605)
+
+running 14 tests
+test ece_uses_equal_mass_bins_sorted_with_ties_by_row ... ok
+test size_pick_labels_read_only_decided_comparisons ... ok
+test the_interval_takes_the_registered_indices_and_counts_undefined ... ok
+test seed_ece_breaks_ties_by_row_index_not_by_draw_order ... ok
+test thresholds_are_read_or_unattainable_or_refused ... ok
+test the_bootstrap_uniform_is_numpys_default_rng_random ... ok
+test comparator_states_are_counted_not_refused ... ok
+test tampered_or_misaligned_records_refuse ... ok
+test the_refuters_head_arm_is_chosen_on_val_with_the_registered_ties ... ok
+test a_better_2b_picks_2b_and_better_heads_learned ... ok
+test a_0_8b_above_2b_picks_2b_and_is_flagged_for_the_owner ... ok
+test a_noisy_size_comparison_is_underpowered_and_defaults_to_2b ... ok
+test equal_bases_pick_0_8b_and_identical_heads_learned_nothing ... ok
+test the_refuter_is_pursued_only_when_the_head_and_arm_d_are_both_below_the_ceiling has been running for over 60 seconds
+test the_refuter_is_pursued_only_when_the_head_and_arm_d_are_both_below_the_ceiling ... ok
+
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 78.70s
+
+EXIT test-qd-heads 0
+mac_heavy: 2026-12-05T00:15:59Z 'lane-i-verify1' finished with exit 0

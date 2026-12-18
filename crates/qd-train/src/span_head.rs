@@ -65,13 +65,9 @@ pub const RESERVED_NOUL_ROWS: usize = 1;
 const _: () = assert!(RESERVED_NOUL_ROWS == 1);
 
 /// torch's names for the head's parameters, in its registration order (`state_dict` keys of
-/// `SpanPointerHead`).
-pub const PARAMETER_NAMES: [&str; 4] = [
-    "start_proj.weight",
-    "end_proj.weight",
-    "abstain_start",
-    "abstain_end",
-];
+/// `SpanPointerHead`). Owned by qd-export, whose checkpoint export reads them back from a
+/// checkpoint's host entries ([`qd_export::span_head_names`]).
+pub const PARAMETER_NAMES: [&str; 4] = qd_export::span_head_names::PARAMETER_NAMES;
 
 /// Why the head refused its input. Every check runs before any gradient is written.
 #[derive(Debug, Clone, PartialEq, Error)]

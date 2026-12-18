@@ -191,3 +191,200 @@ def test_kind_and_the_serde_tag_are_cross_checked_inside_the_rust(derived):
     for kind in derived["refusal_kinds"]:
         assert kind == kind.lower()
         assert " " not in kind
+
+
+# -- serde(skip): a field serde never writes or reads is not on the wire ------------------------
+#
+# The oracle answers "what is on the wire". A field marked with the both-directions
+# `#[serde(skip)]` is neither serialized nor deserialized, so it is not part of the contract;
+# every other serde field attribute leaves the field on the wire in at least one direction and it
+# is kept. A field attribute the derivation cannot judge is a loud failure naming the struct and
+# the field, never a silent keep or drop.
+
+
+def _fields(body: str, name: str = "A") -> dict[str, str]:
+    from qd_wire.rust_source import extract_struct_fields
+
+    return extract_struct_fields(f"pub struct {name} {{\n{body}\n}}\n", name)
+
+
+def test_a_serde_skip_field_is_not_on_the_wire():
+    body = "    pub a: u32,\n    #[serde(skip)]\n    pub b: Option<Vec<f64>>,"
+    assert _fields(body) == {"a": "u32"}
+
+
+def test_serde_skip_is_read_in_a_combined_list_with_any_whitespace_and_on_the_fields_own_line():
+    for attr in (
+        "#[serde( skip )]",
+        "#[serde(default, skip)]",
+        "#[serde(skip,default)]",
+        '#[serde(\n        rename = "x",\n        skip\n    )]',
+    ):
+        assert _fields(f"    pub a: u32,\n    {attr}\n    pub b: f64,") == {"a": "u32"}, attr
+    assert _fields("    pub a: u32,\n    #[serde(skip)] pub b: f64,") == {"a": "u32"}
+
+
+def test_one_directional_and_other_serde_attributes_keep_the_field():
+    want = {"a": "u32", "b": "Option<f64>"}
+    for attr in (
+        '#[serde(skip_serializing_if = "Option::is_none")]',
+        "#[serde(skip_serializing)]",
+        "#[serde(skip_deserializing)]",
+        "#[serde(default)]",
+        '#[serde(rename = "skip")]',
+        "#[serde(flatten)]",
+        '#[serde(default, skip_serializing_if = "Option::is_none")]',
+        '#[serde(deserialize_with = "skip")]',
+    ):
+        assert _fields(f"    pub a: u32,\n    {attr}\n    pub b: Option<f64>,") == want, attr
+
+
+def test_a_field_with_several_attributes_is_dropped_only_when_one_of_them_is_skip():
+    kept = "    #[serde(default)]\n    #[allow(dead_code)]\n    pub b: f64,"
+    assert _fields("    pub a: u32,\n" + kept) == {"a": "u32", "b": "f64"}
+    dropped = '    #[serde(default)]\n    #[serde(rename = "x", skip)]\n    pub b: f64,'
+    assert _fields("    pub a: u32,\n" + dropped) == {"a": "u32"}
+
+
+def test_skip_on_another_structs_field_in_the_same_file_does_not_touch_this_one():
+    from qd_wire.rust_source import extract_struct_fields
+
+    src = (
+        "pub struct B {\n    pub x: u32,\n    #[serde(skip)]\n    pub b: f64,\n}\n"
+        "pub struct A {\n    pub a: u32,\n    pub b: f64,\n}\n"
+    )
+    assert extract_struct_fields(src, "A") == {"a": "u32", "b": "f64"}
+    assert extract_struct_fields(src, "B") == {"x": "u32"}
+
+
+def test_a_field_attribute_the_derivation_cannot_judge_is_a_loud_failure_naming_struct_and_field():
+    from qd_wire.rust_source import RustParseError
+
+    for attr in (
+        "#[serde(frobnicate)]",
+        "#[serde(skip = 1)]",
+        "#[serde]",
+        "#[cfg(test)]",
+        "#[cfg_attr(test, serde(skip))]",
+        "#[serde(skip",
+    ):
+        with pytest.raises(RustParseError, match=r"struct A.*\bb\b"):
+            _fields(f"    pub a: u32,\n    {attr}\n    pub b: f64,")
+
+
+def test_the_real_slot_answer_is_its_five_wire_fields(derived):
+    """Lane H's in-process `option_probabilities` (`#[serde(skip)]`) is not on the wire.
+
+    The Rust side pins the same five keys on a serialized answer that carries probabilities:
+    crates/qd-runtime/tests/jev_http.rs,
+    `the_probability_sidecar_is_not_serialized_and_not_read_back`.
+    """
+    assert derived["structs"]["SlotAnswer"] == contract.STRUCT_FIELDS["SlotAnswer"]
+    assert set(derived["structs"]["SlotAnswer"]) == {
+        "value",
+        "conformal_set",
+        "score",
+        "noul",
+        "degraded",
+    }
+
+
+# -- serde(skip) on an enum variant's fields: the same rule as a struct's ------------------------
+#
+# A struct variant's fields (`Refusal::SlotNotDeclared { slot: String }`) are wire fields exactly as
+# a struct's are, so they are judged by the same rule: only the bare both-directions
+# `#[serde(skip)]` takes one off the wire, every other serde field attribute keeps it, and an
+# attribute the derivation cannot judge is a loud failure naming the enum, the variant and the
+# field. A variant-level `#[error(..)]` (thiserror's display text) is inert; any other
+# variant-level attribute is loud, since a serde one there can rename or drop the variant's tag.
+
+
+def _variants(body: str, name: str = "E") -> dict[str, dict[str, str]]:
+    from qd_wire.rust_source import extract_enum_variants
+
+    return extract_enum_variants(f"pub enum {name} {{\n{body}\n}}\n", name)
+
+
+def test_a_serde_skip_field_of_a_variant_is_not_on_the_wire():
+    body = "    V {\n        a: u32,\n        #[serde(skip)]\n        b: Option<Vec<f64>>,\n    },"
+    assert _variants(body) == {"V": {"a": "u32"}}
+
+
+def test_variant_skip_is_read_in_a_combined_list_with_any_whitespace_and_on_the_fields_own_line():
+    for attr in (
+        "#[serde( skip )]",
+        "#[serde(default, skip)]",
+        "#[serde(skip,default)]",
+        '#[serde(\n            rename = "x",\n            skip\n        )]',
+    ):
+        body = f"    V {{\n        a: u32,\n        {attr}\n        b: f64,\n    }},"
+        assert _variants(body) == {"V": {"a": "u32"}}, attr
+    assert _variants("    V { a: u32, #[serde(skip)] b: f64 },") == {"V": {"a": "u32"}}
+
+
+def test_one_directional_and_other_serde_attributes_keep_a_variant_field():
+    want = {"V": {"a": "u32", "b": "Option<f64>"}}
+    for attr in (
+        '#[serde(skip_serializing_if = "Option::is_none")]',
+        "#[serde(skip_serializing)]",
+        "#[serde(skip_deserializing)]",
+        "#[serde(default)]",
+        '#[serde(rename = "skip")]',
+        "#[serde(flatten)]",
+        '#[serde(default, skip_serializing_if = "Option::is_none")]',
+        '#[serde(deserialize_with = "skip")]',
+        "#[allow(dead_code)]",
+    ):
+        body = f"    V {{\n        a: u32,\n        {attr}\n        b: Option<f64>,\n    }},"
+        assert _variants(body) == want, attr
+        assert _variants(f"    V {{ a: u32, {attr} b: Option<f64> }},") == want, attr
+
+
+def test_a_variant_field_with_several_attributes_is_dropped_only_when_one_of_them_is_skip():
+    head = "    V {\n        a: u32,\n        #[serde(default)]\n"
+    kept = head + "        #[allow(dead_code)]\n        b: f64,\n    },"
+    assert _variants(kept) == {"V": {"a": "u32", "b": "f64"}}
+    dropped = head + '        #[serde(rename = "x", skip)]\n        b: f64,\n    },'
+    assert _variants(dropped) == {"V": {"a": "u32"}}
+
+
+def test_skip_on_another_variants_field_does_not_touch_this_one_and_unit_and_tuple_variants_stay():
+    body = (
+        '    #[error("w {x}, with a comma and [brackets]")]\n'
+        "    W {\n        x: u32,\n        #[serde(skip)]\n        b: f64,\n    },\n"
+        '    #[error("v")]\n'
+        "    V { a: u32, b: f64 },\n"
+        "    U,\n"
+        "    T(Inner),"
+    )
+    assert _variants(body) == {
+        "W": {"x": "u32"},
+        "V": {"a": "u32", "b": "f64"},
+        "U": {},
+        "T": {"0": "Inner"},
+    }
+
+
+def test_a_variant_field_attribute_it_cannot_judge_is_loud_naming_enum_variant_and_field():
+    from qd_wire.rust_source import RustParseError
+
+    for attr in (
+        "#[serde(frobnicate)]",
+        "#[serde(skip = 1)]",
+        "#[serde]",
+        "#[cfg(test)]",
+        "#[cfg_attr(test, serde(skip))]",
+        "#[serde(skip",
+    ):
+        with pytest.raises(RustParseError, match=r"enum E::V.*\bb\b"):
+            _variants(f"    V {{\n        a: u32,\n        {attr}\n        b: f64,\n    }},")
+
+
+def test_a_variant_level_attribute_other_than_error_and_the_inert_ones_is_loud():
+    from qd_wire.rust_source import RustParseError
+
+    for attr in ('#[serde(rename = "x")]', "#[serde(skip)]", "#[cfg(test)]"):
+        with pytest.raises(RustParseError, match=r"enum E.*\bV\b"):
+            _variants(f"    {attr}\n    V {{ a: u32 }},\n    U,")
+    with pytest.raises(RustParseError, match=r"enum E.*\bT\b"):
+        _variants("    T(#[serde(skip)] Inner),")

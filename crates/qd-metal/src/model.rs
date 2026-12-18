@@ -658,6 +658,26 @@ impl Model {
         self.readout.as_ref().map(|r| r.delta.file_sha256())
     }
 
+    /// The bf16 embedding rows (the tied LM head) of `ids`, row-major `[ids.len(), hidden]` bits.
+    /// Read from the uploaded table, so it is the table [`Model::score`] reads.
+    pub fn embedding_rows_bf16(&self, ids: &[u32]) -> Result<Vec<u16>> {
+        let h = self.cfg.hidden;
+        if let Some(bad) = ids.iter().find(|&&id| id as usize >= self.cfg.vocab) {
+            return Err(MetalError::Input(format!(
+                "embedding id {bad} is outside the vocabulary"
+            )));
+        }
+        let table = self.embed.buffer.try_contents_u16().gpu("map embedding")?;
+        Ok(ids
+            .iter()
+            .flat_map(|&id| {
+                table[id as usize * h..(id as usize + 1) * h]
+                    .iter()
+                    .copied()
+            })
+            .collect())
+    }
+
     /// The tower's `last_hidden_state` at `rows` of `out`, row-major `[rows.len(), hidden]` f32: the
     /// residual stream after the last layer, through the final norm, rounded to bf16 (what a bf16
     /// tower emits and what the span head was trained on). Waits for the GPU.

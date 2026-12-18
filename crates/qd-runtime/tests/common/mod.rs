@@ -255,3 +255,152 @@ pub fn temp_socket_path(tag: &str) -> std::path::PathBuf {
         .unwrap_or(0);
     std::env::temp_dir().join(format!("qd-{tag}-{}-{unique}.sock", std::process::id()))
 }
+
+// -- the Jev HTTP adapter's scripted model -----------------------------------------------------
+
+/// A model-claiming backend whose answers are scripted from the **context text**, so a test steers
+/// each slot through the real HTTP and wire path rather than by constructing a reply.
+///
+/// Directive lines in the context, one per line, start with `@stub `:
+///
+/// * `@stub <slot>=<option>` answers that option at probability 0.9 (first-pass softmax);
+/// * `@stub <slot>=<option>@<p>` answers it at probability `p`;
+/// * `@stub <slot>=noul` picks the reserved abstain row;
+/// * `@stub slow=<ms>` sleeps that long in prefill.
+///
+/// A slot with no directive abstains. The winner is found by **content** in the rendered options,
+/// so the permuted second pass agrees and the answer survives it. The other rows share the rest of
+/// the mass equally, so every probability the adapter reports is known to the test.
+pub struct JevStub {
+    inner: ReferenceBackend,
+    identity: BackendIdentity,
+}
+
+impl JevStub {
+    pub fn new() -> Self {
+        let inner = ReferenceBackend::new(true);
+        let mut identity = inner.identity().clone();
+        identity.name = "test-jev-stub".to_string();
+        identity.is_model = true;
+        Self { inner, identity }
+    }
+
+    pub fn service(request_timeout: Duration, max_in_flight: usize) -> Arc<Service> {
+        let backend: Arc<dyn DecisionBackend> = Arc::new(Self::new());
+        Arc::new(Service::with_factory(
+            ServiceConfig {
+                request_timeout,
+                max_in_flight,
+                ..ServiceConfig::default()
+            },
+            Arc::new(move || {
+                Runtime::with_backend(
+                    Arc::clone(&backend),
+                    CalibrationTable::reference(),
+                    HeadRegistry::new(),
+                    RenderCaps::DEFAULT,
+                )
+            }),
+        ))
+    }
+}
+
+impl Default for JevStub {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn stub_options_in(suffix: &str) -> Vec<String> {
+    let (Some(start), Some(end)) = (
+        suffix.find("<|qd_options_begin|>\n"),
+        suffix.find("<|qd_options_end|>"),
+    ) else {
+        return Vec::new();
+    };
+    suffix[start + "<|qd_options_begin|>\n".len()..end]
+        .lines()
+        .map(|line| {
+            line.split_once(". ")
+                .map(|(_, text)| text)
+                .unwrap_or("")
+                .to_string()
+        })
+        .collect()
+}
+
+impl DecisionBackend for JevStub {
+    fn identity(&self) -> &BackendIdentity {
+        &self.identity
+    }
+
+    fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+        let directives: Vec<&str> = prefix
+            .lines()
+            .filter_map(|line| line.strip_prefix("@stub "))
+            .collect();
+        for directive in &directives {
+            if let Some(ms) = directive.strip_prefix("slow=") {
+                std::thread::sleep(Duration::from_millis(ms.trim().parse().unwrap_or(0)));
+            }
+        }
+        let mut handle = self.inner.prefill(prefix)?;
+        // Never empty: an empty buffer reads as a state the host cannot see, which degrades.
+        let mut state = b"stub\n".to_vec();
+        state.extend_from_slice(directives.join("\n").as_bytes());
+        handle.state = StateBuffer::from_bytes(state);
+        Ok(handle)
+    }
+
+    fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+        self.inner.snapshot(handle)
+    }
+
+    fn decode_slot(
+        &self,
+        snapshot: &mut StateSnapshot,
+        query: &SlotQuery<'_>,
+        _mode: DecodeMode,
+    ) -> Result<Logits, BackendError> {
+        let noul_row = query.rows - 1;
+        let state = String::from_utf8_lossy(snapshot.state.as_bytes()).into_owned();
+        let directive = state
+            .lines()
+            .filter_map(|line| line.split_once('='))
+            .find(|(slot, _)| *slot == query.slot_name)
+            .map(|(_, value)| value.to_string());
+        let (winner, p_top) = match directive {
+            None => (noul_row, 0.9),
+            Some(value) => {
+                let (name, p) = match value.split_once('@') {
+                    Some((name, p)) => (name.to_string(), p.parse::<f64>().unwrap_or(0.9)),
+                    None => (value.clone(), 0.9),
+                };
+                if name == "noul" {
+                    (noul_row, p)
+                } else {
+                    let row = stub_options_in(query.suffix)
+                        .iter()
+                        .take(noul_row)
+                        .position(|o| *o == name)
+                        .unwrap_or(noul_row);
+                    (row, p)
+                }
+            }
+        };
+        // One row at logit L, the rest at 0: p_top = e^L / (e^L + others), so e^L = others * p/(1-p).
+        let others = (query.rows - 1) as f64;
+        let top_logit = (others * p_top / (1.0 - p_top)).ln() as f32;
+        let values = (0..query.rows)
+            .map(|row| if row == winner { top_logit } else { 0.0 })
+            .collect();
+        Ok(Logits {
+            kind: query.kind,
+            values,
+        })
+    }
+
+    fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+        self.inner.pooled_features(snapshot)
+    }
+}

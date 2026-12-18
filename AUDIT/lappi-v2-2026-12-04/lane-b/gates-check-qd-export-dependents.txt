@@ -1,0 +1,26 @@
+# cmd: MAC_HEAVY_MAX_WAIT_S=28800 MAC_HEAVY_MAX_LOAD=24 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb bash tools/mac_heavy.sh laneb-check-deps cargo check --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml --all-targets -p qd-span-extract -p qd-train-metal -p qd-preflight -p qd-train -p qd-heads --keep-going
+# exit 0
+mac_heavy: 2026-12-04T23:18:45Z 'laneb-check-deps' waiting 0s for the lock; holder: label=laneG-baseline pid=15596 start=2026-12-04T23:16:30Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-04T23:19:45Z 'laneb-check-deps' holds the lock (waited 60s; load 20.06, 997 processes); running: cargo check --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml --all-targets -p qd-span-extract -p qd-train-metal -p qd-preflight -p qd-train -p qd-heads --keep-going
+    Checking qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-lang)
+   Compiling anyhow v1.0.104
+    Checking qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-runtime)
+    Checking libloading v0.8.9
+    Checking ojas-kernels v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-kernels)
+    Checking ojas-simd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-simd)
+    Checking ojas-cpu v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-cpu)
+    Checking qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export)
+    Checking qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-prep)
+    Checking qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-train)
+    Checking ojas-device v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-device)
+    Checking ojas-autograd v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-autograd)
+    Checking ojas-data v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-data)
+   Compiling ojas-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-metal)
+    Checking qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-preflight)
+    Checking ojas-model v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-model)
+    Checking ojas-qwen35 v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-qwen35)
+    Checking qd-span-extract v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-span-extract)
+    Checking qd-train-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-train-metal)
+    Checking qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-heads)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1m 05s
+mac_heavy: 2026-12-04T23:20:54Z 'laneb-check-deps' finished with exit 0

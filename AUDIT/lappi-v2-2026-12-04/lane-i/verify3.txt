@@ -1,0 +1,82 @@
+/Users/bharath/Code/research/Lappi-decision/tools/mac_heavy.sh: line 448: /Users/bharath/Code/research/Lappi-decision/build/mac-heavy.lock.d/owner: No such file or directory
+mac_heavy: 2026-12-05T00:21:09Z 'lane-i-verify3' waiting 0s for the lock; holder: unknown
+mac_heavy: 2026-12-05T00:25:49Z 'lane-i-verify3' holds the lock (waited 280s; load 11.64, 1050 processes); running: bash /private/tmp/claude-501/s/254037474184/scratchpad/lane-i-batch3.sh
+STEP clippy
+    Checking qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Checking libloading v0.8.9
+    Checking qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-preflight)
+    Checking qd-span-extract v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-span-extract)
+    Checking qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-heads)
+    Checking qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-runtime)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.62s
+EXIT clippy 0
+STEP test-qd-metal
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 5.44s
+     Running unittests src/bin/quant_gate.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/7cb775459f0bb749/out/qd_metal_quant_gate-7cb775459f0bb749)
+
+running 1 test
+test tests::the_peak_footprint_line_of_time_l_is_read ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/letter_rows_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/f572082ae6906246/out/letter_rows_cpu-f572082ae6906246)
+
+running 15 tests
+test the_bf16_state_readout_is_the_torch_dot_in_f32 ... ok
+test latency_percentiles_are_nearest_rank ... ok
+test rows_under_a_held_out_segment_need_an_output_under_one ... ok
+test the_writer_refuses_what_it_cannot_lay_out ... ok
+test eval_rows_and_gate_rows_parse_and_no_label_is_kept ... ok
+test bad_rows_are_refused ... ok
+test the_rows_file_must_hash_to_its_pin ... ok
+test an_arm_reads_back_what_write_arm_wrote_and_a_pin_binds_it ... ok
+test the_arm_file_is_n_by_kmax_with_minus_inf_past_k_and_is_never_overwritten ... ok
+test arms_over_different_rows_are_not_compared ... ok
+test the_comparison_follows_its_stated_definitions ... ok
+test arms_with_different_row_counts_are_refused_by_count ... ok
+test the_torch_scorers_index_is_read_and_a_bad_layout_is_refused ... ok
+test a_shift_shared_by_every_option_moves_rel_l2_but_no_log_probability ... ok
+test arms_scored_on_different_rows_files_are_not_compared ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.07s
+
+     Running tests/quant_gate_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/17098ae30f144574/out/quant_gate_cpu-17098ae30f144574)
+
+running 19 tests
+test the_registration_block_is_read_strictly ... ok
+test eval_rows_without_labels_are_not_gold ... ok
+test ece_matches_a_hand_worked_fixture ... ok
+test a_label_outside_the_arms_options_is_refused ... ok
+test a_missing_or_extra_precision_is_refused ... ok
+test a_tight_ece_bound_fails_on_ece_alone ... ok
+test fewer_than_three_seeds_is_refused_for_want_of_a_noise_floor ... ok
+test flips_inside_the_floor_are_within_the_bound ... ok
+test an_arm_scored_on_other_rows_is_refused ... ok
+test an_arm_under_another_readout_is_refused ... ok
+test an_arm_with_another_row_count_is_refused ... ok
+test the_gate_reuses_letter_rows_compare_for_its_flips ... ok
+test without_measured_peak_and_latency_rows_there_is_no_admission_verdict ... ok
+test a_seeded_flip_fixture_reports_its_flip_counts_exactly_and_fails ... ok
+test a_quantised_arm_carrying_its_seeds_bf16_model_pin_is_refused ... ok
+test a_repeated_bf16_arm_is_refused_since_it_would_make_a_zero_floor ... ok
+test the_binary_fails_a_seeded_flip_fixture_with_exit_1_and_exact_counts ... ok
+test the_binary_refuses_with_exit_2_without_a_registered_bound_or_a_noise_floor ... ok
+test the_binary_reads_within_bound_with_exit_0_and_not_run_with_exit_3 ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.65s
+
+EXIT test-qd-metal 0
+STEP check-dependents
+    Checking qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-lang)
+    Checking qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-runtime)
+    Checking qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-export)
+    Checking qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-prep)
+    Checking qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-train)
+    Checking qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Checking qd-span-extract v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-span-extract)
+    Checking qd-preflight v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-preflight)
+    Checking qd-heads v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-heads)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 8.65s
+EXIT check-dependents 0
+mac_heavy: 2026-12-05T00:26:14Z 'lane-i-verify3' finished with exit 0
