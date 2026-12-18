@@ -127,6 +127,10 @@ const SPAN_COLLAPSE_VALUES: [&str; 3] = ["", "refuse-any", "refuse-gold"];
 /// written before the field existed; `"parity"` is a tool-parity set, built under v6's data
 /// rules but outside the v6 training mixture, which no reader that keeps weights may open.
 pub const SHARD_PURPOSES: [&str; 2] = ["", "parity"];
+/// `artifacts.SHARD_MODEL_ARCHITECTURES`: `""` is legacy/unspecified (treated as hybrid GDN
+/// for SAFETY-2), `"hybrid_gdn"` is hybrid Gated DeltaNet + full attention, and `"dense"` is
+/// a pure dense causal-LM transformer with zero recurrent GDN state.
+pub const SHARD_MODEL_ARCHITECTURES: [&str; 3] = ["", "hybrid_gdn", "dense"];
 
 const MAX_SMALL_JSON_BYTES: u64 = 4 << 20;
 const MAX_SUPERVISION_BYTES: u64 = 8 << 30;
@@ -245,6 +249,10 @@ pub struct ShardHeader {
     /// `qd-window-rows` pre-pass, ruling R8); `None` for every set written without one. Hashed
     /// only when set, tagged and last.
     pub window: Option<WindowProvenance>,
+    /// Model architecture family contract ([`SHARD_MODEL_ARCHITECTURES`]); empty for every
+    /// set written before the field existed (treated as hybrid GDN for SAFETY-2). Hashed only
+    /// when non-empty.
+    pub model_architecture: String,
 }
 
 /// Which registered window a set's sequences were cut to, and what the cut did: the pre-pass's
@@ -435,13 +443,14 @@ impl ShardHeader {
                 "report_only is {v}; a header states it as a JSON boolean"
             ));
         }
+        let model_architecture = opt_str(obj, "model_architecture")?.unwrap_or_default();
         let packed = match obj.get("packed") {
             None | Some(Value::Null) | Some(Value::Bool(false)) => false,
             Some(Value::Number(n)) => n.as_f64() != Some(0.0),
             Some(Value::String(s)) => !s.is_empty(),
             Some(_) => true,
         };
-        if packed {
+        if packed && model_architecture != "dense" {
             return Err(
                 "packed=True is refused. docs/plan-corrections.md SAFETY-2: packing is \
                         unsupported for the hybrid -- a GDN layer carries recurrent state along \
@@ -526,6 +535,7 @@ impl ShardHeader {
                 .get("window")
                 .map(WindowProvenance::from_json)
                 .transpose()?,
+            model_architecture,
         };
         header.validate()?;
         let recorded = obj.get("shard_hash").and_then(Value::as_str).ok_or(
@@ -709,6 +719,12 @@ impl ShardHeader {
                 ));
             }
         }
+        if !SHARD_MODEL_ARCHITECTURES.contains(&self.model_architecture.as_str()) {
+            return Err(format!(
+                "model_architecture {:?} is not one of {SHARD_MODEL_ARCHITECTURES:?}",
+                self.model_architecture
+            ));
+        }
         Ok(())
     }
 
@@ -849,6 +865,10 @@ impl ShardHeader {
         if let Some(w) = &self.window {
             let text = pyjson::dumps(&w.to_json(), SORTED_DEFAULT)?;
             parts.push(format!("window:{text}").into_bytes());
+        }
+        // Tagged and last, as in Python: empty (legacy) hashes to nothing.
+        if !self.model_architecture.is_empty() {
+            parts.push(format!("model_architecture:{}", self.model_architecture).into_bytes());
         }
         let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         Ok(sha256_parts(&refs))

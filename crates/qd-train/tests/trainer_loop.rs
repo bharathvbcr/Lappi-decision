@@ -23,11 +23,11 @@ use qd_train::recipe::{self, LowerLayers, OptimizerRecipe};
 use qd_train::run_control::{Clock, MonotonicClock, WallClockCap};
 use qd_train::schedule::LrSchedule;
 use qd_train::step::{
-    AdamWHyper, BankMode, HiddenGrad, RowTargets, SequenceJob, StepError, StepProvider,
+    AdamWConfig, BankMode, HiddenGrad, RowTargets, SequenceJob, StepError, StepProvider,
 };
 use qd_train::trainer::{
-    CheckpointPolicy, ConsumedBatch, EpochSource, EtaRule, Hooks, MicroLoss, Objective,
-    ResumeState, Termination, TrainConfig, TrainError, TrainResult, parameters_digest, train,
+    CheckpointPolicy, ConsumedBatch, EpochSource, EtaRule, Hooks, LappiTrainConfig, MicroLoss,
+    Objective, ResumeState, Termination, TrainError, TrainResult, parameters_digest, train,
     train_epochs,
 };
 
@@ -37,6 +37,9 @@ const L: usize = 2;
 const LR: f64 = 3e-2;
 
 type Obj = LetterSpanObjective<ToyBatch, ToySpanHead>;
+
+/// The toy shard set's content digest (any non-empty lower-hex sha256 stands in for one).
+const TOY_SHARD_DIGEST: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
 
 fn batch(index: u64, seed: u64) -> ToyBatch {
     let mut rng = SplitMix::new(seed.wrapping_mul(7919).wrapping_add(index));
@@ -84,8 +87,8 @@ fn batches(n: u64, seed: u64) -> Vec<Result<ToyBatch, TrainError>> {
     (0..n).map(|i| Ok(batch(i, seed))).collect()
 }
 
-fn config(total: u64) -> TrainConfig {
-    TrainConfig {
+fn config(total: u64) -> LappiTrainConfig {
+    LappiTrainConfig {
         schedule: LrSchedule::real_ft(LR, total).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,
@@ -106,7 +109,10 @@ fn config(total: u64) -> TrainConfig {
 fn fresh() -> (ToyProvider, Obj) {
     (
         ToyProvider::new(V, H, L, 11).unwrap(),
-        LetterSpanObjective::new(ToySpanHead::new(H), 0.75).unwrap(),
+        LetterSpanObjective::new(ToySpanHead::new(H), 0.75)
+            .unwrap()
+            // ojas 26f027f9: a checkpointed or resumed run binds its shard set's digest.
+            .with_shard_digest(TOY_SHARD_DIGEST),
     )
 }
 
@@ -114,7 +120,7 @@ fn run(
     p: &mut ToyProvider,
     o: &mut Obj,
     data: Vec<Result<ToyBatch, TrainError>>,
-    cfg: &TrainConfig,
+    cfg: &LappiTrainConfig,
 ) -> Result<TrainResult, TrainError> {
     train(
         p,
@@ -299,12 +305,13 @@ fn one_loop_step_is_exactly_the_composed_step() {
     let (loss, coef, row_scale) = accumulate_by_hand(&mut p, &mut o, &b);
     assert_eq!(row_scale, 0.5, "two letter rows: 1/N");
     let lr = config(4).schedule.lr_at(0).unwrap();
-    let hyper = AdamWHyper {
+    let hyper = AdamWConfig {
         lr,
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
         grad_scale: coef,
+        weight_decay: 0.0,
     };
     let n = p.parameters().len();
     p.adamw_step(&hyper, 1, &vec![1.0; n], &vec![0.01; n])
@@ -372,12 +379,13 @@ fn weight_decay_reaches_every_entry_norms_included() {
         hidden_at: &[],
     };
     p.accumulate(&job, BankMode::Overwrite, None).unwrap();
-    let hyper = AdamWHyper {
+    let hyper = AdamWConfig {
         lr: 0.5,
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
         grad_scale: 1.0,
+        weight_decay: 0.0,
     };
     p.adamw_step(
         &hyper,
@@ -486,12 +494,13 @@ fn the_heads_first_step_after_a_letter_only_step_bias_corrects_with_its_own_coun
     );
     let (_, coef, _) = accumulate_by_hand(&mut p, &mut o, &s1);
     let lr = config(4).schedule.lr_at(1).unwrap();
-    let hyper = AdamWHyper {
+    let hyper = AdamWConfig {
         lr,
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
         grad_scale: coef,
+        weight_decay: 0.0,
     };
     let n = p.parameters().len();
     p.adamw_step(&hyper, 2, &vec![1.0; n], &vec![0.01; n])
@@ -782,7 +791,7 @@ impl StepProvider for Poison {
     }
     fn adamw_step(
         &mut self,
-        h: &AdamWHyper,
+        h: &AdamWConfig,
         s: u64,
         l: &[f64],
         w: &[f64],
@@ -1078,12 +1087,13 @@ fn a_layer_wise_rate_is_refused_before_the_first_step_on_a_provider_without_one(
     let r = run(&mut q, &mut o2, batches(1, 1), &cfg).unwrap();
     assert_eq!(r.optimizer_steps, 1);
     let s = r.steps[0];
-    let hyper = AdamWHyper {
+    let hyper = AdamWConfig {
         lr: s.lr,
         beta1: 0.9,
         beta2: 0.999,
         eps: 1e-8,
         grad_scale: s.clip_coefficient,
+        weight_decay: 0.0,
     };
     for (entry, rate) in [(1usize, s.lr * 0.1), (2, s.lr), (0, s.lr)] {
         let mut want = init[entry].clone();
@@ -1184,7 +1194,7 @@ fn epoch_data(epoch: u64) -> Vec<Result<ToyBatch, TrainError>> {
         .collect()
 }
 
-fn epoch_config(epoch: u64, dir: Option<&Path>) -> TrainConfig {
+fn epoch_config(epoch: u64, dir: Option<&Path>) -> LappiTrainConfig {
     let mut cfg = config(2 * EPOCH_LEN);
     cfg.epoch = epoch;
     cfg.epochs = 2;
@@ -1547,7 +1557,7 @@ fn a_stepped_provider_with_no_resume_state_is_refused_at_any_epoch() {
 
 const RUN_EPOCHS: u64 = 3;
 
-fn run_config(epochs: u64, dir: Option<&Path>) -> TrainConfig {
+fn run_config(epochs: u64, dir: Option<&Path>) -> LappiTrainConfig {
     let mut cfg = config(epochs.max(1) * EPOCH_LEN);
     cfg.epochs = epochs;
     cfg.seed = DATA_SEED;
@@ -1583,7 +1593,7 @@ fn drive_with<F: FnMut(u64) -> Source>(
     p: &mut ToyProvider,
     o: &mut Obj,
     source: F,
-    cfg: &TrainConfig,
+    cfg: &LappiTrainConfig,
     clock: &dyn Clock,
     resume: Option<ResumeState>,
 ) -> Result<TrainResult, TrainError> {
@@ -1593,14 +1603,18 @@ fn drive_with<F: FnMut(u64) -> Source>(
 fn drive(
     p: &mut ToyProvider,
     o: &mut Obj,
-    cfg: &TrainConfig,
+    cfg: &LappiTrainConfig,
     resume: Option<ResumeState>,
 ) -> Result<TrainResult, TrainError> {
     drive_with(p, o, epoch_source, cfg, &MonotonicClock::new(), resume)
 }
 
 /// One epoch under `cfg` (its `epochs` is the run's), on a fresh process.
-fn one_epoch(cfg: &TrainConfig, epoch: u64, resume: Option<ResumeState>) -> (TrainResult, String) {
+fn one_epoch(
+    cfg: &LappiTrainConfig,
+    epoch: u64,
+    resume: Option<ResumeState>,
+) -> (TrainResult, String) {
     let (mut p, mut o) = fresh();
     let mut c = cfg.clone();
     c.epoch = epoch;
@@ -1811,7 +1825,7 @@ fn a_cut_exactly_at_an_epochs_end_resumes_into_the_next_epoch() {
 #[test]
 fn zero_epochs_and_the_unsupported_shapes_are_refused_before_anything_trains() {
     let dir = temp_dir("drive-refuse");
-    let refuses = |cfg: TrainConfig, needle: &str| {
+    let refuses = |cfg: LappiTrainConfig, needle: &str| {
         let (mut p, mut o) = fresh();
         let err = drive(&mut p, &mut o, &cfg, None).unwrap_err();
         assert!(

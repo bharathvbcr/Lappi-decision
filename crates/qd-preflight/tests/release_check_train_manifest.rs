@@ -65,7 +65,13 @@ fn case() -> Case {
         },
     });
     std::fs::write(rel.join("release_manifest.json"), doc.to_string()).unwrap();
-    let row = json!({"row_id": "ft-a", "run_kind": "ft", "status": "completed", "train_manifest_sha256": digest});
+    let row = json!({
+        "row_id": "ft-a",
+        "run_kind": "ft",
+        "status": "completed",
+        "prev_row_hash": Value::Null,
+        "train_manifest_sha256": digest,
+    });
     std::fs::write(dir.join("ft-ledger.jsonl"), format!("{row}\n")).unwrap();
     Case { dir, manifest }
 }
@@ -168,7 +174,13 @@ fn an_unreadable_ledger_fails_the_line_and_differs_from_a_missing_flag() {
 #[test]
 fn a_ledger_that_does_not_name_the_manifests_sha_fails_the_line() {
     let c = case();
-    let row: Value = json!({"row_id": "ft-a", "run_kind": "ft", "status": "completed", "train_manifest_sha256": sha(b"other")});
+    let row: Value = json!({
+        "row_id": "ft-a",
+        "run_kind": "ft",
+        "status": "completed",
+        "prev_row_hash": Value::Null,
+        "train_manifest_sha256": sha(b"other"),
+    });
     let other = c.dir.join("other-ledger.jsonl");
     std::fs::write(&other, format!("{row}\n")).unwrap();
     let (_, l) = line(&c, Some(&other));
@@ -196,4 +208,48 @@ fn a_tampered_manifest_makes_the_whole_check_exit_one_not_zero_or_three() {
         Some(1),
         "Fail beats everything the results header leaves NotRun"
     );
+}
+
+#[test]
+fn a_chainless_ledger_without_prev_row_hash_is_refused() {
+    let c = case();
+    let row = json!({"row_id": "ft-a", "run_kind": "ft", "status": "completed", "train_manifest_sha256": sha(MANIFEST)});
+    let chainless = c.dir.join("chainless.jsonl");
+    std::fs::write(&chainless, format!("{row}\n")).unwrap();
+    let (code, l) = line(&c, Some(&chainless));
+    assert!(l.starts_with("Fail train_manifest_file"), "{l:?}");
+    assert!(l.contains("prev_row_hash"), "{l:?}");
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn a_broken_ledger_hash_chain_is_refused() {
+    let c = case();
+    let row1 = json!({"row_id": "ft-0", "run_kind": "ft", "status": "completed", "prev_row_hash": Value::Null});
+    let row2 = json!({
+        "row_id": "ft-a",
+        "run_kind": "ft",
+        "status": "completed",
+        "prev_row_hash": "0".repeat(64),
+        "train_manifest_sha256": sha(MANIFEST),
+    });
+    let broken = c.dir.join("broken-chain.jsonl");
+    std::fs::write(&broken, format!("{row1}\n{row2}\n")).unwrap();
+    let (code, l) = line(&c, Some(&broken));
+    assert!(l.starts_with("Fail train_manifest_file"), "{l:?}");
+    assert!(l.contains("broken ledger chain"), "{l:?}");
+    assert_eq!(code, Some(1));
+}
+
+#[test]
+fn non_string_ft_row_ids_are_refused_rather_than_dropped() {
+    let c = case();
+    let rel = c.dir.join("rel/release_manifest.json");
+    let mut doc: Value = serde_json::from_slice(&std::fs::read(&rel).unwrap()).unwrap();
+    doc["train_manifest"]["ledger_binding"]["ft_row_ids"] = json!(["ft-a", 42]);
+    std::fs::write(&rel, doc.to_string()).unwrap();
+    let (code, l) = line(&c, Some(&c.dir.join("ft-ledger.jsonl")));
+    assert!(l.starts_with("Fail train_manifest_file"), "{l:?}");
+    assert!(l.contains("not a string"), "{l:?}");
+    assert_eq!(code, Some(1));
 }

@@ -50,6 +50,11 @@ TOOL: Final[str] = "tools/job_lora_score.py"
 ROWS_FORMAT: Final[str] = "qd-quick2-eval-rows.v1"
 LOGITS_FORMAT: Final[str] = "qd-quick2-letter-logits.v1"
 ENV_FORMAT: Final[str] = "qd-quick2-score-env.v1"
+CHECKPOINT_FORMAT: Final[str] = "qd-quick2-score-checkpoint.v1"
+CHECKPOINT_META: Final[str] = "checkpoint.json"
+CHECKPOINT_LOGITS: Final[str] = "logits.f32"
+CHECKPOINT_DONE: Final[str] = "done.bin"
+CHECKPOINT_FILES: Final[tuple[str, ...]] = (CHECKPOINT_META, CHECKPOINT_LOGITS, CHECKPOINT_DONE)
 EVAL_ROW_KEYS: Final[frozenset[str]] = frozenset({"i", "slot", "ids", "k", "letters"})
 #: The registered scoring path: MPS, bf16, nothing else.
 DEVICE: Final[str] = "mps"
@@ -94,6 +99,8 @@ class ScoreConfig:
     seed: int
     out: Path
     wall_clock_cap_s: float = DEFAULT_CAP_S
+    checkpoint_dir: Path | None = None
+    checkpoint_every_batches: int = 1
 
 
 def require_held_out_path(*paths: Path) -> None:
@@ -221,6 +228,110 @@ def collate_eval(rows: Sequence[EvalRow], idxs: Sequence[int], device: str) -> d
     }
 
 
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(f"{path.name}.tmp")
+    with tmp.open("wb") as fh:
+        fh.write(data)
+        fh.flush()
+        os.fsync(fh.fileno())
+    tmp.replace(path)
+
+
+def _write_checkpoint(
+    checkpoint_dir: Path,
+    out: Any,
+    done: Any,
+    rows: Sequence[EvalRow],
+    binding: Mapping[str, Any],
+    elapsed_wall_s: float,
+) -> dict[str, Any]:
+    checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    logits_path = checkpoint_dir / CHECKPOINT_LOGITS
+    done_path = checkpoint_dir / CHECKPOINT_DONE
+    meta_path = checkpoint_dir / CHECKPOINT_META
+    _write_atomic(logits_path, out.astype("<f4").tobytes())
+    _write_atomic(done_path, done.astype("u1").tobytes())
+    meta: dict[str, Any] = {
+        "format": CHECKPOINT_FORMAT,
+        "n": len(rows),
+        "kmax": int(out.shape[1]),
+        "k": [r.k for r in rows],
+        "rows_manifest_sha256": binding.get("rows_manifest_sha256"),
+        "adapter_sha256": binding.get("adapter_sha256"),
+        "seed": binding.get("seed"),
+        "device": binding.get("device"),
+        "dtype": binding.get("dtype"),
+        "completed_rows": int(done.sum()),
+        "logits_sha256": drv.file_sha256(logits_path),
+        "done_sha256": drv.file_sha256(done_path),
+        "elapsed_wall_s": float(elapsed_wall_s),
+    }
+    _write_atomic(meta_path, json.dumps(meta, sort_keys=True).encode("utf-8"))
+    return meta
+
+
+def _load_checkpoint(
+    checkpoint_dir: Path,
+    rows: Sequence[EvalRow],
+    kmax: int,
+    binding: Mapping[str, Any],
+) -> tuple[Any, Any, float] | None:
+    import numpy as np
+
+    present = [name for name in CHECKPOINT_FILES if os.path.lexists(checkpoint_dir / name)]
+    if not present:
+        return None
+    if len(present) != len(CHECKPOINT_FILES):
+        raise ScoreRefusal(
+            f"{checkpoint_dir}: incomplete checkpoint "
+            f"(found {present}, need {list(CHECKPOINT_FILES)})"
+        )
+    meta_path = checkpoint_dir / CHECKPOINT_META
+    logits_path = checkpoint_dir / CHECKPOINT_LOGITS
+    done_path = checkpoint_dir / CHECKPOINT_DONE
+    meta = drv._loads(meta_path.read_text(encoding="utf-8"), str(meta_path))
+    if not isinstance(meta, dict) or meta.get("format") != CHECKPOINT_FORMAT:
+        raise ScoreRefusal(f"{meta_path}: format is not {CHECKPOINT_FORMAT!r}")
+    if (
+        meta.get("n") != len(rows)
+        or meta.get("kmax") != kmax
+        or meta.get("k") != [r.k for r in rows]
+    ):
+        raise ScoreRefusal(f"{meta_path}: checkpoint row shape does not match current shard")
+    for field in ("rows_manifest_sha256", "adapter_sha256", "seed", "device", "dtype"):
+        if meta.get(field) != binding.get(field):
+            raise ScoreRefusal(f"{meta_path}: checkpoint {field} does not match current shard")
+    if drv.file_sha256(logits_path) != meta.get("logits_sha256"):
+        raise ScoreRefusal(f"{logits_path}: checkpoint logits digest mismatch")
+    if drv.file_sha256(done_path) != meta.get("done_sha256"):
+        raise ScoreRefusal(f"{done_path}: checkpoint done mask digest mismatch")
+    logits_raw = logits_path.read_bytes()
+    if len(logits_raw) != len(rows) * kmax * 4:
+        raise ScoreRefusal(f"{logits_path}: unexpected byte size {len(logits_raw)}")
+    done_raw = done_path.read_bytes()
+    if len(done_raw) != len(rows):
+        raise ScoreRefusal(f"{done_path}: unexpected byte size {len(done_raw)}")
+    out = (
+        np.frombuffer(logits_raw, dtype="<f4")
+        .reshape(len(rows), kmax)
+        .astype(np.float32, copy=True)
+    )
+    done = np.frombuffer(done_raw, dtype=np.uint8).copy()
+    if not np.isin(done, (0, 1)).all():
+        raise ScoreRefusal(f"{done_path}: invalid done mask values")
+    if int(done.sum()) != meta.get("completed_rows"):
+        raise ScoreRefusal(f"{meta_path}: completed_rows does not match done mask")
+    for j, r in enumerate(rows):
+        if done[j] and (
+            not np.isfinite(out[j, : r.k]).all() or not np.isneginf(out[j, r.k :]).all()
+        ):
+            raise ScoreRefusal(f"{logits_path}: row {r.i}: corrupted checkpoint logits")
+    elapsed = meta.get("elapsed_wall_s", 0.0)
+    if not isinstance(elapsed, (int, float)) or isinstance(elapsed, bool) or elapsed < 0.0:
+        raise ScoreRefusal(f"{meta_path}: invalid elapsed_wall_s")
+    return out, done, float(elapsed)
+
+
 def score_rows(
     model: Any,
     rows: Sequence[EvalRow],
@@ -229,22 +340,57 @@ def score_rows(
     max_batch_tokens: int,
     cap_s: float,
     clock: Callable[[], float] = time.monotonic,
+    checkpoint_dir: Path | None = None,
+    checkpoint_every_batches: int = 1,
+    checkpoint_binding: Mapping[str, Any] | None = None,
 ) -> Any:
     """Eval-mode, no-grad letter logits [n, kmax] in ordinal order, -inf past each row's k. The
     driver's forward_rows(want="logits") with its own collation: batching (eval_batches),
     last-position state (last_hidden) and readout (letter_logits) are the driver's. A non-finite
-    value among a row's first k is refused."""
+    value among a row's first k is refused. When ``checkpoint_dir`` is given, verified partial
+    progress is persisted every ``checkpoint_every_batches`` batches and resumed on retry."""
     import numpy as np
     import torch
+
+    if checkpoint_dir is not None:
+        checkpoint_dir = Path(checkpoint_dir)
+        require_held_out_path(checkpoint_dir)
+        if not drv._is_int(checkpoint_every_batches) or checkpoint_every_batches < 1:
+            raise ScoreRefusal("checkpoint_every_batches must be a positive integer")
 
     model.eval()
     embedding = model.get_input_embeddings().weight
     kmax = max(r.k for r in rows)
-    out = np.full((len(rows), kmax), -np.inf, dtype=np.float32)
+    binding = dict(checkpoint_binding) if checkpoint_binding is not None else {"device": device}
+    prior_elapsed = 0.0
+    if checkpoint_dir is not None:
+        loaded_ckpt = _load_checkpoint(checkpoint_dir, rows, kmax, binding)
+        if loaded_ckpt is not None:
+            out, done, prior_elapsed = loaded_ckpt
+        else:
+            out = np.full((len(rows), kmax), -np.inf, dtype=np.float32)
+            done = np.zeros(len(rows), dtype=np.uint8)
+    else:
+        out = np.full((len(rows), kmax), -np.inf, dtype=np.float32)
+        done = np.zeros(len(rows), dtype=np.uint8)
+
     t0 = clock()
+    batches_since_ckpt = 0
+    dirty = False
     with torch.no_grad():
         for idxs in drv.eval_batches(rows, max_batch_tokens):  # type: ignore[arg-type]
+            if checkpoint_dir is not None and all(done[j] for j in idxs):
+                continue
             if clock() - t0 >= cap_s:
+                if checkpoint_dir is not None and dirty:
+                    _write_checkpoint(
+                        checkpoint_dir,
+                        out,
+                        done,
+                        rows,
+                        binding,
+                        prior_elapsed + max(0.0, clock() - t0),
+                    )
                 raise ScoreRefusal(
                     f"wall-clock cap {cap_s}s reached before every row was forwarded"
                 )
@@ -253,7 +399,37 @@ def score_rows(
             vals = drv.letter_logits(hidden, embedding, batch["letters"], batch["k"])
             vals = vals.cpu().numpy()
             for b, j in enumerate(idxs):
-                out[j, : vals.shape[1]] = vals[b]
+                r = rows[j]
+                row_vals = vals[b]
+                if not np.isfinite(row_vals[: r.k]).all():
+                    raise ScoreRefusal(
+                        f"row {r.i}: a non-finite letter logit among the first {r.k}"
+                    )
+                out[j, : vals.shape[1]] = row_vals
+                done[j] = 1
+            if checkpoint_dir is not None:
+                dirty = True
+                batches_since_ckpt += 1
+                if batches_since_ckpt >= checkpoint_every_batches:
+                    _write_checkpoint(
+                        checkpoint_dir,
+                        out,
+                        done,
+                        rows,
+                        binding,
+                        prior_elapsed + max(0.0, clock() - t0),
+                    )
+                    batches_since_ckpt = 0
+                    dirty = False
+    if checkpoint_dir is not None and dirty:
+        _write_checkpoint(
+            checkpoint_dir,
+            out,
+            done,
+            rows,
+            binding,
+            prior_elapsed + max(0.0, clock() - t0),
+        )
     for j, r in enumerate(rows):
         if not np.isfinite(out[j, : r.k]).all():
             raise ScoreRefusal(f"row {r.i}: a non-finite letter logit among the first {r.k}")
@@ -321,7 +497,14 @@ def run_score(
         raise ScoreRefusal(f"--wall-clock-cap-s must be in (0, {MAX_CAP_S}]")
     if not drv.SHA256_RE.fullmatch(cfg.adapter_sha256):
         raise ScoreRefusal("--adapter-sha256 is not a sha256")
-    require_held_out_path(cfg.rows_dir, cfg.out)
+    if cfg.checkpoint_dir is not None:
+        require_held_out_path(cfg.rows_dir, cfg.out, cfg.checkpoint_dir)
+        if cfg.checkpoint_dir.resolve() == cfg.out.resolve():
+            raise ScoreRefusal("checkpoint_dir must be distinct from out")
+        if not drv._is_int(cfg.checkpoint_every_batches) or cfg.checkpoint_every_batches < 1:
+            raise ScoreRefusal("--checkpoint-every-batches must be a positive integer")
+    else:
+        require_held_out_path(cfg.rows_dir, cfg.out)
     adm = admit_eval_rows(cfg.rows_dir, reg)
     drv.check_device_dtype(device, dtype)
     for name in OUT_FILES:
@@ -346,8 +529,22 @@ def run_score(
     lora.attach_lora(model, seed=cfg.seed)
     drv.load_adapter(model, cfg.adapter, cfg.adapter_sha256)
     t0 = time.monotonic()
+    ckpt_binding = {
+        "rows_manifest_sha256": adm.manifest_sha256,
+        "adapter_sha256": cfg.adapter_sha256,
+        "seed": cfg.seed,
+        "device": device,
+        "dtype": dtype,
+    }
     logits = score_rows(
-        model, rows, device=device, max_batch_tokens=budget, cap_s=cfg.wall_clock_cap_s
+        model,
+        rows,
+        device=device,
+        max_batch_tokens=budget,
+        cap_s=cfg.wall_clock_cap_s,
+        checkpoint_dir=cfg.checkpoint_dir,
+        checkpoint_every_batches=cfg.checkpoint_every_batches,
+        checkpoint_binding=ckpt_binding,
     )
     wall = time.monotonic() - t0
     cfg.out.mkdir(parents=True, exist_ok=True)
@@ -383,6 +580,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--wall-clock-cap-s", type=float, default=DEFAULT_CAP_S)
+    p.add_argument("--checkpoint-dir", type=Path, default=None)
+    p.add_argument("--checkpoint-every-batches", type=int, default=1)
     return p.parse_args(argv)
 
 
@@ -399,6 +598,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seed=args.seed,
                 out=args.out,
                 wall_clock_cap_s=args.wall_clock_cap_s,
+                checkpoint_dir=args.checkpoint_dir,
+                checkpoint_every_batches=args.checkpoint_every_batches,
             ),
             device=DEVICE,
             dtype=DTYPE,

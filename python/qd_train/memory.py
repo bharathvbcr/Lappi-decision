@@ -58,6 +58,7 @@ __all__ = [
     "ADAMW_MASTER",
     "BYTES_PER_ELEMENT",
     "DEVICE_USABLE_FRACTION",
+    "FLAT_TEXT_PREFIX",
     "MAC_HEAVY_SCRIPT",
     "MAX_CHECKPOINT_TENSORS",
     "MAX_SAFETENSORS_HEADER_BYTES",
@@ -86,6 +87,7 @@ __all__ = [
     "tensor_ranges",
     "usable_device_bytes",
     "usable_fraction_caveat",
+    "validate_dense_model_config",
 ]
 
 #: Bytes per element, by the names this repository uses for dtypes. ``float8`` is absent on
@@ -369,38 +371,60 @@ class ModelSpec:
     def __post_init__(self) -> None:
         if not self.name.strip():
             raise ValueError("a model spec must name the model it describes")
+        if (
+            not isinstance(self.n_full_attention_layers, int)
+            or isinstance(self.n_full_attention_layers, bool)
+            or not isinstance(self.n_linear_attention_layers, int)
+            or isinstance(self.n_linear_attention_layers, bool)
+            or self.n_full_attention_layers < 0
+            or self.n_linear_attention_layers < 0
+        ):
+            raise ValueError("layer counts must be non-negative")
+        if self.n_full_attention_layers + self.n_linear_attention_layers == 0:
+            raise ValueError("a model with no layers has no step to estimate")
         for field_name in (
             "hidden_size",
             "intermediate_size",
             "q_heads",
             "kv_heads",
             "head_dim",
-            "linear_heads",
-            "linear_head_dim",
-            "linear_value_heads",
-            "linear_value_head_dim",
             "vocab_size",
             "params_total",
             "params_embedding",
-            "recurrent_state_bytes",
         ):
             value = getattr(self, field_name)
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
                 raise ValueError(f"{field_name} must be a positive int, got {value!r}")
-        if self.n_full_attention_layers < 0 or self.n_linear_attention_layers < 0:
-            raise ValueError("layer counts must be non-negative")
-        if self.n_full_attention_layers + self.n_linear_attention_layers == 0:
-            raise ValueError("a model with no layers has no step to estimate")
-        if self.linear_value_heads % self.linear_heads:
-            # transformers repeats q and k across the value heads (num_v // num_k); a ratio
-            # that is not whole is a layer no kernel here runs.
+        linear_fields = (
+            "linear_heads",
+            "linear_head_dim",
+            "linear_value_heads",
+            "linear_value_head_dim",
+            "recurrent_state_bytes",
+        )
+        if self.n_linear_attention_layers > 0:
+            for field_name in linear_fields:
+                value = getattr(self, field_name)
+                if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+                    raise ValueError(f"{field_name} must be a positive int, got {value!r}")
+            if self.linear_value_heads % self.linear_heads:
+                # transformers repeats q and k across the value heads (num_v // num_k); a ratio
+                # that is not whole is a layer no kernel here runs.
+                raise ValueError(
+                    f"linear_value_heads ({self.linear_value_heads}) must be a multiple of "
+                    f"linear_heads ({self.linear_heads})"
+                )
+        else:
+            for field_name in linear_fields:
+                value = getattr(self, field_name)
+                if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                    raise ValueError(f"{field_name} must be a non-negative int, got {value!r}")
+        min_vocab_params = (
+            self.params_embedding if self.tied_embedding else 2 * self.params_embedding
+        )
+        if min_vocab_params > self.params_total:
             raise ValueError(
-                f"linear_value_heads ({self.linear_value_heads}) must be a multiple of "
-                f"linear_heads ({self.linear_heads})"
-            )
-        if self.params_embedding > self.params_total:
-            raise ValueError(
-                f"the embedding ({self.params_embedding:,}) cannot be larger than the model "
+                f"the embedding ({min_vocab_params:,}) cannot be larger than the model "
                 f"({self.params_total:,})"
             )
 
@@ -412,23 +436,22 @@ class ModelSpec:
         """Parameters that carry a gradient, with the embedding resized to ``vocab_size``.
 
         ``qd_train.remap`` exists to cut the vocabulary to what a corpus actually uses --
-        248,320 to 13,787 on the real shard set -- and the embedding is tied, so that cut
-        lands once and removes a quarter of the model. Passing the remapped size here is
-        what makes the budget describe the run rather than the checkpoint.
+        248,320 to 13,787 on the real shard set. When the embedding is tied, that cut lands
+        once; when the output head is untied, both ``embed_tokens.weight`` and
+        ``lm_head.weight`` are remapped together, so the cut lands twice. Passing the
+        remapped size here is what makes the budget describe the run rather than the
+        checkpoint.
         """
         if vocab_size is None:
             return self.params_total
         if not isinstance(vocab_size, int) or isinstance(vocab_size, bool) or vocab_size <= 0:
             raise ValueError(f"vocab_size must be a positive int, got {vocab_size!r}")
-        if not self.tied_embedding:
-            # An untied head is a second [V, H] matrix the remap would have to cut too, and
-            # nothing here cuts it: load_text_tower refuses an untied checkpoint. Budgeting
-            # one cut would describe a run nobody can launch.
-            raise ValueError(
-                f"{self.name} has an untied output head; a remapped vocabulary is budgeted "
-                "only for a tied embedding, the only kind the trainer loads"
-            )
-        return self.params_total - self.params_embedding + vocab_size * self.hidden_size
+        copies = 1 if self.tied_embedding else 2
+        return (
+            self.params_total
+            - copies * self.params_embedding
+            + copies * vocab_size * self.hidden_size
+        )
 
 
 #: Qwen3.5-2B-Base's **text** tower. Every number measured 2026-09-20 from the local
@@ -471,6 +494,9 @@ QWEN3_5_2B_TEXT: Final[ModelSpec] = ModelSpec(
 #: ``model.language_model.`` (320), ``model.visual.`` (297) and ``mtp.`` (15) partition all
 #: 632 tensors with nothing left over. ``qd_train.backbone`` loads exactly this prefix.
 TEXT_PREFIX: Final[str] = "model.language_model."
+
+#: The prefix for a flat causal-LM checkpoint (e.g. dense Qwen3-8B, no multimodal wrapper).
+FLAT_TEXT_PREFIX: Final[str] = "model."
 
 #: Where a checkpoint stores an output head of its own -- only when it is untied.
 _HEAD_PREFIX: Final[str] = "lm_head."
@@ -819,6 +845,74 @@ def head_is_tied(config: Mapping[str, Any], tensor_names: Iterable[str], *, wher
     )
 
 
+#: Numeric config keys whose non-zero presence indicates a sparse or MoE architecture.
+_MOE_NUMERIC_KEYS: Final[tuple[str, ...]] = (
+    "num_experts",
+    "num_experts_per_tok",
+    "moe_intermediate_size",
+    "decoder_sparse_step",
+    "num_local_experts",
+)
+
+
+def _has_moe_marker(text: str) -> bool:
+    lower = text.lower()
+    return "moe" in lower or "sparse" in lower
+
+
+def _inspect_dense_scope(
+    obj: Mapping[str, Any], *, scope: str, reasons: list[str]
+) -> None:
+    if "model_type" in obj:
+        mt = obj["model_type"]
+        if not isinstance(mt, str) or not mt.strip():
+            reasons.append(f"{scope}model_type is {mt!r}, not a non-empty string")
+        elif _has_moe_marker(mt):
+            reasons.append(f"{scope}model_type={mt!r} declares a sparse/MoE model")
+    if "architectures" in obj:
+        archs = obj["architectures"]
+        if not isinstance(archs, list):
+            reasons.append(f"{scope}architectures is {archs!r}, not a list")
+        else:
+            for i, item in enumerate(archs):
+                if not isinstance(item, str) or not item.strip():
+                    reasons.append(f"{scope}architectures[{i}] is {item!r}, not a non-empty string")
+                elif _has_moe_marker(item):
+                    reasons.append(
+                        f"{scope}architectures[{i}]={item!r} declares a sparse/MoE model"
+                    )
+    for key in _MOE_NUMERIC_KEYS:
+        if key in obj:
+            val = obj[key]
+            if val is None or (isinstance(val, int) and not isinstance(val, bool) and val == 0):
+                continue
+            reasons.append(
+                f"{scope}{key}={val!r} declares sparse/MoE routing (dense-only gate)"
+            )
+
+
+def validate_dense_model_config(config: Mapping[str, Any], *, where: str) -> None:
+    """Refuse sparse or MoE model configs before budgeting or loading weights.
+
+    Mirrors ``crates/qd-preflight/src/model_config.rs::validate_dense_config_value`` so Rust
+    preflight and Python loaders enforce the same dense-only contract.
+    """
+    if not isinstance(config, Mapping):
+        raise CheckpointRefused(f"{where}: config.json root is not a JSON object")
+    reasons: list[str] = []
+    _inspect_dense_scope(config, scope="", reasons=reasons)
+    text_cfg = config.get("text_config")
+    if text_cfg is not None:
+        if isinstance(text_cfg, Mapping):
+            _inspect_dense_scope(text_cfg, scope="text_config.", reasons=reasons)
+        else:
+            reasons.append(f"text_config is {text_cfg!r}, not a JSON object")
+    if reasons:
+        raise CheckpointRefused(
+            f"{where}: model config rejected by dense-only gate: {'; '.join(reasons)}"
+        )
+
+
 def _config_field(text: Mapping[str, Any], key: str, kind: type, *, where: str) -> Any:
     value = text.get(key)
     if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
@@ -848,14 +942,30 @@ def spec_from_checkpoint(snapshot: Path) -> ModelSpec:
         config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CheckpointRefused(f"{where}: config.json is unreadable: {exc}") from exc
-    text = config.get("text_config") if isinstance(config, dict) else None
-    if not isinstance(text, dict):
+    if not isinstance(config, dict):
+        raise CheckpointRefused(f"{where}: config.json is not a JSON object")
+    validate_dense_model_config(config, where=where)
+    nested_text = config.get("text_config")
+    if nested_text is not None:
+        if not isinstance(nested_text, dict):
+            raise CheckpointRefused(
+                f"{where}: config.json has a non-object text_config ({type(nested_text).__name__})."
+            )
+        text = nested_text
+        text_prefix = TEXT_PREFIX
+        known: tuple[str, ...] = (TEXT_PREFIX, _HEAD_PREFIX, *_DROPPED_PREFIXES)
+        is_flat = False
+    elif all(k in config for k in ("hidden_size", "vocab_size", "num_hidden_layers")):
+        text = config
+        text_prefix = FLAT_TEXT_PREFIX
+        known = (FLAT_TEXT_PREFIX, _HEAD_PREFIX)
+        is_flat = True
+    else:
         raise CheckpointRefused(
-            f"{where}: config.json has no text_config object. This describes the text tower "
-            "of a Qwen3.5 conditional-generation checkpoint."
+            f"{where}: config.json has neither a text_config object nor flat causal-LM "
+            "architecture fields (hidden_size, vocab_size, num_hidden_layers)."
         )
     index = checkpoint_tensor_index(snapshot)
-    known = (TEXT_PREFIX, _HEAD_PREFIX, *_DROPPED_PREFIXES)
     unknown = sorted(name for name in index if not name.startswith(known))
     if unknown:
         raise CheckpointRefused(
@@ -868,49 +978,90 @@ def spec_from_checkpoint(snapshot: Path) -> ModelSpec:
         return int(_config_field(text, key, int, where=where))
 
     vocab, hidden = need_int("vocab_size"), need_int("hidden_size")
-    embedding_name = TEXT_PREFIX + "embed_tokens.weight"
+    embedding_name = text_prefix + "embed_tokens.weight"
     embedding_shape = index[embedding_name][1] if embedding_name in index else None
     if embedding_shape != (vocab, hidden):
         raise CheckpointRefused(
-            f"{where}: {embedding_name} is {embedding_shape}, and text_config says "
+            f"{where}: {embedding_name} is {embedding_shape}, and config says "
             f"({vocab}, {hidden})"
         )
-    layer_types = _config_field(text, "layer_types", list, where=where)
-    if not all(t in ("full_attention", "linear_attention") for t in layer_types):
-        raise CheckpointRefused(
-            f"{where}: text_config.layer_types names a layer kind other than full_attention "
-            f"and linear_attention: {sorted(set(layer_types))}"
-        )
-    state_dtype = _config_field(text, "mamba_ssm_dtype", str, where=where)
-    if state_dtype not in _STATE_DTYPE_BYTES:
-        raise CheckpointRefused(
-            f"{where}: text_config.mamba_ssm_dtype {state_dtype!r} is not one of "
-            f"{sorted(_STATE_DTYPE_BYTES)}"
-        )
+    if not tied:
+        head_name = _HEAD_PREFIX + "weight"
+        head_shape = index[head_name][1] if head_name in index else None
+        if head_shape != (vocab, hidden):
+            raise CheckpointRefused(
+                f"{where}: {head_name} is {head_shape}, and config says ({vocab}, {hidden})"
+            )
+    if "layer_types" in text or not is_flat:
+        layer_types = _config_field(text, "layer_types", list, where=where)
+        if not all(t in ("full_attention", "linear_attention") for t in layer_types):
+            raise CheckpointRefused(
+                f"{where}: text_config.layer_types names a layer kind other than full_attention "
+                f"and linear_attention: {sorted(set(layer_types))}"
+            )
+        n_full = layer_types.count("full_attention")
+        n_linear = layer_types.count("linear_attention")
+    else:
+        n_full = need_int("num_hidden_layers")
+        n_linear = 0
+
+    q_heads = need_int("num_attention_heads")
+    kv_heads = need_int("num_key_value_heads")
+    head_dim = need_int("head_dim")
+    if "attn_output_gate" in text or not is_flat:
+        attn_output_gate = bool(_config_field(text, "attn_output_gate", bool, where=where))
+    else:
+        q_proj_name = text_prefix + "layers.0.self_attn.q_proj.weight"
+        if q_proj_name in index and index[q_proj_name][1][0] == 2 * q_heads * head_dim:
+            raise CheckpointRefused(
+                f"{where}: {q_proj_name} has {index[q_proj_name][1][0]} rows (2 x q_heads x "
+                "head_dim) but config.json does not declare attn_output_gate=true"
+            )
+        attn_output_gate = False
+
+    if n_linear > 0:
+        state_dtype = _config_field(text, "mamba_ssm_dtype", str, where=where)
+        if state_dtype not in _STATE_DTYPE_BYTES:
+            raise CheckpointRefused(
+                f"{where}: text_config.mamba_ssm_dtype {state_dtype!r} is not one of "
+                f"{sorted(_STATE_DTYPE_BYTES)}"
+            )
+        linear_heads = need_int("linear_num_key_heads")
+        linear_head_dim = need_int("linear_key_head_dim")
+        linear_value_heads = need_int("linear_num_value_heads")
+        linear_value_head_dim = need_int("linear_value_head_dim")
+        recurrent_state_bytes = _STATE_DTYPE_BYTES[state_dtype]
+    else:
+        linear_heads = 0
+        linear_head_dim = 0
+        linear_value_heads = 0
+        linear_value_head_dim = 0
+        recurrent_state_bytes = 0
+
     model_dir = snapshot.parent.parent.name
     return ModelSpec(
         name=f"{model_dir.removeprefix('models--').replace('--', '/')} (text tower)",
         hidden_size=hidden,
         intermediate_size=need_int("intermediate_size"),
-        n_full_attention_layers=layer_types.count("full_attention"),
-        n_linear_attention_layers=layer_types.count("linear_attention"),
-        q_heads=need_int("num_attention_heads"),
-        kv_heads=need_int("num_key_value_heads"),
-        head_dim=need_int("head_dim"),
-        attn_output_gate=bool(_config_field(text, "attn_output_gate", bool, where=where)),
-        linear_heads=need_int("linear_num_key_heads"),
-        linear_head_dim=need_int("linear_key_head_dim"),
-        linear_value_heads=need_int("linear_num_value_heads"),
-        linear_value_head_dim=need_int("linear_value_head_dim"),
+        n_full_attention_layers=n_full,
+        n_linear_attention_layers=n_linear,
+        q_heads=q_heads,
+        kv_heads=kv_heads,
+        head_dim=head_dim,
+        attn_output_gate=attn_output_gate,
+        linear_heads=linear_heads,
+        linear_head_dim=linear_head_dim,
+        linear_value_heads=linear_value_heads,
+        linear_value_head_dim=linear_value_head_dim,
         vocab_size=vocab,
         params_total=sum(
             math.prod(shape)
             for name, (_shard, shape) in index.items()
-            if name.startswith((TEXT_PREFIX, _HEAD_PREFIX))
+            if name.startswith((text_prefix, _HEAD_PREFIX))
         ),
         params_embedding=vocab * hidden,
         tied_embedding=tied,
-        recurrent_state_bytes=_STATE_DTYPE_BYTES[state_dtype],
+        recurrent_state_bytes=recurrent_state_bytes,
     )
 
 
@@ -1034,7 +1185,12 @@ class ActivationModel:
         # Per-layer checkpointing: one boundary tensor per layer plus the model's output,
         # and one layer's activations live at a time while backward recomputes it.
         boundaries = (m.n_layers + 1) * m.hidden_size
-        peak = max(self.linear_layer_elements(m), self.full_layer_elements(m))
+        layer_peaks: list[int] = []
+        if m.n_linear_attention_layers > 0:
+            layer_peaks.append(self.linear_layer_elements(m))
+        if m.n_full_attention_layers > 0:
+            layer_peaks.append(self.full_layer_elements(m))
+        peak = max(layer_peaks)
         # Selective: every retained layer keeps its whole set, all at once. Its boundary is
         # already counted above, so this over-counts by one hidden vector per retained
         # layer -- on the side that refuses a run that would have fit, never the other.
@@ -1362,10 +1518,12 @@ def estimate_scoring(
     a_bytes = _dtype_bytes(activation_dtype, what="activation_dtype")
     positions = rows * width
     one_layer = ActivationModel(recompute="full", attention=acts.attention)
-    per_token = (
-        max(one_layer.linear_layer_elements(model), one_layer.full_layer_elements(model))
-        + 2 * model.hidden_size
-    )
+    layer_peaks: list[int] = []
+    if model.n_linear_attention_layers > 0:
+        layer_peaks.append(one_layer.linear_layer_elements(model))
+    if model.n_full_attention_layers > 0:
+        layer_peaks.append(one_layer.full_layer_elements(model))
+    per_token = max(layer_peaks) + 2 * model.hidden_size
     activation_bytes = positions * per_token * a_bytes
     score_bytes = one_layer.score_matrix_elements(model, rows=rows, width=width) * a_bytes
     recurrent_bytes = (
