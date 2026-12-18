@@ -462,8 +462,17 @@ def test_selective_risk_counts_wrong_answers_among_the_confidently_answered() ->
     ]}
     indist = {"a0": False, "a1": False, "a2": False, "a3": True, "b0": True}
     got = rft.selective_risk_metrics(scored, indist)
-    assert set(got) == {f"selective_risk.family.{f}.p_top_ge_{t:.2f}"
-                        for f in ("fa", "fb") for t in rft.SELECTIVE_RISK_GRID}
+    expected_keys = {
+        f"selective_risk.family.{f}.p_top_ge_{t:.2f}"
+        for f in ("fa", "fb")
+        for t in rft.SELECTIVE_RISK_GRID
+    }
+    for prefix in ("selective_risk.family.fa", "selective_risk.family.fb", "selective_risk.pooled"):
+        expected_keys.add(f"{prefix}.aurc")
+        expected_keys.add(f"{prefix}.e_aurc")
+        for target_risk in (0.01, 0.02, 0.05, 0.10):
+            expected_keys.add(f"{prefix}.coverage_at_risk_{target_risk:.2f}")
+    assert set(got) == expected_keys
     fa = _by_family(got, "selective_risk")
     assert _counts(fa["fa.p_top_ge_0.50"]) == (2, 3), "a0 right, a1 and a2 wrong; a3 abstained"
     assert _counts(fa["fa.p_top_ge_0.70"]) == (1, 2), "a2 falls below 0.70"
@@ -499,6 +508,10 @@ def test_ece_per_family_runs_above_the_floor_says_why_below_it_and_leaves_the_ga
         "ece.family.fa.choice.k2", "ece.family.fb.choice.k2",
         "degenerate_head.family.fa.choice.k2", "degenerate_head.family.fb.choice.k2",
         "ece.report.pooled", "ece.report.lang.python",
+        "ece_ew15.report.pooled", "ece_em15.report.pooled", "mce.report.pooled",
+        "ece_ew15.report.lang.python", "ece_em15.report.lang.python", "mce.report.lang.python",
+        "ece_ew15.choice.k2", "ece_em15.choice.k2", "brier.choice.k2",
+        "mce.choice.k2", "classwise_ece.choice.k2",
         "degenerate_head.choice.k2.top_class_share",
     }
 

@@ -58,6 +58,7 @@ pub mod calibration_fit;
 pub mod caller_record;
 pub mod choice_head;
 pub mod context;
+pub mod eval_metrics;
 mod deadline;
 pub mod ensemble;
 pub mod fixtures;

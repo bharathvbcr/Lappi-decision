@@ -436,54 +436,14 @@ pub fn probability_cutoff_from_nonconformity(q_hat: f64) -> Result<f64> {
     Ok(1.0 - q_hat)
 }
 
-/// `expected_calibration_error`: equal-width binned ECE over the top-class confidence, and the
-/// number of bins that carried mass.
+/// `expected_calibration_error`: equal-width binned ECE (`ece_ew15` at `n_bins = 15`) over the
+/// top-class confidence, and the number of bins that carried mass. Canonical gated ECE metric.
 pub fn expected_calibration_error(
     confidence: &[f64],
     correct: &[bool],
     n_bins: usize,
 ) -> Result<(f64, usize)> {
-    ensure!(
-        !confidence.is_empty(),
-        "probs must be 2-D and non-empty, got 0 rows"
-    );
-    ensure!(
-        confidence.len() == correct.len(),
-        "confidence/correct length mismatch: {} vs {}",
-        confidence.len(),
-        correct.len()
-    );
-    ensure!(
-        confidence.iter().all(|c| c.is_finite()),
-        "probs contain a non-finite value"
-    );
-    ensure!(n_bins >= 1, "n_bins must be >= 1, got {n_bins}");
-    // `np.linspace(0, 1, n_bins + 1)`: `i * (1 / n_bins) + 0.0`; the interior edges are 1..n_bins.
-    let step = 1.0 / n_bins as f64;
-    let interior: Vec<f64> = (1..n_bins).map(|i| i as f64 * step + 0.0).collect();
-    let mut members: Vec<Vec<f64>> = vec![Vec::new(); n_bins];
-    let mut right = vec![0usize; n_bins];
-    for (c, ok) in confidence.iter().zip(correct) {
-        // `np.digitize(conf, interior, right=True)` is `searchsorted(side="left")`: the count of
-        // edges strictly below. Right-closed, so a confidence of exactly 1.0 lands in the last bin.
-        let bin = interior.partition_point(|edge| *edge < *c).min(n_bins - 1);
-        members[bin].push(*c);
-        right[bin] += usize::from(*ok);
-    }
-    let total = confidence.len() as f64;
-    let mut ece = 0.0;
-    let mut populated = 0usize;
-    for (bin, values) in members.iter().enumerate() {
-        let count = values.len();
-        if count == 0 {
-            continue;
-        }
-        populated += 1;
-        let accuracy = right[bin] as f64 / count as f64;
-        let mean_confidence = pairwise_sum(values) / count as f64;
-        ece += (count as f64 / total) * (accuracy - mean_confidence).abs();
-    }
-    Ok((ece, populated))
+    crate::eval_metrics::ece_ew(confidence, correct, n_bins)
 }
 
 /// What `ece_gate` returns, as data.
