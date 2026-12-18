@@ -6235,9 +6235,12 @@ def choice_rule_abstentions(
                         abstained = True
             if not abstained and isinstance(feature_ood, Mapping):
                 hidden = v.get("final_hidden_row")
-                if isinstance(hidden, Sequence) and hidden:
-                    if is_feature_ood(hidden, feature_ood):
-                        abstained = True
+                if (
+                    isinstance(hidden, Sequence)
+                    and hidden
+                    and is_feature_ood(hidden, feature_ood)
+                ):
+                    abstained = True
         out[key[0]] = abstained
     return out
 
@@ -7209,7 +7212,9 @@ def score_ood(
             and v["final_hidden_row"]
         ]
         if scored_hidden:
-            feat_k = sum(1 for v in scored_hidden if is_feature_ood(v["final_hidden_row"], feature_ood))
+            feat_k = sum(
+                1 for v in scored_hidden if is_feature_ood(v["final_hidden_row"], feature_ood)
+            )
             metrics["ood_abstain.feature_space"] = Ran(
                 passed=True,
                 value=feat_k / len(scored_hidden),
@@ -7217,7 +7222,8 @@ def score_ood(
                 n_total=len(scored_hidden),
                 detail=(
                     f"feature-space {feature_ood.get('kind')} detector abstained on {feat_k} of "
-                    f"{len(scored_hidden)} OOD cases (threshold={feature_ood.get('conformal_threshold')})"
+                    f"{len(scored_hidden)} OOD cases "
+                    f"(threshold={feature_ood.get('conformal_threshold')})"
                 ),
             )
         else:
@@ -7268,7 +7274,10 @@ def score_ood(
             value=refused_k / n_dec,
             n=refused_k,
             n_total=n_dec,
-            detail=f"structural admission refused {refused_k} of {n_dec} OOD cases before model decode",
+            detail=(
+                f"structural admission refused {refused_k} of {n_dec} OOD cases "
+                "before model decode"
+            ),
         )
     in_k = sum(indist.values())
     metrics["ood_abstain.in_distribution"] = (

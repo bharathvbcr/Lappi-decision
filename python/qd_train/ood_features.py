@@ -194,7 +194,9 @@ def build_dev_ood_suite(*, per_category: int = 30, seed: int = 0) -> list[DevOod
 
 
 def two_fold_is_even(split_key: str, row_id: str) -> bool:
-    """Two-fold deterministic hash rule from ``HANDOFF/ood-feature-space-feasibility-2026-10-12.md``.
+    """Two-fold deterministic hash rule.
+
+    From ``HANDOFF/ood-feature-space-feasibility-2026-10-12.md``.
 
     Returns True iff ``sha256(split_key || 0x00 || row_id)[0]`` is even.
     """
@@ -326,7 +328,9 @@ def lookup_calibration_entry(
     return None
 
 
-def _validate_vectors(vectors: Sequence[Sequence[float]], name: str) -> tuple[int, list[list[float]]]:
+def _validate_vectors(
+    vectors: Sequence[Sequence[float]], name: str
+) -> tuple[int, list[list[float]]]:
     if not vectors:
         raise ValueError(f"{name} must be non-empty")
     dim = len(vectors[0])
@@ -377,10 +381,7 @@ def _fit_gaussian(
     mean = [sum(v[j] for v in vectors) / n for j in range(dim)]
     denom = float(max(n - 1, 1))
     if diagonal:
-        var = [
-            sum((v[j] - mean[j]) ** 2 for v in vectors) / denom + shrinkage
-            for j in range(dim)
-        ]
+        var = [sum((v[j] - mean[j]) ** 2 for v in vectors) / denom + shrinkage for j in range(dim)]
         return mean, {"storage": "diagonal", "diag": [1.0 / v for v in var]}
     cov = [[0.0] * dim for _ in range(dim)]
     for v in vectors:
@@ -576,7 +577,10 @@ def _quad_form(diff: list[float], precision: Mapping[str, Any]) -> float:
 
 
 def score_feature_ood(hidden: Sequence[float], detector: Mapping[str, Any]) -> float:
-    """Compute the feature-space OOD score matching ``calibration.rs::FeatureOodDetector::score``."""
+    """Compute the feature-space OOD score.
+
+    Matches ``calibration.rs::FeatureOodDetector::score``.
+    """
     dim = int(detector["dim"])
     if len(hidden) != dim:
         raise ValueError(f"expected hidden vector of width {dim}, got {len(hidden)}")

@@ -1,6 +1,7 @@
 """Offline feature-space OOD extractor and calibration-table fitter.
 
-Sibling to ``tools/span_refit_extract.py`` (per ``HANDOFF/ood-feature-space-feasibility-2026-10-12.md``).
+Sibling to ``tools/span_refit_extract.py``
+(per ``HANDOFF/ood-feature-space-feasibility-2026-10-12.md``).
 Heavy Mac hidden-state extraction must be launched under ``tools/mac_heavy.sh`` with a recorded
 memory and wall-clock cap.
 
@@ -135,7 +136,9 @@ def write_calibration_with_feature_ood(
         table = {"name": table_name, "letters": {}, "span": None}
     table["feature_ood"] = detector
     out_calibration.parent.mkdir(parents=True, exist_ok=True)
-    out_calibration.write_text(json.dumps(table, indent=2, sort_keys=False) + "\n", encoding="utf-8")
+    out_calibration.write_text(
+        json.dumps(table, indent=2, sort_keys=False) + "\n", encoding="utf-8"
+    )
     return out_calibration
 
 
@@ -173,9 +176,7 @@ def extract_choice_hidden_states(
     if reader.sequence_index is None:
         raise SystemExit(f"{shard_dir}: missing sequence_index")
 
-    choice_indices = [
-        i for i, kind in enumerate(reader._slot_kind) if int(kind) == SLOT_CHOICE
-    ]
+    choice_indices = [i for i, kind in enumerate(reader._slot_kind) if int(kind) == SLOT_CHOICE]
     if len(choice_indices) < sample_size:
         raise SystemExit(
             f"{shard_dir} has only {len(choice_indices)} choice rows; requested {sample_size}"

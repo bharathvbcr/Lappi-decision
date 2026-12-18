@@ -16,6 +16,7 @@ sys.path.insert(0, str(REPO / "python"))
 sys.path.insert(0, str(REPO / "tools"))
 
 import ood_feature_fit  # noqa: E402
+
 from qd_data.config import DataConfig  # noqa: E402
 from qd_train import ood  # noqa: E402
 from qd_train.ood import (  # noqa: E402
@@ -71,8 +72,12 @@ def test_dev_ood_suite_is_disjoint_from_gate_ood_suite():
     assert dev_langs == set(DEV_OOD_UNSEEN_LANGUAGES)
     assert not (dev_langs & gate_langs), "dev OOD languages must be disjoint from gate _UNSEEN"
     assert not (dev_langs & {"python", "go", "rust", "typescript"})
-    assert [c.context for c in dev] == [c.context for c in build_dev_ood_suite(per_category=10, seed=0)]
-    assert [c.context for c in dev] != [c.context for c in build_dev_ood_suite(per_category=10, seed=1)]
+    assert [c.context for c in dev] == [
+        c.context for c in build_dev_ood_suite(per_category=10, seed=0)
+    ]
+    assert [c.context for c in dev] != [
+        c.context for c in build_dev_ood_suite(per_category=10, seed=1)
+    ]
 
 
 def test_two_fold_hash_split_is_deterministic_and_disjoint():
@@ -93,12 +98,16 @@ def test_relative_mahalanobis_and_knn_cosine_separate_id_from_ood():
     dim = 8
 
     def sample_id(n: int) -> list[list[float]]:
-        return [[1.0 + rng.gauss(0.0, 0.1) if j == 0 else rng.gauss(0.0, 0.1) for j in range(dim)]
-                for _ in range(n)]
+        return [
+            [1.0 + rng.gauss(0.0, 0.1) if j == 0 else rng.gauss(0.0, 0.1) for j in range(dim)]
+            for _ in range(n)
+        ]
 
     def sample_ood(n: int) -> list[list[float]]:
-        return [[rng.gauss(0.0, 0.1) if j != 1 else 2.5 + rng.gauss(0.0, 0.2) for j in range(dim)]
-                for _ in range(n)]
+        return [
+            [rng.gauss(0.0, 0.1) if j != 1 else 2.5 + rng.gauss(0.0, 0.2) for j in range(dim)]
+            for _ in range(n)
+        ]
 
     fit_id = sample_id(150)
     cal_id = sample_id(100)
@@ -160,11 +169,25 @@ def test_bf16_final_hidden_row_parity_and_calibrated_margin():
 def test_lookup_calibration_entry_prefers_by_slot_then_letters():
     table = {
         "name": "test",
-        "letters": {"choice:4": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.2}},
-        "by_slot": {"role_fit": {"temperature": 1.5, "conformal_quantile": 0.1, "noul_margin": 0.3}},
+        "letters": {
+            "choice:4": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.2}
+        },
+        "by_slot": {
+            "role_fit": {"temperature": 1.5, "conformal_quantile": 0.1, "noul_margin": 0.3}
+        },
     }
-    assert lookup_calibration_entry(table, slot_name="role_fit", slot_kind="choice", rows=4)["noul_margin"] == 0.3
-    assert lookup_calibration_entry(table, slot_name="answer", slot_kind="choice", rows=4)["noul_margin"] == 0.2
+    assert (
+        lookup_calibration_entry(table, slot_name="role_fit", slot_kind="choice", rows=4)[
+            "noul_margin"
+        ]
+        == 0.3
+    )
+    assert (
+        lookup_calibration_entry(table, slot_name="answer", slot_kind="choice", rows=4)[
+            "noul_margin"
+        ]
+        == 0.2
+    )
     assert lookup_calibration_entry(table, slot_name="answer", slot_kind="choice", rows=9) is None
 
 
@@ -192,35 +215,49 @@ def test_multi_family_ood_suite_covers_all_21_served_general_choice_families():
 
 def test_structural_admission_separates_pre_and_post_admission_paths():
     prose_defect = OodCase(
-        case_id="c1", category="prose", language="prose",
-        path="notes.txt", context="What is the capital of France?",
+        case_id="c1",
+        category="prose",
+        language="prose",
+        path="notes.txt",
+        context="What is the capital of France?",
         family_id="code.defect_class",
     )
     ok, reason = check_structural_admission(prose_defect)
     assert not ok and reason is not None
 
     unseen_defect = OodCase(
-        case_id="c2", category="unseen-language", language="c",
-        path="src/c_0.c", context="@@ -10,1 +10,1 @@\n-int a = 1;\n+int a = 2;\n",
+        case_id="c2",
+        category="unseen-language",
+        language="c",
+        path="src/c_0.c",
+        context="@@ -10,1 +10,1 @@\n-int a = 1;\n+int a = 2;\n",
         family_id="code.defect_class",
     )
     ok, reason = check_structural_admission(unseen_defect)
     assert not ok and reason is not None and "language_not_in_pool" in reason
 
     valid_defect = OodCase(
-        case_id="c3", category="scrambled", language="python",
-        path="src/ok.py", context="@@ -10,2 +10,2 @@\n x = 1\n-y = 2\n+y = 3\n",
+        case_id="c3",
+        category="scrambled",
+        language="python",
+        path="src/ok.py",
+        context="@@ -10,2 +10,2 @@\n x = 1\n-y = 2\n+y = 3\n",
         family_id="code.defect_class",
     )
     ok, reason = check_structural_admission(valid_defect)
     assert ok and reason is None
 
     general_case = OodCase(
-        case_id="c4", category="prose", language="prose",
-        path="notes.txt", context="Some prose context",
+        case_id="c4",
+        category="prose",
+        language="prose",
+        path="notes.txt",
+        context="Some prose context",
         family_id="openjev.nli",
     )
-    ok, reason = check_structural_admission(general_case, trained_families=SERVED_GENERAL_CHOICE_FAMILIES)
+    ok, reason = check_structural_admission(
+        general_case, trained_families=SERVED_GENERAL_CHOICE_FAMILIES
+    )
     assert ok and reason is None
     ok, reason = check_structural_admission(general_case, trained_families=("boolq.reading",))
     assert not ok and reason == "task_not_trained:openjev.nli"
@@ -231,26 +268,40 @@ def test_offline_fitter_cli_writes_valid_calibration_json(tmp_path):
     extracted = tmp_path / "extracted.jsonl"
     lines = []
     for i in range(80):
-        vec = [1.0 + rng.gauss(0.0, 0.05), rng.gauss(0.0, 0.05), rng.gauss(0.0, 0.05), rng.gauss(0.0, 0.05)]
+        vec = [
+            1.0 + rng.gauss(0.0, 0.05),
+            rng.gauss(0.0, 0.05),
+            rng.gauss(0.0, 0.05),
+            rng.gauss(0.0, 0.05),
+        ]
         lines.append(json.dumps({"row_id": f"train-row-{i:04d}", "final_hidden_row": vec}))
     extracted.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     base_cal = tmp_path / "base_calibration.json"
     base_cal.write_text(
-        json.dumps({
-            "name": "v5-base",
-            "letters": {"choice:4": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.05}},
-            "span": None,
-        }),
+        json.dumps(
+            {
+                "name": "v5-base",
+                "letters": {
+                    "choice:4": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.05}
+                },
+                "span": None,
+            }
+        ),
         encoding="utf-8",
     )
     out_cal = tmp_path / "fitted_calibration.json"
-    rc = ood_feature_fit.main([
-        "--fit",
-        "--extracted-jsonl", str(extracted),
-        "--base-calibration", str(base_cal),
-        "--out-calibration", str(out_cal),
-    ])
+    rc = ood_feature_fit.main(
+        [
+            "--fit",
+            "--extracted-jsonl",
+            str(extracted),
+            "--base-calibration",
+            str(base_cal),
+            "--out-calibration",
+            str(out_cal),
+        ]
+    )
     assert rc == 0
     saved = json.loads(out_cal.read_text(encoding="utf-8"))
     assert "feature_ood" in saved
