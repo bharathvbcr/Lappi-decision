@@ -43,7 +43,7 @@ use crate::backend::{
     DecisionBackend, DecodeMode, Logits, QueryKind, SlotIsolationCheck, SlotQuery, StateSnapshot,
     validate_logits,
 };
-use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate};
+use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
 use crate::choice_head::{SLOTS, SlotScore};
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
@@ -240,7 +240,9 @@ pub fn answer(
             }
             .into());
         }
-        let entry = *ctx.calibration.lookup(spec.name(), spec.kind(), rows)?;
+        let entry = *ctx
+            .calibration
+            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
         plans.push(SlotPlan {
             spec,
             render: slot_render,
@@ -487,7 +489,7 @@ fn answer_generic(
                 kind: QueryKind::Letters,
             };
             let (logits, check) = readonly_decode(ctx.backend, snapshot, &query, slot_index)?;
-            let cal = calibrate(name, &logits.values, &plan.entry)?;
+            let cal = calibrate_coral(name, &logits.values, &plan.entry)?;
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
             if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
@@ -611,7 +613,11 @@ fn answer_registered(
     };
     validate_logits(&logits, &query)?;
 
-    let cal = calibrate(name, &logits.values, &plan.entry)?;
+    let cal = if matches!(plan.spec, SlotSpec::Score { .. }) {
+        calibrate_coral(name, &logits.values, &plan.entry)?
+    } else {
+        calibrate(name, &logits.values, &plan.entry)?
+    };
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
     if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
         return Ok(SlotAnswer::abstained(cal.margin, false));
