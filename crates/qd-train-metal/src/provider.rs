@@ -140,11 +140,7 @@ pub fn base_identity(path: &Path) -> Result<BaseIdentity, StepError> {
         .and_then(|n| n.to_str())
         .ok_or_else(|| contract(format!("{} has no file name", path.display())))?
         .to_owned();
-    Ok(BaseIdentity {
-        file_name,
-        sha256,
-        quantizer: None,
-    })
+    Ok(BaseIdentity::single(file_name, sha256, None))
 }
 
 /// The base storage `operands` names: bf16 linears and table, or f32.
@@ -173,6 +169,7 @@ fn open_config(
         spec: snapshot.config.tape_spec(),
         prefix: snapshot.config.tower_prefix.clone(),
         base_path,
+        base_file: None,
         base_id,
         linears: dtype,
         table: dtype,

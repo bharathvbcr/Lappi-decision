@@ -53,3 +53,10 @@ base64 = "0.23"
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# tessl main names ojas-core and ojas-io as versioned crates.io dependencies.
+# Neither crate is published; point both at the sibling ojas checkout (an older
+# tessl that path-depends on them simply leaves this patch unused).
+[patch.crates-io]
+ojas-core = { path = "../ojas/ojas-core" }
+ojas-io = { path = "../ojas/ojas-io" }
