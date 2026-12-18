@@ -25,7 +25,11 @@ import numpy as np
 import pytest
 from calib_fit_oracle import OracleRefusal, calibrate, fold_of, read, run
 
-from qd_train.calibration_fit import probability_cutoff_from_nonconformity
+from qd_train.calibration_fit import (
+    ABSTAIN_ALL_NOUL_MARGIN,
+    disjoint_three_way_split,
+    probability_cutoff_from_nonconformity,
+)
 from qd_train.eval_harness import split_conformal_threshold
 
 #: The real phase-3 seed-0 verdicts the margin probe read (eval row edc99143), when on disk.
@@ -179,9 +183,15 @@ def test_real_shaped_verdicts_fit_bit_exactly(calib_fit_bin, mixed_file, tmp_pat
     fit_bin(calib_fit_bin, [mixed_file], out, population=population, split_key=split_key)
     ref = run([mixed_file], population=population, split_key=split_key, name="parity-v1")
     report = assert_parity(out, ref)
-    # Mixed row counts per kind, both kinds, and gold-noul rows were all exercised.
-    assert set(report["entries"]) == {"choice:5", "choice:6", "choice:11", "score:6"}
-    assert report["entries"]["choice:11"]["gold_noul"] > 0
+    # Mixed row counts per family/kind, both kinds, and gold-noul rows were all exercised.
+    assert set(report["entries"]) == {
+        "code.defect_class|choice:5",
+        "mmlu|choice:5",
+        "csqa|choice:6",
+        "clinc|choice:11",
+        "code.severity|score:6",
+    }
+    assert report["entries"]["clinc|choice:11"]["gold_noul"] > 0
     assert report["tables"][0]["span"] == "null: not fitted"
 
 
@@ -261,10 +271,18 @@ def test_the_conformal_cutoff_is_one_minus_the_nonconformity_quantile(
     ref_fit = ref["entries"]["choice:5"]["fit"]
     rows = [json.loads(x) for x in (out / "rows.jsonl").read_text().splitlines()]
 
-    # The oracle's q̂ is split_conformal_threshold over calibrate()'s probabilities at T.
+    # The oracle's q̂ is split_conformal_threshold over calibrate()'s probabilities at T
+    # on the disjoint conformal split.
     letters, _, _ = read([path])
-    probs = np.asarray([calibrate(r.logits, ref_fit["temperature"])[0] for r in letters])
-    q_hat = split_conformal_threshold(probs, np.asarray([r.gold for r in letters]), alpha=0.1)
+    temp_idx, margin_idx, conf_idx = disjoint_three_way_split(len(letters))
+    assert fit["n_temp"] == len(temp_idx)
+    assert fit["n_margin"] == len(margin_idx)
+    assert fit["n_conformal"] == len(conf_idx)
+    conf_letters = [letters[i] for i in conf_idx]
+    probs = np.asarray([calibrate(r.logits, ref_fit["temperature"])[0] for r in conf_letters])
+    q_hat = split_conformal_threshold(
+        probs, np.asarray([r.gold for r in conf_letters]), alpha=0.1
+    )
     assert fit["nonconformity_quantile"] == q_hat
     assert fit["conformal_quantile"] == probability_cutoff_from_nonconformity(q_hat)
     assert fit["conformal_quantile"] == 1.0 - q_hat
@@ -273,8 +291,10 @@ def test_the_conformal_cutoff_is_one_minus_the_nonconformity_quantile(
     table = json.loads((out / "table.json").read_text())
     assert table["letters"]["choice:5"]["conformal_quantile"] == 1.0 - q_hat
     assert table["letters"]["choice:5"]["conformal_quantile"] != q_hat
+    conf_coverage = sum(rows[i]["gold_in_set"] for i in conf_idx) / len(conf_idx)
+    assert conf_coverage >= 0.9, conf_coverage
     coverage = sum(r["gold_in_set"] for r in rows) / len(rows)
-    assert coverage >= 0.9, coverage
+    assert coverage >= 0.85, coverage
 
 
 def _write(path: Path, lines: list[dict[str, object]]) -> Path:
@@ -463,3 +483,47 @@ def test_benchmark_oracle_against_qd_calib_fit_interleaved_min_of_n(calib_fit_bi
                 "speedup_min_over_min": round(min(a) / min(b), 1),
             }))
             assert min(b) < min(a)
+
+
+def test_fifty_spans_do_not_pass_ece_min_samples_as_hundred_pointers(calib_fit_bin, tmp_path):
+    """Span ECE must count n true span examples, never 2n flattened pointers."""
+    path = tmp_path / "fifty-spans.jsonl"
+    synthesize(path, letters=150, spans=50, seed=19, pointers=True)
+    out = tmp_path / "fit"
+    fit_bin(calib_fit_bin, [path], out)
+    ref = run([path], population="all", split_key=None, name="parity-v1")
+    report = assert_parity(out, ref)
+    assert report["span"]["scored"]["ece_after"]["state"] == "not_run"
+    assert "got 50" in report["span"]["scored"]["ece_after"]["reason"]
+
+
+def test_unattainable_precision_abstains_all_and_excludes_noul_row_from_retained(
+    calib_fit_bin, tmp_path
+):
+    """When precision target is unattainable, noul_margin > 1.0 abstains on 100% of rows;
+    when top == noul_row, those rows are excluded from retained and retained_precision."""
+    wrong_lines = [_letter(i, [4.0, 0.0, 0.0], gold=1) for i in range(60)]
+    p_wrong = _write(tmp_path / "wrong.jsonl", wrong_lines)
+    out_wrong = tmp_path / "fit-wrong"
+    fit_bin(calib_fit_bin, [p_wrong], out_wrong, target=0.95)
+    ref_wrong = run([p_wrong], population="all", split_key=None, name="parity-v1", target=0.95)
+    rep_wrong = assert_parity(out_wrong, ref_wrong)
+    assert rep_wrong["entries"]["choice:3"]["fit"]["noul_margin"] == ABSTAIN_ALL_NOUL_MARGIN
+    assert rep_wrong["entries"]["choice:3"]["scored"]["retained"] == 0
+    assert rep_wrong["entries"]["choice:3"]["scored"]["retained_precision"] is None
+
+    mixed = []
+    for i in range(300):
+        if i % 3 == 0:
+            mixed.append(_letter(i, [0.0, 0.0, 8.0], gold=2))
+        else:
+            mixed.append(_letter(i, [8.0, 0.0, 0.0], gold=0))
+    p_mixed = _write(tmp_path / "noul_top.jsonl", mixed)
+    out_mixed = tmp_path / "fit-mixed"
+    fit_bin(calib_fit_bin, [p_mixed], out_mixed, target=0.90)
+    ref_mixed = run([p_mixed], population="all", split_key=None, name="parity-v1", target=0.90)
+    rep_mixed = assert_parity(out_mixed, ref_mixed)
+    scored = rep_mixed["entries"]["choice:3"]["scored"]
+    assert scored["retained"] == 200
+    assert scored["abstained_noul_row_or_margin"] == 100
+    assert scored["retained_precision"] == 1.0

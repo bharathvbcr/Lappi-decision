@@ -242,7 +242,7 @@ mod tests {
         );
         let role = scores[0].temperature;
         let shared = table()
-            .lookup("other", crate::schema::SlotKind::Choice, 6)
+            .lookup(None, "other", crate::schema::SlotKind::Choice, 6)
             .unwrap()
             .temperature;
         assert_ne!(role, shared);

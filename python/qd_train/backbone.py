@@ -96,7 +96,7 @@ import contextlib
 import dataclasses
 import json
 import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -122,7 +122,7 @@ from .memory import (
 )
 from .optim import DEFAULT_BETA2, apply_lr, build_optimizer, layerwise_param_groups
 from .remap import RemapApplication, apply_remap_to_model
-from .trainer import TRAIN_ATTENTION_MASKS, Supervision
+from .trainer import TRAIN_ATTENTION_MASKS, ScoreSupervision, Supervision
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import torch
@@ -135,6 +135,7 @@ __all__ = [
     "NoulWeight",
     "QwenDecisionStep",
     "TextTower",
+    "coral_ordinal_loss",
     "footprint_at",
     "load_text_tower",
     "noul_weight_mask",
@@ -160,6 +161,57 @@ class GradientCheckpointingDisabled(UserWarning):
     A warning class of its own so a caller that genuinely wants it off can silence exactly
     this and stay loud about everything else -- and so a test can assert it was emitted.
     """
+
+
+def coral_ordinal_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    weights: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Cumulative CORAL-style ordinal binary cross-entropy loss for ``SLOT_SCORE``.
+
+    ``logits`` has shape ``[N, K + 1]`` over ``K`` ordered score levels ``0..K-1`` followed
+    by the ``noul`` abstention row at index ``K``. ``targets`` has shape ``[N]`` with integer
+    class indices in ``0..K``:
+
+    * For an ordinal gold ``y < K``: cumulative targets are ``1`` for ``j <= y`` and ``0``
+      for ``j > y``, with the ``noul`` target set to ``0``.
+    * For ``noul`` (``y == K``): all ``K`` ordinal cumulative targets are ``0`` and the
+      ``noul`` target is ``1``.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    if logits.ndim != 2 or logits.shape[1] < 2:
+        raise BackboneContractViolation(
+            f"coral_ordinal_loss expects [N, K + 1] logits with K >= 1, got {tuple(logits.shape)}"
+        )
+    n, cols = logits.shape
+    if targets.shape != (n,):
+        raise BackboneContractViolation(
+            f"coral_ordinal_loss targets must have shape ({n},), got {tuple(targets.shape)}"
+        )
+    if n == 0:
+        raise BackboneContractViolation("coral_ordinal_loss requires at least one row")
+    k = cols - 1
+    if bool((targets < 0).any()) or bool((targets > k).any()):
+        raise BackboneContractViolation(f"coral_ordinal_loss targets must lie in 0..{k}")
+    is_noul = targets == k
+    col_idx = torch.arange(k, device=logits.device).unsqueeze(0)
+    ord_targets = (col_idx <= targets.unsqueeze(1)) & (~is_noul.unsqueeze(1))
+    cum_targets = torch.cat([ord_targets, is_noul.unsqueeze(1)], dim=1).to(dtype=torch.float32)
+    per_row = F.binary_cross_entropy_with_logits(
+        logits.float(), cum_targets, reduction="none"
+    ).mean(dim=1)
+    if weights is not None:
+        if weights.shape != (n,):
+            raise BackboneContractViolation(
+                f"coral_ordinal_loss weights must have shape ({n},), got {tuple(weights.shape)}"
+            )
+        w = weights.float()
+        return (per_row * w).sum() / w.sum().clamp_min(1e-12)
+    return per_row.mean()
 
 
 # --- reading the checkpoint's own header ---------------------------------------------------
@@ -1118,6 +1170,7 @@ class QwenDecisionStep:
         train_attention_mask: str = "padding",
         noul_weight: NoulWeight | None = None,
         prompt_format: int = 1,
+        score_letter_ids: Sequence[int] | None = None,
     ) -> None:
         import torch
         from torch import nn
@@ -1260,6 +1313,16 @@ class QwenDecisionStep:
         #: actually multiplied, which the caller checks against the plan's count.
         self.noul_weight = noul_weight
         self.noul_weighted_positions = 0
+        if score_letter_ids is not None:
+            ids = tuple(int(i) for i in score_letter_ids)
+            if len(ids) < 2 or len(set(ids)) != len(ids):
+                raise ValueError(
+                    "score_letter_ids must hold at least 2 distinct token ids "
+                    "(ordered score levels followed by noul)"
+                )
+            self.score_letter_ids: tuple[int, ...] | None = ids
+        else:
+            self.score_letter_ids = None
 
     def parameters(self) -> list[torch.nn.Parameter]:
         return [*self.tower.model.parameters(), *self.span_head.parameters()]
@@ -1342,30 +1405,70 @@ class QwenDecisionStep:
             hidden.to(self.tower.lm_head_weight.dtype), self.tower.lm_head_weight
         )
 
+    def _score_coral_loss(self, hidden: torch.Tensor, score: ScoreSupervision) -> torch.Tensor:
+        """Cumulative CORAL ordinal loss over ``SLOT_SCORE`` rows."""
+        if self.score_letter_ids is None:
+            raise BackboneContractViolation(
+                "batch carries SLOT_SCORE rows (ScoreSupervision) but QwenDecisionStep was "
+                "constructed without score_letter_ids; pass the ordered score token ids "
+                "ending with noul"
+            )
+        torch = self._torch
+        weight = self.tower.lm_head_weight
+        id_to_col = {tok: col for col, tok in enumerate(self.score_letter_ids)}
+        mapped = []
+        for tok in score.target_token.tolist():
+            if int(tok) not in id_to_col:
+                raise BackboneContractViolation(
+                    f"SLOT_SCORE target token {int(tok)} is not in score_letter_ids "
+                    f"{self.score_letter_ids}"
+                )
+            mapped.append(id_to_col[int(tok)])
+        rows = torch.as_tensor(score.rows.astype(np.int64), device=weight.device)
+        query_idx = torch.as_tensor(score.query_index.astype(np.int64), device=weight.device)
+        h = hidden[rows, query_idx].float()
+        cols = torch.as_tensor(self.score_letter_ids, dtype=torch.int64, device=weight.device)
+        w = weight[cols].float()
+        logits = torch.nn.functional.linear(h, w)
+        targets = torch.as_tensor(mapped, dtype=torch.int64, device=weight.device)
+        return coral_ordinal_loss(logits, targets)
+
     def _letter_loss(
         self, hidden: torch.Tensor, supervision: Supervision,
         *, weights: np.ndarray | None = None,
     ) -> torch.Tensor | None:
-        """``None`` when the batch is all-span: its letter channel is legitimately empty.
+        """``None`` when the batch is all-span: its letter and score channels are empty.
 
         ``weights`` is the per-position weight of a training batch (:meth:`_noul_weights`);
         without it this is the unweighted cross-entropy, which is what the post-training
         floor comparison (``tools/real_ft_run._evaluate``) measures on purpose: a floor is
         an entropy of the gold letter, and a weighted loss is not comparable to it.
         """
-        if supervision.n_supervised == 0:
-            return None
-        torch = self._torch
-        weight = self.tower.lm_head_weight
-        return fused_linear_cross_entropy(
-            hidden[:, :-1],
-            weight,
-            torch.as_tensor(
-                supervision.targets.astype(np.int64), device=weight.device
-            ),
-            mask=torch.as_tensor(supervision.mask.copy(), device=weight.device),
-            weights=None if weights is None else torch.as_tensor(weights, device=weight.device),
-        )
+        choice_loss: torch.Tensor | None = None
+        if supervision.n_supervised > 0:
+            torch = self._torch
+            weight = self.tower.lm_head_weight
+            choice_loss = fused_linear_cross_entropy(
+                hidden[:, :-1],
+                weight,
+                torch.as_tensor(
+                    supervision.targets.astype(np.int64), device=weight.device
+                ),
+                mask=torch.as_tensor(supervision.mask.copy(), device=weight.device),
+                weights=(
+                    None if weights is None else torch.as_tensor(weights, device=weight.device)
+                ),
+            )
+        score_loss: torch.Tensor | None = None
+        if supervision.score is not None:
+            score_loss = self._score_coral_loss(hidden, supervision.score)
+        if choice_loss is None:
+            return score_loss
+        if score_loss is None:
+            return choice_loss
+        n_choice = supervision.n_supervised
+        n_score = supervision.score.n_scores  # type: ignore[union-attr]
+        return (choice_loss * n_choice + score_loss * n_score) / (n_choice + n_score)
 
     def _noul_weights(self, batch: Batch, supervision: Supervision) -> np.ndarray | None:
         """This training batch's per-position weights under ``--noul-weight``, or ``None``
