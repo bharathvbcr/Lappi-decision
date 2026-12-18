@@ -320,11 +320,12 @@ impl WindowProvenance {
 
 /// The fingerprint rules this reader knows
 /// (`qd_data.fingerprint.KNOWN_FINGERPRINT_VERSIONS`).
-const KNOWN_FINGERPRINT_VERSIONS: [u64; 3] = [1, 2, 3];
+const KNOWN_FINGERPRINT_VERSIONS: [u64; 4] = [1, 2, 3, 4];
 
 /// The current shard-content rule (`qd_data.fingerprint.FINGERPRINT_VERSION`): the one whose list
-/// is `SHARD_CONTENT_MODULES`. Rule 2's frozen list is `SHARD_CONTENT_MODULES_V2`.
-const CURRENT_FINGERPRINT_VERSION: u64 = 3;
+/// is `SHARD_CONTENT_MODULES`. Frozen lists are `SHARD_CONTENT_MODULES_V2` and
+/// `SHARD_CONTENT_MODULES_V3`.
+const CURRENT_FINGERPRINT_VERSION: u64 = 4;
 
 /// `artifacts.ContrastRows`: how many contrast rows a train set carries, a sha256 over their row
 /// ids and content hashes in write order, and the draw order's seed.
@@ -952,6 +953,7 @@ pub fn code_fingerprint(directory: &Path) -> Result<BTreeMap<String, String>, Sh
 fn shard_list_name(directory: &Path, rule: u64) -> Result<&'static str, ShardError> {
     match rule {
         CURRENT_FINGERPRINT_VERSION => Ok("SHARD_CONTENT_MODULES"),
+        3 => Ok("SHARD_CONTENT_MODULES_V3"),
         2 => Ok("SHARD_CONTENT_MODULES_V2"),
         other => Err(contract(
             directory,

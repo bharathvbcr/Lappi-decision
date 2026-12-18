@@ -566,6 +566,17 @@ impl<'c> Acc<'c> {
             t.refuse("unassigned_code_point");
             return Ok(());
         }
+        if let Some(refusal) = crate::code_screen::screen_code(&c.context)
+            .or_else(|| crate::code_screen::screen_code(&c.question))
+            .or_else(|| {
+                c.options
+                    .iter()
+                    .find_map(|o| crate::code_screen::screen_code(o))
+            })
+        {
+            t.refuse(refusal.reason());
+            return Ok(());
+        }
         t.kept += 1;
         match verdict {
             Verdict::Admitted(id) => *t.licence_admitted.entry(id).or_default() += 1,
@@ -1304,6 +1315,41 @@ pub(crate) mod tests {
             .offer("t/src", "t.fam", Ok(row("r", "g", 0, Some("mit"))))
             .unwrap_err();
         assert!(err.contains("refused, never truncated"));
+    }
+
+    #[test]
+    fn acc_offer_refuses_and_counts_secrets_entropy_and_pii_across_fields() {
+        let cfg = cfg();
+        let mut acc = Acc::new(&cfg);
+
+        let mut secret_ctx = row("r-secret", "g1", 0, Some("mit"));
+        secret_ctx.context = concat!("token = \"sk_", "live_0123456789abcdef0123\"").into();
+        acc.offer("t/src", "t.fam", Ok(secret_ctx)).unwrap();
+
+        let mut entropy_q = row("r-entropy", "g2", 0, Some("mit"));
+        entropy_q.question = concat!("Check k9M3pQ7vR2xL8nW4", "bY6cZ1fT5jH0dA3e?").into();
+        acc.offer("t/src", "t.fam", Ok(entropy_q)).unwrap();
+
+        let mut email_opt = row("r-email", "g3", 0, Some("mit"));
+        email_opt.options = vec!["alice@example.com".into(), "other".into()];
+        acc.offer("t/src", "t.fam", Ok(email_opt)).unwrap();
+
+        let mut phone_ctx = row("r-phone", "g4", 0, Some("mit"));
+        phone_ctx.context = "Support line: (415) 555-1234".into();
+        acc.offer("t/src", "t.fam", Ok(phone_ctx)).unwrap();
+
+        let clean = row("r-clean", "g5", 0, Some("mit"));
+        acc.offer("t/src", "t.fam", Ok(clean)).unwrap();
+
+        assert_eq!(acc.rows.len(), 1);
+        assert_eq!(acc.rows[0].id, "r-clean");
+        let t = &acc.tallies["t/src"];
+        assert_eq!(t.offered, 5);
+        assert_eq!(t.kept, 1);
+        assert_eq!(t.refused["secret_like"], 1);
+        assert_eq!(t.refused["secret_entropy"], 1);
+        assert_eq!(t.refused["pii_email"], 1);
+        assert_eq!(t.refused["pii_phone"], 1);
     }
 
     #[test]

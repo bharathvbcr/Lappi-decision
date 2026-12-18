@@ -60,6 +60,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 from qd_train.tristate import NotRun, Ran, TriState
 
+from .code_screen import screen_code
 from .config import DataConfig
 from .defect_class import (
     CHOICE_SLOT,
@@ -280,6 +281,19 @@ def _refuse_invisible_format(text: str, *, field: str) -> None:
     )
 
 
+def _refuse_secret_or_pii(text: str, *, field: str) -> None:
+    """Refuse text carrying credentials, high-entropy secret literals, or PII."""
+    refusal = screen_code(text)
+    if refusal is None:
+        return
+    raise RowRefused(
+        reason_code=refusal,
+        expected=f"a {field} free of credentials and PII",
+        actual=f"{refusal} in {field}",
+        detail="rows carrying credentials or PII are refused rather than mutated",
+    )
+
+
 def _request(
     *,
     family_id: str,
@@ -293,12 +307,14 @@ def _request(
     by ``DataRow`` itself."""
     family = task_family_by_id(family_id)
     # The single funnel every family's request passes through, so the invisible-
-    # character check has one owner rather than one copy per rewriter.
+    # character and secret/PII checks have one owner rather than one copy per rewriter.
     _refuse_invisible_format(context, field="context")
+    _refuse_secret_or_pii(context, field="context")
     for slot in slots:
         if isinstance(slot, ChoiceSlot):
             for option in slot.options:
                 _refuse_invisible_format(option, field=f"option {option!r}")
+                _refuse_secret_or_pii(option, field=f"option {option!r}")
     return Request(
         task=family_id,
         context=context.encode("utf-8"),

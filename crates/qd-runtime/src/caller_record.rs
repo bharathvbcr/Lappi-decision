@@ -917,6 +917,107 @@ fn detect_kv_secret(s: &str) -> Option<&'static str> {
     None
 }
 
+/// Deterministic Shannon entropy in bits per byte over `s`.
+pub fn shannon_entropy(s: &str) -> f64 {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let n = bytes.len() as f64;
+    let mut entropy = 0.0;
+    for &count in &counts {
+        if count > 0 {
+            let p = f64::from(count) / n;
+            entropy -= p * p.log2();
+        }
+    }
+    entropy
+}
+
+fn is_entropy_token_body_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'/')
+}
+
+/// Whether `s` contains an unlabeled high-entropy token literal (such as a raw API key or
+/// base64/base64url secret without a known prefix or sensitive key name).
+///
+/// Mirrors `python/qd_data/code_screen.py::has_high_entropy_secret`. Keeps UUIDs, hex digests /
+/// git SHAs, `data:...;base64,...` URIs, URLs, file paths, placeholders, and normal camelCase or
+/// snake_case identifiers clean.
+pub fn has_high_entropy_secret(s: &str) -> bool {
+    const MIN_LEN: usize = 24;
+    const MIN_ENTROPY: f64 = 4.5;
+
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i = 0;
+    while i < n {
+        if !is_entropy_token_body_byte(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < n && is_entropy_token_body_byte(bytes[j]) {
+            j += 1;
+        }
+        // Consume up to two trailing base64 padding `=` characters.
+        let mut pad = 0;
+        while j < n && bytes[j] == b'=' && pad < 2 {
+            j += 1;
+            pad += 1;
+        }
+
+        // Trim leading/trailing structural separators (`-`, `_`, `/`).
+        let mut start = i;
+        let mut end = j;
+        while start < end && matches!(bytes[start], b'-' | b'_' | b'/') {
+            start += 1;
+        }
+        while end > start && matches!(bytes[end - 1], b'-' | b'_' | b'/') {
+            end -= 1;
+        }
+
+        if end - start >= MIN_LEN {
+            let tok = &s[start..end];
+            let before_start = start.saturating_sub(16);
+            // `start` is always an ASCII boundary; find a valid UTF-8 char boundary at or after `before_start`.
+            let mut bstart = before_start;
+            while bstart < start && !s.is_char_boundary(bstart) {
+                bstart += 1;
+            }
+            let before_lower = s[bstart..start].to_ascii_lowercase();
+            let skip_context = before_lower.contains("base64,") || before_lower.ends_with("://");
+
+            if !skip_context && !is_placeholder(tok) {
+                let tb = tok.as_bytes();
+                let has_slash_or_plus = tb.iter().any(|&b| b == b'/' || b == b'+');
+                let has_dash_or_under = tb.iter().any(|&b| b == b'-' || b == b'_');
+                let mixes_b64_and_url = has_slash_or_plus && has_dash_or_under;
+                let dash_count = tb.iter().filter(|&&b| b == b'-').count();
+                let under_count = tb.iter().filter(|&&b| b == b'_').count();
+                let slash_count = tb.iter().filter(|&&b| b == b'/').count();
+                let too_many_seps = dash_count >= 3 || under_count >= 3 || slash_count >= 3;
+                let is_hex_or_uuid = tb.iter().all(|&b| b.is_ascii_hexdigit() || b == b'-');
+
+                if !mixes_b64_and_url && !too_many_seps && !is_hex_or_uuid {
+                    let has_lower = tb.iter().any(u8::is_ascii_lowercase);
+                    let has_upper = tb.iter().any(u8::is_ascii_uppercase);
+                    let has_digit = tb.iter().any(u8::is_ascii_digit);
+                    if has_lower && has_upper && has_digit && shannon_entropy(tok) >= MIN_ENTROPY {
+                        return true;
+                    }
+                }
+            }
+        }
+        i = j;
+    }
+    false
+}
+
 fn screen_secrets(value: &Value, path: &str) -> Result<(), RecordError> {
     match value {
         Value::String(s) => match secret_like_prefix(s) {

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from .caller_records import assert_no_caller_records, jsonl_lines
+from .code_screen import screen_code
 from .errors import QdRefusal
 from .rows import MAX_LOSS_WEIGHT
 from .sources import Reachability, source_by_id
@@ -64,6 +65,7 @@ __all__ = [
     "parse_squad",
     "parse_typed_decision",
     "read_jsonl",
+    "screen_raw_row",
 ]
 
 #: ``(source_id, config_or_split_name) -> why``. A read naming any of these, as its
@@ -582,17 +584,45 @@ def check_read_admitted(source_id: str, *, config_name: str, split_name: str) ->
             )
 
 
+def screen_raw_row(value: Any) -> str | None:
+    """Recursively screen every string value in a raw JSON row for secrets and PII.
+
+    Returns the first stable refusal reason (``secret_like``, ``secret_entropy``,
+    ``pii_email``, or ``pii_phone``), or ``None`` when clean.
+    """
+    if isinstance(value, str):
+        return screen_code(value)
+    if isinstance(value, dict):
+        for v in value.values():
+            refusal = screen_raw_row(v)
+            if refusal is not None:
+                return refusal
+        return None
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            refusal = screen_raw_row(item)
+            if refusal is not None:
+                return refusal
+        return None
+    return None
+
+
 def read_jsonl(
     path: Path,
     *,
     limit: int,
     max_row_bytes: int,
+    refused: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Read at most ``limit`` JSON objects. Returns ``(rows, capped)``.
 
     ``capped`` is returned rather than logged: a caller that ignores it and reports
     the rows as the whole file is the "capped sample presented as complete coverage"
     failure, and the mixture builder turns ``capped`` into a ``NotRun``.
+
+    Every row is screened via :func:`screen_raw_row`; rows carrying credentials or
+    PII are dropped and counted in ``refused`` (when provided) under their stable
+    reason code (``secret_like``, ``secret_entropy``, ``pii_email``, ``pii_phone``).
     """
     if limit < 0:
         raise ValueError(f"limit must be >= 0, got {limit}")
@@ -626,6 +656,11 @@ def read_jsonl(
                     expected="a JSON object", actual=type(obj).__name__,
                     detail=f"{path}:{lineno}",
                 )
+            reason = screen_raw_row(obj)
+            if reason is not None:
+                if refused is not None:
+                    refused[reason] = refused.get(reason, 0) + 1
+                continue
             out.append(obj)
     return out, capped
 
@@ -637,6 +672,7 @@ def fetch_rows(
     split_name: str,
     limit: int = MAX_FETCH_ROWS,
     timeout_s: float = _FETCH_TIMEOUT_S,
+    refused: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch up to ``limit`` real rows from the HF datasets-server.
 
@@ -703,6 +739,11 @@ def fetch_rows(
                     expected="each entry to carry a 'row' object",
                     actual=type(inner).__name__, detail=source_id,
                 )
+            reason = screen_raw_row(inner)
+            if reason is not None:
+                if refused is not None:
+                    refused[reason] = refused.get(reason, 0) + 1
+                continue
             rows.append(inner)
         offset += len(page_rows)
     return rows[:limit]

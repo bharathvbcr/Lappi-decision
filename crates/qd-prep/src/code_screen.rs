@@ -19,7 +19,7 @@
 //!   timestamps (`1700000000`), parenthesized literals (`(12345678)`), IPv4 addresses, dates,
 //!   version numbers, and UUIDs clean.
 
-use qd_runtime::caller_record::secret_like_prefix;
+use qd_runtime::caller_record::{has_high_entropy_secret, secret_like_prefix};
 use serde_json::Value;
 
 const AT_SIGNS: [char; 3] = ['@', '\u{ff20}', '\u{fe6b}'];
@@ -38,6 +38,7 @@ const PHONE_KEYWORDS: [&str; 7] = [
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CodeRefusal {
     SecretLike(&'static str),
+    SecretEntropy,
     PiiEmail,
     PiiPhone,
 }
@@ -47,6 +48,7 @@ impl CodeRefusal {
     pub fn reason(self) -> &'static str {
         match self {
             CodeRefusal::SecretLike(_) => "secret_like",
+            CodeRefusal::SecretEntropy => "secret_entropy",
             CodeRefusal::PiiEmail => "pii_email",
             CodeRefusal::PiiPhone => "pii_phone",
         }
@@ -306,10 +308,13 @@ pub fn has_code_phone(text: &str) -> bool {
     false
 }
 
-/// Screen a single source code or commit diff string. Priority order: secret, email, phone.
+/// Screen a single source code or commit diff string. Priority order: secret, entropy, email, phone.
 pub fn screen_code(text: &str) -> Option<CodeRefusal> {
     if let Some(prefix) = secret_like_prefix(text) {
         return Some(CodeRefusal::SecretLike(prefix));
+    }
+    if has_high_entropy_secret(text) {
+        return Some(CodeRefusal::SecretEntropy);
     }
     if has_code_email(text) {
         return Some(CodeRefusal::PiiEmail);
@@ -407,5 +412,25 @@ mod tests {
             "nested": ["clean", {"more": "clean"}]
         });
         assert_eq!(screen_json_strings(&v), Some(CodeRefusal::PiiPhone));
+    }
+
+    #[test]
+    fn oracle_covers_all_verdict_classes_and_entropy() {
+        let bytes = std::fs::read(oracle_path()).expect("read code-screen-cases.json");
+        let doc: Value = serde_json::from_slice(&bytes).expect("parse oracle");
+        let cases = doc["cases"].as_array().expect("cases array");
+        let verdicts: std::collections::BTreeSet<&str> = cases
+            .iter()
+            .map(|c| c["expect"].as_str().expect("expect"))
+            .collect();
+        for required in [
+            "clean",
+            "secret_like",
+            "secret_entropy",
+            "pii_email",
+            "pii_phone",
+        ] {
+            assert!(verdicts.contains(required), "missing verdict {required}");
+        }
     }
 }

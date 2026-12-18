@@ -39,13 +39,123 @@ def test_every_oracle_case_matches_its_verdict(case: dict[str, object]) -> None:
     assert got == case["expect"], f"case={case['name']!r} text={text!r}"
 
 
-def test_oracle_covers_all_twelve_secret_prefixes_and_code_decorators() -> None:
+def test_oracle_covers_all_twenty_four_prefixes_structured_and_entropy() -> None:
+    assert len(SECRET_PREFIXES) == 24
     assembled = [_case_text(c) for c in ORACLE["cases"]]
     for prefix in SECRET_PREFIXES:
         assert any(prefix in t for t in assembled), f"missing prefix {prefix!r} in oracle"
+    verdicts = {c["expect"] for c in ORACLE["cases"]}
+    assert verdicts == {"clean", "secret_like", "secret_entropy", "pii_email", "pii_phone"}
     joined = "\n".join(assembled)
     assert "@MainActor" in joined
     assert "@dataclass" in joined
+
+
+def test_python_screen_rejects_six_previously_missed_live_format_secrets() -> None:
+    missed_samples = [
+        "stripe = '" + "sk_" + "live_0123456789abcdef0123'",
+        "aws = '" + "AS" + "IAIOSFODNN7EXAMPLE'",
+        "hub = '" + "h" + "f_AbCdEfGhIjKlMnOpQrSt'",
+        (
+            "ey"
+            "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+            "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+            "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+        ),
+        "Authorization: Bea" + "rer a1b2c3d4e5f6g7h8i9j0",
+        "api_sec" + "ret = 's3cr3t_v4lu3_1234567890'",
+    ]
+    for sample in missed_samples:
+        assert screen_code(sample) == "secret_like", f"failed to reject {sample!r}"
+
+
+def test_mixture_and_general_funnel_refuse_and_count_secrets_and_pii() -> None:
+    from qd_data.config import DataConfig
+    from qd_data.general import CSQA_FAMILY, MMLU_FAMILY, rewrite_csqa, rewrite_mmlu
+    from qd_data.loaders import CsqaRow, MmluRow
+    from qd_data.mixture import RowRefused, _request
+    from qd_data.schema import ChoiceSlot
+
+    cfg = DataConfig(benchmark_eval_splits_are_targets=False)
+
+    # Direct _request funnel: context and option screening
+    with pytest.raises(RowRefused) as exc_info:
+        _request(
+            family_id=MMLU_FAMILY,
+            context="Use " + "sk_" + "live_0123456789abcdef0123 to authenticate",
+            slots=(ChoiceSlot(name="answer", options=("yes", "no")),),
+            example_id="ex-1",
+        )
+    assert exc_info.value.reason_code == "secret_like"
+
+    with pytest.raises(RowRefused) as exc_info:
+        _request(
+            family_id=MMLU_FAMILY,
+            context="Which contact is correct?",
+            slots=(ChoiceSlot(name="answer", options=("alice@example.com", "none")),),
+            example_id="ex-2",
+        )
+    assert exc_info.value.reason_code == "pii_email"
+
+    with pytest.raises(RowRefused) as exc_info:
+        _request(
+            family_id=MMLU_FAMILY,
+            context="Token literal: " + "k9M3pQ7vR2xL8nW4" + "bY6cZ1fT5jH0dA3e",
+            slots=(ChoiceSlot(name="answer", options=("A", "B")),),
+            example_id="ex-3",
+        )
+    assert exc_info.value.reason_code == "secret_entropy"
+
+    # general.py rewrite_mmlu rejects secret in question
+    bad_mmlu = MmluRow(
+        subject="computer_security",
+        question="What does Authorization: Bea" + "rer a1b2c3d4e5f6g7h8i9j0 grant?",
+        choices=("read", "write", "admin", "none"),
+        answer_index=0,
+        upstream_split="dev",
+    )
+    with pytest.raises(RowRefused) as exc_info:
+        rewrite_mmlu(bad_mmlu, family_id=MMLU_FAMILY, index=0, config=cfg)
+    assert exc_info.value.reason_code == "secret_like"
+
+    # general.py rewrite_csqa rejects phone in choice text
+    bad_csqa = CsqaRow(
+        qid="q1",
+        question="Where do you call for help?",
+        concept="support",
+        labels=("A", "B"),
+        texts=("Call +1 (415) 555-1234", "Look online"),
+        answer_key="A",
+        upstream_split="train",
+    )
+    with pytest.raises(RowRefused) as exc_info:
+        rewrite_csqa(bad_csqa, family_id=CSQA_FAMILY, index=0, config=cfg)
+    assert exc_info.value.reason_code == "pii_phone"
+
+
+def test_loaders_read_jsonl_screens_and_counts_refusals(tmp_path: Path) -> None:
+    from qd_data.loaders import read_jsonl
+
+    jsonl = tmp_path / "raw.jsonl"
+    rows = [
+        {"id": "1", "text": "clean row with uuid 550e8400-e29b-41d4-a716-446655440000"},
+        {"id": "2", "text": "secret " + "hf_" + "AbCdEfGhIjKlMnOpQrSt"},
+        {"id": "3", "text": "entropy " + "k9M3pQ7vR2xL8nW4" + "bY6cZ1fT5jH0dA3e"},
+        {"id": "4", "nested": {"author": "alice@example.com"}},
+        {"id": "5", "choices": ["(415) 555-1234", "other"]},
+    ]
+    jsonl.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    refused: dict[str, int] = {}
+    kept, capped = read_jsonl(jsonl, limit=100, max_row_bytes=4096, refused=refused)
+    assert not capped
+    assert [r["id"] for r in kept] == ["1"]
+    assert refused == {
+        "secret_like": 1,
+        "secret_entropy": 1,
+        "pii_email": 1,
+        "pii_phone": 1,
+    }
 
 
 def test_pool_builder_drops_secrets_and_pii_and_keeps_clean_code_byte_identical(
