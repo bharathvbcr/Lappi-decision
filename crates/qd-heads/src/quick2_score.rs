@@ -55,7 +55,10 @@ pub const READINGS_AMENDMENT: &str =
 pub const J1_KEY: &str = "amendment_2026_11_19_lora_quick2_supplement";
 pub const ROWS_FORMAT: &str = "qd-quick2-eval-rows.v1";
 pub const LOGITS_FORMAT: &str = "qd-quick2-letter-logits.v1";
+pub const ENV_FORMAT: &str = "qd-quick2-score-env.v1";
 pub const VAL_REPORT_FORMAT: &str = "qd-quick2-val-report.v1";
+pub const DEFAULT_BACKEND: &str = "mps-reference";
+pub const SCORER_BACKENDS: [&str; 3] = ["mps-reference", "mlx-metal", "cuda-fla"];
 pub const TRAIN_KIND: &str = "job-model-lora-quick2-train";
 pub const FROZEN_KIND: &str = "job-model-lora-quick2-frozen";
 pub const SUPPLEMENT_KIND: &str = "job-model-lora-quick2-supplement";
@@ -68,9 +71,10 @@ pub const NOT_RUN_KIND: &str = "job-model-lora-quick2-heldout-not-run";
 /// The ruling behind the held-out departure: Fable's choice B under the owner's "Ask fable".
 pub const HELDOUT_RULING: &str =
     "AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md";
-/// The wall-clock cap the door passes for test_employer only: the pinned scorer's own maximum
-/// (`tools/job_lora_score.py` MAX_CAP_S). test_time's argv is unchanged.
-pub const TEST_EMPLOYER_CAP_S: u64 = 14_400;
+/// The registered per-adapter wall-clock cap (`tools/job_lora_score.py` MAX_CAP_S).
+pub const HELDOUT_CAP_S: u64 = 14_400;
+/// Alias preserved for the 2026-11-22 MPS departure ruling (test_employer only).
+pub const TEST_EMPLOYER_CAP_S: u64 = HELDOUT_CAP_S;
 pub const SEEDS: [u64; 3] = [0, 1, 2];
 pub const EPOCHS: [u64; 3] = [1, 2, 3];
 /// A held-out read whose forward died twice is not made a third time: the arm is val-only.
@@ -82,6 +86,19 @@ const MAX_LEDGER_BYTES: u64 = 1 << 30;
 
 fn is_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn expected_device_for_backend(backend: &str) -> Option<&'static str> {
+    match backend {
+        "mps-reference" => Some("mps"),
+        "mlx-metal" => Some("mlx"),
+        "cuda-fla" => Some("cuda"),
+        _ => None,
+    }
+}
+
+fn env_backend(env: &Value) -> &str {
+    env["backend"].as_str().unwrap_or(DEFAULT_BACKEND)
 }
 
 /// The registration file, held to the readings this arm scores under.
@@ -403,7 +420,13 @@ pub fn read_logits(
     )?;
     want("seed", meta["seed"] == seed)?;
     want("dtype is not bf16", meta["dtype"] == "bf16")?;
-    want("device is not mps", meta["device"] == "mps")?;
+    let device = meta["device"]
+        .as_str()
+        .ok_or_else(|| format!("{}: device is missing", dir.display()))?;
+    want(
+        "device is not a registered scorer device (mps, mlx, or cuda)",
+        matches!(device, "mps" | "mlx" | "cuda"),
+    )?;
     let path = dir.join("logits.f32");
     let body = files::read_bounded(&path, MAX_RECORDS_BYTES, "letter logits")?;
     if body.len() != n * kmax * 4 {
@@ -433,6 +456,49 @@ pub fn read_logits(
     let env_body = files::read_bounded(&dir.join("env.json"), MAX_SMALL_BYTES, "scorer env")?;
     let env: Value = serde_json::from_slice(&env_body)
         .map_err(|e| format!("{}/env.json: {e}", dir.display()))?;
+    want("env.json format", env["format"] == ENV_FORMAT)?;
+    want("env.json dtype is not bf16", env["dtype"] == "bf16")?;
+    want(
+        "env.json fp32_fallback must be false",
+        env["fp32_fallback"] == false,
+    )?;
+    want(
+        "env.json device does not match index.json device",
+        env["device"] == device,
+    )?;
+    if env.get("backend").is_some() || device != "mps" {
+        let backend = env["backend"]
+            .as_str()
+            .ok_or_else(|| format!("{}/env.json: backend must be a string", dir.display()))?;
+        let want_dev = expected_device_for_backend(backend).ok_or_else(|| {
+            format!(
+                "{}/env.json: unknown backend {backend:?} (expected one of {SCORER_BACKENDS:?})",
+                dir.display()
+            )
+        })?;
+        want("env.json backend does not match device", want_dev == device)?;
+        if let Some(idx_backend) = meta.get("backend") {
+            want(
+                "index.json backend does not match env.json backend",
+                idx_backend == backend,
+            )?;
+        }
+        want(
+            "env.json kernel_packages must be an object",
+            env["kernel_packages"].is_object(),
+        )?;
+        want(
+            "env.json device_metadata must be an object",
+            env["device_metadata"].is_object(),
+        )?;
+        if backend == "cuda-fla" {
+            let ruling_sha = env["owner_ruling_sha256"].as_str().unwrap_or("");
+            want(
+                "env.json owner_ruling_sha256 must be a sha256 for cuda-fla",
+                is_sha(ruling_sha),
+            )?;
+        }
+    }
     Ok(Logits {
         rows,
         logits_sha256: sha256_hex(&body),
@@ -831,7 +897,8 @@ pub fn freeze(inp: &FreezeInputs<'_>) -> Result<Value, String> {
         "val_forwards": forwards, "val_rows_manifest_sha256": val.rows_manifest_sha256,
         "temperatures": temperatures, "report_path": report_path, "report_sha256": sha256_hex(report.as_bytes()),
         "precision_unattainable_on_val": unattainable,
-        "scorer_sha256": inp.scorer_sha256, "env": env, "env_sha256": env_sha256,
+        "scorer_sha256": inp.scorer_sha256, "backend": env_backend(env),
+        "env": env, "env_sha256": env_sha256,
         "prompt": "bare (empty target summary), as registered",
         "binary_sha256": inp.exe_sha256, "code_commit": inp.code_commit,
         "note": "frozen before any held-out read; val only"});
@@ -890,11 +957,20 @@ pub struct ScoreRequest<'a> {
     pub out: &'a Path,
     /// `--wall-clock-cap-s` for the scorer; `None` leaves the scorer's own default.
     pub wall_clock_cap_s: Option<u64>,
+    /// `--backend` for the scorer; `None` or `Some("mps-reference")` leaves the default.
+    pub backend: Option<&'a str>,
 }
 
-/// The cap the door passes per held-out set (the 2026-11-22 ruling): test_employer only.
-fn heldout_cap(set: &str) -> Option<u64> {
-    (set == "test_employer").then_some(TEST_EMPLOYER_CAP_S)
+/// The cap the door passes per held-out set:
+/// - For accelerated backends (`backend != "mps-reference"`), passes the registered 14,400 s cap
+///   (`HELDOUT_CAP_S`) for both `test_time` and `test_employer`.
+/// - For legacy `mps-reference`, preserves the 2026-11-22 ruling (`test_employer` only).
+fn heldout_cap(set: &str, backend: &str) -> Option<u64> {
+    if backend != DEFAULT_BACKEND {
+        Some(HELDOUT_CAP_S)
+    } else {
+        (set == "test_employer").then_some(TEST_EMPLOYER_CAP_S)
+    }
 }
 
 /// The departure text on a row forwarded under a cap the registration did not name.
@@ -906,10 +982,12 @@ fn departure(cap: Option<u64>) -> Option<String> {
     })
 }
 
-/// Adds the cap (null when uncapped) and, when capped, the departure to a row.
-fn disclose_cap(row: &mut Value, cap: Option<u64>) {
+/// Adds the cap (null when uncapped) and, for legacy MPS departure caps, the departure note.
+fn disclose_cap(row: &mut Value, cap: Option<u64>, backend: &str) {
     row["wall_clock_cap_s"] = json!(cap);
-    if let Some(d) = departure(cap) {
+    if backend == DEFAULT_BACKEND
+        && let Some(d) = departure(cap)
+    {
         row["departure"] = json!(d);
     }
 }
@@ -945,6 +1023,11 @@ impl Scorer for ProcessScorer {
             .arg(req.seed.to_string())
             .arg("--out")
             .arg(req.out);
+        if let Some(backend) = req.backend
+            && backend != DEFAULT_BACKEND
+        {
+            cmd.arg("--backend").arg(backend);
+        }
         if let Some(cap) = req.wall_clock_cap_s {
             cmd.arg("--wall-clock-cap-s").arg(cap.to_string());
         }
@@ -1018,20 +1101,23 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
     if frozen.row["scorer_sha256"] != inp.scorer_sha256 {
         return Err("the frozen row names another scorer file".into());
     }
+    let frozen_backend = env_backend(&frozen.row["env"]);
     let died = deaths(&q2, set);
     if died >= MAX_DEATHS {
         return Err(format!(
             "{died} {DEATH_KIND} rows for {set}: the arm is val-only for this set"
         ));
     }
-    if q2.iter().any(|l| {
-        l.row["kind"] == DEATH_KIND
-            && l.row["set"] == set
-            && !l.row["wall_clock_cap_s"].is_null()
-            && l.row["error"]
-                .as_str()
-                .is_some_and(|e| e.contains("wall-clock cap"))
-    }) {
+    if frozen_backend == DEFAULT_BACKEND
+        && q2.iter().any(|l| {
+            l.row["kind"] == DEATH_KIND
+                && l.row["set"] == set
+                && !l.row["wall_clock_cap_s"].is_null()
+                && l.row["error"]
+                    .as_str()
+                    .is_some_and(|e| e.contains("wall-clock cap"))
+        })
+    {
         return Err(format!(
             "{set} died at the departure's wall-clock cap: no retry and no further raise ({HELDOUT_RULING}); declare it not run"
         ));
@@ -1050,7 +1136,7 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
             "{set} is declared not run (a {NOT_RUN_KIND} row exists): it is not read"
         ));
     }
-    let cap = heldout_cap(set);
+    let cap = heldout_cap(set, frozen_backend);
     let out = set_dir(inp.build_root, set);
     let partial = sibling(&out, ".partial");
     if out.exists() {
@@ -1117,6 +1203,7 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
                 seed: pin.seed,
                 out: &dir,
                 wall_clock_cap_s: cap,
+                backend: (frozen_backend != DEFAULT_BACKEND).then_some(frozen_backend),
             })?;
             let l = read_logits(
                 &dir,
@@ -1149,12 +1236,12 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
             "of": MAX_DEATHS, "error": e, "moved_to": aside,
             "frozen_line_sha256": frozen.sha256, "scorer_sha256": inp.scorer_sha256,
             "label": frozen.row["label"],
-            "note": if cap.is_some() {
+            "note": if cap.is_some() && frozen_backend == DEFAULT_BACKEND {
                 "a death is not a read; at the departure's cap there is no retry (declare the set not run); from any other cause one identical retry, then val-only"
             } else {
                 "a death is not a read; one identical retry, then val-only"
             }});
-            disclose_cap(&mut row, cap);
+            disclose_cap(&mut row, cap, frozen_backend);
             append_row(inp.q2_ledger, &row)?;
             return Err(format!(
                 "forward died ({} of {MAX_DEATHS}); the partial is at {}: {e}",
@@ -1173,7 +1260,7 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
         "scorer_sha256": inp.scorer_sha256, "binary_sha256": inp.exe_sha256,
         "code_commit": inp.code_commit, "label": frozen.row["label"],
         "note": "counts and sha256 only; logits mode as written under heldout/quick2/, never committed, printed or copied off the Mac"});
-    disclose_cap(&mut row, cap);
+    disclose_cap(&mut row, cap, frozen_backend);
     append_row(inp.q2_ledger, &row)?;
     Ok(row)
 }

@@ -1987,3 +1987,268 @@ fn the_report_names_a_set_with_two_not_run_rows() {
         "{e}"
     );
 }
+
+// --- accelerated scorer backends (mlx-metal and owner-gated cuda-fla) ---------------------------
+
+fn write_accelerated_forward(
+    rows_dir: &Path,
+    out: &Path,
+    adapter_sha: &str,
+    seed: u64,
+    env_json: &Value,
+    f: &dyn Fn(u64, usize, &str, usize) -> Vec<f32>,
+) {
+    let backend = env_json["backend"].as_str().unwrap();
+    let device = env_json["device"].as_str().unwrap();
+    let manifest = std::fs::read(rows_dir.join("manifest.json")).unwrap();
+    let rows: Vec<Value> = std::fs::read_to_string(rows_dir.join("rows.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let ks: Vec<usize> = rows
+        .iter()
+        .map(|r| r["k"].as_u64().unwrap() as usize)
+        .collect();
+    let slots: Vec<String> = rows
+        .iter()
+        .map(|r| r["slot"].as_str().unwrap().to_owned())
+        .collect();
+    let kmax = *ks.iter().max().unwrap();
+    let mut bytes = Vec::new();
+    for (i, (&k, task)) in ks.iter().zip(&slots).enumerate() {
+        let short = task.strip_prefix("career.jd_").unwrap();
+        let mut z = f(seed, i, short, k);
+        z.resize(kmax, f32::NEG_INFINITY);
+        for v in z {
+            bytes.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    std::fs::create_dir_all(out).unwrap();
+    std::fs::write(out.join("logits.f32"), &bytes).unwrap();
+    std::fs::write(
+        out.join("index.json"),
+        json!({"format": q2::LOGITS_FORMAT, "n": rows.len(), "kmax": kmax, "k": ks,
+            "slots": slots, "ordinals": (0..rows.len()).collect::<Vec<_>>(),
+            "rows_manifest_sha256": sha256_hex(&manifest), "adapter_sha256": adapter_sha,
+            "seed": seed, "dtype": "bf16", "device": device, "backend": backend})
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(out.join("env.json"), env_json.to_string()).unwrap();
+}
+
+fn mlx_env(mlx_version: &str) -> Value {
+    json!({
+        "format": q2::ENV_FORMAT,
+        "backend": "mlx-metal",
+        "device": "mlx",
+        "dtype": "bf16",
+        "fp32_fallback": false,
+        "scorer_sha256": SCORER_SHA,
+        "kernel_packages": {
+            "causal-conv1d": null,
+            "flash-linear-attention": null,
+            "fla-core": null,
+            "mlx": mlx_version,
+            "mlx-lm": "0.24.0"
+        },
+        "device_metadata": {"metal_available": true, "metal_device_name": "Apple M3 Max"},
+        "owner_ruling_sha256": null
+    })
+}
+
+struct AccelScorer {
+    env: Value,
+}
+
+impl Scorer for AccelScorer {
+    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+        write_accelerated_forward(
+            req.rows_dir,
+            req.out,
+            req.adapter_sha256,
+            req.seed,
+            &self.env,
+            &|seed, i, _slot, k| {
+                (0..k)
+                    .map(|j| {
+                        (((i as u64 + 2 * seed + 3 * j as u64) % 7) as f32) * 0.5 + j as f32 * 0.01
+                    })
+                    .collect()
+            },
+        );
+        Ok(())
+    }
+}
+
+fn ready_mlx(name: &str, n_lines: usize, install: &dyn Fn(&World)) -> World {
+    let w = world_n(name, &|_, _| true, n_lines);
+    install(&w);
+    render_val(&w);
+    let val_dir = q2::set_dir(&w.build, "val");
+    let index = q2::read_index(&val_dir).unwrap();
+    let lines = q2_lines(&w);
+    let reg = q2::load_registration(&w.reg).unwrap();
+    let (pins, _) = q2::adapter_pins(&lines, &reg, &w.adapters).unwrap();
+    let env = mlx_env("0.31.2");
+    for ((seed, epoch), pin) in &pins {
+        let index = index.clone();
+        let epoch_val = *epoch;
+        write_accelerated_forward(
+            &val_dir.join("rows"),
+            &q2::val_logits_dir(&w.build, *seed, epoch_val),
+            &pin.sha256,
+            *seed,
+            &env,
+            &move |_seed, i, _slot, k| {
+                let pred = if epoch_val == 3 {
+                    ref_of(index[i].line, k)
+                } else {
+                    0
+                };
+                let mut z = vec![0.0f32; k];
+                z[pred] = 5.0;
+                z
+            },
+        );
+    }
+    freeze(&w).unwrap();
+    let row = q2::supplement_row(&q2_lines(&w), &ledger_lines(&w.j4).unwrap(), &w.j1).unwrap();
+    append_row(&w.q2, &row).unwrap();
+    w
+}
+
+#[test]
+fn read_logits_validates_accelerated_backend_metadata_and_cuda_ruling_sha() {
+    let w = ready_mlx("accel-meta", N_LINES, &|_| {});
+    let dir = q2::set_dir(&w.build, "val");
+    let index = q2::read_index(&dir).unwrap();
+    let specs = specs();
+    let rows_sha = sha(&dir.join("rows/manifest.json"));
+    let (pins, _) = q2::adapter_pins(&q2_lines(&w), &reg_of(&w), &w.adapters).unwrap();
+    let pin = &pins[&(0, 3)];
+    let fwd = q2::val_logits_dir(&w.build, 0, 3);
+
+    // Control: valid mlx-metal env reads cleanly.
+    let ok = q2::read_logits(&fwd, &rows_sha, &pin.sha256, 0, &index, &specs).unwrap();
+    assert_eq!(ok.env["backend"], "mlx-metal");
+
+    // Mismatched backend vs device refuses.
+    let bad_env = json!({
+        "format": q2::ENV_FORMAT,
+        "backend": "cuda-fla",
+        "device": "mlx",
+        "dtype": "bf16",
+        "fp32_fallback": false,
+        "kernel_packages": {},
+        "device_metadata": {},
+        "owner_ruling_sha256": "11".repeat(32)
+    });
+    std::fs::write(fwd.join("env.json"), bad_env.to_string()).unwrap();
+    let e = q2::read_logits(&fwd, &rows_sha, &pin.sha256, 0, &index, &specs)
+        .err()
+        .unwrap();
+    assert!(e.contains("backend does not match device"), "{e}");
+
+    // cuda-fla without owner_ruling_sha256 refuses.
+    let idx = std::fs::read_to_string(fwd.join("index.json"))
+        .unwrap()
+        .replace("\"device\":\"mlx\"", "\"device\":\"cuda\"")
+        .replace("\"backend\":\"mlx-metal\"", "\"backend\":\"cuda-fla\"");
+    std::fs::write(fwd.join("index.json"), idx).unwrap();
+    let cuda_no_ruling = json!({
+        "format": q2::ENV_FORMAT,
+        "backend": "cuda-fla",
+        "device": "cuda",
+        "dtype": "bf16",
+        "fp32_fallback": false,
+        "kernel_packages": {"causal-conv1d": "1.7.0", "flash-linear-attention": "0.5.2"},
+        "device_metadata": {"cuda_available": true},
+        "owner_ruling_sha256": null
+    });
+    std::fs::write(fwd.join("env.json"), cuda_no_ruling.to_string()).unwrap();
+    let e = q2::read_logits(&fwd, &rows_sha, &pin.sha256, 0, &index, &specs)
+        .err()
+        .unwrap();
+    assert!(e.contains("owner_ruling_sha256"), "{e}");
+}
+
+#[test]
+fn accelerated_arm_pins_backend_refuses_mismatched_env_and_passes_cap_for_both_sets() {
+    let w = ready_mlx("accel-door", N_LINES, &|_| {});
+    let frozen = q2_lines(&w)
+        .into_iter()
+        .find(|l| l.row["kind"] == FROZEN_KIND)
+        .unwrap();
+    assert_eq!(frozen.row["backend"], "mlx-metal");
+
+    // ProcessScorer passes --wall-clock-cap-s 14400 and --backend mlx-metal for BOTH sets.
+    for set in ["test_time", "test_employer"] {
+        let w_cap = ready_mlx(&format!("accel-argv-{set}"), N_LINES, &|_| {});
+        let argv = w_cap.root.join("argv.txt");
+        let stub = w_cap.root.join("python-stub.sh");
+        write(
+            &stub,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '{}'\nexit 1\n",
+                argv.display()
+            )
+            .as_bytes(),
+        );
+        std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let ps = q2::ProcessScorer {
+            python: stub,
+            script: w_cap.root.join("job_lora_score.py"),
+            registration: w_cap.reg.clone(),
+            base: w_cap.root.join("base"),
+        };
+        let e = door_dyn(&w_cap, set, &ps).unwrap_err();
+        assert!(e.contains("forward died (1 of 2)"), "{e}");
+        let args: Vec<String> = std::fs::read_to_string(&argv)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect();
+        let cap_at = args
+            .iter()
+            .position(|a| a == "--wall-clock-cap-s")
+            .unwrap_or_else(|| panic!("missing --wall-clock-cap-s for {set}: {args:?}"));
+        assert_eq!(args[cap_at + 1], "14400", "{args:?}");
+        let backend_at = args
+            .iter()
+            .position(|a| a == "--backend")
+            .unwrap_or_else(|| panic!("missing --backend for {set}: {args:?}"));
+        assert_eq!(args[backend_at + 1], "mlx-metal", "{args:?}");
+    }
+
+    // Mismatched kernel package version in heldout_pass is refused as a death, not a read.
+    let wrong_ver = AccelScorer {
+        env: mlx_env("0.32.0"),
+    };
+    let e = door_dyn(&w, "test_time", &wrong_ver).unwrap_err();
+    assert!(e.contains("environment is not the frozen row's"), "{e}");
+    assert_eq!(kinds(&w, HELDOUT_KIND), 0);
+}
+
+#[test]
+fn accelerated_arm_scores_both_sets_and_produces_full_32_comparison_report() {
+    let w = ready_mlx("accel-full-report", J4_LINES, &|w| {
+        install_j4_world(w, &|label| if label == "2b/c" { 3 } else { 5 })
+    });
+    let scorer = AccelScorer {
+        env: mlx_env("0.31.2"),
+    };
+    for set in ["test_time", "test_employer"] {
+        let h = door_dyn(&w, set, &scorer).unwrap();
+        assert_eq!(h["wall_clock_cap_s"], q2::HELDOUT_CAP_S);
+        assert!(h.get("departure").is_none());
+        // Single-read enforcement still refuses a second read.
+        let again = door_dyn(&w, set, &scorer).unwrap_err();
+        assert!(again.contains("read once"), "{again}");
+        records(&w, set).unwrap();
+    }
+    let report = q2::report_row(&w.j4, &w.q2, &w.build, EXE, COMMIT).unwrap();
+    assert_eq!(report["primary"].as_array().unwrap().len(), 32);
+    assert!(report["not_run"].as_array().unwrap().is_empty());
+}
