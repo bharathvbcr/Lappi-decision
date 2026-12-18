@@ -283,7 +283,7 @@ struct JobDedupeAuditIo {
     out_dir: PathBuf,
 }
 
-/// `qd-prep job-split`'s inputs. Every one is required; none has a default.
+/// `qd-prep job-split`'s inputs.
 #[derive(clap::Args, Debug)]
 struct JobSplitIo {
     /// The frozen ledger snapshot; its sha256 and line count must equal the freeze's.
@@ -298,6 +298,26 @@ struct JobSplitIo {
     /// The directory to create; refused unless it carries a held-out marker.
     #[arg(long)]
     out_dir: PathBuf,
+    /// Repost closure policy override: `v0`, `v2`, or `v2_same_employer_kept`.
+    /// Defaults to the freeze file's policy (or `v0` for legacy freeze files).
+    #[arg(long)]
+    closure_policy: Option<String>,
+    /// Employer document-frequency threshold T for boilerplate 8-grams (default: freeze or 5).
+    #[arg(long)]
+    boilerplate_employer_df: Option<u32>,
+    /// Minimum non-boilerplate 8-grams required on each side before drawing a cross-employer
+    /// containment edge (default: freeze or 1).
+    #[arg(long)]
+    min_non_boilerplate_grams: Option<u32>,
+    /// Label-free guardrail: minimum retained `val` fraction (`val_after / val_before`, 0.0..=1.0).
+    #[arg(long)]
+    min_val_retention: Option<f64>,
+    /// Label-free guardrail: maximum allowed largest closure component size.
+    #[arg(long)]
+    max_component_size: Option<u64>,
+    /// Label-free guardrail: minimum `val` posting count after closure.
+    #[arg(long)]
+    min_val_postings: Option<u64>,
 }
 
 /// `qd-prep job-clusters`' inputs: `job-split`'s three, the frozen split directory, a new
@@ -772,6 +792,29 @@ fn minhash(buf: &[u8], threads: usize) -> Result<(Vec<u8>, String), String> {
     ))
 }
 
+fn run_job_split(io: &JobSplitIo) -> Result<String, String> {
+    let mode = io
+        .closure_policy
+        .as_deref()
+        .map(qd_prep::job_split::ClosureMode::parse)
+        .transpose()?;
+    let policy_overrides = qd_prep::job_split::ClosurePolicyOverrides {
+        mode,
+        boilerplate_employer_df: io.boilerplate_employer_df,
+        min_non_boilerplate_grams: io.min_non_boilerplate_grams,
+        min_val_retention: io.min_val_retention,
+        max_component_size: io.max_component_size,
+        min_val_postings: io.min_val_postings,
+    };
+    qd_prep::job_pairs::run_split(&qd_prep::job_pairs::SplitInputs {
+        snapshot: &io.snapshot,
+        freeze: &io.freeze,
+        labels: &io.labels,
+        out_dir: &io.out_dir,
+        policy_overrides,
+    })
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
     let result = match &args.command {
@@ -797,12 +840,7 @@ fn main() -> ExitCode {
             qd_prep::posting_door::run_build(&io.postings, &io.out, io.seed)
         }
         Command::VaniPool(io) => qd_prep::vani_pool::run(&io.pairs, &io.signatures, &io.out_dir),
-        Command::JobSplit(io) => qd_prep::job_pairs::run_split(&qd_prep::job_pairs::SplitInputs {
-            snapshot: &io.snapshot,
-            freeze: &io.freeze,
-            labels: &io.labels,
-            out_dir: &io.out_dir,
-        }),
+        Command::JobSplit(io) => run_job_split(io),
         Command::JobClusters(io) => {
             qd_prep::job_pairs::run_clusters(&qd_prep::job_pairs::ClustersInputs {
                 snapshot: &io.snapshot,

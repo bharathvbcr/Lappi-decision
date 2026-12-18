@@ -1032,6 +1032,7 @@ pub struct SplitInputs<'a> {
     pub freeze: &'a Path,
     pub labels: &'a Path,
     pub out_dir: &'a Path,
+    pub policy_overrides: job_split::ClosurePolicyOverrides,
 }
 
 /// `qd-prep job-split`. Writes `signatures.json`, `placements.jsonl` and `report.json` under
@@ -1042,7 +1043,13 @@ pub fn run_split(io: &SplitInputs<'_>) -> Result<String, String> {
         .map_err(|e| format!("--out-dir holds held-out placements and the door: {e}"))?;
     let mut summary = String::new();
     files::write_new_dir(io.out_dir, |dir| {
-        let run = split_in_dir(io.snapshot, io.freeze, io.labels, dir)?;
+        let run = split_in_dir_with_overrides(
+            io.snapshot,
+            io.freeze,
+            io.labels,
+            dir,
+            &io.policy_overrides,
+        )?;
         let pl = dir.join("placements.jsonl");
         files::write_synced_new(&pl, run.placements.as_bytes())?;
         let rp = dir.join("report.json");
@@ -1074,22 +1081,36 @@ pub fn split_in_dir(
     labels_path: &Path,
     dir: &Path,
 ) -> Result<SplitRun, String> {
-    let io = SplitInputs {
-        snapshot: snapshot_path,
-        freeze: freeze_path,
-        labels: labels_path,
-        out_dir: dir,
-    };
-    let facts = freeze_facts(io.freeze)?;
+    split_in_dir_with_overrides(
+        snapshot_path,
+        freeze_path,
+        labels_path,
+        dir,
+        &job_split::ClosurePolicyOverrides::default(),
+    )
+}
+
+/// [`split_in_dir`] with optional CLI/caller [`job_split::ClosurePolicyOverrides`] applied on top
+/// of the freeze file's closure policy.
+pub fn split_in_dir_with_overrides(
+    snapshot_path: &Path,
+    freeze_path: &Path,
+    labels_path: &Path,
+    dir: &Path,
+    policy_overrides: &job_split::ClosurePolicyOverrides,
+) -> Result<SplitRun, String> {
+    let facts = freeze_facts(freeze_path)?;
+    let freeze = job_split::load_freeze(freeze_path)?;
+    let policy = policy_overrides.apply_to(&freeze.closure_policy)?;
     let freeze_sha = sha256_hex(&files::read_bounded(
-        io.freeze,
+        freeze_path,
         MAX_SMALL_BYTES,
         "--freeze",
     )?);
-    let (snapshot, snapshot_sha) = frozen_snapshot(io.snapshot, &facts)?;
+    let (snapshot, snapshot_sha) = frozen_snapshot(snapshot_path, &facts)?;
     let postings = read_postings_checked(&snapshot, &facts)?;
     drop(snapshot);
-    let labels = files::read_bounded(io.labels, MAX_SMALL_BYTES, "--labels")?;
+    let labels = files::read_bounded(labels_path, MAX_SMALL_BYTES, "--labels")?;
     let owners = owner_labels(&labels, &facts.taken_utc)?;
     let mut door_rows = Vec::with_capacity(owners.all.len());
     for (key, sha) in &owners.all {
@@ -1104,6 +1125,11 @@ pub fn split_in_dir(
             })?;
         door_rows.push((key.clone(), text.text.clone()));
     }
+    let companies: HashMap<String, String> = postings
+        .units
+        .iter()
+        .map(|u| (u.key.clone(), u.company.clone()))
+        .collect();
     let versions: Vec<Version> = postings
         .order
         .iter()
@@ -1117,13 +1143,20 @@ pub fn split_in_dir(
         let door = PostingDoor::build(DOOR_SEED, &door_rows)?;
         let sig_path = dir.join("signatures.json");
         door.write(&sig_path)?;
-        let admission =
-            job_split::admit_train(io.freeze, &sig_path, &owners.at_snapshot, &postings.units)?;
+        let admission = job_split::admit_train_with_policy(
+            freeze_path,
+            &sig_path,
+            &owners.at_snapshot,
+            &postings.units,
+            &policy,
+        )?;
         let loaded = PostingDoor::load(&sig_path)?;
-        let vdoor = job_split::version_door(
+        let vdoor = job_split::version_door_with_policy(
             &loaded,
             &admission.placements,
             &versions,
+            &companies,
+            &policy,
             job_split::default_threads(versions.len()),
         )?;
         let refused: HashMap<&str, &str> = admission

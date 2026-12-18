@@ -509,3 +509,500 @@ fn vani_export_loads_through_the_posting_door() {
     assert!(!door.is_empty());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn legacy_freeze_defaults_to_v0_and_freeze_policy_fields_parse_and_validate() {
+    let legacy = load_freeze(&freeze_path()).unwrap();
+    assert_eq!(legacy.closure_policy, ClosurePolicy::default());
+    assert_eq!(legacy.closure_policy.mode, ClosureMode::V0);
+    assert_eq!(
+        legacy.closure_policy.boilerplate_employer_df,
+        DEFAULT_BOILERPLATE_EMPLOYER_DF
+    );
+    assert_eq!(
+        legacy.closure_policy.min_non_boilerplate_grams,
+        DEFAULT_MIN_NON_BOILERPLATE_GRAMS
+    );
+    assert_eq!(legacy.closure_policy.min_val_retention, None);
+    assert_eq!(legacy.closure_policy.max_component_size, None);
+    assert_eq!(legacy.closure_policy.min_val_postings, None);
+
+    let dir = scratch("freeze-policy");
+    let mut v: Value =
+        serde_json::from_str(&std::fs::read_to_string(freeze_path()).unwrap()).unwrap();
+    v["splits"]["repost_closure"]["policy"] = json!("v2_same_employer_kept");
+    v["splits"]["repost_closure"]["boilerplate_employer_df"] = json!(6);
+    v["splits"]["repost_closure"]["min_non_boilerplate_grams"] = json!(4);
+    v["splits"]["repost_closure"]["guardrails"] = json!({
+        "min_val_retention": 0.65,
+        "max_component_size": 256,
+        "min_val_postings": 500,
+    });
+    let custom_path = dir.join("custom-freeze.json");
+    std::fs::write(&custom_path, v.to_string()).unwrap();
+    let loaded = load_freeze(&custom_path).unwrap();
+    assert_eq!(loaded.closure_policy.mode, ClosureMode::V2SameEmployerKept);
+    assert_eq!(loaded.closure_policy.boilerplate_employer_df, 6);
+    assert_eq!(loaded.closure_policy.min_non_boilerplate_grams, 4);
+    assert_eq!(loaded.closure_policy.min_val_retention, Some(0.65));
+    assert_eq!(loaded.closure_policy.max_component_size, Some(256));
+    assert_eq!(loaded.closure_policy.min_val_postings, Some(500));
+
+    // Invalid policy mode, out-of-range retention, and zero component cap are refused.
+    for (label, mutate) in [
+        (
+            "bad-mode",
+            Box::new(|doc: &mut Value| {
+                doc["splits"]["repost_closure"]["policy"] = json!("v99");
+            }) as Box<dyn Fn(&mut Value)>,
+        ),
+        (
+            "bad-retention",
+            Box::new(|doc: &mut Value| {
+                doc["splits"]["repost_closure"]["guardrails"]["min_val_retention"] = json!(1.5);
+            }),
+        ),
+        (
+            "zero-cap",
+            Box::new(|doc: &mut Value| {
+                doc["splits"]["repost_closure"]["guardrails"]["max_component_size"] = json!(0);
+            }),
+        ),
+        (
+            "zero-df",
+            Box::new(|doc: &mut Value| {
+                doc["splits"]["repost_closure"]["boilerplate_employer_df"] = json!(0);
+            }),
+        ),
+    ] {
+        let mut bad = v.clone();
+        mutate(&mut bad);
+        let p = dir.join(format!("{label}.json"));
+        std::fs::write(&p, bad.to_string()).unwrap();
+        assert!(load_freeze(&p).is_err(), "{label} should fail");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Finds `count` distinct employer names that all land in `want` bucket.
+fn employers_in_bucket(salt: &str, want: u8, count: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(count);
+    for i in 0..50_000 {
+        let name = format!("emp-b{want}-{i}");
+        if employer_bucket(salt, &name) == want {
+            out.push(name);
+            if out.len() == count {
+                return out;
+            }
+        }
+    }
+    panic!("could not find {count} employers in bucket {want}");
+}
+
+#[test]
+fn v2_same_employer_kept_retains_same_employer_containment_and_rejects_cross_employer_boilerplate()
+{
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let emps = employers_in_bucket(&loaded.salt, 2, 6);
+    // 20-word boilerplate block (13 distinct 8-grams) present in 6 distinct employers (df >= 5).
+    let boilerplate = words("eoe_legal_benefits", 20);
+    // Cross-employer pair: train_cross (emp 0) vs late_cross (emp 1) share only the boilerplate,
+    // which is > 50% of train_cross's 8-grams.
+    let train_cross = posting(
+        "train-cross",
+        &emps[0],
+        "2026-10-01",
+        &format!("{boilerplate} {}", words("cross_a", 3)),
+    );
+    let late_cross = posting(
+        "late-cross",
+        &emps[1],
+        "2026-11-05",
+        &format!("{boilerplate} {}", words("cross_b", 25)),
+    );
+    // Same-employer pair: train_same ("  EMP 2  ") vs late_same (emp 2) share the same
+    // boilerplate template (>= 50% exact 8-gram containment) with different case/whitespace.
+    let train_same = posting(
+        "train-same",
+        &format!("  {}  ", emps[2].to_uppercase()),
+        "2026-10-01",
+        &format!("{boilerplate} {}", words("same_a", 3)),
+    );
+    let late_same = posting(
+        "late-same",
+        &emps[2],
+        "2026-11-05",
+        &format!("{boilerplate} {}", words("same_b", 25)),
+    );
+    // Background employers 3, 4, 5 carrying the same boilerplate so employer df = 6 >= 5.
+    let bg3 = posting(
+        "bg-3",
+        &emps[3],
+        "2026-10-01",
+        &format!("{boilerplate} {}", words("bg3", 30)),
+    );
+    let bg4 = posting(
+        "bg-4",
+        &emps[4],
+        "2026-10-01",
+        &format!("{boilerplate} {}", words("bg4", 30)),
+    );
+    let bg5 = posting(
+        "bg-5",
+        &emps[5],
+        "2026-10-01",
+        &format!("{boilerplate} {}", words("bg5", 30)),
+    );
+    let rows = vec![
+        train_cross,
+        late_cross,
+        train_same,
+        late_same,
+        bg3,
+        bg4,
+        bg5,
+    ];
+    let owners = HashSet::new();
+
+    // V0 pulls both train-cross and train-same out of train via boilerplate containment.
+    let v0 =
+        assign_with_policy(&freeze, 20260919, &owners, &rows, &ClosurePolicy::default()).unwrap();
+    assert_eq!(v0.placements[0].split, "test_time");
+    assert_eq!(v0.placements[2].split, "test_time");
+
+    // V2 drops boilerplate containment for both cross-employer and same-employer pairs.
+    let v2_policy = ClosurePolicy {
+        mode: ClosureMode::V2,
+        boilerplate_employer_df: 5,
+        min_non_boilerplate_grams: 1,
+        ..ClosurePolicy::default()
+    };
+    let v2 = assign_with_policy(&freeze, 20260919, &owners, &rows, &v2_policy).unwrap();
+    assert_eq!(v2.placements[0].split, "train");
+    assert_eq!(v2.placements[2].split, "train");
+    assert_eq!(v2.report.edges_cross_employer, 0);
+    assert_eq!(v2.report.edges_same_employer, 0);
+
+    // V2SameEmployerKept keeps train-cross in train, while pulling train-same to test_time!
+    let hybrid_policy = ClosurePolicy {
+        mode: ClosureMode::V2SameEmployerKept,
+        boilerplate_employer_df: 5,
+        min_non_boilerplate_grams: 1,
+        ..ClosurePolicy::default()
+    };
+    let hybrid = assign_with_policy(&freeze, 20260919, &owners, &rows, &hybrid_policy).unwrap();
+    assert_eq!(
+        hybrid.placements[0].split, "train",
+        "cross-employer boilerplate must not pull train-cross"
+    );
+    assert_eq!(
+        hybrid.placements[2].split, "test_time",
+        "same-employer exact V1 containment must be preserved"
+    );
+    assert_eq!(hybrid.report.edges_same_employer, 1);
+    assert_eq!(hybrid.report.edges_cross_employer, 0);
+    assert_eq!(hybrid.report.edges_containment_only, 1);
+    assert_eq!(hybrid.report.moved_out_of_train, 1);
+    assert_eq!(hybrid.report.moved_out_of_train_direct, 1);
+    assert_eq!(hybrid.report.moved_out_of_train_chain_only, 0);
+
+    let j = hybrid.report.to_json();
+    assert_eq!(j["policy"]["mode"], "v2_same_employer_kept");
+    assert_eq!(j["edges"]["same_employer"], 1);
+    assert_eq!(j["edges"]["cross_employer"], 0);
+    assert_eq!(j["moved_out_of_train_direct"], 1);
+    assert_eq!(j["moved_out_of_train_chain_only"], 0);
+}
+
+#[test]
+fn min_non_boilerplate_grams_blocks_short_cross_employer_bridges() {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let emps = employers_in_bucket(&loaded.salt, 2, 2);
+    // 10-word shared core => 3 distinct 8-grams (all non-boilerplate since df = 2 < 5).
+    let shared_core = words("shortbridge", 10);
+    let cross_train = posting("cross-train", &emps[0], "2026-10-01", &shared_core);
+    let cross_late = posting(
+        "cross-late",
+        &emps[1],
+        "2026-11-05",
+        &format!("{shared_core} {}", words("extra", 20)),
+    );
+    let rows = vec![cross_train.clone(), cross_late.clone()];
+    let owners = HashSet::new();
+
+    // Floor 3 allows the cross-employer containment edge (3 >= 3).
+    let allow_policy = ClosurePolicy {
+        mode: ClosureMode::V2SameEmployerKept,
+        boilerplate_employer_df: 5,
+        min_non_boilerplate_grams: 3,
+        ..ClosurePolicy::default()
+    };
+    let allowed = assign_with_policy(&freeze, 20260919, &owners, &rows, &allow_policy).unwrap();
+    assert_eq!(allowed.placements[0].split, "test_time");
+    assert_eq!(allowed.report.edges_cross_employer, 1);
+
+    // Floor 4 blocks the cross-employer containment edge (3 < 4).
+    let block_policy = ClosurePolicy {
+        min_non_boilerplate_grams: 4,
+        ..allow_policy.clone()
+    };
+    let blocked = assign_with_policy(&freeze, 20260919, &owners, &rows, &block_policy).unwrap();
+    assert_eq!(blocked.placements[0].split, "train");
+    assert_eq!(blocked.report.edges_cross_employer, 0);
+
+    // Same-employer exact V1 containment is still kept even when min_non_boilerplate_grams = 4.
+    let same_rows = vec![
+        posting("same-train", &emps[0], "2026-10-01", &shared_core),
+        posting(
+            "same-late",
+            &emps[0],
+            "2026-11-05",
+            &format!("{shared_core} {}", words("extra", 20)),
+        ),
+    ];
+    let same = assign_with_policy(&freeze, 20260919, &owners, &same_rows, &block_policy).unwrap();
+    assert_eq!(same.placements[0].split, "test_time");
+    assert_eq!(same.report.edges_same_employer, 1);
+}
+
+#[test]
+fn report_tracks_direct_vs_chain_only_promotions_and_employer_edge_tallies() {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let emps = employers_in_bucket(&loaded.salt, 2, 2);
+    let seg_a = words("chain_a", 12);
+    let seg_b = words("chain_b", 12);
+    // late (emp 0, test_time) <-> mid (emp 0, train, direct same-employer edge)
+    // mid (emp 0, train) <-> far (emp 1, train, cross-employer chain-only edge)
+    let late = posting("late", &emps[0], "2026-11-05", &seg_a);
+    let mid = posting("mid", &emps[0], "2026-10-01", &format!("{seg_a} {seg_b}"));
+    let far = posting("far", &emps[1], "2026-10-01", &seg_b);
+    let rows = vec![late, mid, far];
+    let owners = HashSet::new();
+    let policy = ClosurePolicy {
+        mode: ClosureMode::V2SameEmployerKept,
+        ..ClosurePolicy::default()
+    };
+    let placed = assign_with_policy(&freeze, 20260919, &owners, &rows, &policy).unwrap();
+    assert_eq!(splits(&placed), ["test_time", "test_time", "test_time"]);
+    let r = &placed.report;
+    assert_eq!(r.moved_out_of_train, 2);
+    assert_eq!(r.moved_out_of_train_direct, 1);
+    assert_eq!(r.moved_out_of_train_chain_only, 1);
+    assert_eq!(r.edges_same_employer, 1);
+    assert_eq!(r.edges_cross_employer, 1);
+    let j = r.to_json();
+    assert_eq!(j["edges"]["same_employer"], 1);
+    assert_eq!(j["edges"]["cross_employer"], 1);
+    assert_eq!(j["moved_out_of_train_direct"], 1);
+    assert_eq!(j["moved_out_of_train_chain_only"], 1);
+}
+
+#[test]
+fn label_free_split_retention_guardrails_trigger_stops_appropriately() {
+    let mut base = ClosureReport {
+        initially_train: 1000,
+        moved_out_of_train: 50,
+        largest_component: 64,
+        ..ClosureReport::default()
+    };
+    base.before.insert("val".into(), 100);
+    base.after.insert("val".into(), 50);
+
+    // Default V0 policy has no new guardrails -> no stops.
+    assert!(base.stops().is_empty(), "{:?}", base.stops());
+
+    // Exact boundary values do not trigger stops.
+    let at_boundary = ClosureReport {
+        policy: ClosurePolicy {
+            min_val_retention: Some(0.5),
+            max_component_size: Some(64),
+            min_val_postings: Some(50),
+            ..ClosurePolicy::default()
+        },
+        ..base.clone()
+    };
+    assert!(at_boundary.stops().is_empty(), "{:?}", at_boundary.stops());
+
+    // Violating each guardrail triggers its corresponding stop.
+    let violated_retention = ClosureReport {
+        policy: ClosurePolicy {
+            min_val_retention: Some(0.6),
+            ..ClosurePolicy::default()
+        },
+        ..base.clone()
+    };
+    assert_eq!(violated_retention.stops().len(), 1);
+    assert!(violated_retention.stops()[0].contains("val retention"));
+
+    let violated_component = ClosureReport {
+        policy: ClosurePolicy {
+            max_component_size: Some(63),
+            ..ClosurePolicy::default()
+        },
+        ..base.clone()
+    };
+    assert_eq!(violated_component.stops().len(), 1);
+    assert!(violated_component.stops()[0].contains("largest closure component"));
+
+    let violated_floor = ClosureReport {
+        policy: ClosurePolicy {
+            min_val_postings: Some(51),
+            ..ClosurePolicy::default()
+        },
+        ..base.clone()
+    };
+    assert_eq!(violated_floor.stops().len(), 1);
+    assert!(violated_floor.stops()[0].contains("val posting count"));
+
+    // All three violated simultaneously produce three distinct stops.
+    let all_three = ClosureReport {
+        policy: ClosurePolicy {
+            min_val_retention: Some(0.6),
+            max_component_size: Some(32),
+            min_val_postings: Some(300),
+            ..ClosurePolicy::default()
+        },
+        ..base
+    };
+    assert_eq!(all_three.stops().len(), 3, "{:?}", all_three.stops());
+}
+
+#[test]
+fn version_door_enforces_hybrid_policy_and_never_drops_held_out_keys() {
+    let dir = scratch("vdoor-hybrid");
+    let path = write_door(&dir, &[("owner-1", HELD)]);
+    let door = PostingDoor::load(&path).unwrap();
+    let boilerplate = words("vdoor_boilerplate", 20);
+    let placements = vec![
+        place("t-cross-bp", "train"),
+        place("t-same-bp", "train"),
+        place("v-cross-bp", "val"),
+        place("test-1", "test_time"),
+        place("owner-1", "heldout_owner"),
+        place("bg-3", "train"),
+        place("bg-4", "train"),
+        place("bg-5", "train"),
+    ];
+    let companies: HashMap<String, String> = [
+        ("t-cross-bp", "emp-a"),
+        ("t-same-bp", "EMP-B "),
+        ("v-cross-bp", "emp-c"),
+        ("test-1", "emp-b"),
+        ("owner-1", "emp-owner"),
+        ("bg-3", "emp-d"),
+        ("bg-4", "emp-e"),
+        ("bg-5", "emp-f"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let versions = vec![
+        version("t-cross-bp", &words("tcross_v1", 12)),
+        version(
+            "t-cross-bp",
+            &format!("{boilerplate} {}", words("tcross_v2", 3)),
+        ),
+        version("t-same-bp", &words("tsame_v1", 12)),
+        version(
+            "t-same-bp",
+            &format!("{boilerplate} {}", words("tsame_v2", 3)),
+        ),
+        version("v-cross-bp", &words("vcross_v1", 12)),
+        version(
+            "v-cross-bp",
+            &format!("{boilerplate} {}", words("vcross_v2", 3)),
+        ),
+        version("test-1", &format!("{boilerplate} {}", words("test1", 25))),
+        version("owner-1", HELD),
+        version("bg-3", &format!("{boilerplate} {}", words("bg3", 30))),
+        version("bg-4", &format!("{boilerplate} {}", words("bg4", 30))),
+        version("bg-5", &format!("{boilerplate} {}", words("bg5", 30))),
+    ];
+
+    // Under V0, boilerplate containment stops t-cross-bp, t-same-bp, and v-cross-bp.
+    let v0 = version_door_with_policy(
+        &door,
+        &placements,
+        &versions,
+        &companies,
+        &ClosurePolicy::default(),
+        2,
+    )
+    .unwrap();
+    assert!(!v0.train.contains("t-cross-bp"));
+    assert!(!v0.train.contains("t-same-bp"));
+    assert!(!v0.val.contains("v-cross-bp"));
+
+    // Under V2SameEmployerKept, cross-employer boilerplate passes while same-employer containment
+    // is still blocked, deterministically across thread counts, and held-out keys are untouched.
+    let hybrid = ClosurePolicy {
+        mode: ClosureMode::V2SameEmployerKept,
+        boilerplate_employer_df: 5,
+        min_non_boilerplate_grams: 1,
+        ..ClosurePolicy::default()
+    };
+    for threads in [1, 3, 8] {
+        let got =
+            version_door_with_policy(&door, &placements, &versions, &companies, &hybrid, threads)
+                .unwrap();
+        assert!(
+            got.train.contains("t-cross-bp"),
+            "{threads} threads: {:?}",
+            got.counts
+        );
+        assert!(
+            !got.train.contains("t-same-bp"),
+            "{threads} threads: {:?}",
+            got.counts
+        );
+        assert!(
+            got.val.contains("v-cross-bp"),
+            "{threads} threads: {:?}",
+            got.counts
+        );
+        assert_eq!(
+            got.counts.get("train:near_duplicate_outside_train"),
+            Some(&1),
+            "{:?}",
+            got.counts
+        );
+        assert!(
+            !got.counts
+                .keys()
+                .any(|k| k.starts_with("test") || k.starts_with("heldout"))
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn v2_and_hybrid_closure_are_deterministic_across_thread_counts() {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let rows = mixed_pool(&loaded.salt, 300);
+    let owners: HashSet<String> = ["k17".to_string()].into();
+    for mode in [ClosureMode::V2, ClosureMode::V2SameEmployerKept] {
+        let policy = ClosurePolicy {
+            mode,
+            boilerplate_employer_df: 3,
+            min_non_boilerplate_grams: 2,
+            ..ClosurePolicy::default()
+        };
+        let one =
+            assign_with_policy_and_threads(&freeze, 20260919, &owners, &rows, &policy, 1).unwrap();
+        for threads in [2, 3, 8] {
+            let many =
+                assign_with_policy_and_threads(&freeze, 20260919, &owners, &rows, &policy, threads)
+                    .unwrap();
+            assert_eq!(
+                one.placements, many.placements,
+                "{mode:?} {threads} threads"
+            );
+            assert_eq!(one.report, many.report, "{mode:?} {threads} threads");
+            assert_eq!(one.cluster, many.cluster, "{mode:?} {threads} threads");
+        }
+    }
+}

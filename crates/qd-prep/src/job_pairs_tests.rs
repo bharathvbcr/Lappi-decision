@@ -751,6 +751,7 @@ impl Fixture {
             freeze: &self.freeze,
             labels: &self.labels,
             out_dir,
+            policy_overrides: job_split::ClosurePolicyOverrides::default(),
         }
     }
 
@@ -1367,5 +1368,39 @@ fn train_output_under_a_held_out_marker_and_held_out_output_without_one_are_refu
     assert!(run(&fx.inputs(&split_dir, &marked, &held)).is_err());
     assert!(run(&fx.inputs(&split_dir, &fx.dir.join("pairs"), &unmarked)).is_err());
     assert!(!marked.exists() && !unmarked.exists() && !held.exists());
+    fx.remove();
+}
+
+#[test]
+fn run_split_with_hybrid_policy_and_guardrail_stop_halts_pairs_export() {
+    let fx = Fixture::new("hybrid-guardrail");
+    let split_dir = fx.dir.join("heldout").join("split");
+    let mut inputs = fx.split_inputs(&split_dir);
+    inputs.policy_overrides = job_split::ClosurePolicyOverrides {
+        mode: Some(job_split::ClosureMode::V2SameEmployerKept),
+        min_non_boilerplate_grams: Some(2),
+        min_val_postings: Some(10),
+        ..job_split::ClosurePolicyOverrides::default()
+    };
+    let line = run_split(&inputs).unwrap();
+    assert!(line.contains("val posting count"), "{line}");
+    let report: Value = serde_json::from_str(&read(&split_dir.join("report.json"))).unwrap();
+    assert_eq!(report["closure"]["policy"]["mode"], "v2_same_employer_kept");
+    assert!(report["closure"]["edges"]["same_employer"].is_u64());
+    assert!(report["closure"]["edges"]["cross_employer"].is_u64());
+    assert!(report["closure"]["moved_out_of_train_direct"].is_u64());
+    assert!(report["closure"]["moved_out_of_train_chain_only"].is_u64());
+    assert!(
+        report["stops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str().unwrap_or("").contains("val posting count"))
+    );
+    let out = fx.dir.join("pairs");
+    let held = fx.dir.join("heldout").join("pairs");
+    let err = run(&fx.inputs(&split_dir, &out, &held)).unwrap_err();
+    assert!(err.contains("stop condition"), "{err}");
+    assert!(!out.exists() && !held.exists());
     fx.remove();
 }
