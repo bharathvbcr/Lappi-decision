@@ -248,7 +248,8 @@ pub fn caveats(adm: &Admitted, slot: &SlotRows, pool_slot: &Value) -> Value {
     json!({
         "cap_length": cap,
         "floor": adm.floor_row["decontamination_note"],
-        "text": "redacted-train, raw-eval",
+        "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
+        "text": "redacted-train, redacted-eval (vani_pool::TEXT_SCREEN_MODE)",
         "pool_slot_redaction_changed": pool_slot["redaction_changed"],
         "pool_slot_refused_by_kind": pool_slot["refused_by_kind"],
         "cuts_distinct": cuts,

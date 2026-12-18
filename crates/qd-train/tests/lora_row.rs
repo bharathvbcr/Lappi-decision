@@ -417,7 +417,8 @@ fn a_non_lora_row_is_appended_byte_for_byte_as_before() {
         .map(|b| format!("{b:02x}"))
         .collect();
     assert_eq!(
-        digest, "8251ace8f7fa095517096e2abdc29fce7bf97722a4fdc3ebd92dbb052446110e",
+        digest,
+        "8251ace8f7fa095517096e2abdc29fce7bf97722a4fdc3ebd92dbb052446110e",
         "an f32 row's appended bytes ({} bytes) changed",
         bytes.len()
     );
@@ -580,7 +581,8 @@ fn the_optimizer_label_set_is_closed() {
         };
         let mut row = base_row(r, 0);
         row.quick_reason = "label fixture".into();
-        row.line(&stamp()).unwrap_or_else(|e| panic!("{label}: {e}"));
+        row.line(&stamp())
+            .unwrap_or_else(|e| panic!("{label}: {e}"));
     }
     // The empty label is refused one step earlier, when the protocol is built.
     let empty = FtRecipe {
@@ -589,7 +591,15 @@ fn the_optimizer_label_set_is_closed() {
     };
     assert!(Protocol::for_recipe(&empty, &"d".repeat(64), &"t".repeat(64), 0).is_err());
     for label in [
-        "LORA", "Lora", " lora", "lora ", "lora\n", "l\u{43e}ra", "F32", "lora\0", "adamw",
+        "LORA",
+        "Lora",
+        " lora",
+        "lora ",
+        "lora\n",
+        "l\u{43e}ra",
+        "F32",
+        "lora\0",
+        "adamw",
     ] {
         let r = FtRecipe {
             optimizer_recipe: label.into(),
