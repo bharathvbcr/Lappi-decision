@@ -15,7 +15,143 @@ use serde_json::{Value, json};
 
 use crate::containment;
 use crate::decisions::{self, Candidate, Gold, TargetSet};
-use crate::sha256::sha256_hex;
+use crate::sha256::{Sha256, sha256_hex};
+
+/// The gold's class: its option text, or `"noul"`.
+/// Uses `.get(i)` so an out-of-range gold never panics before structural checks run.
+pub fn gold_class_of<'a>(options: &'a [String], gold: &Gold) -> &'a str {
+    match *gold {
+        Gold::Option(i) => options.get(i).map(String::as_str).unwrap_or(""),
+        Gold::Noul => "noul",
+    }
+}
+
+/// The gold's class for a [`Candidate`]: its option text, or `"noul"`.
+pub fn gold_class(c: &Candidate) -> &str {
+    gold_class_of(&c.options, &c.gold)
+}
+
+/// Deterministic split priority for exact-duplicate resolution:
+/// `heldout` (2), then `val` (1), then `train` (0).
+pub fn split_rank(split: &str) -> u8 {
+    match split {
+        "heldout" => 2,
+        "val" => 1,
+        _ => 0,
+    }
+}
+
+/// Canonical prompt key: `(family_id, rendered_context, sorted options)`, length-prefixed and
+/// hashed with SHA-256. Excludes `gold` and `group_key` so identical prompts from different
+/// groups or with disagreeing labels always collide.
+pub fn prompt_key(family_id: &str, rendered_context: &str, options: &[String]) -> [u8; 32] {
+    let mut opts: Vec<&str> = options.iter().map(String::as_str).collect();
+    opts.sort_unstable();
+    let mut h = Sha256::new();
+    for part in [family_id, rendered_context] {
+        h.update(&(part.len() as u64).to_le_bytes());
+        h.update(part.as_bytes());
+    }
+    h.update(&(opts.len() as u64).to_le_bytes());
+    for o in opts {
+        h.update(&(o.len() as u64).to_le_bytes());
+        h.update(o.as_bytes());
+    }
+    h.finish()
+}
+
+/// Canonical prompt key for a [`Candidate`].
+pub fn candidate_prompt_key(c: &Candidate) -> [u8; 32] {
+    prompt_key(&c.family_id, &c.rendered_context(), &c.options)
+}
+
+/// Outcome for each input item under conflict-aware exact deduplication.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DedupeOutcome {
+    /// Surviving representative of its canonical prompt key group.
+    Keep,
+    /// Dropped because another item with the same canonical prompt key and agreeing gold
+    /// survived (carries the winning item's input index).
+    ExactDuplicate { winner: usize },
+    /// Dropped because its canonical prompt key group carried more than one distinct
+    /// `gold_class` value; every item in the group is dropped with no winner chosen.
+    ConflictingGold,
+}
+
+/// Result of [`plan_exact_dedupe`]: per-item outcomes in input order and summary counts.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DedupePlan {
+    pub outcomes: Vec<DedupeOutcome>,
+    pub kept: usize,
+    pub exact_duplicates: usize,
+    pub conflicting_gold_duplicates_dropped: usize,
+}
+
+/// Plan conflict-aware exact deduplication over any slice of items.
+///
+/// Items are grouped by canonical prompt key (`[u8; 32]`, from [`prompt_key`]).
+/// - Any group with more than one distinct `gold_class` drops every item in the group
+///   ([`DedupeOutcome::ConflictingGold`]); no winner is chosen.
+/// - Any group where all items agree on `gold_class` keeps one item chosen by deterministic
+///   split priority ([`split_rank`]: `heldout`, then `val`, then `train`) and earlier input
+///   order, marking the rest as [`DedupeOutcome::ExactDuplicate`].
+pub fn plan_exact_dedupe<T, K, G, S>(items: &[T], key_of: K, gold_of: G, split_of: S) -> DedupePlan
+where
+    K: Fn(&T) -> [u8; 32],
+    G: Fn(&T) -> &str,
+    S: Fn(&T) -> &str,
+{
+    let mut groups: BTreeMap<[u8; 32], Vec<usize>> = BTreeMap::new();
+    for (i, item) in items.iter().enumerate() {
+        groups.entry(key_of(item)).or_default().push(i);
+    }
+    let mut outcomes = vec![DedupeOutcome::Keep; items.len()];
+    let (mut kept, mut exact_duplicates, mut conflicting) = (0usize, 0usize, 0usize);
+    for idx in groups.values() {
+        let first_gold = gold_of(&items[idx[0]]);
+        if idx.iter().any(|&i| gold_of(&items[i]) != first_gold) {
+            for &i in idx {
+                outcomes[i] = DedupeOutcome::ConflictingGold;
+            }
+            conflicting += idx.len();
+            continue;
+        }
+        let winner = idx
+            .iter()
+            .copied()
+            .max_by(|&a, &b| {
+                split_rank(split_of(&items[a]))
+                    .cmp(&split_rank(split_of(&items[b])))
+                    .then(b.cmp(&a))
+            })
+            .expect("group is non-empty");
+        outcomes[winner] = DedupeOutcome::Keep;
+        kept += 1;
+        for &i in idx {
+            if i != winner {
+                outcomes[i] = DedupeOutcome::ExactDuplicate { winner };
+                exact_duplicates += 1;
+            }
+        }
+    }
+    DedupePlan {
+        outcomes,
+        kept,
+        exact_duplicates,
+        conflicting_gold_duplicates_dropped: conflicting,
+    }
+}
+
+/// Conflict-aware exact deduplication over [`Candidate`]s, preserving input order of survivors.
+pub fn dedupe_candidates(rows: Vec<Candidate>) -> (Vec<Candidate>, DedupePlan) {
+    let plan = plan_exact_dedupe(&rows, candidate_prompt_key, gold_class, |c| c.split);
+    let kept = rows
+        .into_iter()
+        .zip(plan.outcomes.iter())
+        .filter_map(|(c, o)| (*o == DedupeOutcome::Keep).then_some(c))
+        .collect();
+    (kept, plan)
+}
 
 /// Every `--target NAME=FILE` set, read as `{"id", "text"}` JSONL and checked against the
 /// config's sha256 pin. The given names must be exactly the pinned names; an empty set is
@@ -658,5 +794,38 @@ mod tests {
         assert!(read_targets(&pins, &twice).is_err());
         let other = [("b".to_owned(), PathBuf::from("/x"))];
         assert!(read_targets(&pins, &other).is_err());
+    }
+
+    #[test]
+    fn conflict_aware_dedupe_drops_disagreeing_groups_and_keeps_split_priority_winner() {
+        let mut train_first = cand("a", "same prompt", Gold::Option(0), "train");
+        train_first.group_key = "g1".to_owned();
+        let mut val_reordered = cand("b", "same prompt", Gold::Option(1), "val");
+        val_reordered.group_key = "g2".to_owned();
+        val_reordered.options = vec!["beta".into(), "alpha".into()];
+        let mut heldout_copy = cand("c", "same prompt", Gold::Option(0), "heldout");
+        heldout_copy.group_key = "g3".to_owned();
+
+        let (kept, plan) = dedupe_candidates(vec![train_first, val_reordered, heldout_copy]);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "c");
+        assert_eq!(plan.kept, 1);
+        assert_eq!(plan.exact_duplicates, 2);
+        assert_eq!(plan.conflicting_gold_duplicates_dropped, 0);
+
+        // Disagreeing gold labels across different group_keys and option orders drop the whole group.
+        let mut conflict_a = cand("x1", "ambiguous", Gold::Option(0), "heldout");
+        conflict_a.group_key = "ga".to_owned();
+        let mut conflict_b = cand("x2", "ambiguous", Gold::Option(0), "train");
+        conflict_b.group_key = "gb".to_owned();
+        conflict_b.options = vec!["beta".into(), "alpha".into()];
+        let distinct = cand("x3", "unique", Gold::Noul, "train");
+
+        let (kept, plan) = dedupe_candidates(vec![conflict_a, conflict_b, distinct]);
+        let ids: Vec<&str> = kept.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["x3"]);
+        assert_eq!(plan.kept, 1);
+        assert_eq!(plan.exact_duplicates, 0);
+        assert_eq!(plan.conflicting_gold_duplicates_dropped, 2);
     }
 }
