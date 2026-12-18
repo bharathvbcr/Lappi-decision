@@ -1062,11 +1062,7 @@ fn top_conf_and_ok(rows: &[&Letter]) -> (Vec<f64>, Vec<bool>) {
     (conf, ok)
 }
 
-fn check_binned_em_and_mce(
-    checks: &mut Checks<'_>,
-    suffix: &str,
-    rows: &[&Letter],
-) -> Result<()> {
+fn check_binned_em_and_mce(checks: &mut Checks<'_>, suffix: &str, rows: &[&Letter]) -> Result<()> {
     let n = rows.len();
     if n < ECE_MIN_SAMPLES {
         checks.binned_metric(&format!("ece_em15.{suffix}"), n, None)?;

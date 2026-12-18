@@ -60,12 +60,15 @@ fn golden_fixtures_match_python_within_1e_12() {
         let mut conf = Vec::with_capacity(probs.len());
         let mut correct = Vec::with_capacity(probs.len());
         for (row, &y) in probs.iter().zip(&labels) {
-            let (best_c, &best_p) = row
-                .iter()
-                .enumerate()
-                .fold((0usize, &row[0]), |best, (c, p)| {
-                    if *p > *best.1 { (c, p) } else { best }
-                });
+            let (best_c, &best_p) =
+                row.iter()
+                    .enumerate()
+                    .fold(
+                        (0usize, &row[0]),
+                        |best, (c, p)| {
+                            if *p > *best.1 { (c, p) } else { best }
+                        },
+                    );
             conf.push(best_p);
             correct.push(best_c == y);
         }
@@ -98,7 +101,12 @@ fn golden_fixtures_match_python_within_1e_12() {
         );
 
         let brier_val = brier_score(&probs, &labels).expect("brier_score");
-        assert_close(name, "brier", brier_val, expected["brier"].as_f64().unwrap());
+        assert_close(
+            name,
+            "brier",
+            brier_val,
+            expected["brier"].as_f64().unwrap(),
+        );
 
         let cw_val = classwise_ece(&probs, &labels, DEFAULT_ECE_BINS).expect("classwise_ece");
         assert_close(
