@@ -246,11 +246,38 @@ def _is_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
+LEGACY_J_TRACK_LEDGERS: frozenset[str] = frozenset({
+    "cuda-fla-attribution-quick-2026-11-19.jsonl",
+    "job-model-j2-2026-11-11.jsonl",
+    "job-model-j3-2026-11-12.jsonl",
+    "job-model-j4-2026-11-13.jsonl",
+    "job-model-j5-quick-2026-11-19.jsonl",
+    "job-model-lora-quick2-2026-11-19.jsonl",
+})
+
+
+def _requires_chained_schema(ledger: Path) -> bool:
+    if ledger.parent.name != "ledger" or ledger.name in LEGACY_J_TRACK_LEDGERS:
+        return False
+    return not ledger.exists() or ledger.stat().st_size == 0
+
+
 def append_row(ledger: Path, row: Mapping[str, Any]) -> None:
     """One line, O_APPEND, fsync: never read-modify-write (a concurrent writer's row survives)."""
+    path = Path(ledger)
+    if _requires_chained_schema(path):
+        has_protocol = isinstance(row.get("protocol"), Mapping)
+        has_prev_hash = "prev_row_hash" in row and (
+            row["prev_row_hash"] is None or isinstance(row["prev_row_hash"], str)
+        )
+        if not has_protocol or not has_prev_hash:
+            raise JobLoraRefusal(
+                f"{path}: new ledger files under ledger/ require 'protocol' (object) and "
+                "'prev_row_hash' (null or string)"
+            )
     line = json.dumps(row, sort_keys=True, allow_nan=False, separators=(",", ":")) + "\n"
-    Path(ledger).parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
     try:
         os.write(fd, line.encode("utf-8"))
         os.fsync(fd)

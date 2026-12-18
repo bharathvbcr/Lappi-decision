@@ -154,18 +154,115 @@ def test_the_rust_oracle_fixture_is_what_python_reads_from_it() -> None:
 
 # -- every committed row still parses, and every chain still verifies -----------
 
+# Closed allowlist of the six historical J-track ledgers committed before protocol-chained
+# enforcement (GAP-J-TRACK-LEDGERS-FAIL-QD-TRAIN-VERIFY-CHAIN-ON-MAIN-2026-11-24). They stay
+# unmodified on disk to preserve append-only history (docs/ledger-schema.md); any new file in
+# ledger/ must pass full Ledger.verify_chain() + LedgerRow.from_json().
+LEGACY_J_TRACK_LEDGERS: frozenset[str] = frozenset({
+    "cuda-fla-attribution-quick-2026-11-19.jsonl",
+    "job-model-j2-2026-11-11.jsonl",
+    "job-model-j3-2026-11-12.jsonl",
+    "job-model-j4-2026-11-13.jsonl",
+    "job-model-j5-quick-2026-11-19.jsonl",
+    "job-model-lora-quick2-2026-11-19.jsonl",
+})
+
+# Four of the six legacy J-track ledgers emit ts_utc on every row; job-model-j4 and
+# job-model-lora-quick2 also contain historical Rust qd-heads rows that carry `kind` without
+# `ts_utc` (while their Python/export rows carry non-empty `ts_utc`).
+LEGACY_J_TRACK_ALL_ROWS_TS_UTC: frozenset[str] = frozenset({
+    "cuda-fla-attribution-quick-2026-11-19.jsonl",
+    "job-model-j2-2026-11-11.jsonl",
+    "job-model-j3-2026-11-12.jsonl",
+    "job-model-j5-quick-2026-11-19.jsonl",
+})
+
+
+def _validate_legacy_j_track_ledger(path: Path) -> int:
+    raw_lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    assert raw_lines, f"{path.name}: legacy J-track ledger is empty"
+    ts_utc_rows = 0
+    require_ts_every_row = path.name in LEGACY_J_TRACK_ALL_ROWS_TS_UTC
+    for lineno, line in enumerate(raw_lines, 1):
+        obj = json.loads(line)
+        assert isinstance(obj, dict), f"{path.name}:{lineno}: row is not a JSON object"
+        kind = obj.get("kind")
+        assert isinstance(kind, str) and kind.strip(), (
+            f"{path.name}:{lineno}: missing or empty 'kind'"
+        )
+        if require_ts_every_row or "ts_utc" in obj:
+            ts_utc = obj.get("ts_utc")
+            assert isinstance(ts_utc, str) and ts_utc.strip(), (
+                f"{path.name}:{lineno}: missing or empty 'ts_utc'"
+            )
+            ts_utc_rows += 1
+    assert ts_utc_rows > 0, f"{path.name}: expected at least one row with non-empty 'ts_utc'"
+    return len(raw_lines)
+
 
 def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> None:
     files = sorted((REPO / "ledger").glob("*.jsonl"))
     assert files, "no committed ledgers found"
     lines = 0
+    seen_legacy: set[str] = set()
+    legacy_lines = 0
     for path in files:
+        if path.name in LEGACY_J_TRACK_LEDGERS:
+            seen_legacy.add(path.name)
+            legacy_lines += _validate_legacy_j_track_ledger(path)
+            continue
         led = Ledger(path)
         led.verify_chain()
         for line in led.raw_lines():
-            row = LedgerRow.from_json(json.loads(line))
-            assert row.val_without_train is None and row.train_manifest_sha256 is None, path
+            raw = json.loads(line)
+            row = LedgerRow.from_json(raw)
             out = row.to_json()
-            assert "val_without_train" not in out and "train_manifest_sha256" not in out
+            for opt_key in ("val_without_train", "train_manifest_sha256"):
+                expected = raw.get(opt_key)
+                assert getattr(row, opt_key) == expected, path
+                if expected is None:
+                    assert opt_key not in out, path
+                else:
+                    assert out[opt_key] == expected, path
             lines += 1
+    assert seen_legacy == LEGACY_J_TRACK_LEDGERS, (
+        f"legacy J-track allowlist drift: missing {sorted(LEGACY_J_TRACK_LEDGERS - seen_legacy)}"
+    )
+    assert legacy_lines == 361
     assert lines > 100
+
+
+def test_new_unchained_j_track_ledger_is_rejected_by_verify_chain(tmp_path: Path) -> None:
+    new_ledger = tmp_path / "job-model-new-unchained.jsonl"
+    assert new_ledger.name not in LEGACY_J_TRACK_LEDGERS
+    new_ledger.write_text(
+        json.dumps({"kind": "job-model-new-row", "ts_utc": "2026-11-26T00:00:00Z"}) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(KeyError, match="protocol"):
+        Ledger(new_ledger).verify_chain()
+
+
+def test_job_lora_append_row_requires_protocol_and_prev_row_hash_for_new_ledger_files(
+    tmp_path: Path,
+) -> None:
+    sys.path.insert(0, str(REPO / "tools"))
+    import job_lora_run as drv
+
+    ledger_dir = tmp_path / "ledger"
+    new_ledger = ledger_dir / "job-model-future-2026-12-01.jsonl"
+    with pytest.raises(drv.JobLoraRefusal, match="protocol"):
+        drv.append_row(
+            new_ledger,
+            {"kind": "job-model-future-row", "ts_utc": "2026-12-01T00:00:00Z"},
+        )
+    assert not new_ledger.exists()
+
+    chained_row = {
+        "protocol": {"data_snapshot_hash": "d" * 64},
+        "prev_row_hash": None,
+        "kind": "job-model-future-row",
+        "ts_utc": "2026-12-01T00:00:00Z",
+    }
+    drv.append_row(new_ledger, chained_row)
+    assert json.loads(new_ledger.read_text(encoding="utf-8").strip()) == chained_row

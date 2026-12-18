@@ -132,7 +132,7 @@ CLIPPY_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: clippy
 # One `cargo fmt --check -p` per workspace member, never `--all`: --all follows path
 # dependencies into the ojas and tessl checkouts, which this repo does not format (rule 6).
 # test_fmt_gate.py asserts this list equals Cargo.toml's members, so it cannot drift.
-FMT_MEMBERS = qd-export qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-train qd-train-metal
+FMT_MEMBERS = qd-export qd-heads qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-span-extract qd-train qd-train-metal
 FMT_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is not on PATH, so no Rust was examined.\n'; exit $(NOT_RUN); fi; if ! cargo fmt --version > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is present but the rustfmt component is not installed.\n  Install it:  rustup component add rustfmt\n'; exit $(NOT_RUN); fi; rc=0; $(foreach m,$(FMT_MEMBERS),cargo fmt --manifest-path "$(REPO)/Cargo.toml" --check -p $(m) || rc=1;) exit $$rc
 
 # The sibling pin: does the ojas checkout sit at the commit `upstream.lock.json` names? The

@@ -266,8 +266,57 @@ fn sha_file(path: &Path) -> Result<String, String> {
     ))
 }
 
+const LEGACY_J_TRACK_LEDGERS: &[&str] = &[
+    "cuda-fla-attribution-quick-2026-11-19.jsonl",
+    "job-model-j2-2026-11-11.jsonl",
+    "job-model-j3-2026-11-12.jsonl",
+    "job-model-j4-2026-11-13.jsonl",
+    "job-model-j5-quick-2026-11-19.jsonl",
+    "job-model-lora-quick2-2026-11-19.jsonl",
+];
+
+fn requires_chained_schema(ledger: &Path) -> bool {
+    let in_ledger_dir = ledger
+        .parent()
+        .and_then(|p| p.file_name())
+        .is_some_and(|n| n == "ledger");
+    if !in_ledger_dir {
+        return false;
+    }
+    let is_legacy = ledger
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| LEGACY_J_TRACK_LEDGERS.contains(&n));
+    if is_legacy {
+        return false;
+    }
+    match std::fs::metadata(ledger) {
+        Ok(m) => m.len() == 0,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+        Err(_) => false,
+    }
+}
+
 /// Append one line with O_APPEND and fsync.
 pub fn append_row(ledger: &Path, row: &Value) -> Result<(), String> {
+    if requires_chained_schema(ledger) {
+        let obj = row.as_object().ok_or_else(|| {
+            format!(
+                "{}: new ledger files require a JSON object with `protocol` and `prev_row_hash`",
+                ledger.display()
+            )
+        })?;
+        let has_protocol = obj.get("protocol").is_some_and(Value::is_object);
+        let has_prev_hash = obj
+            .get("prev_row_hash")
+            .is_some_and(|v| v.is_null() || v.is_string());
+        if !has_protocol || !has_prev_hash {
+            return Err(format!(
+                "{}: new ledger files under ledger/ require `protocol` (object) and `prev_row_hash` (null or string)",
+                ledger.display()
+            ));
+        }
+    }
     let mut f = std::fs::OpenOptions::new()
         .append(true)
         .open(ledger)

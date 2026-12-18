@@ -373,10 +373,10 @@ fn closure_report(
 ) -> (Value, Vec<&'static str>) {
     let n = parent.len();
     let mut best: Vec<&str> = initial.to_vec();
-    for i in 0..n {
+    for (i, &init) in initial.iter().enumerate().take(n) {
         let root = job_split::find(parent, i);
-        if job_split::rank(initial[i]) > job_split::rank(best[root]) {
-            best[root] = initial[i];
+        if job_split::rank(init) > job_split::rank(best[root]) {
+            best[root] = init;
         }
     }
     let mut cluster_split: BTreeMap<&str, u64> = BTreeMap::new();
