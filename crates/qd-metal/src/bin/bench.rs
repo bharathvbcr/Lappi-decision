@@ -31,30 +31,46 @@ use qd_metal::model::Model;
 use qd_metal::tokenizer::QwenTokenizer;
 use qd_metal::{MetalError, Result};
 
-const WARMUP: usize = 2;
-const ITERS: usize = 7;
+const WARMUP: usize = qd_metal::decision::DEFAULT_WARMUP;
+const ITERS: usize = qd_metal::decision::DEFAULT_ITERS;
 const DEFAULT_T: [usize; 3] = [1024, 2048, 8192];
-
-fn median(mut v: Vec<f64>) -> f64 {
-    v.sort_by(f64::total_cmp);
-    let n = v.len();
-    if n % 2 == 1 {
-        v[n / 2]
-    } else {
-        (v[n / 2 - 1] + v[n / 2]) / 2.0
-    }
-}
 
 fn run() -> Result<()> {
     let mut ts = Vec::new();
-    for a in std::env::args().skip(1) {
-        let t: usize = a
-            .parse()
-            .map_err(|_| MetalError::Input(format!("expected a token count, got {a:?}")))?;
-        if t == 0 {
-            return Err(MetalError::Input("T must be positive".into()));
+    let mut warmup = WARMUP;
+    let mut iters = ITERS;
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--warmup" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| MetalError::Input("--warmup needs a value".into()))?;
+                warmup = v
+                    .parse()
+                    .map_err(|_| MetalError::Input(format!("--warmup: {v:?} is not a count")))?;
+            }
+            "--iters" => {
+                let v = args
+                    .next()
+                    .ok_or_else(|| MetalError::Input("--iters needs a value".into()))?;
+                iters = v
+                    .parse()
+                    .map_err(|_| MetalError::Input(format!("--iters: {v:?} is not a count")))?;
+                if iters == 0 {
+                    return Err(MetalError::Input("--iters must be positive".into()));
+                }
+            }
+            _ => {
+                let t: usize = a
+                    .parse()
+                    .map_err(|_| MetalError::Input(format!("expected a token count, got {a:?}")))?;
+                if t == 0 {
+                    return Err(MetalError::Input("T must be positive".into()));
+                }
+                ts.push(t);
+            }
         }
-        ts.push(t);
     }
     if ts.is_empty() {
         ts = DEFAULT_T.to_vec();
@@ -74,9 +90,15 @@ fn run() -> Result<()> {
     println!("weights loaded in {:.1} s", t0.elapsed().as_secs_f64());
     let letters = tok.letter_ids().to_vec();
 
+    let nf =
+        qd_metal::decision::measure_noise_floor_ms(qd_metal::decision::DEFAULT_NOISE_FLOOR_SAMPLES);
     println!(
-        "{:>6} {:>12} {:>12} {:>10} {:>10} {:>12}",
-        "T", "median ms", "min ms", "tok/s", "launches", "state MB"
+        "host noise floor ({} samples): min {:.4} ms, median {:.4} ms, p95 {:.4} ms, iqr {:.4} ms",
+        nf.samples, nf.min_ms, nf.median_ms, nf.p95_ms, nf.iqr_ms
+    );
+    println!(
+        "{:>6} {:>10} {:>10} {:>10} {:>10} {:>19} {:>10} {:>10} {:>10}",
+        "T", "median ms", "min ms", "p95 ms", "iqr ms", "ci95 ms", "tok/s", "launches", "state MB"
     );
     for &t in &ts {
         let ids: Vec<u32> = base.iter().copied().cycle().take(t).collect();
@@ -96,24 +118,31 @@ fn run() -> Result<()> {
         rt.take_dispatch_count();
         let (_, state_bytes) = once()?;
         let launches = rt.take_dispatch_count();
-        for _ in 1..WARMUP {
+        for _ in 1..warmup {
             once()?;
         }
-        let mut samples = Vec::with_capacity(ITERS);
-        for _ in 0..ITERS {
+        let mut samples = Vec::with_capacity(iters);
+        for _ in 0..iters {
             samples.push(once()?.0);
         }
-        let min = samples.iter().copied().fold(f64::INFINITY, f64::min);
-        let med = median(samples);
+        let min = qd_metal::decision::min(&samples);
+        let med = qd_metal::decision::median(&samples);
+        let p95 = qd_metal::decision::p95(&samples);
+        let iqr = qd_metal::decision::iqr(&samples);
+        let (ci_lo, ci_hi) = qd_metal::decision::bootstrap_median_ci95(
+            &samples,
+            qd_metal::decision::DEFAULT_BOOTSTRAP_RESAMPLES,
+            0,
+        );
         println!(
-            "{t:>6} {med:>12.2} {min:>12.2} {:>10.0} {launches:>10} {:>12.1}",
+            "{t:>6} {med:>10.2} {min:>10.2} {p95:>10.2} {iqr:>10.2} [{ci_lo:>7.2}, {ci_hi:>7.2}] {:>10.0} {launches:>10} {:>10.1}",
             t as f64 / med * 1e3,
             state_bytes as f64 / 1e6
         );
     }
     println!(
         "timed: embed gather + {} layers (state kept) + final norm + 17 answer rows at the last \
-         position; median of {ITERS} after {WARMUP} warm-up",
+         position; median of {iters} after {warmup} warm-up",
         model.config().n_layers()
     );
     Ok(())

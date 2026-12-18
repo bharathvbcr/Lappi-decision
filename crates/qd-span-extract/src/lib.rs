@@ -24,6 +24,7 @@ pub mod heads;
 pub mod plan;
 pub mod posting;
 pub mod posting_arm;
+pub mod precision;
 pub mod ready;
 
 #[cfg(target_os = "macos")]
