@@ -6,10 +6,13 @@
 
 pub mod base_fresh;
 pub mod cite;
+pub mod gate_run;
+pub mod model_config;
 pub mod parity_judge;
 pub mod pin;
 pub mod pool_policy;
 pub mod prereg_bind;
 pub mod release_check;
+pub mod shard_hash;
 pub mod train_data;
 pub mod tristate;

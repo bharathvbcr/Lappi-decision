@@ -179,6 +179,92 @@ fn refuse_unknown_keys(
     Ok(())
 }
 
+const MOE_NUMERIC_KEYS: [&str; 5] = [
+    "num_experts",
+    "num_experts_per_tok",
+    "moe_intermediate_size",
+    "decoder_sparse_step",
+    "num_local_experts",
+];
+
+fn has_moe_marker(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("moe") || lower.contains("sparse")
+}
+
+fn check_qwen35_scope(obj: &serde_json::Map<String, Value>, scope: &str) -> Result<()> {
+    for key in MOE_NUMERIC_KEYS {
+        if let Some(val) = obj.get(key) {
+            let is_absent_or_zero = matches!(val, Value::Null)
+                || matches!(val, Value::Number(n) if n.as_u64() == Some(0));
+            if !is_absent_or_zero {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}{key}={val}): native Rust \
+                     Metal export and serving support only dense Qwen3.5 checkpoints, not MoE \
+                     or sparse models"
+                )));
+            }
+        }
+    }
+    if let Some(mt) = obj.get("model_type") {
+        match mt.as_str() {
+            Some("qwen3_5" | "qwen3_5_text") => {}
+            Some(other) => {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}model_type={other:?}): native \
+                     Rust Metal export and serving support only Qwen3.5 checkpoints \
+                     (qwen3_5 / qwen3_5_text)"
+                )));
+            }
+            None => {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}model_type={mt}): expected \
+                     qwen3_5 or qwen3_5_text"
+                )));
+            }
+        }
+    }
+    if let Some(archs) = obj.get("architectures") {
+        let items = archs.as_array().ok_or_else(|| {
+            config_err(format!(
+                "unsupported model architecture family ({scope}architectures={archs} is not an array)"
+            ))
+        })?;
+        for (i, item) in items.iter().enumerate() {
+            let name = item.as_str().ok_or_else(|| {
+                config_err(format!(
+                    "unsupported model architecture family ({scope}architectures[{i}]={item} is not a string)"
+                ))
+            })?;
+            if has_moe_marker(name) || !name.starts_with("Qwen3_5") {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}architectures[{i}]={name:?}): \
+                     native Rust Metal export and serving support only Qwen3.5 checkpoints"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify that `config.json` describes a dense Qwen3.5 checkpoint (refusing dense Qwen 3, MoE,
+/// and other unsupported model families with an explicit message).
+pub fn require_qwen35_config_json(text: &str) -> Result<()> {
+    let root: Value = serde_json::from_str(text)
+        .map_err(|e| config_err(format!("config.json is not JSON: {e}")))?;
+    let tc = root.get("text_config").unwrap_or(&root);
+    let Some(root_obj) = root.as_object() else {
+        return Err(config_err("text_config is not an object"));
+    };
+    let Some(tc_obj) = tc.as_object() else {
+        return Err(config_err("text_config is not an object"));
+    };
+    check_qwen35_scope(root_obj, "")?;
+    if !std::ptr::eq(root_obj, tc_obj) {
+        check_qwen35_scope(tc_obj, "text_config.")?;
+    }
+    Ok(())
+}
 fn positive(tc: &Value, key: &str) -> Result<usize> {
     let v = tc
         .get(key)
@@ -225,12 +311,12 @@ impl Layout {
         let has_wrapper = root_obj.contains_key("text_config");
         let (tc, tc_obj, tower_prefix, where_) = if has_wrapper {
             refuse_unknown_keys(root_obj, QWEN_ROOT_READ, QWEN_ROOT_INERT, "config")?;
-            if let Some(mt) = root_obj.get("model_type") {
-                if mt.as_str() != Some("qwen3_5") {
-                    return Err(config_err(format!(
-                        "config.model_type is {mt}; expected \"qwen3_5\" with a text_config"
-                    )));
-                }
+            if let Some(mt) = root_obj.get("model_type")
+                && mt.as_str() != Some("qwen3_5")
+            {
+                return Err(config_err(format!(
+                    "config.model_type is {mt}; expected \"qwen3_5\" with a text_config"
+                )));
             }
             let tc = &root_obj["text_config"];
             let tc_obj = tc
@@ -269,19 +355,19 @@ impl Layout {
         };
 
         // Fixed semantic checks
-        if let Some(bias) = tc_obj.get("attention_bias") {
-            if bias.as_bool() != Some(false) {
-                return Err(config_err(format!(
-                    "text_config.attention_bias is {bias}; the loader's layout needs false (no bias tensors)"
-                )));
-            }
+        if let Some(bias) = tc_obj.get("attention_bias")
+            && bias.as_bool() != Some(false)
+        {
+            return Err(config_err(format!(
+                "text_config.attention_bias is {bias}; the loader's layout needs false (no bias tensors)"
+            )));
         }
-        if let Some(sw) = tc_obj.get("use_sliding_window") {
-            if sw.as_bool() != Some(false) {
-                return Err(config_err(format!(
-                    "{where_}.use_sliding_window is {sw}; sliding window attention is not implemented"
-                )));
-            }
+        if let Some(sw) = tc_obj.get("use_sliding_window")
+            && sw.as_bool() != Some(false)
+        {
+            return Err(config_err(format!(
+                "{where_}.use_sliding_window is {sw}; sliding window attention is not implemented"
+            )));
         }
         if let Some(sw) = tc_obj.get("sliding_window") {
             let allowed_inert = is_qwen3_dense
@@ -292,12 +378,12 @@ impl Layout {
                 )));
             }
         }
-        if let Some(rs) = tc_obj.get("rope_scaling") {
-            if !rs.is_null() {
-                return Err(config_err(format!(
-                    "{where_}.rope_scaling is {rs}; only plain RoPE is implemented"
-                )));
-            }
+        if let Some(rs) = tc_obj.get("rope_scaling")
+            && !rs.is_null()
+        {
+            return Err(config_err(format!(
+                "{where_}.rope_scaling is {rs}; only plain RoPE is implemented"
+            )));
         }
         let mlp_only = tc_obj
             .get("mlp_only_layers")
@@ -647,6 +733,38 @@ pub(crate) mod tests {
         ];
         for (json, needle) in cases {
             let err = Layout::from_config_json(&json).unwrap_err();
+            assert_eq!(err.kind, RefusalKind::Config);
+            assert!(
+                err.detail.contains(needle),
+                "expected {needle:?} in {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn require_qwen35_config_json_refuses_qwen3_and_moe() {
+        assert!(require_qwen35_config_json(QWEN35_2B).is_ok());
+        let cases: Vec<(String, &str)> = vec![
+            (QWEN3_8B.to_string(), "supports only Qwen3.5"),
+            (
+                serde_json::json!({
+                    "architectures": ["Qwen3MoeForCausalLM"],
+                    "model_type": "qwen3_moe",
+                    "num_experts": 128,
+                    "num_experts_per_tok": 8
+                })
+                .to_string(),
+                "MoE",
+            ),
+            (
+                with(|v| {
+                    v["text_config"]["num_experts"] = 64.into();
+                }),
+                "MoE",
+            ),
+        ];
+        for (json, needle) in cases {
+            let err = require_qwen35_config_json(&json).unwrap_err();
             assert_eq!(err.kind, RefusalKind::Config);
             assert!(
                 err.detail.contains(needle),

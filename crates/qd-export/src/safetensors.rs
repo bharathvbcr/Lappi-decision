@@ -140,6 +140,8 @@ pub struct SafeTensorsFile {
     file: File,
     len: u64,
     tensors: BTreeMap<String, TensorInfo>,
+    /// The header's `__metadata__` string entries (a non-string value is not kept).
+    metadata: BTreeMap<String, String>,
 }
 
 fn bad(path: &Path, msg: impl std::fmt::Display) -> Refusal {
@@ -179,12 +181,14 @@ impl SafeTensorsFile {
         let mut header = vec![0u8; usize::try_from(header_len).map_err(|e| bad(path, e))?];
         file.read_exact_at(&mut header, 8)
             .map_err(|e| Refusal::io(path, e))?;
-        let tensors = parse_header(&header, data_start, len).map_err(|m| bad(path, m))?;
+        let (tensors, metadata) =
+            parse_header(&header, data_start, len).map_err(|m| bad(path, m))?;
         Ok(Self {
             path: path.to_path_buf(),
             file,
             len,
             tensors,
+            metadata,
         })
     }
 
@@ -202,6 +206,11 @@ impl SafeTensorsFile {
 
     pub fn tensors(&self) -> &BTreeMap<String, TensorInfo> {
         &self.tensors
+    }
+
+    /// The header's `__metadata__` string entries, by key.
+    pub fn metadata(&self) -> &BTreeMap<String, String> {
+        &self.metadata
     }
 
     /// `dst.len()` bytes of `info`'s data, starting `offset` bytes into the tensor.
@@ -309,11 +318,14 @@ fn require_coverage(
     Ok(())
 }
 
+/// A header's tensors and its `__metadata__` string entries.
+type ParsedHeader = (BTreeMap<String, TensorInfo>, BTreeMap<String, String>);
+
 fn parse_header(
     header: &[u8],
     data_start: u64,
     file_len: u64,
-) -> std::result::Result<BTreeMap<String, TensorInfo>, String> {
+) -> std::result::Result<ParsedHeader, String> {
     let root: Value =
         serde_json::from_slice(header).map_err(|e| format!("header is not JSON: {e}"))?;
     // Before the object check, so a duplicate key nested in a non-object fails the same way
@@ -322,8 +334,16 @@ fn parse_header(
     let obj = root.as_object().ok_or("header is not a JSON object")?;
     let data_len = file_len - data_start;
     let mut tensors = BTreeMap::new();
+    let mut metadata = BTreeMap::new();
     for (name, entry) in obj {
         if name == "__metadata__" {
+            if let Some(m) = entry.as_object() {
+                for (k, v) in m {
+                    if let Some(s) = v.as_str() {
+                        metadata.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
             continue;
         }
         let dtype_s = entry
@@ -390,7 +410,7 @@ fn parse_header(
         );
     }
     require_coverage(&tensors, data_start, file_len)?;
-    Ok(tensors)
+    Ok((tensors, metadata))
 }
 
 // ------------------------------------------------------------------ writer ---

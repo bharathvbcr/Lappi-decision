@@ -48,7 +48,7 @@ use qd_train::run_control::{MonotonicClock, WallClockCap};
 use qd_train::schedule::LrSchedule;
 use qd_train::step::StepProvider;
 use qd_train::trainer::{
-    Hooks, HostParams, Termination, TrainConfig, TrainError, TrainResult, train,
+    Hooks, HostParams, LappiTrainConfig, Termination, TrainError, TrainResult, train,
 };
 use qd_train_metal::args::{Operands, Preflight};
 use qd_train_metal::provider;
@@ -133,7 +133,7 @@ fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError
     .unwrap();
     let mut o: LetterSpanObjective<RealBatch, HostSpanHead> =
         LetterSpanObjective::new(HostSpanHead::new(init_head()).unwrap(), 1.0).unwrap();
-    let cfg = TrainConfig {
+    let cfg = LappiTrainConfig {
         schedule: LrSchedule::real_ft(1e-5, 20).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,
