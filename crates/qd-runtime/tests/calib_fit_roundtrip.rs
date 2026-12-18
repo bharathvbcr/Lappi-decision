@@ -527,6 +527,7 @@ fn per_family_entries_resolve_independently_and_abstain_all_abstains_100pct() {
             Ok(Logits {
                 kind: query.kind,
                 values: self.logits.clone(),
+                final_hidden_row: None,
             })
         }
         fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
