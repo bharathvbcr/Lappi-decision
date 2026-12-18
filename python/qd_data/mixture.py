@@ -72,6 +72,7 @@ from .defect_class import (
     NOUL_ROUTE_KEY,
     SPAN_SLOT,
     DefectRow,
+    strip_diff_markers_for_span,
 )
 from .errors import LicenceRefused, QdRefusal
 from .licences import admit_licence, classify
@@ -722,7 +723,12 @@ def rewrite_squad(
 
 
 def rewrite_defect_class(
-    raw: DefectRow, *, family_id: str, index: int, config: DataConfig
+    raw: DefectRow,
+    *,
+    family_id: str,
+    index: int,
+    config: DataConfig,
+    strip_span_diff_markers: bool = False,
 ) -> DataRow:
     """One qd-mutate example: which class of change, and which lines it touched.
 
@@ -774,12 +780,15 @@ def rewrite_defect_class(
     # The final newline is dropped so the context does not end on an empty line that is
     # a span candidate pointing at nothing; every earlier line keeps its number.
     body = raw.diff[:-1] if raw.diff.endswith("\n") else raw.diff
+    effective_span = raw.diff_span
+    if strip_span_diff_markers:
+        body, effective_span = strip_diff_markers_for_span(body, effective_span)
     context = header + body
 
-    if raw.diff_span is None:
+    if effective_span is None:
         span_gold = GoldAnswer(slot_name=SPAN_SLOT, value=None, is_noul=True)
     else:
-        start, end = raw.diff_span
+        start, end = effective_span
         span_gold = GoldAnswer(
             slot_name=SPAN_SLOT,
             value=(start + CONTEXT_HEADER_LINES, end + CONTEXT_HEADER_LINES),

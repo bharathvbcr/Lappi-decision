@@ -38,9 +38,10 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, ValueEnum};
 use qd_runtime::calibration::{CalibrationEntry, CalibrationTable};
 use qd_runtime::calibration_fit::{
-    DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION, ECE_BINS, ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit,
-    LetterRows, RowScore, SpanRows, SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO,
-    ece_state, fit_entry, fit_span_entry, score_rows, score_span_rows, summarise_spans,
+    CalibratorKind, ConformalKind, DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION, ECE_BINS,
+    ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit, FitOptions, LetterRows, RowScore, SpanRows,
+    SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO, ece_state,
+    fit_entry_with_options, fit_span_entry, score_rows, score_span_rows, summarise_spans,
     temperature_only,
 };
 use qd_runtime::schema::{
@@ -87,6 +88,38 @@ impl Population {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliCalibrator {
+    Temperature,
+    Platt,
+    IsotonicPava,
+}
+
+impl From<CliCalibrator> for CalibratorKind {
+    fn from(v: CliCalibrator) -> Self {
+        match v {
+            CliCalibrator::Temperature => CalibratorKind::Temperature,
+            CliCalibrator::Platt => CalibratorKind::Platt,
+            CliCalibrator::IsotonicPava => CalibratorKind::IsotonicPava,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliConformalMode {
+    Split,
+    Adaptive,
+}
+
+impl From<CliConformalMode> for ConformalKind {
+    fn from(v: CliConformalMode) -> Self {
+        match v {
+            CliConformalMode::Split => ConformalKind::Split,
+            CliConformalMode::Adaptive => ConformalKind::Adaptive,
+        }
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(about = "Fit the runtime's calibration table from --verdicts-out files")]
 struct Args {
@@ -109,6 +142,18 @@ struct Args {
     /// Retained-set precision the fitted `noul_margin` must reach.
     #[arg(long, default_value_t = DEFAULT_TARGET_PRECISION)]
     target_precision: f64,
+    /// Post-hoc calibrator mode (`temperature`, `platt`, or `isotonic-pava`).
+    #[arg(long, value_enum, default_value_t = CliCalibrator::Temperature)]
+    calibrator: CliCalibrator,
+    /// Conformal set mode (`split` or `adaptive`).
+    #[arg(long, value_enum, default_value_t = CliConformalMode::Split)]
+    conformal_mode: CliConformalMode,
+    /// Fit dual thresholds (`t_low`, `t_high`) on calibrated top-1 probabilities.
+    #[arg(long, default_value_t = false)]
+    fit_dual_thresholds: bool,
+    /// Optional per-class precision target (e.g. 0.90 or 0.80) for `class_thresholds`.
+    #[arg(long)]
+    class_precision_target: Option<f64>,
     /// Output directory, created by this run; refused if it exists. Written whole or not at all.
     #[arg(long)]
     out_dir: PathBuf,
@@ -677,7 +722,7 @@ fn fit_spans(
                 fit_span_entry(&rows, alpha, target_precision).map_err(|e| format!("span: {e}"))?;
             let e = fit.entry();
             for (i, s) in score_span_rows(&rows, &e)?.into_iter().enumerate() {
-                scored[i] = Some((s, e));
+                scored[i] = Some((s, e.clone()));
             }
             report["fit"] = fit_json(&fit);
             report["scored"] = summarise_spans(&scored, "in_sample")?;
@@ -715,16 +760,16 @@ fn fit_spans(
             // Every row scored with the parameters of the fold it was not fitted on.
             for fold in [Fold::A, Fold::B] {
                 let other = match fold.other() {
-                    Fold::A => out.fold_a,
-                    Fold::B => out.fold_b,
+                    Fold::A => out.fold_a.as_ref(),
+                    Fold::B => out.fold_b.as_ref(),
                 };
                 let Some(e) = other else { continue };
                 let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
-                for (k, s) in score_span_rows(&rows.subset(&idx)?, &e)?
+                for (k, s) in score_span_rows(&rows.subset(&idx)?, e)?
                     .into_iter()
                     .enumerate()
                 {
-                    scored[idx[k]] = Some((s, e));
+                    scored[idx[k]] = Some((s, e.clone()));
                 }
             }
             report["folds"] = Value::Object(folds_json);
@@ -890,18 +935,26 @@ fn run(args: &Args) -> Result<Outputs> {
             "ece_before": ece_before.to_json(),
         });
 
+        let fit_opts = FitOptions {
+            calibrator: args.calibrator.into(),
+            conformal: args.conformal_mode.into(),
+            fit_dual_thresholds: args.fit_dual_thresholds,
+            class_precision_target: args.class_precision_target,
+            ..FitOptions::default()
+        };
         let mut scored: Vec<Option<(RowScore, CalibrationEntry)>> = vec![None; g.rows.len()];
         match split_key {
             None => {
-                let fit = fit_entry(&g.rows, args.alpha, args.target_precision)
-                    .map_err(|e| format!("{key}: {e}"))?;
-                let e = fit.entry();
-                table_all = table_all.with_letters(g.kind, width, e);
+                let ext =
+                    fit_entry_with_options(&g.rows, args.alpha, args.target_precision, &fit_opts)
+                        .map_err(|e| format!("{key}: {e}"))?;
+                let e = ext.entry.clone();
+                table_all = table_all.with_letters(g.kind, width, e.clone());
                 fitted_keys.entry("all").or_default().push(key.clone());
                 for (i, s) in score_rows(&g.rows, &e)?.into_iter().enumerate() {
-                    scored[i] = Some((s, e));
+                    scored[i] = Some((s, e.clone()));
                 }
-                entry["fit"] = fit_json(&fit);
+                entry["fit"] = fit_json(&ext.base);
                 entry["scored"] = summarise(&scored, noul_row, "in_sample")?;
                 for (i, line) in g.lines.iter().enumerate() {
                     let v = row_line(line, &key, None, Some("all"), scored[i].as_ref());
@@ -911,7 +964,7 @@ fn run(args: &Args) -> Result<Outputs> {
             }
             Some(split) => {
                 let folds: Vec<Fold> = g.lines.iter().map(|l| fold_of(split, &l.row_id)).collect();
-                let mut fits: BTreeMap<&str, Option<EntryFit>> = BTreeMap::new();
+                let mut fits: BTreeMap<&str, Option<CalibrationEntry>> = BTreeMap::new();
                 let mut folds_json = serde_json::Map::new();
                 for fold in [Fold::A, Fold::B] {
                     let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
@@ -919,7 +972,7 @@ fn run(args: &Args) -> Result<Outputs> {
                         Fold::A => fold_rows_a += idx.len(),
                         Fold::B => fold_rows_b += idx.len(),
                     }
-                    let fit = if idx.is_empty() {
+                    let fitted_entry = if idx.is_empty() {
                         folds_json.insert(
                             fold.as_str().to_string(),
                             json!({"n": 0, "fitted": false,
@@ -927,10 +980,14 @@ fn run(args: &Args) -> Result<Outputs> {
                         );
                         None
                     } else {
-                        let fit =
-                            fit_entry(&g.rows.subset(&idx)?, args.alpha, args.target_precision)
-                                .map_err(|e| format!("{key} fold {}: {e}", fold.as_str()))?;
-                        let mut body = fit_json(&fit);
+                        let ext = fit_entry_with_options(
+                            &g.rows.subset(&idx)?,
+                            args.alpha,
+                            args.target_precision,
+                            &fit_opts,
+                        )
+                        .map_err(|e| format!("{key} fold {}: {e}", fold.as_str()))?;
+                        let mut body = fit_json(&ext.base);
                         body["fitted"] = json!(true);
                         folds_json.insert(fold.as_str().to_string(), body);
                         let (table, name) = match fold {
@@ -940,25 +997,24 @@ fn run(args: &Args) -> Result<Outputs> {
                         *table = std::mem::replace(table, CalibrationTable::new("")).with_letters(
                             g.kind,
                             width,
-                            fit.entry(),
+                            ext.entry.clone(),
                         );
                         fitted_keys.entry(name).or_default().push(key.clone());
-                        Some(fit)
+                        Some(ext.entry)
                     };
-                    fits.insert(fold.as_str(), fit);
+                    fits.insert(fold.as_str(), fitted_entry);
                 }
                 // Every row scored with the parameters of the fold it was not fitted on.
                 for fold in [Fold::A, Fold::B] {
-                    let Some(Some(other)) = fits.get(fold.other().as_str()) else {
+                    let Some(Some(e)) = fits.get(fold.other().as_str()) else {
                         continue;
                     };
-                    let e = other.entry();
                     let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
-                    for (k, s) in score_rows(&g.rows.subset(&idx)?, &e)?
+                    for (k, s) in score_rows(&g.rows.subset(&idx)?, e)?
                         .into_iter()
                         .enumerate()
                     {
-                        scored[idx[k]] = Some((s, e));
+                        scored[idx[k]] = Some((s, e.clone()));
                     }
                 }
                 entry["folds"] = Value::Object(folds_json);
@@ -993,20 +1049,21 @@ fn run(args: &Args) -> Result<Outputs> {
     if let Some(fit) = &span_fit {
         row_lines.extend_from_slice(&fit.rows);
         for (table, entry) in [
-            (&mut table_all, fit.all),
-            (&mut table_a, fit.fold_a),
-            (&mut table_b, fit.fold_b),
+            (&mut table_all, fit.all.as_ref()),
+            (&mut table_a, fit.fold_a.as_ref()),
+            (&mut table_b, fit.fold_b.as_ref()),
         ] {
             if let Some(entry) = entry {
-                *table = std::mem::replace(table, CalibrationTable::new("")).with_span(entry);
+                *table =
+                    std::mem::replace(table, CalibrationTable::new("")).with_span(entry.clone());
             }
         }
     }
     let span_in = |fitted_on: &str| -> &'static str {
         let entry = span_fit.as_ref().and_then(|f| match fitted_on {
-            "all" => f.all,
-            "fold-a" => f.fold_a,
-            _ => f.fold_b,
+            "all" => f.all.as_ref(),
+            "fold-a" => f.fold_a.as_ref(),
+            _ => f.fold_b.as_ref(),
         });
         if entry.is_some() {
             "fitted"

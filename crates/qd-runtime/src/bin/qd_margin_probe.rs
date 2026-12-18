@@ -111,11 +111,7 @@ fn logits_of(line: &Value, key: &str, what: &str) -> Result<Vec<f32>> {
 
 /// The runtime's margin for these logits at temperature 1: `calibrate`, nothing re-derived.
 fn margin(logits: &[f32], what: &str) -> Result<f64> {
-    let entry = CalibrationEntry {
-        temperature: 1.0,
-        conformal_quantile: 1.0,
-        noul_margin: 0.0,
-    };
+    let entry = CalibrationEntry::new(1.0, 1.0, 0.0);
     calibrate(what, logits, &entry)
         .map(|c| c.margin)
         .map_err(|e| format!("{what}: {e}"))

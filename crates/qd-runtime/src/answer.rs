@@ -240,7 +240,10 @@ pub fn answer(
             }
             .into());
         }
-        let entry = *ctx.calibration.lookup(spec.name(), spec.kind(), rows)?;
+        let entry = ctx
+            .calibration
+            .lookup(spec.name(), spec.kind(), rows)?
+            .clone();
         plans.push(SlotPlan {
             spec,
             render: slot_render,
@@ -369,14 +372,11 @@ fn job_choice_answer(
         }
         .into());
     }
-    let entry = CalibrationEntry {
-        temperature: 1.0,
-        conformal_quantile: plan.entry.conformal_quantile,
-        noul_margin: plan.entry.noul_margin,
-    };
+    let mut entry = plan.entry.clone();
+    entry.temperature = 1.0;
     let cal = calibrate(name, &score.logits, &entry)?;
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row || cal.should_abstain {
         return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
     }
     let value = options
@@ -452,7 +452,7 @@ fn answer_generic(
                 }
                 .into());
             };
-            if first_value != second_value || cal.margin < plan.entry.noul_margin {
+            if first_value != second_value || cal.should_abstain {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
 
@@ -483,7 +483,7 @@ fn answer_generic(
             let cal = calibrate(name, &logits.values, &plan.entry)?;
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-            if cal.top == noul_row || cal.margin < plan.entry.noul_margin {
+            if cal.top == noul_row || cal.should_abstain {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {
@@ -541,7 +541,7 @@ fn answer_generic(
                 // abstains rather than being silently reordered into a plausible-looking answer.
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
-            if score < plan.entry.noul_margin {
+            if score < plan.entry.noul_margin || start.should_abstain || end.should_abstain {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             Ok((
@@ -599,7 +599,7 @@ fn answer_registered(
 
     let cal = calibrate(name, &logits.values, &plan.entry)?;
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row || cal.should_abstain {
         return Ok(SlotAnswer::abstained(cal.margin, false));
     }
     match plan.spec {

@@ -56,7 +56,7 @@ DEVICE: Final[str] = "mps"
 DTYPE: Final[str] = "bf16"
 #: Bounds: a rows file cannot exhaust memory before a refusal, and a forward cannot run unbounded.
 MAX_EVAL_ROWS: Final[int] = 100_000
-MAX_CAP_S: Final[float] = 4 * 3600.0
+MAX_CAP_S: Final[float] = 12 * 3600.0
 DEFAULT_CAP_S: Final[float] = 2 * 3600.0
 OUT_FILES: Final[tuple[str, ...]] = ("logits.f32", "index.json", "env.json")
 
@@ -94,6 +94,92 @@ class ScoreConfig:
     seed: int
     out: Path
     wall_clock_cap_s: float = DEFAULT_CAP_S
+    shard_index: int = 0
+    shard_count: int = 1
+
+
+def select_shard_rows(
+    rows: Sequence[EvalRow], shard_index: int, shard_count: int
+) -> tuple[EvalRow, ...]:
+    """Partition `rows` into `shard_count` contiguous chunks and return chunk `shard_index`."""
+    if shard_count < 1 or not (0 <= shard_index < shard_count):
+        raise ScoreRefusal(
+            f"invalid shard specification: shard_index={shard_index}, shard_count={shard_count}"
+        )
+    if shard_count == 1:
+        return tuple(rows)
+    n = len(rows)
+    base, rem = divmod(n, shard_count)
+    start = shard_index * base + min(shard_index, rem)
+    end = start + base + (1 if shard_index < rem else 0)
+    return tuple(rows[start:end])
+
+
+def merge_shard_outputs(shard_dirs: Sequence[Path], out_dir: Path) -> dict[str, Any]:
+    """Losslessly merge sharded `logits.f32` + `index.json` outputs into a single result dir."""
+    import numpy as np
+
+    if not shard_dirs:
+        raise ScoreRefusal("merge_shard_outputs requires at least one shard directory")
+    require_held_out_path(*shard_dirs, out_dir)
+    for name in OUT_FILES:
+        if os.path.lexists(out_dir / name):
+            raise ScoreRefusal(f"{out_dir / name} already exists: refusing to overwrite a result")
+
+    indices: list[dict[str, Any]] = []
+    arrays: list[np.ndarray] = []
+    for d in shard_dirs:
+        idx = json.loads((d / "index.json").read_text(encoding="utf-8"))
+        kmax = int(idx["kmax"])
+        n = int(idx["n"])
+        arr = np.fromfile(d / "logits.f32", dtype="<f4").reshape(n, kmax)
+        indices.append(idx)
+        arrays.append(arr)
+
+    first = indices[0]
+    for idx in indices[1:]:
+        for key in (
+            "format",
+            "kmax",
+            "rows_manifest_sha256",
+            "adapter_sha256",
+            "seed",
+            "dtype",
+            "device",
+        ):
+            if idx[key] != first[key]:
+                raise ScoreRefusal(f"shard mismatch on {key}: {idx[key]!r} != {first[key]!r}")
+
+    merged_logits = np.concatenate(arrays, axis=0)
+    merged_ordinals = [o for idx in indices for o in idx["ordinals"]]
+    merged_k = [k for idx in indices for k in idx["k"]]
+    merged_slots = [s for idx in indices for s in idx["slots"]]
+    if merged_ordinals != list(range(len(merged_ordinals))):
+        raise ScoreRefusal("merged shard ordinals are not contiguous 0..N-1")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "logits.f32"
+    merged_logits.astype("<f4").tofile(path)
+    merged_index = {
+        "format": first["format"],
+        "n": len(merged_ordinals),
+        "kmax": int(first["kmax"]),
+        "k": merged_k,
+        "slots": merged_slots,
+        "ordinals": merged_ordinals,
+        "rows_manifest_sha256": first["rows_manifest_sha256"],
+        "adapter_sha256": first["adapter_sha256"],
+        "seed": first["seed"],
+        "dtype": first["dtype"],
+        "device": first["device"],
+        "forward_wall_s": sum(float(idx["forward_wall_s"]) for idx in indices),
+        "merged_shards": len(shard_dirs),
+    }
+    (out_dir / "index.json").write_text(json.dumps(merged_index, sort_keys=True), encoding="utf-8")
+    (out_dir / "env.json").write_text(
+        (shard_dirs[0] / "env.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    return {**merged_index, "logits_sha256": drv.file_sha256(path)}
 
 
 def require_held_out_path(*paths: Path) -> None:
@@ -328,7 +414,11 @@ def run_score(
         if os.path.lexists(cfg.out / name):
             raise ScoreRefusal(f"{cfg.out / name} already exists: refusing to overwrite a result")
     drv.check_base(cfg.base, adm.manifest["pins"]["base_safetensors_sha256"])
-    rows = adm.rows
+    rows = select_shard_rows(adm.rows, cfg.shard_index, cfg.shard_count)
+    if not rows:
+        raise ScoreRefusal(
+            f"shard {cfg.shard_index}/{cfg.shard_count} selected 0 rows"
+        )
     budget = reg.batch_tokens
     widest = max(len(r.ids) for r in rows)
     if widest > budget:
@@ -383,6 +473,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--wall-clock-cap-s", type=float, default=DEFAULT_CAP_S)
+    p.add_argument("--shard-index", type=int, default=0)
+    p.add_argument("--shard-count", type=int, default=1)
     return p.parse_args(argv)
 
 
@@ -399,6 +491,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seed=args.seed,
                 out=args.out,
                 wall_clock_cap_s=args.wall_clock_cap_s,
+                shard_index=args.shard_index,
+                shard_count=args.shard_count,
             ),
             device=DEVICE,
             dtype=DTYPE,
