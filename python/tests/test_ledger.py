@@ -33,7 +33,9 @@ from qd_train.ledger import (
     LedgerRow,
     Protocol,
     RunRecorder,
+    classify_ledger,
     find_forks,
+    validate_jtrack_ledger,
     verify_no_fork,
 )
 from qd_train.tristate import NotRun, Ran, aggregate, parse_tristate
@@ -1586,10 +1588,15 @@ def test_the_repositorys_own_ledgers_are_checked_not_assumed() -> None:
     ledger_dir = REPO / "ledger"
     paths = sorted(ledger_dir.glob("*.jsonl"))
     assert len(paths) >= 2, f"expected at least two ledger files in {ledger_dir}, got {paths}"
+    chain_paths: list[Path] = []
     for path in paths:
-        Ledger(path).verify_chain()
+        if classify_ledger(path) == "jtrack":
+            validate_jtrack_ledger(path)
+        else:
+            Ledger(path).verify_chain()
+            chain_paths.append(path)
 
-    forks = find_forks(paths)
+    forks = find_forks(chain_paths)
     diverged = [f.describe() for f in forks if not f.is_root]
     unknown = [d for d in diverged if not any(f"after {p}" in d for p in known)]
     assert not unknown and len(diverged) == len(known), (

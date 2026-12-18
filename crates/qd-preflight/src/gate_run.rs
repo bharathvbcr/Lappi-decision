@@ -35,6 +35,32 @@ pub const PORTABLE_CRATES: &[&str] = &[
 /// and checked by `clippy --lib --bins` and `fmt`.
 pub const PORTABLE_TEST_CRATES: &[&str] = &["qd-lang", "qd-preflight"];
 
+/// Portable Python test modules that are self-contained on Linux CI (no macOS-only
+/// `tools/mac_heavy.sh` / BSD `stat` dependencies, no sibling `../ojas` checkouts, and no
+/// multi-minute release Rust builds). `Profile::Local` runs the entire `python/tests` suite.
+pub const PORTABLE_PYTEST_TARGETS: &[&str] = &[
+    "python/tests/test_artifacts.py",
+    "python/tests/test_cargo_workspace_exclude.py",
+    "python/tests/test_conftest_binaries.py",
+    "python/tests/test_declared_dependencies.py",
+    "python/tests/test_fmt_gate.py",
+    "python/tests/test_ledger.py",
+    "python/tests/test_ledger_provenance.py",
+    "python/tests/test_ledger_row_schema.py",
+    "python/tests/test_lint_gate.py",
+    "python/tests/test_pin_gate.py",
+    "python/tests/test_preflight_targets.py",
+    "python/tests/test_qd_python_resolver_pinned.py",
+    "python/tests/test_release_check_flags_wiring.py",
+    "python/tests/test_release_replay_flow.py",
+    "python/tests/test_shards.py",
+    "python/tests/test_torch_free_collection.py",
+    "python/tests/test_wire_answer_parser.py",
+    "python/tests/test_wire_contract_matches_rust.py",
+    "python/tests/test_wire_gap_pins.py",
+    "python/tests/test_wire_schema.py",
+];
+
 /// Portable crates for `rustfmt --check` (includes `qd-export`, which is portable for formatting).
 pub const PORTABLE_FMT_CRATES: &[&str] = &[
     "qd-export",
@@ -541,10 +567,18 @@ fn run_pytest(cfg: &RunConfig) -> (GateStatus, u8, String) {
     }
     let mut cmd = Command::new(&cfg.py);
     cmd.env("PYTHONDONTWRITEBYTECODE", "1")
-        .args(["-m", "pytest"])
-        .arg(cfg.repo.join("python/tests"))
-        .arg("-o")
-        .arg("addopts=");
+        .args(["-m", "pytest"]);
+    match cfg.profile {
+        Profile::Ci => {
+            for target in PORTABLE_PYTEST_TARGETS {
+                cmd.arg(cfg.repo.join(target));
+            }
+        }
+        Profile::Local => {
+            cmd.arg(cfg.repo.join("python/tests"));
+        }
+    }
+    cmd.arg("-o").arg("addopts=");
     for arg in &cfg.extra_pytest_args {
         cmd.arg(arg);
     }
@@ -909,6 +943,23 @@ mod tests {
         let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap();
         assert_eq!(parsed["overall"], "NotRun");
         assert_eq!(parsed["exit_code"], 3);
+    }
+
+    #[test]
+    fn portable_pytest_targets_all_exist() {
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("repo root");
+        assert!(!PORTABLE_PYTEST_TARGETS.is_empty());
+        for rel in PORTABLE_PYTEST_TARGETS {
+            let full = repo.join(rel);
+            assert!(
+                full.is_file(),
+                "PORTABLE_PYTEST_TARGETS entry does not exist: {}",
+                full.display()
+            );
+        }
     }
 
     #[test]
