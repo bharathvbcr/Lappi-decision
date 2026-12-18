@@ -320,7 +320,8 @@ fn the_threaded_closure_equals_the_single_thread_implementation_it_replaced() {
         let rows = mixed_pool(&loaded.salt, n);
         let owners: HashSet<String> = ["k17".to_string(), "k33".to_string()].into();
         let want = reference_assign(&freeze, 20260919, &owners, &rows).unwrap();
-        let got = assign(&freeze, 20260919, &owners, &rows).unwrap();
+        let got =
+            assign_with_mode(&freeze, 20260919, &owners, &rows, DedupeMode::LegacyV0).unwrap();
         assert_eq!(splits(&got), want, "pool of {n}");
     }
 }
@@ -409,8 +410,13 @@ fn place(key: &str, split: &str) -> Placement {
 }
 
 fn version(key: &str, text: &str) -> Version {
+    version_with_company(key, "", text)
+}
+
+fn version_with_company(key: &str, company: &str, text: &str) -> Version {
     Version {
         key: key.into(),
+        company: company.into(),
         sha256: sha256_hex(text.as_bytes()),
         text: text.into(),
     }
@@ -507,5 +513,290 @@ fn vani_export_loads_through_the_posting_door() {
     assert!(status.success(), "Vani fingerprint export failed");
     let door = PostingDoor::load(&path).expect("the door loads Vani's file");
     assert!(!door.is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn employers_in_train_bucket(salt: &str, count: usize) -> Vec<String> {
+    let mut out = Vec::with_capacity(count);
+    for i in 0..10_000 {
+        let name = format!("boiler-employer-{i}");
+        let b = employer_bucket(salt, &name);
+        if b != 0 && b != 1 {
+            out.push(name);
+            if out.len() == count {
+                return out;
+            }
+        }
+    }
+    panic!("could not find {count} train-bucket employers");
+}
+
+#[test]
+fn shared_boilerplate_across_five_employers_does_not_merge_short_into_long_while_true_reposts_merge()
+ {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let companies = employers_in_train_bucket(&loaded.salt, 7);
+    let owners = HashSet::new();
+    let boiler = words("equaloppbenefitslegal", 30);
+
+    // Five distinct employers (with mixed casing and surrounding whitespace) carry the boilerplate
+    // block, pushing its employer document frequency to T = 5.
+    let mut rows = vec![
+        posting(
+            "short-boiler-train",
+            &format!("  {}  ", companies[0].to_uppercase()),
+            "2026-10-01",
+            &format!("{} {boiler}", words("shortdistinct", 10)),
+        ),
+        posting(
+            "long-boiler-test",
+            &companies[1],
+            "2026-11-05",
+            &format!("{} {boiler}", words("longdistinct", 80)),
+        ),
+        posting("boiler-only-train", &companies[2], "2026-10-01", &boiler),
+        posting(
+            "filler-emp3",
+            &companies[3],
+            "2026-10-01",
+            &format!("{} {boiler}", words("empthree", 25)),
+        ),
+        posting(
+            "filler-emp4",
+            &companies[4],
+            "2026-10-01",
+            &format!("{} {boiler}", words("empfour", 25)),
+        ),
+    ];
+
+    // True Jaccard repost: train posting identical to a test_time posting.
+    let repost_text = words("truerepostrole", 25);
+    rows.push(posting(
+        "repost-train",
+        &companies[5],
+        "2026-10-01",
+        &repost_text,
+    ));
+    rows.push(posting(
+        "repost-test",
+        &companies[5],
+        "2026-11-05",
+        &repost_text,
+    ));
+
+    // True distinctive containment repost: short distinctive text inside a long test_time posting,
+    // even with boilerplate also present.
+    let distinctive = words("realcontainedrole", 15);
+    rows.push(posting(
+        "contained-train",
+        &companies[6],
+        "2026-10-01",
+        &format!("{distinctive} {boiler}"),
+    ));
+    rows.push(posting(
+        "contained-test",
+        &companies[6],
+        "2026-11-05",
+        &format!("{distinctive} {boiler} {}", words("extrapadding", 70)),
+    ));
+
+    let v2 = assign(&freeze, 20260919, &owners, &rows).unwrap();
+    let v2_splits: HashMap<&str, &str> = v2
+        .placements
+        .iter()
+        .map(|p| (p.key.as_str(), p.split.as_str()))
+        .collect();
+    assert_eq!(
+        v2_splits["short-boiler-train"], "train",
+        "shared boilerplate across >= 5 employers must not pull short posting out of train"
+    );
+    assert_eq!(
+        v2_splits["boiler-only-train"], "train",
+        "zero-free-gram posting must not get a containment edge"
+    );
+    assert_eq!(v2_splits["long-boiler-test"], "test_time");
+    assert_eq!(
+        v2_splits["repost-train"], "test_time",
+        "true Jaccard repost must still merge"
+    );
+    assert_eq!(
+        v2_splits["contained-train"], "test_time",
+        "true distinctive containment repost must still merge"
+    );
+    assert_eq!(v2.report.dedupe_mode, DedupeMode::ExactBoilerplateAware);
+    assert!(v2.report.edges_exact_jaccard >= 1, "{:?}", v2.report);
+    assert!(
+        v2.report.edges_free_containment_only >= 1,
+        "{:?}",
+        v2.report
+    );
+    assert_eq!(v2.report.zero_free_gram_postings, 1, "{:?}", v2.report);
+    let v2_json = v2.report.to_json();
+    assert_eq!(v2_json["dedupe_mode"], "v2_t5");
+    assert_eq!(v2_json["boilerplate_employer_threshold"], 5);
+    assert_eq!(v2_json["zero_free_gram_postings"], 1);
+    assert_eq!(
+        v2_json["edges"]["exact_jaccard"],
+        v2.report.edges_exact_jaccard
+    );
+    assert_eq!(
+        v2_json["edges"]["boilerplate_free_containment_only"],
+        v2.report.edges_free_containment_only
+    );
+
+    // Under legacy V0, the boilerplate-only containment edges DO pull short postings to test_time,
+    // and the report JSON keeps the frozen schema without v2 fields.
+    let v0 = assign_with_mode(&freeze, 20260919, &owners, &rows, DedupeMode::LegacyV0).unwrap();
+    let v0_splits: HashMap<&str, &str> = v0
+        .placements
+        .iter()
+        .map(|p| (p.key.as_str(), p.split.as_str()))
+        .collect();
+    assert_eq!(v0_splits["short-boiler-train"], "test_time");
+    assert_eq!(v0_splits["boiler-only-train"], "test_time");
+    let v0_json = v0.report.to_json();
+    assert!(v0_json.get("dedupe_mode").is_none(), "{v0_json}");
+    assert!(
+        v0_json.get("zero_free_gram_postings").is_none(),
+        "{v0_json}"
+    );
+    assert!(v0_json["edges"].get("exact_jaccard").is_none(), "{v0_json}");
+}
+
+#[test]
+fn boilerplate_aware_cluster_assignments_are_identical_across_1_2_and_8_threads() {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let mut rows = mixed_pool(&loaded.salt, 300);
+    // Inject shared boilerplate across 6 employers into the pool as well.
+    let boiler = words("sharedlegalfooter", 25);
+    for (idx, row) in rows.iter_mut().take(6).enumerate() {
+        row.text = format!("{} {boiler}", words(&format!("pref{idx}"), 12));
+    }
+    let owners: HashSet<String> = ["k17".to_string(), "k33".to_string()].into();
+    let one = assign_with_threads_and_mode(
+        &freeze,
+        20260919,
+        &owners,
+        &rows,
+        1,
+        DedupeMode::ExactBoilerplateAware,
+    )
+    .unwrap();
+    for threads in [2, 8] {
+        let many = assign_with_threads_and_mode(
+            &freeze,
+            20260919,
+            &owners,
+            &rows,
+            threads,
+            DedupeMode::ExactBoilerplateAware,
+        )
+        .unwrap();
+        assert_eq!(one.cluster, many.cluster, "{threads} threads");
+        assert_eq!(one.placements, many.placements, "{threads} threads");
+        assert_eq!(one.report, many.report, "{threads} threads");
+    }
+}
+
+#[test]
+fn version_door_ignores_boilerplate_only_containment_and_still_rejects_true_leaks() {
+    let dir = scratch("vdoor-boiler");
+    let path = write_door(&dir, &[("owner-1", HELD)]);
+    let door = PostingDoor::load(&path).unwrap();
+    let boiler = words("sharedbenefitsparagraph", 30);
+    let test_repost = words("exactrepostversion", 20);
+    let distinctive = words("distinctivejobcore", 15);
+
+    let placements = vec![
+        place("t-boiler-ok", "train"),
+        place("t-real-jaccard", "train"),
+        place("t-real-contained", "train"),
+        place("t-same-sha", "train"),
+        place("t-emp3", "train"),
+        place("t-emp4", "train"),
+        place("test-long-boiler", "test_time"),
+        place("test-repost", "test_time"),
+        place("test-contained", "test_time"),
+        place("owner-1", "heldout_owner"),
+    ];
+    let versions = vec![
+        version_with_company("t-boiler-ok", " Emp Zero ", &words("v1clean", 12)),
+        // Later version shares only boilerplate with test-long-boiler.
+        version_with_company(
+            "t-boiler-ok",
+            "emp zero",
+            &format!("{} {boiler}", words("laterdistinct", 10)),
+        ),
+        version_with_company("t-real-jaccard", "emp-a", &words("jacv1", 12)),
+        // Exact Jaccard >= 0.8 with test-repost, but distinct SHA256.
+        version_with_company("t-real-jaccard", "emp-a", &format!("{test_repost} tail")),
+        version_with_company("t-real-contained", "emp-b", &words("conv1", 12)),
+        version_with_company(
+            "t-real-contained",
+            "emp-b",
+            &format!("{distinctive} {boiler}"),
+        ),
+        version_with_company("t-same-sha", "emp-c", &words("shav1", 12)),
+        version_with_company("t-same-sha", "emp-c", &test_repost),
+        // Three more distinct employers carrying the boilerplate so employer df >= 5.
+        version_with_company(
+            "t-emp3",
+            "emp-3",
+            &format!("{} {boiler}", words("empthreev", 20)),
+        ),
+        version_with_company(
+            "t-emp4",
+            "emp-4",
+            &format!("{} {boiler}", words("empfourv", 20)),
+        ),
+        version_with_company(
+            "test-long-boiler",
+            "emp-5",
+            &format!("{} {boiler}", words("testlongdistinct", 80)),
+        ),
+        version_with_company("test-repost", "emp-6", &test_repost),
+        version_with_company(
+            "test-contained",
+            "emp-7",
+            &format!("{distinctive} {boiler} {}", words("testpadding", 70)),
+        ),
+        version_with_company("owner-1", "emp-8", HELD),
+    ];
+
+    // Under legacy V0, t-boiler-ok is falsely stopped by MinHash containment on boilerplate.
+    let v0 =
+        version_door_with_mode(&door, &placements, &versions, 1, DedupeMode::LegacyV0).unwrap();
+    assert!(
+        !v0.train.contains("t-boiler-ok"),
+        "fixture must trigger legacy V0 containment"
+    );
+
+    // Under ExactBoilerplateAware (V2_T5), t-boiler-ok passes across 1, 2, and 8 threads,
+    // while exact Jaccard, distinctive containment, and SHA matches are still rejected.
+    for threads in [1, 2, 8] {
+        let v2 = version_door(&door, &placements, &versions, threads).unwrap();
+        assert!(
+            v2.train.contains("t-boiler-ok"),
+            "{threads} threads: {:?}",
+            v2.counts
+        );
+        assert!(!v2.train.contains("t-real-jaccard"));
+        assert!(!v2.train.contains("t-real-contained"));
+        assert!(!v2.train.contains("t-same-sha"));
+        assert_eq!(
+            v2.counts.get("train:near_duplicate_outside_train"),
+            Some(&2),
+            "both t-real-jaccard and t-real-contained must be stopped by near_any: {:?}",
+            v2.counts
+        );
+        assert_eq!(
+            v2.counts.get("train:sha_match_outside_train"),
+            Some(&1),
+            "{:?}",
+            v2.counts
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -29,148 +29,30 @@ use crate::blake2b::Keyed;
 use crate::containment::word_ngrams;
 use crate::files;
 use crate::heldout::check_held_out_path;
+use crate::job_dedupe;
+pub use crate::job_dedupe::{
+    BOILERPLATE_T, Grams, PRIMARY_T, PairFacts, VARIANTS, df_class, pair_facts, variant_edges,
+};
 use crate::job_pairs;
 use crate::job_split;
-use crate::posting_door::{
-    self, CONTAINMENT_THRESHOLD, Hit, JACCARD_THRESHOLD, NGRAM_N, NUM_PERM, OwnedSigner,
-};
+use crate::posting_door::{self, Hit, NGRAM_N, NUM_PERM, OwnedSigner};
 use crate::sha256::sha256_hex;
 
 /// The frozen split report this audit reads (ledger row `job-model-j2-split`).
 pub const FROZEN_SPLIT_REPORT_SHA256: &str =
     "fd3e9d92d6e15f78ea0d20df98e2416e254b8eb5ebb6e3ab0827e934cc6b7807";
-/// Boilerplate thresholds: an 8-gram that occurs in postings of at least `T` distinct employers.
-/// The pre-registration names T = 5 the primary ([`PRIMARY_T`]); 3 and 20 are sensitivity only.
-pub const BOILERPLATE_T: [u32; 3] = [3, 5, 20];
-/// Index of the primary threshold in [`BOILERPLATE_T`].
-pub const PRIMARY_T: usize = 1;
 /// The audit draw's seed (pre-registered).
 pub const AUDIT_SEED: u64 = 20261112;
 /// Removed pairs drawn per employer stratum, and control pairs drawn.
 pub const REMOVED_PER_STRATUM: usize = 20;
 pub const CONTROL_PAIRS: usize = 20;
-/// Variant names, in the order of [`variant_edges`]' output.
-pub const VARIANTS: [&str; 7] = [
-    "V0",
-    "V1",
-    "V2_T3",
-    "V2_T5",
-    "V2_T20",
-    "V2_T5_same_employer_kept",
-    "V3",
-];
 const V0: usize = 0;
 const V1: usize = 1;
-const V2_PRIMARY: usize = 2 + PRIMARY_T;
+const V2_PRIMARY: usize = job_dedupe::V2_PRIMARY_INDEX;
 
 const MAX_PLACEMENTS_BYTES: u64 = 64 << 20;
 const MAX_REPORT_BYTES: u64 = 16 << 20;
 const MAX_THREADS: usize = 8;
-
-/// The number of thresholds in [`BOILERPLATE_T`] that `df` reaches. A gram is non-boilerplate at
-/// threshold index `t` exactly when its class is at most `t`.
-pub fn df_class(df: u32) -> u8 {
-    BOILERPLATE_T.iter().filter(|&&t| df >= t).count() as u8
-}
-
-/// One posting's distinct 8-grams (sorted), each gram's [`df_class`], and how many grams are
-/// non-boilerplate at each threshold.
-#[derive(Clone, Debug, Default)]
-pub struct Grams {
-    pub grams: Vec<u64>,
-    pub class: Vec<u8>,
-    pub free: [u32; 3],
-}
-
-impl Grams {
-    /// Builds the class vector and free counts from a document-frequency lookup.
-    pub fn classify(grams: Vec<u64>, df: impl Fn(u64) -> u32) -> Self {
-        let class: Vec<u8> = grams.iter().map(|&g| df_class(df(g))).collect();
-        let mut free = [0u32; 3];
-        for &c in &class {
-            for (t, slot) in free.iter_mut().enumerate() {
-                if usize::from(c) <= t {
-                    *slot += 1;
-                }
-            }
-        }
-        Self { grams, class, free }
-    }
-}
-
-/// The exact figures for one candidate pair.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PairFacts {
-    pub kind: Hit,
-    pub same_employer: bool,
-    pub shared: u64,
-    pub exact_jaccard: f64,
-    /// Shared distinct 8-grams over the smaller set: the frozen rule's containment, either way.
-    pub exact_containment: f64,
-    /// The same over non-boilerplate 8-grams only, per threshold; 0 when either side has none.
-    pub free_containment: [f64; 3],
-    /// The larger 8-gram set's size over the smaller's.
-    pub size_ratio: f64,
-}
-
-/// Exact figures for a pair from both sides' grams. Classes are global, so `a`'s are used.
-pub fn pair_facts(a: &Grams, b: &Grams, kind: Hit, same_employer: bool) -> PairFacts {
-    let (mut i, mut j) = (0, 0);
-    let mut shared = 0u64;
-    let mut shared_free = [0u64; 3];
-    while i < a.grams.len() && j < b.grams.len() {
-        match a.grams[i].cmp(&b.grams[j]) {
-            std::cmp::Ordering::Less => i += 1,
-            std::cmp::Ordering::Greater => j += 1,
-            std::cmp::Ordering::Equal => {
-                shared += 1;
-                let c = usize::from(a.class[i]);
-                for (t, slot) in shared_free.iter_mut().enumerate() {
-                    if c <= t {
-                        *slot += 1;
-                    }
-                }
-                i += 1;
-                j += 1;
-            }
-        }
-    }
-    let (m, k) = (a.grams.len() as u64, b.grams.len() as u64);
-    let lo = m.min(k).max(1);
-    let union = (m + k - shared).max(1);
-    let mut free_containment = [0.0; 3];
-    for (t, slot) in free_containment.iter_mut().enumerate() {
-        let lo_free = u64::from(a.free[t].min(b.free[t]));
-        if lo_free > 0 {
-            *slot = shared_free[t] as f64 / lo_free as f64;
-        }
-    }
-    PairFacts {
-        kind,
-        same_employer,
-        shared,
-        exact_jaccard: shared as f64 / union as f64,
-        exact_containment: shared as f64 / lo as f64,
-        free_containment,
-        size_ratio: m.max(k) as f64 / lo as f64,
-    }
-}
-
-/// Whether a V0 candidate pair is an edge under each variant, in [`VARIANTS`] order.
-pub fn variant_edges(f: &PairFacts) -> [bool; 7] {
-    let jac = f.exact_jaccard >= JACCARD_THRESHOLD;
-    let v1 = jac || f.exact_containment >= CONTAINMENT_THRESHOLD;
-    let v2 = |t: usize| jac || f.free_containment[t] >= CONTAINMENT_THRESHOLD;
-    [
-        true,
-        v1,
-        v2(0),
-        v2(1),
-        v2(2),
-        v2(PRIMARY_T) || (f.same_employer && v1),
-        f.kind == Hit::Jaccard,
-    ]
-}
 
 fn ratio_bucket(r: f64) -> &'static str {
     match r {
@@ -295,8 +177,7 @@ fn pair_loop(c: &Corpus, threads: usize) -> Vec<Local> {
                                 if k == 0 {
                                     continue;
                                 }
-                                let Some(kind) =
-                                    posting_door::hit_kind(m, left, k, c.sig(j))
+                                let Some(kind) = posting_door::hit_kind(m, left, k, c.sig(j))
                                 else {
                                     continue;
                                 };
@@ -373,10 +254,10 @@ fn closure_report(
 ) -> (Value, Vec<&'static str>) {
     let n = parent.len();
     let mut best: Vec<&str> = initial.to_vec();
-    for i in 0..n {
+    for (i, &init) in initial.iter().enumerate().take(n) {
         let root = job_split::find(parent, i);
-        if job_split::rank(initial[i]) > job_split::rank(best[root]) {
-            best[root] = initial[i];
+        if job_split::rank(init) > job_split::rank(best[root]) {
+            best[root] = init;
         }
     }
     let mut cluster_split: BTreeMap<&str, u64> = BTreeMap::new();
@@ -430,7 +311,11 @@ fn split_name(s: &str) -> &'static str {
 }
 
 /// Marks train postings that share a non-empty value with a non-train posting.
-fn mark_link_direct<'a>(direct: &mut [bool], train: &[bool], values: impl Iterator<Item = &'a str>) {
+fn mark_link_direct<'a>(
+    direct: &mut [bool],
+    train: &[bool],
+    values: impl Iterator<Item = &'a str>,
+) {
     let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, v) in values.enumerate() {
         if !v.is_empty() {
@@ -594,35 +479,17 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     }
 
     // Employer document frequency of every gram.
-    let mut company_id: HashMap<&str, u32> = HashMap::new();
-    let company: Vec<u32> = units
-        .iter()
-        .map(|u| {
-            let next = company_id.len() as u32;
-            *company_id.entry(u.company.as_str()).or_insert(next)
-        })
-        .collect();
-    let mut order: Vec<usize> = (0..n).collect();
-    order.sort_by_key(|&i| company[i]);
-    let mut df: HashMap<u64, (u32, u32)> = HashMap::new();
-    for &i in &order {
-        for &g in &raw[i] {
-            let e = df.entry(g).or_insert((0, u32::MAX));
-            if e.1 != company[i] {
-                e.0 += 1;
-                e.1 = company[i];
-            }
-        }
-    }
+    let (df, company, distinct_employers) =
+        job_dedupe::employer_df(&raw, units.iter().map(|u| u.company.as_str()));
     let mut occurrences_by_class = [0u64; 4];
     let mut distinct_by_class = [0u64; 4];
-    for &(d, _) in df.values() {
+    for &d in df.values() {
         distinct_by_class[usize::from(df_class(d))] += 1;
     }
     let grams: Vec<Grams> = raw
         .into_iter()
         .map(|g| {
-            let gr = Grams::classify(g, |x| df.get(&x).map_or(0, |e| e.0));
+            let gr = Grams::classify(g, |x| df.get(&x).copied().unwrap_or(0));
             for &c in &gr.class {
                 occurrences_by_class[usize::from(c)] += 1;
             }
@@ -694,11 +561,16 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     }
     let mut links = [0u64; 2];
     for parent in &mut parents {
-        links[0] = job_split::union_equal(parent, units.iter().map(|p| p.description_sha256.as_str()));
+        links[0] =
+            job_split::union_equal(parent, units.iter().map(|p| p.description_sha256.as_str()));
         links[1] = job_split::union_equal(parent, units.iter().map(|p| p.url.trim()));
     }
     for d in &mut direct {
-        mark_link_direct(d, &train, units.iter().map(|p| p.description_sha256.as_str()));
+        mark_link_direct(
+            d,
+            &train,
+            units.iter().map(|p| p.description_sha256.as_str()),
+        );
         mark_link_direct(d, &train, units.iter().map(|p| p.url.trim()));
     }
 
@@ -741,7 +613,9 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         ));
     }
     if variants["V0"]["cluster_split"] != frozen["closure"]["cluster_split"] {
-        return Err("V0's cluster_split differs from the frozen report's; the audit is void".into());
+        return Err(
+            "V0's cluster_split differs from the frozen report's; the audit is void".into(),
+        );
     }
 
     let mut edge_table: Vec<Value> = hist
@@ -806,7 +680,12 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                 );
                 blind.push('\n');
                 // Only the exact figures go in the key; `kind` and `same_employer` are not read.
-                let f = pair_facts(&corpus.grams[*i], &corpus.grams[*j], Hit::ContainmentOnly, false);
+                let f = pair_facts(
+                    &corpus.grams[*i],
+                    &corpus.grams[*j],
+                    Hit::ContainmentOnly,
+                    false,
+                );
                 key.push_str(
                     &json!({"pair": pid, "set": set, "a": units[*i].key, "b": units[*j].key,
                             "a_initial": initial[*i], "b_initial": initial[*j],
@@ -818,7 +697,10 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                 );
                 key.push('\n');
             }
-            write_ro(&dir.join(format!("audit_{file}_pairs.jsonl")), blind.as_bytes())?;
+            write_ro(
+                &dir.join(format!("audit_{file}_pairs.jsonl")),
+                blind.as_bytes(),
+            )?;
             write_ro(&dir.join(format!("audit_{file}_key.jsonl")), key.as_bytes())?;
         }
         let report = json!({
@@ -832,7 +714,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             "postings": n,
             "unsignable": unsignable,
             "short_text": corpus.counts.iter().filter(|&&m| m == 0).count() as u64 - unsignable,
-            "employers": company_id.len(),
+            "employers": distinct_employers,
             "grams": {"distinct": distinct_grams,
                       "distinct_by_employer_df_class": distinct_by_class,
                       "occurrences_by_employer_df_class": occurrences_by_class,
@@ -874,6 +756,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::posting_door::JACCARD_THRESHOLD;
 
     fn g(grams: &[u64], df: &[(u64, u32)]) -> Grams {
         let map: HashMap<u64, u32> = df.iter().copied().collect();
@@ -916,7 +799,10 @@ mod tests {
         let on = variant_edges(&f);
         assert!(on[V0] && on[V1]);
         assert!(!on[V2_PRIMARY]);
-        assert!(!on[5], "cross-employer, so the same-employer fallback adds nothing");
+        assert!(
+            !on[5],
+            "cross-employer, so the same-employer fallback adds nothing"
+        );
         assert!(!on[6], "not a Jaccard hit");
     }
 
@@ -947,7 +833,13 @@ mod tests {
     fn real_containment_survives_boilerplate_removal() {
         let boiler: Vec<(u64, u32)> = (100..160).map(|x| (x, 40)).collect();
         let short = g(&(1..=80).chain(100..160).collect::<Vec<_>>(), &boiler);
-        let long = g(&(1..=80).chain(100..160).chain(5000..9000).collect::<Vec<_>>(), &boiler);
+        let long = g(
+            &(1..=80)
+                .chain(100..160)
+                .chain(5000..9000)
+                .collect::<Vec<_>>(),
+            &boiler,
+        );
         let f = pair_facts(&short, &long, Hit::ContainmentOnly, false);
         assert_eq!(f.free_containment[PRIMARY_T], 1.0);
         assert!(variant_edges(&f)[V2_PRIMARY]);

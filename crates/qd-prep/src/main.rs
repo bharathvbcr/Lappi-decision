@@ -352,7 +352,28 @@ struct JobDedupeAuditIo {
     out_dir: PathBuf,
 }
 
-/// `qd-prep job-split`'s inputs. Every one is required; none has a default.
+/// Near-duplicate closure and version-door rule for `qd-prep job-split`.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum JobSplitDedupeMode {
+    /// Boilerplate-aware exact 8-gram rule (`V2_T5`, default).
+    #[default]
+    #[value(name = "v2-t5")]
+    V2T5,
+    /// Legacy J2 frozen MinHash rule (`V0`), for reproducing `FROZEN_SPLIT_REPORT_SHA256`.
+    #[value(name = "v0")]
+    V0,
+}
+
+impl From<JobSplitDedupeMode> for qd_prep::job_split::DedupeMode {
+    fn from(m: JobSplitDedupeMode) -> Self {
+        match m {
+            JobSplitDedupeMode::V2T5 => Self::ExactBoilerplateAware,
+            JobSplitDedupeMode::V0 => Self::LegacyV0,
+        }
+    }
+}
+
+/// `qd-prep job-split`'s inputs. Every path is required; `--dedupe-mode` defaults to `v2-t5`.
 #[derive(clap::Args, Debug)]
 struct JobSplitIo {
     /// The frozen ledger snapshot; its sha256 and line count must equal the freeze's.
@@ -367,6 +388,10 @@ struct JobSplitIo {
     /// The directory to create; refused unless it carries a held-out marker.
     #[arg(long)]
     out_dir: PathBuf,
+    /// Near-duplicate dedupe mode: `v2-t5` (boilerplate-aware exact 8-gram, default) or `v0`
+    /// (legacy J2 MinHash closure for frozen split reproduction).
+    #[arg(long, value_enum, default_value_t = JobSplitDedupeMode::V2T5)]
+    dedupe_mode: JobSplitDedupeMode,
 }
 
 /// `qd-prep job-clusters`' inputs: `job-split`'s three, the frozen split directory, a new
@@ -916,6 +941,7 @@ fn main() -> ExitCode {
             freeze: &io.freeze,
             labels: &io.labels,
             out_dir: &io.out_dir,
+            dedupe_mode: io.dedupe_mode.into(),
         }),
         Command::JobClusters(io) => {
             qd_prep::job_pairs::run_clusters(&qd_prep::job_pairs::ClustersInputs {

@@ -404,6 +404,13 @@ pub struct TextSigner<'a> {
     hasher: &'a Keyed,
 }
 
+/// Sorted distinct 8-gram hashes and the 128-slot MinHash signature derived from them.
+#[derive(Clone, Debug)]
+pub struct SignedGrams {
+    pub grams: Vec<u64>,
+    pub signature: Vec<u64>,
+}
+
 /// Owns the family, for a split that signs many postings under one seed.
 pub struct OwnedSigner {
     family: Family,
@@ -425,10 +432,26 @@ impl OwnedSigner {
         }
         .sign(text)
     }
+
+    /// Like [`Self::sign`], but also returns the sorted distinct 8-gram hashes that produced the
+    /// signature, avoiding a second pass over `text`.
+    pub fn sign_with_grams(&self, text: &str) -> Result<Option<SignedGrams>, String> {
+        TextSigner {
+            family: &self.family,
+            hasher: &self.hasher,
+        }
+        .sign_with_grams(text)
+    }
 }
 
 impl TextSigner<'_> {
     fn sign(&self, text: &str) -> Result<Option<(u64, Vec<u64>)>, String> {
+        Ok(self
+            .sign_with_grams(text)?
+            .map(|s| (s.grams.len() as u64, s.signature)))
+    }
+
+    fn sign_with_grams(&self, text: &str) -> Result<Option<SignedGrams>, String> {
         if text.len() > MAX_POSTING_BYTES {
             return Err(format!(
                 "{} bytes of text; the bound is {MAX_POSTING_BYTES}",
@@ -444,7 +467,7 @@ impl TextSigner<'_> {
         let mut signature = vec![0u64; NUM_PERM];
         self.family
             .signature(bytes.iter().map(|b| b.as_slice()), &mut signature)?;
-        Ok(Some((grams.len() as u64, signature)))
+        Ok(Some(SignedGrams { grams, signature }))
     }
 }
 

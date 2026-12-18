@@ -40,8 +40,32 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::job_dedupe::{self, BOILERPLATE_T, Grams, PRIMARY_T};
 use crate::posting_door::{self, Hit, NUM_PERM, OwnedSigner, PostingDoor};
 use crate::sha256::sha256_hex;
+
+/// Near-duplicate closure and version-door rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DedupeMode {
+    /// Boilerplate-aware exact 8-gram rule (`V2_T5`): 128-slot MinHash is used as a candidate
+    /// filter, then each candidate pair is verified with exact 8-gram Jaccard >= 0.8 (all
+    /// 8-grams) or boilerplate-free exact 8-gram containment >= 0.5 at T = 5 distinct employers.
+    #[default]
+    ExactBoilerplateAware,
+    /// Legacy J2 frozen rule (`V0`): 128-slot MinHash estimated Jaccard >= 0.8 or estimated
+    /// containment >= 0.5 either way. Preserved for reproducing the frozen 2026-11-09 J2 split
+    /// byte for byte.
+    LegacyV0,
+}
+
+impl DedupeMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            DedupeMode::ExactBoilerplateAware => "v2_t5",
+            DedupeMode::LegacyV0 => "v0",
+        }
+    }
+}
 
 /// Exact pairwise closure above this many postings is refused, never sampled. At the bound the
 /// closure checks about 8.6e9 pairs of 128-value signatures; the 2026-11-09 snapshot has 61,180.
@@ -208,10 +232,11 @@ impl SignFailure {
 }
 
 /// Every text's signature: its distinct 8-gram count (0 = fewer than 8 words) and 128 MinHash
-/// values, or why it could not be signed.
+/// values, optional sorted distinct 8-grams, or why it could not be signed.
 struct Signed {
     counts: Vec<u64>,
     values: Vec<u64>,
+    raw_grams: Vec<Vec<u64>>,
     failed: Vec<Option<SignFailure>>,
 }
 
@@ -226,53 +251,111 @@ fn thread_count(n: usize) -> usize {
     available.clamp(1, MAX_THREADS).min(n.max(1))
 }
 
-/// Signs every text on `threads` threads. An error from the door's signer marks that text
-/// unsignable; it does not stop the others.
-fn sign_all(signer: &OwnedSigner, texts: &[&str], threads: usize) -> Signed {
+/// Signs every text on `threads` threads. When `need_grams` is true, also retains each signable
+/// text's sorted distinct 8-grams for exact boilerplate-aware verification. An error from the
+/// door's signer marks that text unsignable; it does not stop the others.
+fn sign_all(signer: &OwnedSigner, texts: &[&str], threads: usize, need_grams: bool) -> Signed {
     let n = texts.len();
     let mut counts = vec![0u64; n];
     let mut values = vec![0u64; n * NUM_PERM];
+    let mut raw_grams = if need_grams {
+        vec![Vec::new(); n]
+    } else {
+        Vec::new()
+    };
     let mut failed = vec![None; n];
     let chunk = n.div_ceil(threads.max(1)).max(1);
     std::thread::scope(|scope| {
-        let parts = texts
-            .chunks(chunk)
-            .zip(counts.chunks_mut(chunk))
-            .zip(values.chunks_mut(chunk * NUM_PERM))
-            .zip(failed.chunks_mut(chunk));
-        for (((rows, counts), values), bad) in parts {
-            scope.spawn(move || {
-                for (i, text) in rows.iter().enumerate() {
-                    match signer.sign(text) {
-                        Ok(Some((m, sig))) => {
-                            counts[i] = m;
-                            values[i * NUM_PERM..(i + 1) * NUM_PERM].copy_from_slice(&sig);
-                        }
-                        Ok(None) => {}
-                        Err(_) => {
-                            bad[i] = Some(if text.len() > posting_door::MAX_POSTING_BYTES {
-                                SignFailure::OverByteBound
-                            } else {
-                                SignFailure::UnassignedCodePoint
-                            });
+        if need_grams {
+            let parts = texts
+                .chunks(chunk)
+                .zip(counts.chunks_mut(chunk))
+                .zip(values.chunks_mut(chunk * NUM_PERM))
+                .zip(raw_grams.chunks_mut(chunk))
+                .zip(failed.chunks_mut(chunk));
+            for ((((rows, counts), values), grams_out), bad) in parts {
+                scope.spawn(move || {
+                    for (i, text) in rows.iter().enumerate() {
+                        match signer.sign_with_grams(text) {
+                            Ok(Some(s)) => {
+                                counts[i] = s.grams.len() as u64;
+                                values[i * NUM_PERM..(i + 1) * NUM_PERM]
+                                    .copy_from_slice(&s.signature);
+                                grams_out[i] = s.grams;
+                            }
+                            Ok(None) => {}
+                            Err(_) => {
+                                bad[i] = Some(if text.len() > posting_door::MAX_POSTING_BYTES {
+                                    SignFailure::OverByteBound
+                                } else {
+                                    SignFailure::UnassignedCodePoint
+                                });
+                            }
                         }
                     }
-                }
-            });
+                });
+            }
+        } else {
+            let parts = texts
+                .chunks(chunk)
+                .zip(counts.chunks_mut(chunk))
+                .zip(values.chunks_mut(chunk * NUM_PERM))
+                .zip(failed.chunks_mut(chunk));
+            for (((rows, counts), values), bad) in parts {
+                scope.spawn(move || {
+                    for (i, text) in rows.iter().enumerate() {
+                        match signer.sign(text) {
+                            Ok(Some((m, sig))) => {
+                                counts[i] = m;
+                                values[i * NUM_PERM..(i + 1) * NUM_PERM].copy_from_slice(&sig);
+                            }
+                            Ok(None) => {}
+                            Err(_) => {
+                                bad[i] = Some(if text.len() > posting_door::MAX_POSTING_BYTES {
+                                    SignFailure::OverByteBound
+                                } else {
+                                    SignFailure::UnassignedCodePoint
+                                });
+                            }
+                        }
+                    }
+                });
+            }
         }
     });
     Signed {
         counts,
         values,
+        raw_grams,
         failed,
     }
+}
+
+fn classify_grams<'a>(
+    raw_grams: Vec<Vec<u64>>,
+    companies: impl IntoIterator<Item = &'a str>,
+) -> Vec<Grams> {
+    let (df, _, _) = job_dedupe::employer_df(&raw_grams, companies);
+    raw_grams
+        .into_iter()
+        .map(|g| Grams::classify(g, |x| df.get(&x).copied().unwrap_or(0)))
+        .collect()
 }
 
 /// Every near-duplicate edge, as a union-find parent array, with the edges counted by which half
 /// of the rule they met. Row `i` is checked against every `j > i`, so every pair is checked
 /// exactly once whatever the thread count; rows are dealt to threads round-robin so each thread
 /// gets a similar share of pairs.
-fn near_closure(signed: &Signed, threads: usize) -> (Vec<usize>, u64, u64) {
+///
+/// When `grams` is `Some`, 128-slot MinHash (`posting_door::hit_kind`) acts as a candidate
+/// filter and each candidate pair is verified with [`job_dedupe::v2_primary_hit`] (exact 8-gram
+/// Jaccard >= 0.8 or boilerplate-free exact 8-gram containment >= 0.5 at T = 5 distinct
+/// employers). When `grams` is `None`, the legacy `V0` MinHash rule is used directly.
+fn near_closure(
+    signed: &Signed,
+    grams: Option<&[Grams]>,
+    threads: usize,
+) -> (Vec<usize>, u64, u64) {
     let n = signed.counts.len();
     let threads = threads.max(1);
     let locals: Vec<(Vec<usize>, u64, u64)> = std::thread::scope(|scope| {
@@ -291,7 +374,15 @@ fn near_closure(signed: &Signed, threads: usize) -> (Vec<usize>, u64, u64) {
                                 if k == 0 {
                                     continue;
                                 }
-                                match posting_door::hit_kind(m, left, k, signed.sig(j)) {
+                                let Some(kind) = posting_door::hit_kind(m, left, k, signed.sig(j))
+                                else {
+                                    continue;
+                                };
+                                let verified = match grams {
+                                    Some(g) => job_dedupe::v2_primary_hit(&g[i], &g[j], kind),
+                                    None => Some(kind),
+                                };
+                                match verified {
                                     Some(Hit::Jaccard) => jaccard += 1,
                                     Some(Hit::ContainmentOnly) => contained += 1,
                                     None => continue,
@@ -349,10 +440,20 @@ pub(crate) fn union_equal<'a>(parent: &mut [usize], values: impl Iterator<Item =
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ClosureReport {
     pub postings: u64,
+    /// Which near-duplicate rule produced this closure (`v2_t5` or legacy `v0`).
+    pub dedupe_mode: DedupeMode,
     /// Near-duplicate pairs at Jaccard >= 0.8.
     pub edges_jaccard: u64,
     /// Near-duplicate pairs below the Jaccard threshold that meet the containment half.
     pub edges_containment_only: u64,
+    /// Exact 8-gram Jaccard edges (>= 0.8) in `ExactBoilerplateAware` mode (0 in `LegacyV0`).
+    pub edges_exact_jaccard: u64,
+    /// Boilerplate-free exact 8-gram containment-only edges (>= 0.5 at T = 5) in
+    /// `ExactBoilerplateAware` mode (0 in `LegacyV0`).
+    pub edges_free_containment_only: u64,
+    /// Signable postings with zero non-boilerplate 8-grams at T = 5 in `ExactBoilerplateAware`
+    /// mode (0 in `LegacyV0`).
+    pub zero_free_gram_postings: u64,
     /// Postings joined to an earlier posting by an identical description sha256.
     pub sha_links: u64,
     /// Postings joined to an earlier posting by an identical non-empty URL.
@@ -413,14 +514,43 @@ impl ClosureReport {
     }
 
     pub fn to_json(&self) -> Value {
+        if self.dedupe_mode == DedupeMode::LegacyV0 {
+            // Preserve the exact J2 frozen JSON schema so report.json hashes identically to
+            // `FROZEN_SPLIT_REPORT_SHA256`.
+            return json!({
+                "postings": self.postings,
+                "edges": {
+                    "jaccard": self.edges_jaccard,
+                    "containment_only": self.edges_containment_only,
+                    "sha_links": self.sha_links,
+                    "url_links": self.url_links,
+                },
+                "before_closure": self.before,
+                "after_closure": self.after,
+                "cluster_split": self.cluster_split,
+                "short_text_by_cluster_split": self.short_text,
+                "unsignable_by_cluster_split_and_cause": self.unsignable,
+                "unsignable_by_initial_split_and_cause": self.unsignable_by_initial,
+                "component_sizes": self.components,
+                "largest_component": self.largest_component,
+                "initially_train": self.initially_train,
+                "moved_out_of_train": self.moved_out_of_train,
+                "stops": self.stops(),
+            });
+        }
         json!({
+            "dedupe_mode": self.dedupe_mode.name(),
+            "boilerplate_employer_threshold": BOILERPLATE_T[PRIMARY_T],
             "postings": self.postings,
             "edges": {
                 "jaccard": self.edges_jaccard,
                 "containment_only": self.edges_containment_only,
+                "exact_jaccard": self.edges_exact_jaccard,
+                "boilerplate_free_containment_only": self.edges_free_containment_only,
                 "sha_links": self.sha_links,
                 "url_links": self.url_links,
             },
+            "zero_free_gram_postings": self.zero_free_gram_postings,
             "before_closure": self.before,
             "after_closure": self.after,
             "cluster_split": self.cluster_split,
@@ -447,20 +577,39 @@ pub struct Assignment {
     pub cluster: Vec<usize>,
 }
 
-/// Assign every posting. `door_seed` is the fingerprint file's seed, so the MinHash family is
-/// the door's. Does not read the fingerprint file; [`admit_train`] does that and fails closed.
+/// Assign every posting using the boilerplate-aware exact 8-gram rule (`V2_T5`). `door_seed` is
+/// the fingerprint file's seed, so the MinHash family is the door's. Does not read the
+/// fingerprint file; [`admit_train`] does that and fails closed.
 pub fn assign(
     freeze_path: &Path,
     door_seed: u64,
     owner_keys: &HashSet<String>,
     postings: &[JobPosting],
 ) -> Result<Assignment, String> {
-    assign_with_threads(
+    assign_with_mode(
+        freeze_path,
+        door_seed,
+        owner_keys,
+        postings,
+        DedupeMode::ExactBoilerplateAware,
+    )
+}
+
+/// [`assign`] with an explicit [`DedupeMode`] (`ExactBoilerplateAware` or `LegacyV0`).
+pub fn assign_with_mode(
+    freeze_path: &Path,
+    door_seed: u64,
+    owner_keys: &HashSet<String>,
+    postings: &[JobPosting],
+    mode: DedupeMode,
+) -> Result<Assignment, String> {
+    assign_with_threads_and_mode(
         freeze_path,
         door_seed,
         owner_keys,
         postings,
         thread_count(postings.len()),
+        mode,
     )
 }
 
@@ -471,6 +620,26 @@ pub fn assign_with_threads(
     owner_keys: &HashSet<String>,
     postings: &[JobPosting],
     threads: usize,
+) -> Result<Assignment, String> {
+    assign_with_threads_and_mode(
+        freeze_path,
+        door_seed,
+        owner_keys,
+        postings,
+        threads,
+        DedupeMode::ExactBoilerplateAware,
+    )
+}
+
+/// [`assign`] on exactly `threads` threads with an explicit [`DedupeMode`]; nothing it returns
+/// depends on the thread count.
+pub fn assign_with_threads_and_mode(
+    freeze_path: &Path,
+    door_seed: u64,
+    owner_keys: &HashSet<String>,
+    postings: &[JobPosting],
+    threads: usize,
+    mode: DedupeMode,
 ) -> Result<Assignment, String> {
     if postings.len() > MAX_PAIRWISE {
         return Err(format!(
@@ -502,8 +671,22 @@ pub fn assign_with_threads(
     }
     let signer = OwnedSigner::from_seed(door_seed)?;
     let texts: Vec<&str> = postings.iter().map(|p| p.text.as_str()).collect();
-    let signed = sign_all(&signer, &texts, threads);
-    let (mut parent, edges_jaccard, edges_containment_only) = near_closure(&signed, threads);
+    let exact = mode == DedupeMode::ExactBoilerplateAware;
+    let mut signed = sign_all(&signer, &texts, threads, exact);
+    let grams = exact.then(|| {
+        classify_grams(
+            std::mem::take(&mut signed.raw_grams),
+            postings.iter().map(|p| p.company.as_str()),
+        )
+    });
+    let zero_free_gram_postings = grams.as_ref().map_or(0, |gs| {
+        gs.iter()
+            .zip(&signed.counts)
+            .filter(|&(g, &m)| m > 0 && g.free[PRIMARY_T] == 0)
+            .count() as u64
+    });
+    let (mut parent, edges_jaccard, edges_containment_only) =
+        near_closure(&signed, grams.as_deref(), threads);
     let sha_links = union_equal(
         &mut parent,
         postings.iter().map(|p| p.description_sha256.as_str()),
@@ -516,10 +699,19 @@ pub fn assign_with_threads(
             best[root] = split;
         }
     }
+    let (edges_exact_jaccard, edges_free_containment_only) = if exact {
+        (edges_jaccard, edges_containment_only)
+    } else {
+        (0, 0)
+    };
     let mut report = ClosureReport {
         postings: postings.len() as u64,
+        dedupe_mode: mode,
         edges_jaccard,
         edges_containment_only,
+        edges_exact_jaccard,
+        edges_free_containment_only,
+        zero_free_gram_postings,
         sha_links,
         url_links,
         ..ClosureReport::default()
@@ -596,17 +788,35 @@ pub struct Admission {
     pub cluster: Vec<usize>,
 }
 
-/// Train admission. The fingerprint file is loaded first: missing, empty, or corrupt returns an
-/// error and admits nothing. A near-duplicate of a held-out signature is not a train row even
-/// when the time and employer rules would have placed it there.
+/// Train admission using the boilerplate-aware exact 8-gram rule (`V2_T5`). The fingerprint file
+/// is loaded first: missing, empty, or corrupt returns an error and admits nothing. A
+/// near-duplicate of a held-out signature is not a train row even when the time and employer
+/// rules would have placed it there.
 pub fn admit_train(
     freeze_path: &Path,
     signatures_path: &Path,
     owner_keys: &HashSet<String>,
     postings: &[JobPosting],
 ) -> Result<Admission, String> {
+    admit_train_with_mode(
+        freeze_path,
+        signatures_path,
+        owner_keys,
+        postings,
+        DedupeMode::ExactBoilerplateAware,
+    )
+}
+
+/// [`admit_train`] with an explicit [`DedupeMode`] (`ExactBoilerplateAware` or `LegacyV0`).
+pub fn admit_train_with_mode(
+    freeze_path: &Path,
+    signatures_path: &Path,
+    owner_keys: &HashSet<String>,
+    postings: &[JobPosting],
+    mode: DedupeMode,
+) -> Result<Admission, String> {
     let door = PostingDoor::load(signatures_path)?;
-    let assignment = assign(freeze_path, door.seed(), owner_keys, postings)?;
+    let assignment = assign_with_mode(freeze_path, door.seed(), owner_keys, postings, mode)?;
     let mut train = Vec::new();
     let mut door_refused = Vec::new();
     for (posting, place) in postings.iter().zip(&assignment.placements) {
@@ -632,6 +842,7 @@ pub fn admit_train(
 #[derive(Clone, Debug)]
 pub struct Version {
     pub key: String,
+    pub company: String,
     pub sha256: String,
     pub text: String,
 }
@@ -653,15 +864,33 @@ enum Side {
     Held,
 }
 
-/// The amendment's version door. `placements` is every key's placement (from [`admit_train`]);
-/// `versions` every description version of every placed key. Train keys are checked against
-/// every version outside train, val keys against every held-out version (a key in
-/// [`SPLIT_UNSIGNABLE`] counts as held out for both). Never reassigns a key.
+/// The amendment's version door, using the boilerplate-aware exact 8-gram rule (`V2_T5`).
+/// `placements` is every key's placement (from [`admit_train`]); `versions` every description
+/// version of every placed key. Train keys are checked against every version outside train, val
+/// keys against every held-out version (a key in [`SPLIT_UNSIGNABLE`] counts as held out for
+/// both). Never reassigns a key.
 pub fn version_door(
     door: &PostingDoor,
     placements: &[Placement],
     versions: &[Version],
     threads: usize,
+) -> Result<VersionDoor, String> {
+    version_door_with_mode(
+        door,
+        placements,
+        versions,
+        threads,
+        DedupeMode::ExactBoilerplateAware,
+    )
+}
+
+/// [`version_door`] with an explicit [`DedupeMode`] (`ExactBoilerplateAware` or `LegacyV0`).
+pub fn version_door_with_mode(
+    door: &PostingDoor,
+    placements: &[Placement],
+    versions: &[Version],
+    threads: usize,
+    mode: DedupeMode,
 ) -> Result<VersionDoor, String> {
     if threads == 0 || threads > MAX_THREADS {
         return Err(format!("{threads} threads: the bound is 1..={MAX_THREADS}"));
@@ -693,7 +922,14 @@ pub fn version_door(
     }
     let signer = OwnedSigner::from_seed(door.seed())?;
     let texts: Vec<&str> = versions.iter().map(|v| v.text.as_str()).collect();
-    let signed = sign_all(&signer, &texts, threads);
+    let exact = mode == DedupeMode::ExactBoilerplateAware;
+    let mut signed = sign_all(&signer, &texts, threads, exact);
+    let grams = exact.then(|| {
+        classify_grams(
+            std::mem::take(&mut signed.raw_grams),
+            versions.iter().map(|v| v.company.as_str()),
+        )
+    });
     let mut held_shas: HashSet<&str> = HashSet::new();
     let mut outside_train_shas: HashSet<&str> = HashSet::new();
     for (v, side) in versions.iter().zip(&sides) {
@@ -713,6 +949,7 @@ pub fn version_door(
     let checked: Vec<usize> = (0..versions.len())
         .filter(|&i| sides[i] != Side::Held)
         .collect();
+    let grams_ref = grams.as_deref();
     // Each checked version's first failure, in the order door, sha, near-duplicate, unsignable.
     let failures: Vec<(usize, &'static str)> = std::thread::scope(|scope| {
         let handles: Vec<_> = (0..threads)
@@ -734,7 +971,7 @@ pub fn version_door(
                                 })
                             } else if outside_train_shas.contains(v.sha256.as_str()) {
                                 Some("sha_match_outside_train")
-                            } else if near_any(signed, i, outside_train) {
+                            } else if near_any(signed, grams_ref, i, outside_train) {
                                 Some("near_duplicate_outside_train")
                             } else {
                                 None
@@ -743,7 +980,7 @@ pub fn version_door(
                             Some("sha_match_held_out")
                         } else if signed.failed[i].is_some() {
                             Some("version_unsignable")
-                        } else if near_any(signed, i, held) {
+                        } else if near_any(signed, grams_ref, i, held) {
                             Some("near_duplicate_held_out")
                         } else {
                             None
@@ -814,15 +1051,21 @@ pub fn version_door(
     Ok(out)
 }
 
-fn near_any(signed: &Signed, i: usize, against: &[usize]) -> bool {
+fn near_any(signed: &Signed, grams: Option<&[Grams]>, i: usize, against: &[usize]) -> bool {
     let m = signed.counts[i];
     if m == 0 {
         return false;
     }
     let left = signed.sig(i);
-    against
-        .iter()
-        .any(|&j| posting_door::either_way_hit(m, left, signed.counts[j], signed.sig(j)))
+    against.iter().any(|&j| {
+        let Some(kind) = posting_door::hit_kind(m, left, signed.counts[j], signed.sig(j)) else {
+            return false;
+        };
+        match grams {
+            Some(g) => job_dedupe::v2_primary_hit(&g[i], &g[j], kind).is_some(),
+            None => true,
+        }
+    })
 }
 
 /// The thread count [`version_door`] and [`assign`] use for `n` items.
