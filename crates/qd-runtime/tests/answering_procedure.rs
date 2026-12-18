@@ -106,7 +106,11 @@ fn one_hot(rows: usize, winner: usize, kind: QueryKind) -> Logits {
     let values = (0..rows)
         .map(|row| if row == winner { 8.0f32 } else { -8.0f32 })
         .collect();
-    Logits { kind, values }
+    Logits {
+        kind,
+        values,
+        final_hidden_row: None,
+    }
 }
 
 impl DecisionBackend for Scripted {

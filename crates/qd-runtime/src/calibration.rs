@@ -55,6 +55,319 @@ impl CalibrationEntry {
     }
 }
 
+/// Inverse covariance storage for [`FeatureOodDetector::RelativeMahalanobis`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "storage", rename_all = "snake_case")]
+pub enum PrecisionMatrix {
+    /// Diagonal inverse covariance (length `dim`, each entry finite and > 0).
+    Diagonal { diag: Vec<f64> },
+    /// Row-major `dim x dim` inverse covariance (length `dim * dim`, all entries finite).
+    Full { entries: Vec<f64> },
+}
+
+impl PrecisionMatrix {
+    fn validate(&self, dim: usize, label: &str) -> Result<(), String> {
+        match self {
+            PrecisionMatrix::Diagonal { diag } => {
+                if diag.len() != dim {
+                    return Err(format!(
+                        "{label}: expected {dim} diagonal entries, got {}",
+                        diag.len()
+                    ));
+                }
+                for (i, v) in diag.iter().enumerate() {
+                    if !(v.is_finite() && *v > 0.0) {
+                        return Err(format!("{label}: diag[{i}] must be finite and > 0"));
+                    }
+                }
+                Ok(())
+            }
+            PrecisionMatrix::Full { entries } => {
+                let want = dim
+                    .checked_mul(dim)
+                    .ok_or_else(|| format!("{label}: dim*dim overflows usize"))?;
+                if entries.len() != want {
+                    return Err(format!(
+                        "{label}: expected {want} full precision entries, got {}",
+                        entries.len()
+                    ));
+                }
+                for (i, v) in entries.iter().enumerate() {
+                    if !v.is_finite() {
+                        return Err(format!("{label}: entries[{i}] must be finite"));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn quad_form(&self, diff: &[f64]) -> f64 {
+        match self {
+            PrecisionMatrix::Diagonal { diag } => {
+                diff.iter().zip(diag.iter()).map(|(d, p)| d * d * p).sum()
+            }
+            PrecisionMatrix::Full { entries } => {
+                let dim = diff.len();
+                let mut total = 0.0f64;
+                for (i, &di) in diff.iter().enumerate() {
+                    let row = &entries[i * dim..(i + 1) * dim];
+                    let row_dot: f64 = row.iter().zip(diff.iter()).map(|(p, dj)| p * dj).sum();
+                    total += di * row_dot;
+                }
+                total
+            }
+        }
+    }
+}
+
+/// Optional feature-space OOD detector hash-bound inside [`CalibrationTable`].
+///
+/// Higher scores indicate more out-of-distribution hidden states; inputs with
+/// `score > conformal_threshold` abstain.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum FeatureOodDetector {
+    /// Mahalanobis or Relative Mahalanobis distance on the final-norm hidden vector.
+    /// When `background_mean` and `background_precision` are present, computes
+    /// `D_M(x; mean, precision) - D_M(x; background_mean, background_precision)`.
+    RelativeMahalanobis {
+        dim: usize,
+        mean: Vec<f64>,
+        precision: PrecisionMatrix,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background_mean: Option<Vec<f64>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        background_precision: Option<PrecisionMatrix>,
+        conformal_threshold: f64,
+        conformal_alpha: f64,
+        calibration_n: usize,
+    },
+    /// k-th nearest cosine distance (`1.0 - cos(x, p)`) against L2-normalized ID prototypes.
+    KnnCosine {
+        dim: usize,
+        k: usize,
+        prototypes: Vec<Vec<f32>>,
+        conformal_threshold: f64,
+        conformal_alpha: f64,
+        calibration_n: usize,
+    },
+}
+
+impl FeatureOodDetector {
+    pub fn dim(&self) -> usize {
+        match self {
+            FeatureOodDetector::RelativeMahalanobis { dim, .. }
+            | FeatureOodDetector::KnnCosine { dim, .. } => *dim,
+        }
+    }
+
+    pub fn conformal_threshold(&self) -> f64 {
+        match self {
+            FeatureOodDetector::RelativeMahalanobis {
+                conformal_threshold,
+                ..
+            }
+            | FeatureOodDetector::KnnCosine {
+                conformal_threshold,
+                ..
+            } => *conformal_threshold,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let (dim, threshold, alpha, cal_n) = match self {
+            FeatureOodDetector::RelativeMahalanobis {
+                dim,
+                conformal_threshold,
+                conformal_alpha,
+                calibration_n,
+                ..
+            }
+            | FeatureOodDetector::KnnCosine {
+                dim,
+                conformal_threshold,
+                conformal_alpha,
+                calibration_n,
+                ..
+            } => (*dim, *conformal_threshold, *conformal_alpha, *calibration_n),
+        };
+        if dim == 0 {
+            return Err("feature_ood: dim must be > 0".to_string());
+        }
+        if !threshold.is_finite() {
+            return Err("feature_ood: conformal_threshold must be finite".to_string());
+        }
+        if !(alpha.is_finite() && alpha > 0.0 && alpha < 1.0) {
+            return Err("feature_ood: conformal_alpha must be finite and in (0, 1)".to_string());
+        }
+        if cal_n == 0 {
+            return Err("feature_ood: calibration_n must be >= 1".to_string());
+        }
+        match self {
+            FeatureOodDetector::RelativeMahalanobis {
+                dim,
+                mean,
+                precision,
+                background_mean,
+                background_precision,
+                ..
+            } => {
+                if mean.len() != *dim {
+                    return Err(format!(
+                        "feature_ood.mean: expected {dim} elements, got {}",
+                        mean.len()
+                    ));
+                }
+                if let Some(i) = mean.iter().position(|v| !v.is_finite()) {
+                    return Err(format!("feature_ood.mean[{i}] must be finite"));
+                }
+                precision.validate(*dim, "feature_ood.precision")?;
+                match (background_mean, background_precision) {
+                    (Some(bg_mean), Some(bg_prec)) => {
+                        if bg_mean.len() != *dim {
+                            return Err(format!(
+                                "feature_ood.background_mean: expected {dim} elements, got {}",
+                                bg_mean.len()
+                            ));
+                        }
+                        if let Some(i) = bg_mean.iter().position(|v| !v.is_finite()) {
+                            return Err(format!("feature_ood.background_mean[{i}] must be finite"));
+                        }
+                        bg_prec.validate(*dim, "feature_ood.background_precision")?;
+                    }
+                    (None, None) => {}
+                    _ => {
+                        return Err(
+                            "feature_ood: background_mean and background_precision must both be set or both omitted"
+                                .to_string(),
+                        );
+                    }
+                }
+                Ok(())
+            }
+            FeatureOodDetector::KnnCosine {
+                dim, k, prototypes, ..
+            } => {
+                if *k == 0 {
+                    return Err("feature_ood: k must be >= 1".to_string());
+                }
+                if prototypes.len() < *k {
+                    return Err(format!(
+                        "feature_ood: need at least k={k} prototypes, got {}",
+                        prototypes.len()
+                    ));
+                }
+                for (idx, proto) in prototypes.iter().enumerate() {
+                    if proto.len() != *dim {
+                        return Err(format!(
+                            "feature_ood.prototypes[{idx}]: expected {dim} elements, got {}",
+                            proto.len()
+                        ));
+                    }
+                    let mut norm_sq = 0.0f64;
+                    for (j, v) in proto.iter().enumerate() {
+                        if !v.is_finite() {
+                            return Err(format!(
+                                "feature_ood.prototypes[{idx}][{j}] must be finite"
+                            ));
+                        }
+                        norm_sq += f64::from(*v) * f64::from(*v);
+                    }
+                    if norm_sq <= 1e-12 {
+                        return Err(format!(
+                            "feature_ood.prototypes[{idx}]: norm must be non-zero"
+                        ));
+                    }
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Compute the feature-space OOD score for one final-norm hidden vector.
+    pub fn score(&self, hidden: &[f32]) -> Result<f64, BackendError> {
+        let dim = self.dim();
+        if hidden.len() != dim {
+            return Err(BackendError::DecodeFailed {
+                detail: format!(
+                    "feature_ood: expected hidden vector of width {dim}, got {}",
+                    hidden.len()
+                ),
+            });
+        }
+        if let Some(i) = hidden.iter().position(|v| !v.is_finite()) {
+            return Err(BackendError::DecodeFailed {
+                detail: format!("feature_ood: hidden[{i}] is not finite"),
+            });
+        }
+        let value = match self {
+            FeatureOodDetector::RelativeMahalanobis {
+                mean,
+                precision,
+                background_mean,
+                background_precision,
+                ..
+            } => {
+                let diff: Vec<f64> = hidden
+                    .iter()
+                    .zip(mean.iter())
+                    .map(|(x, m)| f64::from(*x) - *m)
+                    .collect();
+                let fg = precision.quad_form(&diff);
+                if let (Some(bg_mean), Some(bg_prec)) = (background_mean, background_precision) {
+                    let bg_diff: Vec<f64> = hidden
+                        .iter()
+                        .zip(bg_mean.iter())
+                        .map(|(x, m)| f64::from(*x) - *m)
+                        .collect();
+                    fg - bg_prec.quad_form(&bg_diff)
+                } else {
+                    fg
+                }
+            }
+            FeatureOodDetector::KnnCosine { k, prototypes, .. } => {
+                let h_norm = hidden
+                    .iter()
+                    .map(|x| f64::from(*x) * f64::from(*x))
+                    .sum::<f64>()
+                    .sqrt();
+                if !(h_norm.is_finite() && h_norm > 1e-12) {
+                    return Err(BackendError::DecodeFailed {
+                        detail: "feature_ood: hidden vector has zero or non-finite norm"
+                            .to_string(),
+                    });
+                }
+                let mut dists: Vec<f64> = Vec::with_capacity(prototypes.len());
+                for proto in prototypes {
+                    let mut dot = 0.0f64;
+                    let mut p_norm_sq = 0.0f64;
+                    for (x, p) in hidden.iter().zip(proto.iter()) {
+                        let pf = f64::from(*p);
+                        dot += f64::from(*x) * pf;
+                        p_norm_sq += pf * pf;
+                    }
+                    let cos = (dot / (h_norm * p_norm_sq.sqrt())).clamp(-1.0, 1.0);
+                    dists.push(1.0 - cos);
+                }
+                dists.sort_by(f64::total_cmp);
+                dists[*k - 1]
+            }
+        };
+        if !value.is_finite() {
+            return Err(BackendError::DecodeFailed {
+                detail: format!("feature_ood: computed non-finite score {value}"),
+            });
+        }
+        Ok(value)
+    }
+
+    /// True iff `hidden`'s OOD score strictly exceeds the calibrated conformal threshold.
+    pub fn is_ood(&self, hidden: &[f32]) -> Result<bool, BackendError> {
+        Ok(self.score(hidden)? > self.conformal_threshold())
+    }
+}
+
 /// The fitted table, keyed by the shape it was fitted for.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalibrationTable {
@@ -69,6 +382,10 @@ pub struct CalibrationTable {
     /// identity existed, and omitted from the hash when empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     by_slot: BTreeMap<String, CalibrationEntry>,
+    /// Optional feature-space OOD detector and conformal threshold. Omitted from serialization and
+    /// hash when absent so existing tables retain byte-identical hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    feature_ood: Option<FeatureOodDetector>,
 }
 
 fn letters_key(kind: SlotKind, rows: usize) -> String {
@@ -82,7 +399,19 @@ impl CalibrationTable {
             letters: BTreeMap::new(),
             span: None,
             by_slot: BTreeMap::new(),
+            feature_ood: None,
         }
+    }
+
+    /// Attach a fitted feature-space OOD detector and split-conformal threshold.
+    pub fn with_feature_ood(mut self, detector: FeatureOodDetector) -> Self {
+        self.feature_ood = Some(detector);
+        self
+    }
+
+    /// The fitted feature-space OOD detector, if this table carries one.
+    pub fn feature_ood(&self) -> Option<&FeatureOodDetector> {
+        self.feature_ood.as_ref()
     }
 
     /// A calibration entry that belongs to one slot, not to every slot with the same row count.
@@ -111,6 +440,9 @@ impl CalibrationTable {
         }
         for (key, entry) in &self.by_slot {
             entry.validate(key)?;
+        }
+        if let Some(ood) = &self.feature_ood {
+            ood.validate()?;
         }
         Ok(())
     }
