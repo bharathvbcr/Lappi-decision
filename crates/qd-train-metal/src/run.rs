@@ -60,8 +60,8 @@ use qd_train::schedule::LrSchedule;
 use qd_train::span_head::PARAMETER_NAMES;
 use qd_train::step::{ParamSpec, StepProvider};
 use qd_train::trainer::{
-    self, CheckpointPolicy, EpochSource, Hooks, HostParams, Objective, Progress, ResumeState,
-    TableRule, Termination, TrainConfig, TrainError,
+    self, CheckpointPolicy, EpochSource, Hooks, HostParams, LappiTrainConfig, Objective, Progress,
+    ResumeState, TableRule, Termination, TrainError,
 };
 use qd_train::tristate::TriState;
 
@@ -221,7 +221,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         None => LrSchedule::real_ft(a.lr, total_steps),
     }
     .map_err(failed("the schedule"))?;
-    let train_cfg = TrainConfig {
+    let train_cfg = LappiTrainConfig {
         schedule,
         cap: WallClockCap::new(a.cap_s).map_err(failed("the cap"))?,
         grad_accum: 1,

@@ -2357,3 +2357,232 @@ def test_a_channel_log_that_disagrees_with_its_micro_batches_is_refused(tmp_path
     step = QwenDecisionStep(tower, seed=0, lr=1e-3, total_steps=12, max_width=64)
     with pytest.raises(BackboneContractViolation, match="channel log"):
         step.load_state(broken)
+
+
+# --- pure dense Qwen3 (flat prefix + untied lm_head + MoE gate) ------------------------------
+
+
+def _tiny_dense_qwen3_snapshot(
+    tmp_path: Path,
+    *,
+    tie: bool = False,
+    drop_tensor: str | None = None,
+    extra_tensors: dict[str, torch.Tensor] | None = None,
+    config_override: dict[str, object] | None = None,
+) -> Path:
+    from safetensors.torch import save_file
+    from transformers.models.qwen3 import Qwen3Config, Qwen3Model
+
+    snap = tmp_path / "tiny-qwen3"
+    snap.mkdir(parents=True, exist_ok=True)
+    cfg = Qwen3Config(
+        vocab_size=TINY_VOCAB,
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=2,
+        num_attention_heads=4,
+        num_key_value_heads=2,
+        head_dim=8,
+        tie_word_embeddings=tie,
+    )
+    raw = cfg.to_dict()
+    raw["architectures"] = ["Qwen3ForCausalLM"]
+    if config_override:
+        raw.update(config_override)
+    (snap / "config.json").write_text(json.dumps(raw), encoding="utf-8")
+
+    torch.manual_seed(17)
+    model = Qwen3Model(cfg)
+    tensors: dict[str, torch.Tensor] = {}
+    for name, tensor in model.state_dict().items():
+        if name == drop_tensor:
+            continue
+        tensors[f"model.{name}"] = tensor.detach().clone()
+    if not tie:
+        tensors["lm_head.weight"] = torch.randn(TINY_VOCAB, 32, dtype=torch.float32)
+    if extra_tensors:
+        tensors.update(extra_tensors)
+    save_file(tensors, str(snap / "model.safetensors"))
+    return snap
+
+
+def test_dense_qwen3_loads_with_strict_bijection_and_untied_head(tmp_path):
+    from qd_train.memory import ADAMW_FP32, spec_from_checkpoint
+
+    snap = _tiny_dense_qwen3_snapshot(tmp_path / "ok", tie=False)
+    spec = spec_from_checkpoint(snap)
+    tower = load_text_tower(
+        snap,
+        gradient_checkpointing=True,
+        optimizer=ADAMW_FP32,
+        attn_implementation="eager",
+        dtype="fp32",
+        rows=1,
+        width=16,
+        spec=spec,
+    )
+    assert tower.output_head is not None
+    assert tower.lm_head_weight.data_ptr() == tower.output_head.weight.data_ptr()
+    assert tower.lm_head_weight.data_ptr() != tower.model.get_input_embeddings().weight.data_ptr()
+    assert tower.linear_attention_kernels == {}
+    assert tower.n_tensors_loaded == len(tower.model.state_dict()) + 1
+
+    # Strict bijection: missing tensor is refused.
+    snap_missing = _tiny_dense_qwen3_snapshot(
+        tmp_path / "missing", tie=False, drop_tensor="norm.weight"
+    )
+    with pytest.raises(BackboneContractViolation, match="not the same set"):
+        load_text_tower(
+            snap_missing,
+            gradient_checkpointing=True,
+            optimizer=ADAMW_FP32,
+            attn_implementation="eager",
+            dtype="fp32",
+            rows=1,
+            width=16,
+            spec=spec,
+        )
+
+    # Strict bijection: unexpected tensor under model. is refused.
+    snap_extra = _tiny_dense_qwen3_snapshot(
+        tmp_path / "extra",
+        tie=False,
+        extra_tensors={"model.bogus.weight": torch.zeros(4, 4)},
+    )
+    with pytest.raises(BackboneContractViolation, match="not the same set"):
+        load_text_tower(
+            snap_extra,
+            gradient_checkpointing=True,
+            optimizer=ADAMW_FP32,
+            attn_implementation="eager",
+            dtype="fp32",
+            rows=1,
+            width=16,
+            spec=spec,
+        )
+
+
+def test_dense_qwen3_remaps_embed_tokens_and_lm_head_together(tmp_path):
+    from qd_train.artifacts import RemapTable
+    from qd_train.memory import ADAMW_FP32, spec_from_checkpoint
+
+    snap = _tiny_dense_qwen3_snapshot(tmp_path, tie=False)
+    spec = spec_from_checkpoint(snap)
+    tower = load_text_tower(
+        snap,
+        gradient_checkpointing=True,
+        optimizer=ADAMW_FP32,
+        attn_implementation="eager",
+        dtype="fp32",
+        rows=1,
+        width=16,
+        spec=spec,
+    )
+    orig_embed = tower.model.get_input_embeddings().weight.detach().clone()
+    orig_head = tower.output_head.weight.detach().clone()
+
+    keep = np.array([0, 3, 7, 11, 15, 19, 23, 27], dtype=np.int32)
+    old_to_new = np.full(TINY_VOCAB, -1, dtype=np.int32)
+    old_to_new[keep] = np.arange(len(keep), dtype=np.int32)
+    remap = RemapTable(
+        old_to_new=old_to_new,
+        new_to_old=keep,
+        special_ids=(0,),
+        tokenizer_hash="0" * 64,
+    )
+
+    remapped = remap_text_tower(tower, remap)
+    assert remapped.vocab_size == len(keep)
+    assert remapped.output_head is not None
+    assert remapped.output_head.weight.shape == (len(keep), 32)
+    assert remapped.model.get_input_embeddings().weight.shape == (len(keep), 32)
+    assert remapped.lm_head_weight.data_ptr() == remapped.output_head.weight.data_ptr()
+    assert (
+        remapped.lm_head_weight.data_ptr()
+        != remapped.model.get_input_embeddings().weight.data_ptr()
+    )
+    keep_t = torch.as_tensor(keep, dtype=torch.int64)
+    assert torch.equal(
+        remapped.model.get_input_embeddings().weight.detach(), orig_embed.index_select(0, keep_t)
+    )
+    assert torch.equal(
+        remapped.output_head.weight.detach(), orig_head.index_select(0, keep_t)
+    )
+
+
+def test_dense_qwen3_moe_config_is_refused_by_load_text_tower(tmp_path):
+    from qd_train.memory import ADAMW_FP32
+
+    snap = _tiny_dense_qwen3_snapshot(
+        tmp_path,
+        tie=False,
+        config_override={"model_type": "qwen3_moe", "num_experts": 8},
+    )
+    with pytest.raises(BackboneContractViolation, match="dense-only"):
+        load_text_tower(
+            snap,
+            gradient_checkpointing=True,
+            optimizer=ADAMW_FP32,
+            attn_implementation="eager",
+            dtype="fp32",
+            rows=1,
+            width=16,
+        )
+
+
+def test_dense_qwen3_step_trains_and_round_trips_untied_head_checkpoint(tmp_path):
+    from qd_train.memory import ADAMW_FP32, spec_from_checkpoint
+
+    snap = _tiny_dense_qwen3_snapshot(tmp_path / "s1", tie=False)
+    spec = spec_from_checkpoint(snap)
+    tower = load_text_tower(
+        snap,
+        gradient_checkpointing=True,
+        optimizer=ADAMW_FP32,
+        attn_implementation="eager",
+        dtype="fp32",
+        rows=1,
+        width=16,
+        spec=spec,
+    )
+    step = QwenDecisionStep(tower, seed=0, lr=1e-2, total_steps=4, max_width=64)
+    head_before = tower.output_head.weight.detach().clone()
+    batch = _ft_batch(0)
+    step.accumulate_span(batch, ft_supervision(batch))
+    assert tower.output_head.weight.grad is not None
+    step.apply(lr=1e-2)
+    head_after = tower.output_head.weight.detach().clone()
+    assert not torch.equal(head_before, head_after)
+
+    saved = step.state()
+    assert "lm_head" in saved
+
+    tower2 = load_text_tower(
+        snap,
+        gradient_checkpointing=True,
+        optimizer=ADAMW_FP32,
+        attn_implementation="eager",
+        dtype="fp32",
+        rows=1,
+        width=16,
+        spec=spec,
+    )
+    step2 = QwenDecisionStep(tower2, seed=0, lr=1e-2, total_steps=4, max_width=64)
+    step2.load_state(saved)
+    assert torch.equal(tower2.output_head.weight.detach(), head_after)
+
+    tower3 = load_text_tower(
+        snap,
+        gradient_checkpointing=True,
+        optimizer=ADAMW_FP32,
+        attn_implementation="eager",
+        dtype="fp32",
+        rows=1,
+        width=16,
+        spec=spec,
+        training=False,
+    )
+    step3 = QwenDecisionStep(tower3, seed=0, lr=1e-2, total_steps=4, max_width=64)
+    step3.load_weights(saved)
+    assert torch.equal(tower3.output_head.weight.detach(), head_after)
+

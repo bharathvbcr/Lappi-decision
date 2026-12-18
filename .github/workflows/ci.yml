@@ -32,7 +32,7 @@ jobs:
         id: lock
         working-directory: Lappi-decision
         run: |
-          OJAS_COMMIT=$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["commit"])')
+          OJAS_COMMIT=$(python3 -c 'import json; o=json.load(open("upstream.lock.json"))["ojas"]; print(o.get("revision") or o["commit"])')
           echo "ojas_commit=${OJAS_COMMIT}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout pinned ojas sibling

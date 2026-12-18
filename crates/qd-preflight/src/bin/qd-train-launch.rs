@@ -48,9 +48,14 @@ fn run_train(args: &[String]) -> ExitCode {
     let mut manifest: Option<PathBuf> = None;
     let mut shard_dir: Option<PathBuf> = None;
     let mut prereg: Option<PathBuf> = None;
+    let mut model_config: Option<PathBuf> = None;
+    let mut target_manifest: Option<PathBuf> = None;
+    let mut target_dir: Option<PathBuf> = None;
     let mut targets: Vec<(String, PathBuf)> = Vec::new();
     let mut examples: Option<PathBuf> = None;
     let mut run_target: Option<RunTarget> = None;
+    let mut profile: Option<String> = None;
+    let mut policy_path: Option<PathBuf> = None;
     let mut artifacts: Option<PathBuf> = None;
     let mut min_devices: usize = 1;
     let mut min_memory_gib: Option<f64> = None;
@@ -92,6 +97,9 @@ fn run_train(args: &[String]) -> ExitCode {
             "--manifest" => manifest = Some(PathBuf::from(val)),
             "--shard-dir" => shard_dir = Some(PathBuf::from(val)),
             "--prereg" => prereg = Some(PathBuf::from(val)),
+            "--model-config" => model_config = Some(PathBuf::from(val)),
+            "--target-manifest" => target_manifest = Some(PathBuf::from(val)),
+            "--target-dir" => target_dir = Some(PathBuf::from(val)),
             "--target" => match parse_target(val) {
                 Ok(t) => targets.push(t),
                 Err(e) => return usage(&e),
@@ -101,6 +109,8 @@ fn run_train(args: &[String]) -> ExitCode {
                 Ok(rt) => run_target = Some(rt),
                 Err(e) => return usage(&e.to_string()),
             },
+            "--profile" => profile = Some(val.clone()),
+            "--policy" => policy_path = Some(PathBuf::from(val)),
             "--artifacts" => artifacts = Some(PathBuf::from(val)),
             "--min-devices" => match val.parse() {
                 Ok(n) => min_devices = n,
@@ -153,9 +163,14 @@ fn run_train(args: &[String]) -> ExitCode {
         manifest,
         shard_dir,
         prereg,
+        model_config,
+        target_manifest,
+        target_dir,
         targets,
         examples,
         run_target,
+        profile,
+        policy_path,
         artifacts,
         min_devices,
         min_memory_gib,

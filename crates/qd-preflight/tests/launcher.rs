@@ -89,6 +89,7 @@ struct Fixture {
     shard_dir: PathBuf,
     manifest: PathBuf,
     prereg: PathBuf,
+    model_config: PathBuf,
     target: PathBuf,
     examples: PathBuf,
     artifacts: PathBuf,
@@ -157,6 +158,7 @@ fn build_fixture(tag: &str) -> Fixture {
         purpose: String::new(),
         loss_weight_sha256: String::new(),
         window: None,
+        model_architecture: String::new(),
     };
     let shard_hash = header.shard_hash().unwrap();
     let header_json = header.to_json("2026-12-18T00:00:00Z").unwrap();
@@ -189,10 +191,37 @@ fn build_fixture(tag: &str) -> Fixture {
     )
     .unwrap();
 
-    let examples = root.join("examples.jsonl");
+    let examples_body = "{\"id\":\"r0\",\"source_id\":\"synthetic-fixture\",\"family_id\":\"decision\",\"context\":\"synthetic training example text about sorting integers in rust safely\",\"options\":[\"alpha\",\"beta\"]}\n";
+    let examples = shard_dir.join("examples.jsonl");
+    fs::write(&examples, examples_body).unwrap();
+    let examples_sha = sha256_bytes(examples_body.as_bytes());
+    let sidecar_json = serde_json::json!({
+        "version": 1,
+        "data_snapshot_hash": "a".repeat(64),
+        "exclusions_sha256": "0".repeat(64),
+        "attestation_sha256": "1".repeat(64),
+        "attestation_version": qd_prep::containment::ATTESTATION_VERSION,
+        "exact_short_rule": "exact-short-v2: code-aware normalised whole + embedded line + code k-gram match",
+        "clean": true,
+        "examples_file": "examples.jsonl",
+        "examples_sha256": examples_sha,
+        "n_examples": 1,
+        "task_holdout_content_disjoint": {
+            "state": "ran",
+            "passed": true,
+            "overlaps": 0,
+        }
+    });
     fs::write(
-        &examples,
-        "{\"id\":\"r0\",\"source_id\":\"synthetic-fixture\",\"family_id\":\"decision\",\"context\":\"synthetic training example text about sorting integers in rust safely\",\"options\":[\"alpha\",\"beta\"]}\n",
+        shard_dir.join("decontam_sidecar.json"),
+        serde_json::to_string_pretty(&sidecar_json).unwrap(),
+    )
+    .unwrap();
+
+    let model_config = root.join("config.json");
+    fs::write(
+        &model_config,
+        r#"{"model_type":"qwen3","architectures":["Qwen3ForCausalLM"],"hidden_size":4096,"num_hidden_layers":36,"tie_word_embeddings":false}"#,
     )
     .unwrap();
 
@@ -268,6 +297,7 @@ fn build_fixture(tag: &str) -> Fixture {
         shard_dir,
         manifest,
         prereg,
+        model_config,
         target,
         examples,
         artifacts,
@@ -297,6 +327,8 @@ fn train_launch_pass_emits_valid_attestation_and_spawns_child() {
             fx.shard_dir.to_str().unwrap(),
             "--prereg",
             fx.prereg.to_str().unwrap(),
+            "--model-config",
+            fx.model_config.to_str().unwrap(),
             "--target",
             &format!("bench={}", fx.target.display()),
             "--examples",
@@ -454,6 +486,8 @@ fn train_launch_preserves_not_run_exit_3_when_targets_missing() {
             fx.shard_dir.to_str().unwrap(),
             "--prereg",
             fx.prereg.to_str().unwrap(),
+            "--model-config",
+            fx.model_config.to_str().unwrap(),
             "--run-target",
             "cloud",
             "--hardware-target",

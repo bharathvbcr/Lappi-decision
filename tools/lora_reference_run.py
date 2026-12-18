@@ -505,8 +505,12 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
                 cfg.manifest, config=config, repo_root=cfg.out, run_target=this_host()
             ),
             ShardReader(
-                cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
-                expect_rev=cfg.expect_rev, admit_purpose=cfg.purpose,
+                cfg.out / "shards" / "train",
+                manifest=cfg.manifest,
+                config=config,
+                repo_root=cfg.out,
+                expect_rev=cfg.expect_rev,
+                admit_purpose=cfg.purpose,
             ),
         ),
     )

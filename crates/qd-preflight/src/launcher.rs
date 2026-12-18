@@ -58,9 +58,14 @@ pub struct TrainLaunchConfig {
     pub manifest: PathBuf,
     pub shard_dir: PathBuf,
     pub prereg: PathBuf,
+    pub model_config: Option<PathBuf>,
+    pub target_manifest: Option<PathBuf>,
+    pub target_dir: Option<PathBuf>,
     pub targets: Vec<(String, PathBuf)>,
     pub examples: Option<PathBuf>,
     pub run_target: Option<RunTarget>,
+    pub profile: Option<String>,
+    pub policy_path: Option<PathBuf>,
     pub artifacts: Option<PathBuf>,
     pub min_devices: usize,
     pub min_memory_gib: Option<f64>,
@@ -259,12 +264,16 @@ pub fn run_preflight_and_attest(cfg: &TrainLaunchConfig) -> LaunchOutcome {
         train: cfg.shard_dir.clone(),
         examples: cfg.examples.clone(),
         manifest: Some(cfg.manifest.clone()),
+        target_manifest: cfg.target_manifest.clone(),
+        target_dir: cfg.target_dir.clone(),
         targets: cfg.targets.clone(),
         forbid_families: FORBIDDEN_FAMILIES.iter().map(|s| (*s).to_owned()).collect(),
         n: DEFAULT_N,
         threshold: DEFAULT_THRESHOLD,
         threads: std::thread::available_parallelism().map_or(1, |p| p.get().min(16)),
         run_target: cfg.run_target.clone(),
+        profile: cfg.profile.clone(),
+        policy_path: cfg.policy_path.clone(),
     };
     let train_data_verdict = check(&td_inputs);
     let train_data_state = train_data_verdict.overall.clone();
@@ -279,6 +288,7 @@ pub fn run_preflight_and_attest(cfg: &TrainLaunchConfig) -> LaunchOutcome {
         repo: cfg.repo.clone(),
         shard_dir: cfg.shard_dir.clone(),
         head: None,
+        model_config: cfg.model_config.clone(),
     });
 
     let mut gates = BTreeMap::new();

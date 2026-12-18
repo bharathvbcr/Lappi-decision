@@ -11,11 +11,10 @@
 //!
 //! **What the shard check compares.** The registration's `shard_hash` is the `shard_hash` that
 //! `ShardHeader.shard_hash()` (Python) / `ShardHeader::shard_hash` (`qd-train/src/shards.rs`)
-//! derives and writes into the set's `header.json`; the reader re-derives it on load and refuses
-//! a header whose recorded hash differs. This gate compares the RECORDED field only: it does not
-//! re-derive, because the derivation lives in `qd-train` (a second copy here would drift) and
-//! `qd-preflight` does not depend on it. A `header.json` edited in place with its hash left
-//! unchanged therefore passes this check and is refused by the shard reader at load.
+//! derives and writes into the set's `header.json`. This gate recomputes `shard_hash` via
+//! [`crate::shard_hash::verify_shard_dir`] — re-hashing `sequence_index.json` when pinned and
+//! re-deriving `shard_hash` from all header fields — and refuses any header or payload tampering
+//! even when `header.json` retains the original `shard_hash` string.
 //!
 //! A check that could not run (no header, no git, a cited record that does not exist) is
 //! `NOT_RUN`, never a pass.
@@ -29,6 +28,7 @@ use qd_train::shards::ShardHeader;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::model_config::check_dense_model_config;
 use crate::tristate::{TriState, aggregate};
 
 /// Directories whose files a registration cites as decision records.
@@ -45,6 +45,9 @@ pub struct BindInputs {
     pub shard_dir: PathBuf,
     /// The git commit the run will execute at; `None` is the checkout's `HEAD`.
     pub head: Option<String>,
+    /// Checkpoint `config.json` (or snapshot directory) to validate as dense-only (non-MoE).
+    /// `None` reports `NotRun` rather than passing by default.
+    pub model_config: Option<PathBuf>,
 }
 
 fn is_path_char(c: char) -> bool {
@@ -628,10 +631,12 @@ pub fn bind(inputs: &BindInputs) -> (Vec<(String, TriState)>, TriState) {
         &files,
     );
     let ancestor = check_ancestor(&inputs.repo, &rel_s, inputs.head.as_deref());
+    let model_cfg = check_dense_model_config(inputs.model_config.as_deref());
     let checks = vec![
         ("shard_hash".to_owned(), shard),
         ("committed_clean".to_owned(), clean),
         ("ancestor".to_owned(), ancestor),
+        ("model_config".to_owned(), model_cfg),
     ];
     let parts: Vec<(&str, TriState)> = checks
         .iter()
@@ -669,8 +674,9 @@ fn describe(t: &TriState) -> (&'static str, String) {
 /// The command line: returns the report (ending in the `RESULT:` line) and the exit code.
 /// A bad command line is exit 2 with no `RESULT:` line, since nothing was checked.
 pub fn run(args: &[String]) -> (String, u8) {
-    let usage = "usage: qd-prereg-bind --prereg FILE --shard-dir DIR [--repo DIR] [--head SHA]";
-    let (mut prereg, mut shard, mut repo, mut head) = (None, None, None, None);
+    let usage = "usage: qd-prereg-bind --prereg FILE --shard-dir DIR [--repo DIR] [--head SHA] [--model-config FILE]";
+    let (mut prereg, mut shard, mut repo, mut head, mut model_config) =
+        (None, None, None, None, None);
     let mut it = args.iter();
     while let Some(flag) = it.next() {
         let Some(value) = it.next() else {
@@ -684,6 +690,7 @@ pub fn run(args: &[String]) -> (String, u8) {
             "--shard-dir" => shard = Some(PathBuf::from(value)),
             "--repo" => repo = Some(PathBuf::from(value)),
             "--head" => head = Some(value.clone()),
+            "--model-config" => model_config = Some(PathBuf::from(value)),
             other => {
                 return (
                     format!("qd-prereg-bind: unknown argument {other:?}\n{usage}\n"),
@@ -709,6 +716,7 @@ pub fn run(args: &[String]) -> (String, u8) {
         repo,
         shard_dir,
         head,
+        model_config,
     });
     let mut out = String::new();
     for (name, t) in &checks {
@@ -837,6 +845,7 @@ mod tests {
             purpose: String::new(),
             loss_weight_sha256: String::new(),
             window: None,
+            model_architecture: String::new(),
         };
         let hash = header.shard_hash().unwrap();
         let json_val = header.to_json("2026-12-18T00:00:00Z").unwrap();
@@ -847,14 +856,14 @@ mod tests {
         );
         hash
     }
-
     fn prereg_json_for(hash: &str) -> String {
         format!(
             r#"{{"data": {{"train_shard": {{"shard_hash": "{hash}"}}}}, "design_by": "AUDIT/d/ruling.md and campaign/other.json; ledger/*.jsonl"}}"#
         )
     }
 
-    /// A repo with the registration and the one decision record it cites, committed.
+    /// A repo with the registration and the one decision record it cites, committed, plus a
+    /// valid shard set whose recomputed `shard_hash` matches the registration.
     fn fixture() -> (Scratch, Scratch, String, String) {
         let shards = Scratch::new();
         let hash = write_valid_shards(shards.path());
@@ -864,10 +873,16 @@ mod tests {
         write(repo.path(), "AUDIT/d/ruling.md", "ruling");
         write(repo.path(), "campaign/other.json", "{}");
         let c = commit_all(repo.path(), "register");
+        write(
+            shards.path(),
+            "config.json",
+            r#"{"model_type":"qwen3","architectures":["Qwen3ForCausalLM"],"hidden_size":4096,"num_hidden_layers":36,"tie_word_embeddings":false}"#,
+        );
         (repo, shards, c, hash)
     }
 
     fn args(repo: &Scratch, shards: &Scratch, extra: &[&str]) -> Vec<String> {
+        let cfg = shards.path().join("config.json");
         let mut a: Vec<String> = [
             "--prereg",
             "campaign/p.json",
@@ -875,6 +890,8 @@ mod tests {
             shards.path().to_str().unwrap(),
             "--repo",
             repo.path().to_str().unwrap(),
+            "--model-config",
+            cfg.to_str().unwrap(),
         ]
         .iter()
         .map(|s| (*s).to_owned())
@@ -1041,16 +1058,13 @@ mod tests {
 
     #[test]
     fn a_run_head_older_than_the_registration_commit_fails() {
-        let (repo, shards, registered, hash) = fixture();
+        let (repo, shards, registered, _hash) = fixture();
         // The run's head is the registration commit itself: an ancestor of itself, so it binds.
         let (out, code) = run(&args(&repo, &shards, &["--head", &registered]));
         assert_eq!(code, 0, "{out}");
         // The registration is then re-committed (a different commit touches the file).
-        write(
-            repo.path(),
-            "campaign/p.json",
-            &format!("{} ", prereg_json_for(&hash)),
-        );
+        let current = fs::read_to_string(repo.path().join("campaign/p.json")).unwrap();
+        write(repo.path(), "campaign/p.json", &format!("{current} "));
         let re = commit_all(repo.path(), "re-register");
         // A run whose head is the earlier commit predates it: not built on this registration.
         let (out, code) = run(&args(&repo, &shards, &["--head", &registered]));
@@ -1068,10 +1082,81 @@ mod tests {
     }
 
     #[test]
+    fn a_modified_byte_in_shard_payload_fails_even_when_header_retains_shard_hash() {
+        let (repo, shards, _, _) = fixture();
+        let seq_path = shards.path().join(crate::shard_hash::SEQUENCE_INDEX_NAME);
+        let mut bytes = fs::read(&seq_path).unwrap();
+        bytes[0] ^= 0x01;
+        fs::write(&seq_path, &bytes).unwrap();
+
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAILED   shard_hash") && out.ends_with("RESULT: FAILED\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_tampered_header_field_with_unchanged_shard_hash_fails() {
+        let (repo, shards, _, _) = fixture();
+        let header_path = shards.path().join("header.json");
+        let mut header: Value =
+            serde_json::from_str(&fs::read_to_string(&header_path).unwrap()).unwrap();
+        header["n_sequences"] = serde_json::json!(999);
+        fs::write(&header_path, header.to_string()).unwrap();
+
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAILED   shard_hash") && out.ends_with("RESULT: FAILED\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
     fn a_bad_command_line_is_exit_2_with_no_result_line() {
         let (out, code) = run(&["--prereg".to_owned()]);
         assert_eq!(code, 2);
         assert!(!out.contains("RESULT:"));
         assert_eq!(run(&[]).1, 2);
+    }
+
+    #[test]
+    fn absent_model_config_is_not_run_not_a_pass() {
+        let (repo, shards, _, _) = fixture();
+        let a: Vec<String> = [
+            "--prereg",
+            "campaign/p.json",
+            "--shard-dir",
+            shards.path().to_str().unwrap(),
+            "--repo",
+            repo.path().to_str().unwrap(),
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let (out, code) = run(&a);
+        assert_eq!(code, 3, "{out}");
+        assert!(
+            out.contains("NOT_RUN  model_config") && out.ends_with("RESULT: NOT_RUN\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn moe_model_config_fails_prereg_bind() {
+        let (repo, shards, _, _) = fixture();
+        write(
+            shards.path(),
+            "config.json",
+            r#"{"model_type":"qwen3_moe","architectures":["Qwen3MoeForCausalLM"],"num_experts":128,"num_experts_per_tok":8,"moe_intermediate_size":768,"decoder_sparse_step":1}"#,
+        );
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAILED   model_config") && out.ends_with("RESULT: FAILED\n"),
+            "{out}"
+        );
     }
 }
