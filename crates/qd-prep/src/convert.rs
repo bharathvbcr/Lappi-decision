@@ -801,11 +801,12 @@ pub struct Inputs {
 }
 
 /// The pools and outputs `qd-prep convert --pool` names.
-pub const POOLS: [&str; 6] = [
+pub const POOLS: [&str; 7] = [
     "tools",
     "mnli",
     "scirepeval",
     "csn",
+    "swe-rebench",
     "swe-rebench-filter",
     "injections",
 ];
@@ -839,6 +840,7 @@ pub fn run(inputs: &Inputs, out_dir: &Path, threads: usize) -> Result<String, St
                 .ok_or("--licence-cache is required for csn")?;
             crate::convert_code::build_csn(&cfg, &views, cache, digests, threads)?
         }
+        "swe-rebench" => crate::convert_code::build_swe_rebench(&cfg, &views, digests, threads)?,
         "swe-rebench-filter" => {
             return crate::convert_code::swe_rebench_filter(&cfg, &views, digests, out_dir);
         }
