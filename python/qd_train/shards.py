@@ -2241,6 +2241,7 @@ class ShardReader:
             self.manifest_path,
             config=config,
             repo_root=self._repo_root,
+            run_target=this_host(),
             allow_not_run_snapshot=allow_not_run_snapshot,
         )
         self.training_data = admitted
