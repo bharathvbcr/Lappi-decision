@@ -638,10 +638,13 @@ fn a_store_row_is_admitted_at_record_level_and_a_slot_is_present_only_with_an_op
         tally.get(&format!("{g}:work_mode"), "value_not_an_option"),
         1
     );
-    // A retriage row needs op=set before anything else.
+    // A retriage clear row folds in file order: a clear before a set tallies clear_row and lets
+    // the later set re-admit the posting; a set followed by a clear drops the earlier set record;
+    // an unknown op is tallied explicitly.
     let retriage = [
         json!({"op": "clear", "key": "k1"}).to_string(),
         with("op", "set"),
+        json!({"op": "bogus", "key": "k1"}).to_string(),
     ]
     .join("\n");
     let mut t2 = Tally::default();
@@ -657,20 +660,67 @@ fn a_store_row_is_admitted_at_record_level_and_a_slot_is_present_only_with_an_op
     .unwrap();
     assert_eq!(got.len(), 1);
     assert_eq!(got[0].source, Source::Retriage);
+    assert_eq!(t2.get(&format!("retriage_store:{JD_TASK}"), "clear_row"), 1);
     assert_eq!(
-        t2.get(&format!("retriage_store:{JD_TASK}"), "not_a_set_row"),
+        t2.get(&format!("retriage_store:{JD_TASK}"), "unknown_op:bogus"),
         1
     );
+
+    // set -> clear drops the earlier set record so cleared readings cannot leak into pairs.
+    let cleared = [
+        with("op", "set"),
+        json!({"op": "clear", "key": "k1"}).to_string(),
+    ]
+    .join("\n");
+    let mut t3 = Tally::default();
+    let got_cleared = read_store(
+        cleared.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut t3,
+    )
+    .unwrap();
+    assert!(
+        got_cleared.is_empty(),
+        "clear tombstone must drop earlier retriage set record: {got_cleared:?}"
+    );
+    assert_eq!(t3.get(&format!("retriage_store:{JD_TASK}"), "clear_row"), 1);
+
+    // set -> clear -> set re-admits only the later set record in file order.
+    let readmitted = [
+        with("op", "set"),
+        json!({"op": "clear", "key": "k1"}).to_string(),
+        with("op", "set"),
+    ]
+    .join("\n");
+    let mut t4 = Tally::default();
+    let got_readmitted = read_store(
+        readmitted.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut t4,
+    )
+    .unwrap();
+    assert_eq!(got_readmitted.len(), 1);
+    assert_eq!(got_readmitted[0].order, 2);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
 fn the_owner_keys_are_the_labels_at_the_snapshot_and_any_other_count_is_refused() {
-    let line = |i: usize, at: &str| {
-        json!({"key": format!("o{i}"), "labeled_at": at, "text_sha256": "x"}).to_string()
+    let line = |i: usize, at: &str, sha: &str| {
+        json!({"key": format!("o{i}"), "labeled_at": at, "text_sha256": sha}).to_string()
     };
-    let mut rows: Vec<String> = (0..28).map(|i| line(i, "2026-11-01T00:00:00Z")).collect();
-    rows.push(line(99, "2026-11-09T20:53:47.5Z"));
+    let mut rows: Vec<String> = (0..28)
+        .map(|i| line(i, "2026-11-01T00:00:00Z", "sha_v1"))
+        .collect();
+    rows.push(line(99, "2026-11-09T20:53:47.5Z", "sha_99"));
     let got = owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
     assert_eq!(got.at_snapshot.len(), 28);
     assert!(
@@ -678,8 +728,55 @@ fn the_owner_keys_are_the_labels_at_the_snapshot_and_any_other_count_is_refused(
         "half a second late is after the freeze"
     );
     assert_eq!(got.all.len(), 29);
-    rows.push(line(5, "2026-11-01T00:00:00Z"));
-    assert!(owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").is_err());
+
+    // Append-only update to an existing key after taken_utc folds in file order:
+    // freeze membership is preserved and the latest text_sha256 wins.
+    rows.push(
+        json!({"op": "set", "key": "o5", "labeled_at": "2026-11-12T00:00:00Z", "text_sha256": "sha_v2"})
+            .to_string(),
+    );
+    let updated = owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
+    assert_eq!(updated.at_snapshot.len(), 28);
+    assert!(updated.at_snapshot.contains("o5"));
+    assert_eq!(updated.all.len(), 29);
+    assert!(
+        updated
+            .all
+            .contains(&("o5".to_owned(), "sha_v2".to_owned()))
+    );
+    assert!(
+        !updated
+            .all
+            .contains(&("o5".to_owned(), "sha_v1".to_owned()))
+    );
+
+    // Clearing a post-freeze key removes it from `all` while keeping freeze count intact.
+    rows.push(
+        json!({"op": "clear", "key": "o99", "labeled_at": "2026-11-12T01:00:00Z"}).to_string(),
+    );
+    let cleared = owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
+    assert_eq!(cleared.at_snapshot.len(), 28);
+    assert_eq!(cleared.all.len(), 28);
+    assert!(!cleared.all.iter().any(|(k, _)| k == "o99"));
+
+    // Re-setting after a clear restores the key with the new text_sha256.
+    rows.push(
+        json!({"op": "set", "key": "o99", "labeled_at": "2026-11-12T02:00:00Z", "text_sha256": "sha_99_v2"})
+            .to_string(),
+    );
+    let restored = owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
+    assert!(
+        restored
+            .all
+            .contains(&("o99".to_owned(), "sha_99_v2".to_owned()))
+    );
+
+    // Unknown op is rejected explicitly.
+    let mut bad_op = rows.clone();
+    bad_op.push(json!({"op": "bogus", "key": "o99", "labeled_at": "2026-11-12T03:00:00Z", "text_sha256": "x"}).to_string());
+    assert!(owner_labels(bad_op.join("\n").as_bytes(), "2026-11-09T20:53:47Z").is_err());
+
+    // Wrong freeze count is still refused.
     rows.truncate(27);
     assert!(owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").is_err());
 }
@@ -1724,6 +1821,134 @@ fn v2_pairs_run_admits_five_slot_teacher_and_retriage_rows_and_emits_domain_fit_
         tally_json[format!("retriage_store:{JD_TASK}")]
             [format!("admitted_row:{PROMPT_BINDING_JD_4SLOT}")],
         json!(1)
+    );
+    fx.remove();
+}
+
+#[test]
+fn freeze_facts_reads_versioned_owner_key_policy_without_hardcoding_28() {
+    let dir = std::env::temp_dir().join(format!("qd_prep_freeze_policy_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // v1 freeze manifest parses the count from the heldout_owner rule text.
+    let v1_facts = freeze_facts(&real_freeze()).unwrap();
+    assert_eq!(v1_facts.owner_keys_at_freeze, 28);
+
+    // v2 freeze manifest with structured splits.owner_keys_at_freeze = 5 and no "(28 keys)" text.
+    let mut v2: Value =
+        serde_json::from_str(&std::fs::read_to_string(real_freeze()).unwrap()).unwrap();
+    v2["format"] = json!("lappi-job-split-freeze.v2");
+    v2["splits"]["owner_keys_at_freeze"] = json!(5);
+    v2["splits"]["rules_in_precedence_order"][0]["rule"] =
+        json!("the key is in Vani's owner-label export at snapshot time");
+    let v2_path = dir.join("freeze_v2.json");
+    std::fs::write(&v2_path, v2.to_string()).unwrap();
+
+    let v2_facts = freeze_facts(&v2_path).unwrap();
+    assert_eq!(v2_facts.owner_keys_at_freeze, 5);
+
+    // owner_labels_for_freeze validates against the v2 manifest's expected count (5).
+    let rows: Vec<String> = (0..5)
+        .map(|i| json!({"key": format!("o{i}"), "labeled_at": "2026-11-01T00:00:00Z", "text_sha256": "x"}).to_string())
+        .collect();
+    let got = owner_labels_for_freeze(
+        rows.join("\n").as_bytes(),
+        &v2_facts.taken_utc,
+        v2_facts.owner_keys_at_freeze,
+    )
+    .unwrap();
+    assert_eq!(got.at_snapshot.len(), 5);
+    assert!(owner_labels_for_freeze(rows.join("\n").as_bytes(), &v2_facts.taken_utc, 6).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn end_to_end_append_only_owner_update_and_cleared_retriage_excludes_cleared_row() {
+    let fx = Fixture::new("append_only_and_retriage_clear");
+    let (bindings, _, _) = load_bindings(&fx.prereg).unwrap();
+    // Append an update to the first owner label after taken_utc, using its snapshot text_sha256.
+    let mut labels_text = std::fs::read_to_string(&fx.labels).unwrap();
+    let first_label: Value =
+        serde_json::from_str(labels_text.lines().next().expect("first owner label")).unwrap();
+    if !labels_text.ends_with('\n') {
+        labels_text.push('\n');
+    }
+    labels_text.push_str(
+        &json!({
+            "v": 1,
+            "op": "set",
+            "key": first_label["key"],
+            "labeled_at": "2026-11-12T00:00:00Z",
+            "text_sha256": first_label["text_sha256"]
+        })
+        .to_string(),
+    );
+    labels_text.push('\n');
+    std::fs::write(&fx.labels, labels_text).unwrap();
+
+    // Find `tr`'s snapshot text_sha256 from the teacher store fixture, then write a retriage
+    // set followed by a retriage clear for `tr` so no retriage reading survives for `tr`.
+    let tr_sha = std::fs::read_to_string(&fx.teacher)
+        .unwrap()
+        .lines()
+        .filter_map(|l| serde_json::from_str::<Value>(l).ok())
+        .find(|v| v["key"] == "tr")
+        .and_then(|v| v["text_sha256"].as_str().map(str::to_owned))
+        .expect("tr in teacher fixture");
+    let retriage_rows = [
+        json!({
+            "v": 1,
+            "op": "set",
+            "key": "tr",
+            "model": "claude-opus-4-5",
+            "at": "2026-11-11T10:00:00Z",
+            "prompt_hash": bindings.jd_prompt_hash,
+            "fixture_sha": bindings.jd_fixture_sha256,
+            "text_sha256": tr_sha,
+            "slots": {
+                "role_fit": {"reading": "answered", "value": "strong_fit"},
+                "seniority": {"reading": "answered", "value": "senior"},
+                "sponsorship": {"reading": "answered", "value": "ok"},
+                "work_mode": {"reading": "answered", "value": "remote"}
+            }
+        })
+        .to_string(),
+        json!({
+            "v": 1,
+            "op": "clear",
+            "key": "tr",
+            "at": "2026-11-11T11:00:00Z"
+        })
+        .to_string(),
+    ]
+    .join("\n")
+        + "\n";
+    std::fs::write(&fx.retriage, retriage_rows).unwrap();
+
+    let split_dir = fx.dir.join("heldout/split");
+    run_split(&fx.split_inputs(&split_dir)).unwrap();
+
+    let out = fx.dir.join("out");
+    let held = fx.dir.join("heldout/out");
+    run(&fx.inputs(&split_dir, &out, &held)).unwrap();
+
+    // Verify `tr` in train.jsonl has no opus/retriage reader (the cleared retriage row dropped).
+    let train_lines: Vec<Value> = std::fs::read_to_string(out.join("train.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let tr_line = train_lines
+        .iter()
+        .find(|v| v["posting_key"] == "tr")
+        .expect("tr in train.jsonl");
+    assert!(
+        !tr_line["readers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|r| r["source"] == "retriage_store"),
+        "cleared retriage row leaked into train.jsonl: {tr_line}"
     );
     fx.remove();
 }
