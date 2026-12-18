@@ -51,6 +51,18 @@
 //! teacher readings and the target summary still never leave the Mac. Rows are deleted from the VM before
 //! session stop. No adapter is published."
 //!
+//! **Named, not in force: `cloud-train-rows:EXC-2026-12-04-LAPPI-D-R1-FORGE-TRAIN-ROWS`** (Fable's ruling of
+//! 2026-12-04, D5, `AUDIT/lappi-v2-2026-12-04/fable-ruling-2026-12-04-decision-model.md`). The Lappi-D r1
+//! draft registration (`campaign/lappi-d-r1-preregistered.draft.json`) names this exception for its forge
+//! train device, and the ruling writes its door entry "named, not in force": redacted train rows on forge
+//! need the owner's explicit line with a security-impact statement, which nobody has given.
+//! [`NAMED_NOT_IN_FORCE`] is a closed table apart from [`BOUND_EXCEPTIONS`]; [`check_cloud_train_rows`]
+//! refuses every entry of it before any other check, whatever the manifest says, and no caller can pass
+//! another list. Moving the entry into [`BOUND_EXCEPTIONS`] is a new ruling with a failing test first.
+//! Security impact: this narrows access only. No row that was refused before is admitted (the id was
+//! already refused as unbound); the refusal now names why, and that held-out, val and owner labels never
+//! leave the Mac under any exception.
+//!
 //! **Stopped (owner ruling 2026-11-19, "Refuse it").** The J5 arm stopped at its smoke step 2, so
 //! its exception is in [`STOPPED_EXCEPTIONS`] and the door now admits nothing under it. Security
 //! impact: this narrows access only; no row that was refused before is admitted, and every export
@@ -95,6 +107,18 @@ pub const BOUND_EXCEPTIONS: &[(&str, &str)] = &[
 pub const STOPPED_EXCEPTIONS: &[(&str, &str)] = &[(
     J5_EXCEPTION_ID,
     "the J5 quick arm stopped at its smoke step 2: ledger/job-model-j5-quick-2026-11-19.jsonl kind job-model-j5-quick-smoke-verdict",
+)];
+/// The Lappi-D r1 forge exception (Fable's ruling of 2026-12-04, D5); named, not in force, see
+/// [`NAMED_NOT_IN_FORCE`].
+pub const FORGE_R1_EXCEPTION_ID: &str = "EXC-2026-12-04-LAPPI-D-R1-FORGE-TRAIN-ROWS";
+/// Exceptions a registration names that are not in force: (id, registration, what puts it in force).
+/// [`check_cloud_train_rows`] refuses each before any other check. A closed table compiled apart from
+/// [`BOUND_EXCEPTIONS`], never a parameter: putting an entry in force is a new ruling, never a flag.
+pub const NAMED_NOT_IN_FORCE: &[(&str, &str, &str)] = &[(
+    FORGE_R1_EXCEPTION_ID,
+    "campaign/lappi-d-r1-preregistered.draft.json",
+    "the owner's explicit line naming this id, with a security-impact statement (Fable's ruling of \
+     2026-12-04, D5), then an in-force amendment committed alone that moves it into BOUND_EXCEPTIONS",
 )];
 /// The export format the exception admits.
 pub const J5_EXPORT_FORMAT: &str = "qd-j5-colab-rows.v1";
@@ -316,7 +340,8 @@ pub struct VaniRow {
 /// export manifest (`qd-j5-colab-rows.v1`); `pool_pin` is the sha256 its
 /// `pins.agreed_rows_sha256` must equal (the binaries pass [`J5_AGREED_ROWS_SHA256`]; only tests
 /// pass another). `stopped` lists the exceptions that admit nothing (the binaries pass
-/// [`STOPPED_EXCEPTIONS`]; only tests pass another). Every failure is an `Err` naming what failed,
+/// [`STOPPED_EXCEPTIONS`]; only tests pass another). An exception in [`NAMED_NOT_IN_FORCE`] is
+/// refused first, and that table is not a parameter. Every failure is an `Err` naming what failed,
 /// never a row's text.
 pub fn check_cloud_train_rows(
     exception: &str,
@@ -325,6 +350,15 @@ pub fn check_cloud_train_rows(
     pool_pin: &str,
     stopped: &[(&str, &str)],
 ) -> Result<String, String> {
+    if let Some((_, registration, needs)) = NAMED_NOT_IN_FORCE
+        .iter()
+        .find(|(id, _, _)| *id == exception)
+    {
+        return Err(format!(
+            "exception {exception} is named, not in force (registration {registration}): it admits nothing \
+             until {needs}. Held-out, val and owner labels never leave the Mac under any exception."
+        ));
+    }
     let Some((_, registration)) = BOUND_EXCEPTIONS.iter().find(|(id, _)| *id == exception) else {
         let ids: Vec<&str> = BOUND_EXCEPTIONS.iter().map(|(id, _)| *id).collect();
         return Err(format!(

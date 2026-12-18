@@ -409,6 +409,166 @@ fn the_door_refuses_a_cross_bound_registration_a_non_train_scope_and_an_unpinned
     refused(&door(&fam, Some(&quick2_manifest()), Some(&quick2_target()), None), "kb_match under quick2");
 }
 
+const FORGE: &str = "EXC-2026-12-04-LAPPI-D-R1-FORGE-TRAIN-ROWS";
+const FORGE_REL: &str = "campaign/lappi-d-r1-preregistered.draft.json";
+const J5_REL: &str = "campaign/job-model-j5-lora-quick-preregistered.json";
+
+/// A train-scope manifest under the Lappi-D r1 forge exception that would pass every other check
+/// of the door: format, registration, sha, scope, split, run_target, redacted and the pool pin.
+fn forge_manifest() -> Value {
+    let mut m = export_manifest();
+    m["exception"] = json!(FORGE);
+    m["registration"] = json!(FORGE_REL);
+    m["run_target"] = json!(format!("cloud-train-rows:{FORGE}"));
+    m
+}
+
+fn forge_target() -> String {
+    format!("cloud-train-rows:{FORGE}")
+}
+
+/// The refusal names the reason (named, not in force), the registration and what puts it in force.
+fn not_in_force(d: &Door, why: &str) {
+    refused(d, why);
+    assert!(
+        d.tier.contains("named, not in force"),
+        "{why}: {:?}",
+        d.tier
+    );
+    assert!(
+        d.tier.contains(FORGE),
+        "{why}: names the exception: {:?}",
+        d.tier
+    );
+}
+
+#[test]
+fn the_forge_exception_is_named_not_in_force_and_refuses_a_well_formed_train_manifest() {
+    // Fable's ruling of 2026-12-04, D5: redacted train rows on forge need the owner's explicit
+    // line; until then the door entry is written "named, not in force".
+    let d = door(
+        &agreed_rows(),
+        Some(&forge_manifest()),
+        Some(&forge_target()),
+        None,
+    );
+    not_in_force(&d, "forge, well-formed manifest");
+    assert!(
+        d.tier.contains(FORGE_REL),
+        "names the registration: {:?}",
+        d.tier
+    );
+    assert!(
+        d.tier.contains("owner's explicit line"),
+        "names what puts it in force: {:?}",
+        d.tier
+    );
+}
+
+#[test]
+fn the_forge_entry_is_compiled_apart_from_the_bound_table() {
+    use qd_preflight::pool_policy::{BOUND_EXCEPTIONS, NAMED_NOT_IN_FORCE};
+    let named: Vec<(&str, &str)> = NAMED_NOT_IN_FORCE
+        .iter()
+        .map(|(id, rel, _)| (*id, *rel))
+        .collect();
+    assert_eq!(named, [(FORGE, FORGE_REL)]);
+    assert!(
+        !BOUND_EXCEPTIONS.iter().any(|(id, _)| *id == FORGE),
+        "a named, not-in-force exception is never a bound one"
+    );
+}
+
+#[test]
+fn the_forge_exception_refuses_cross_bindings_both_ways() {
+    // The forge id with another arm's registration: still named, not in force.
+    for rel in [J5_REL, QUICK2_REL] {
+        let mut m = forge_manifest();
+        m["registration"] = json!(rel);
+        not_in_force(
+            &door(&agreed_rows(), Some(&m), Some(&forge_target()), None),
+            rel,
+        );
+    }
+    // Another arm's id with the forge registration: refused on the registration binding.
+    let mut m = quick2_manifest();
+    m["registration"] = json!(FORGE_REL);
+    let d = door(&agreed_rows(), Some(&m), Some(&quick2_target()), None);
+    refused(&d, "a bound id with the forge registration");
+    assert!(d.tier.contains("registration"), "{:?}", d.tier);
+    // The forge id on the flag with a bound arm's manifest, and the reverse: two stated targets.
+    refused(
+        &door(
+            &agreed_rows(),
+            Some(&quick2_manifest()),
+            Some(&forge_target()),
+            None,
+        ),
+        "flag forge, manifest quick2",
+    );
+    refused(
+        &door(
+            &agreed_rows(),
+            Some(&forge_manifest()),
+            Some(&quick2_target()),
+            None,
+        ),
+        "flag quick2, manifest forge",
+    );
+}
+
+#[test]
+fn check_cloud_train_rows_refuses_the_forge_id_whatever_the_stopped_list() {
+    use qd_preflight::pool_policy::check_cloud_train_rows;
+    let rows = [
+        vani("v0", "career.jd_seniority"),
+        vani("v1", "career.jd_role_fit"),
+    ];
+    let m = forge_manifest();
+    for stopped in [&[][..], qd_preflight::pool_policy::STOPPED_EXCEPTIONS] {
+        let e = check_cloud_train_rows(FORGE, &rows, Some(&m), POOL_PIN, stopped)
+            .expect_err("a named, not-in-force exception admits nothing");
+        assert!(e.contains("named, not in force"), "{e:?}");
+        assert!(e.contains("never leave the Mac"), "{e:?}");
+    }
+}
+
+#[test]
+fn forge_is_not_a_run_target_of_its_own() {
+    // No forge variant exists: a bare "forge" target is a usage error, never a door.
+    for target in [
+        "forge",
+        "forge-train-rows:EXC-2026-12-04-LAPPI-D-R1-FORGE-TRAIN-ROWS",
+    ] {
+        let d = door(&agreed_rows(), Some(&forge_manifest()), Some(target), None);
+        assert_eq!(d.code, Some(2), "{target:?}: {:?}", d.tier);
+    }
+}
+
+#[test]
+fn the_draft_registration_names_the_forge_exception_as_not_in_force() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(FORGE_REL);
+    let reg: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(reg["format"], "lappi-job-preregistration.v1");
+    assert_eq!(reg["exception"], FORGE);
+    let status = reg["exception_status"].as_str().unwrap();
+    assert!(status.starts_with("named, not in force"), "{status:?}");
+    assert!(
+        reg["status"].as_str().unwrap().starts_with("DRAFT"),
+        "{:?}",
+        reg["status"]
+    );
+    let keys: Vec<&String> = reg.as_object().unwrap().keys().collect();
+    assert!(
+        !keys
+            .iter()
+            .any(|k| k.starts_with("amendment_") && k.contains("in_force")),
+        "no in-force amendment in a draft: {keys:?}"
+    );
+}
+
 fn pool_row(id: &str, source: &str, family: &str) -> Value {
     json!({"id": id, "source_id": source, "family_id": family,
            "context": "a posting about a senior platform role", "options": ["senior", "mid"]})
