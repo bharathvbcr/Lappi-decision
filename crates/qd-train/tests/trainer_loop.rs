@@ -38,6 +38,9 @@ const LR: f64 = 3e-2;
 
 type Obj = LetterSpanObjective<ToyBatch, ToySpanHead>;
 
+/// The toy shard set's content digest (any non-empty lower-hex sha256 stands in for one).
+const TOY_SHARD_DIGEST: &str = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a";
+
 fn batch(index: u64, seed: u64) -> ToyBatch {
     let mut rng = SplitMix::new(seed.wrapping_mul(7919).wrapping_add(index));
     let mut rows = Vec::new();
@@ -106,7 +109,10 @@ fn config(total: u64) -> LappiTrainConfig {
 fn fresh() -> (ToyProvider, Obj) {
     (
         ToyProvider::new(V, H, L, 11).unwrap(),
-        LetterSpanObjective::new(ToySpanHead::new(H), 0.75).unwrap(),
+        LetterSpanObjective::new(ToySpanHead::new(H), 0.75)
+            .unwrap()
+            // ojas 26f027f9: a checkpointed or resumed run binds its shard set's digest.
+            .with_shard_digest(TOY_SHARD_DIGEST),
     )
 }
 
