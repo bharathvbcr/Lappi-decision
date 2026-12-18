@@ -62,6 +62,8 @@ pub struct Runtime {
     shapes: TrainedShapes,
     degraded: bool,
     cold_start: Duration,
+    /// The registration's context window, when this runtime serves one ([`Self::with_window`]).
+    window: Option<crate::window::Window>,
 }
 
 impl std::fmt::Debug for Runtime {
@@ -269,7 +271,29 @@ impl Runtime {
             shapes,
             degraded,
             cold_start,
+            window: None,
         })
+    }
+
+    /// Serve under a registration's context window: every request is cut by
+    /// [`crate::window::fit_request`], measured with the backend's
+    /// [`prompt_encoder`](crate::backend::DecisionBackend::prompt_encoder), before it is rendered,
+    /// exactly as the registration's shard pre-pass cut its training rows. Without it the runtime
+    /// cuts nothing, which is the behaviour of every release that names no window.
+    ///
+    /// The runtime answers the eval and serve paths, so a train window is refused (ruling R8).
+    pub fn with_window(
+        mut self,
+        window: crate::window::Window,
+    ) -> Result<Self, crate::window::WindowConfigError> {
+        use crate::window::WindowPath;
+        window.require(&[WindowPath::Serve, WindowPath::Eval])?;
+        self.window = Some(window);
+        Ok(self)
+    }
+
+    pub fn window(&self) -> Option<crate::window::Window> {
+        self.window
     }
 
     /// Mark this runtime as one that was rebuilt after a poison.
@@ -409,6 +433,7 @@ impl Runtime {
             caps: &self.caps,
             deadline,
             degraded: self.degraded,
+            window: self.window,
         };
         answer(&ctx, request)
     }

@@ -17,62 +17,22 @@
 
 use std::path::Path;
 
-use qd_preflight::pin::{PinOutcome, check_pin};
+// The door's state and refusal moved to `qd_preflight::pin` (Lappi v2 lane G, 2026-12-04) so the
+// CUDA trainer checks the pin by the same rule; re-exported under the names this crate always used.
+pub use qd_preflight::pin::{OJAS_KEY, PinState, UNPINNED_REASON, mark_quick_reason};
 
 /// The ojas workspace ojas-qwen35 is built from (`../../../ojas` from this manifest, the same
 /// directory `Cargo.toml`'s path dependencies reach).
 pub const OJAS_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../ojas");
 /// The lock at the repository root.
 pub const LOCK_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../upstream.lock.json");
-/// The lock's key for ojas.
-pub const OJAS_KEY: &str = "ojas";
-
-/// The reason a row carries when the run was not at the locked ojas commit.
-pub const UNPINNED_REASON: &str = "unpinned ojas";
-
-/// Whether the run was at the commit the lock names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PinState {
-    /// The checkout's HEAD is the locked commit.
-    Pinned { sha: String },
-    /// It is not (or could not be read), and `--unpinned-ojas` was given. `detail` says which.
-    Unpinned { detail: String },
-}
 
 /// Check the checkout at `ojas_dir` against `lock_path`. `Err` is the refusal, naming both
-/// commits when both are known.
+/// commits when both are known (`qd_preflight::pin::check_ojas_at_door`).
 pub fn check_ojas(
     lock_path: &Path,
     ojas_dir: &Path,
     allow_unpinned: bool,
 ) -> Result<PinState, String> {
-    let (detail, why) = match check_pin(lock_path, OJAS_KEY, ojas_dir) {
-        PinOutcome::Match { sha } => return Ok(PinState::Pinned { sha }),
-        PinOutcome::Mismatch { locked, actual } => (
-            format!("ojas HEAD {actual} differs from the locked {locked}"),
-            format!("ojas is at {actual}, but upstream.lock.json pins {locked}"),
-        ),
-        PinOutcome::NotRun { reason } => (
-            format!("the ojas pin could not be checked: {reason}"),
-            format!("the ojas pin could not be checked ({reason})"),
-        ),
-    };
-    if allow_unpinned {
-        Ok(PinState::Unpinned { detail })
-    } else {
-        Err(format!(
-            "{why}. A row must say which ojas produced it: check ojas out at the locked commit, \
-             or pass --unpinned-ojas to run anyway, in which case the row is marked \
-             \"{UNPINNED_REASON}\""
-        ))
-    }
-}
-
-/// `base` (a row's quick reason) with the pin state appended: unchanged when pinned, and
-/// carrying [`UNPINNED_REASON`] and its detail when not.
-pub fn mark_quick_reason(base: String, state: &PinState) -> String {
-    match state {
-        PinState::Pinned { .. } => base,
-        PinState::Unpinned { detail } => format!("{base}; {UNPINNED_REASON}: {detail}"),
-    }
+    qd_preflight::pin::check_ojas_at_door(lock_path, ojas_dir, allow_unpinned)
 }

@@ -27,6 +27,13 @@ path = "src/bin/serve.rs"
 
 # Runs qd-metal-parity and records its result as a schema row in ledger/mac-qd-metal-*.jsonl:
 # the parity binary's own --ledger row is not in the ledger schema (GAP-QDM-PARITY-LEDGER-ROW-NOT-SCHEMA-2026-10-02).
+# The registration's window applied to rows before the shard writer tokenizes them
+# (qd_metal::window::run_rows). Here because the window is measured with the tokenizer qd serve
+# prefills with, which lives in this crate.
+[[bin]]
+name = "qd-window-rows"
+path = "src/bin/window_rows.rs"
+
 [[bin]]
 name = "qd-metal-record-parity"
 path = "src/bin/record_parity.rs"

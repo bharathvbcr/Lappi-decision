@@ -38,6 +38,7 @@ from typing import Any, Final
 
 from .caller_records import assert_no_caller_records, jsonl_lines
 from .errors import QdRefusal
+from .rows import MAX_LOSS_WEIGHT
 from .sources import Reachability, source_by_id
 
 __all__ = [
@@ -314,10 +315,21 @@ class TypedDecisionRow:
     gold_option: str | None
     gold_noul: bool
     label_basis: str
+    #: The row's loss weight (ruling D4): the pool's ``weight``, 1.0 when it states none.
+    weight: float = 1.0
 
     def __post_init__(self) -> None:
         _check_pinned(self.source_id, self.split)
         where = f"decision pool row {self.example_id!r}"
+        if (
+            isinstance(self.weight, bool)
+            or not isinstance(self.weight, (int, float))
+            or not 0.0 < self.weight <= MAX_LOSS_WEIGHT
+        ):
+            raise MalformedRowRefusal(
+                expected=f"a loss weight in (0, {MAX_LOSS_WEIGHT:g}]",
+                actual=repr(self.weight), detail=where,
+            )
         if self.gold_noul == (self.gold_option is not None):
             raise MalformedRowRefusal(
                 expected="exactly one of gold_option and gold_noul",
@@ -360,6 +372,9 @@ def parse_typed_decision(raw: dict[str, Any], *, where: str) -> TypedDecisionRow
         gold_option=gold_option,
         gold_noul=_req_bool(raw, "gold_noul", where=where),
         label_basis=_req_str(raw, "label_basis", where=where),
+        # Absent is 1.0; a present weight is checked as it is, so a null or a string is refused
+        # rather than read as 1.0.
+        **({"weight": raw["weight"]} if "weight" in raw else {}),
     )
 
 

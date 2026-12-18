@@ -835,7 +835,7 @@ pub fn freeze(inp: &FreezeInputs<'_>) -> Result<Value, String> {
         "prompt": "bare (empty target summary), as registered",
         "binary_sha256": inp.exe_sha256, "code_commit": inp.code_commit,
         "note": "frozen before any held-out read; val only"});
-    append_row(q2, &row)?;
+    let row = append_row(q2, &row)?;
     Ok(row)
 }
 
@@ -1174,7 +1174,7 @@ pub fn heldout_pass(inp: &HeldoutInputs<'_>, scorer: &dyn Scorer) -> Result<Valu
         "code_commit": inp.code_commit, "label": frozen.row["label"],
         "note": "counts and sha256 only; logits mode as written under heldout/quick2/, never committed, printed or copied off the Mac"});
     disclose_cap(&mut row, cap);
-    append_row(inp.q2_ledger, &row)?;
+    let row = append_row(inp.q2_ledger, &row)?;
     Ok(row)
 }
 
@@ -1427,7 +1427,7 @@ pub fn records_pass(inp: &RecordsInputs<'_>) -> Result<Value, String> {
                  "frozen_line_sha256": frozen.sha256},
         "binary_sha256": inp.exe_sha256, "code_commit": inp.code_commit,
         "note": "counts only; records mode 0400 under heldout/scores/, never committed, printed or copied off the Mac"});
-    append_row(inp.q2_ledger, &row)?;
+    let row = append_row(inp.q2_ledger, &row)?;
     Ok(row)
 }
 
@@ -1592,7 +1592,7 @@ pub fn report_row(
         "j4_provenance": w.provenance, "binary_sha256": exe_sha256, "code_commit": code_commit,
         "secondary": "report-only; read by no J4 decision",
         "note": "seed-mean macro-F1 and ECE per slot and cell with intervals; no per-class number"});
-    append_row(q2_ledger, &row)?;
+    let row = append_row(q2_ledger, &row)?;
     Ok(row)
 }
 

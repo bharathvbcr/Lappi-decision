@@ -220,8 +220,7 @@ pub fn run_val(
                         "noise": "seed range zero by construction; noise floor is the bootstrap term only",
                         "base": "base-independent (no feature is read)"},
         });
-        append_row(inp.ledger, &row)?;
-        rows.push(row);
+        rows.push(append_row(inp.ledger, &row)?);
     }
     Ok(rows)
 }
@@ -263,6 +262,6 @@ pub fn freeze(ledger: &Path, exe_sha256: &str) -> Result<Value, String> {
     let row = json!({"kind": FROZEN_KIND, "temperatures": temps, "report_sha256": report,
         "binary_sha256": exe_sha256, "regex_floor": "not_run",
         "note": "frozen at step 11 with every other arm; each test set is scored once"});
-    append_row(ledger, &row)?;
+    let row = append_row(ledger, &row)?;
     Ok(row)
 }

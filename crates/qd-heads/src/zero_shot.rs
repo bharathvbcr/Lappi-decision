@@ -258,7 +258,20 @@ pub fn build_prompt_from_context(
     context: &str,
     byte_cut: bool,
 ) -> Result<(Prompt, String), PromptRefusal> {
-    let wire = json!({
+    prompt_from_wire(
+        tok,
+        added,
+        &spec.slot,
+        &wire_request(spec, context),
+        byte_cut,
+    )
+}
+
+/// The wire request one slot's prompt is rendered from: `spec`'s task, question and options as
+/// one choice slot over `context`, route generic. [`build_prompt_from_context`] renders it; the
+/// registration-1 text export (`r1_export`) writes it, so both start from the same request.
+pub fn wire_request(spec: &Spec, context: &str) -> Value {
+    json!({
         "schema_version": SCHEMA_VERSION,
         "task": spec.task,
         "context_b64": qd_runtime::b64::encode(context.as_bytes()),
@@ -266,16 +279,26 @@ pub fn build_prompt_from_context(
         "question": spec.question,
         "slots": [{"name": spec.slot, "type": "choice", "options": spec.options}],
         "route": "generic",
-    });
+    })
+}
+
+/// [`build_prompt_from_context`]'s body for a wire request already built: validated through
+/// `qd_runtime::wire::validate`, rendered, and slot `slot`'s prompt encoded segment-wise and cut
+/// to [`MAX_TOKENS`]. Returns the prompt and its text.
+pub fn prompt_from_wire(
+    tok: &tokenizers::Tokenizer,
+    added: &HashSet<u32>,
+    slot: &str,
+    wire: &Value,
+    byte_cut: bool,
+) -> Result<(Prompt, String), PromptRefusal> {
     let obj = wire
         .as_object()
         .ok_or(PromptRefusal::Validate("not an object"))?;
     let req = qd_runtime::wire::validate(obj).map_err(|r| PromptRefusal::Validate(r.kind()))?;
     let rendered =
         render(&req, &RenderCaps::default()).map_err(|r| PromptRefusal::Render(r.kind()))?;
-    let prompt = rendered
-        .prompt_for(&spec.slot)
-        .ok_or(PromptRefusal::NoSlot)?;
+    let prompt = rendered.prompt_for(slot).ok_or(PromptRefusal::NoSlot)?;
     let prompt_text = prompt.to_owned();
     let r = rendered.context_region();
     let head = prompt.get(..r.start).ok_or(PromptRefusal::Region)?;

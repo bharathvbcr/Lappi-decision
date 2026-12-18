@@ -138,7 +138,9 @@ fn world(name: &str) -> World {
         .to_string()
         .as_bytes(),
     );
-    let ledger = root.join("ledger").join("job-model-j4-2026-11-13.jsonl");
+    // Not a LEGACY_UNCHAINED_LEDGERS name: the code under test appends here, and the writers refuse
+    // every name in that closed table. The pinned J2 file keeps its name; src reads it by that name.
+    let ledger = root.join("ledger").join("job-model-j4-fixture.jsonl");
     write(&ledger, b"");
     write(
         &ledger.with_file_name("job-model-j2-2026-11-11.jsonl"),

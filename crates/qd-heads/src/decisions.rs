@@ -1236,6 +1236,6 @@ pub fn run(
     for (k, v) in common.as_object().into_iter().flatten() {
         decision[k] = v.clone();
     }
-    append_row(ledger, &decision)?;
+    let decision = append_row(ledger, &decision)?;
     Ok(decision)
 }

@@ -42,6 +42,7 @@ from qd_data.errors import HeldOutViolation  # noqa: E402
 from qd_train import lora  # noqa: E402
 from qd_train.artifacts import ShardContractViolation  # noqa: E402
 from qd_train.ledger import Ledger  # noqa: E402
+from qd_train.pool_rule import this_host  # noqa: E402
 from qd_train.run_control import Checkpoint  # noqa: E402
 
 STEPS = 3
@@ -589,18 +590,24 @@ def test_a_manifest_the_shards_were_not_built_from_is_refused(env, tmp_path):
     with pytest.raises(drv.LoraDriverRefusal, match="was not built from"):
         drv.check_shards_bound_to_manifest(
             dataclasses.replace(header, data_snapshot_hash="0" * 64),
-            drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+            drv.open_training_data(
+                other, config=DataConfig(), repo_root=env.out, run_target=this_host()
+            ).manifest,
             where=other,
         )
     with pytest.raises(drv.LoraDriverRefusal, match="was not built from"):
         drv.check_shards_bound_to_manifest(
             dataclasses.replace(header, split="val"),
-            drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+            drv.open_training_data(
+                other, config=DataConfig(), repo_root=env.out, run_target=this_host()
+            ).manifest,
             where=other,
         )
     drv.check_shards_bound_to_manifest(
         header,
-        drv.open_training_data(other, config=DataConfig(), repo_root=env.out).manifest,
+        drv.open_training_data(
+            other, config=DataConfig(), repo_root=env.out, run_target=this_host()
+        ).manifest,
         where=other,
     )
 

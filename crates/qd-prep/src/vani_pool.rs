@@ -39,8 +39,9 @@ use crate::posting_door::{self, PostingDoor};
 use crate::redact::{self, content_words, redact, residual, residual_identifier};
 use crate::sha256::sha256_hex;
 
-/// The source of a real Vani row. `qd_preflight::pool_policy` reads the same string.
-pub const VANI_AGREED_SOURCE: &str = "vani-agreed";
+/// The source of a real Vani row; owned by `qd_train::pool_rule`, which the training door and
+/// `qd_preflight::pool_policy` both read.
+pub use qd_train::pool_rule::VANI_AGREED_SOURCE;
 /// Bound on the pairs file.
 pub const MAX_PAIRS_BYTES: u64 = 1 << 30;
 
@@ -209,11 +210,7 @@ fn screen_identifier(field: &'static str, value: &str) -> Result<(), Refusal> {
     screen_kinds(field, value, residual_identifier(value))
 }
 
-fn screen_kinds(
-    field: &'static str,
-    value: &str,
-    kinds: Vec<&'static str>,
-) -> Result<(), Refusal> {
+fn screen_kinds(field: &'static str, value: &str, kinds: Vec<&'static str>) -> Result<(), Refusal> {
     if !kinds.is_empty() {
         return Err(Refusal::Residual { field, kinds });
     }

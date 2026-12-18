@@ -109,6 +109,7 @@ fn service_over(dir: &Path, starts: Arc<AtomicUsize>) -> Arc<Service> {
         release,
         HeadRegistry::new(),
         caps,
+        None,
         reference_starter(starts),
     );
     let cfg = ServiceConfig {
@@ -226,11 +227,65 @@ fn a_backend_that_fails_to_start_is_unavailable() {
             detail: format!("no GPU in this test for {}", release.dir().display()),
         })
     });
-    let factory = release_factory(release, HeadRegistry::new(), RenderCaps::DEFAULT, failing);
+    let factory = release_factory(
+        release,
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+        None,
+        failing,
+    );
     let service = Service::with_factory(ServiceConfig::default(), factory);
     let r = reply(&service.handle_line(&request_line()));
     assert_eq!(r["error"]["kind"], "unavailable", "{r}");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A window in ruling R8's registration shape, read for `path`.
+fn r8_window(path: qd_runtime::window::WindowPath) -> qd_runtime::window::Window {
+    let reg = json!({"window": {"train": {"tokens": 2048}, "eval": {"tokens": 4096},
+                                "serve": {"tokens": 4096}}});
+    qd_runtime::window::Window::from_registration(&reg, path).unwrap()
+}
+
+/// What a windowed release answers one request with: `(error kind, detail)`.
+fn windowed_reply(window: qd_runtime::window::Window) -> (String, String) {
+    let dir = release_dir(&ReferenceBackend::new(true).identity().weight_hash);
+    let release = open_release(&dir).unwrap();
+    let factory = release_factory(
+        release,
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+        Some(window),
+        reference_starter(Arc::new(AtomicUsize::new(0))),
+    );
+    let cfg = ServiceConfig {
+        runtime: RuntimeConfig {
+            caps: RenderCaps::DEFAULT,
+            enable_reference_backend: true,
+        },
+        ..ServiceConfig::default()
+    };
+    let service = Service::with_factory(cfg, factory);
+    let r = reply(&service.handle_line(&request_line()));
+    std::fs::remove_dir_all(&dir).unwrap();
+    (
+        r["error"]["kind"].as_str().unwrap_or_default().to_owned(),
+        r["error"]["detail"].as_str().unwrap_or_default().to_owned(),
+    )
+}
+
+#[test]
+fn a_windowed_release_over_a_backend_with_no_encoder_is_unavailable_not_served_uncut() {
+    let (kind, detail) = windowed_reply(r8_window(qd_runtime::window::WindowPath::Serve));
+    assert_eq!(kind, "unavailable", "{detail}");
+    assert!(detail.contains("prompt encoder"), "{detail}");
+}
+
+#[test]
+fn a_release_handed_the_train_window_is_unavailable() {
+    let (kind, detail) = windowed_reply(r8_window(qd_runtime::window::WindowPath::Train));
+    assert_eq!(kind, "unavailable", "{detail}");
+    assert!(detail.contains("train path's window"), "{detail}");
 }
 
 #[test]

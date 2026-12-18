@@ -68,8 +68,10 @@ def _row(**over: object) -> TypedDecisionRow:
 def test_every_decision_family_is_a_choice_family_of_a_registered_pinned_source() -> None:
     # v5's 15, then v6's 10 (registered 2026-10-08 with the human's licence rulings of that day),
     # then the two caller families (2026-10-12, docs/caller-contract.md section 4), then the four
-    # career.jd_* families of Vani's job-posting triage (one per slot).
-    assert len(DECISION_FAMILIES) == 31
+    # career.jd_* families of Vani's job-posting triage (one per slot), then the four registration-2
+    # families (ruling 2026-12-04: form.field_select, form.field_input, career.skill_pick,
+    # career.bullet_relevance).
+    assert len(DECISION_FAMILIES) == 35
     for family_id, source_id, description in DECISION_FAMILIES:
         family = task_family_by_id(family_id)
         assert family.source_id == source_id

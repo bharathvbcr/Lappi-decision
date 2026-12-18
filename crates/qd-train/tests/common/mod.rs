@@ -65,7 +65,12 @@ pub fn corpus_rev() -> String {
 /// whose `qd_data` fingerprint will drift as the package changes (the check still runs and
 /// is recorded; `door.rs` tests the refusal itself).
 pub fn fixture_open(files: Arc<dyn ShardFiles>) -> ShardOpen {
-    let mut opts = ShardOpen::new(DataConfig::default(), fixture(), qd_data_dir());
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        fixture(),
+        qd_data_dir(),
+        qd_train::pool_rule::RunTarget::this_host(),
+    );
     opts.expect_rev = Some(corpus_rev());
     opts.allow_stale_code = true;
     opts.files = files;

@@ -519,10 +519,11 @@ pub fn run(
             }
         }
     }
+    let mut written = Vec::with_capacity(out_rows.len());
     for r in &out_rows {
-        append_row(inp.ledger, r)?;
+        written.push(append_row(inp.ledger, r)?);
     }
-    Ok(out_rows)
+    Ok(written)
 }
 
 fn identity_prefix(identity: &Value) -> Option<&str> {
@@ -591,7 +592,7 @@ pub fn freeze(ledger: &Path, build_root: &Path, exe_sha256: &str) -> Result<Valu
         "thresholds_report_sha256": report, "val_logits_sha256": logits_sha,
         "binary_sha256": exe_sha256, "logits_code_commit": commit,
         "note": "frozen at step 11 with every other arm; each test set is scored once"});
-    append_row(ledger, &row)?;
+    let row = append_row(ledger, &row)?;
     Ok(row)
 }
 

@@ -113,6 +113,13 @@ pub struct Cli {
     /// How long one backend job (a prefill or a decode) may take before it is `deadline_exceeded`.
     #[arg(long, value_name = "MS", default_value_t = NonZeroU64::new(30_000).unwrap())]
     pub job_timeout_ms: NonZeroU64,
+
+    /// The registration whose `window.serve.tokens` this release serves at (ruling R8: the
+    /// eval and serve window, 4,096 for registration 1). Every request's context is then cut from
+    /// its end to that window, by the rule the training rows were cut by (`qd_runtime::window`).
+    /// Without it nothing is cut.
+    #[arg(long, value_name = "JSON")]
+    pub window_registration: Option<PathBuf>,
 }
 
 fn default_socket_path() -> Option<PathBuf> {
@@ -143,10 +150,22 @@ fn run(cli: Cli) -> Result<(), String> {
         job_timeout: Duration::from_millis(cli.job_timeout_ms.get()),
     };
     let caps = RenderCaps::DEFAULT;
+    let window = cli
+        .window_registration
+        .as_deref()
+        .map(|p| {
+            qd_runtime::window::Window::from_registration_file(
+                p,
+                qd_runtime::window::WindowPath::Serve,
+            )
+        })
+        .transpose()
+        .map_err(|e| format!("{e}; nothing was served"))?;
     let factory = release_factory(
         release.clone(),
         HeadRegistry::new(),
         caps,
+        window,
         metal_starter(bounds, choice),
     );
     let cfg = ServiceConfig {

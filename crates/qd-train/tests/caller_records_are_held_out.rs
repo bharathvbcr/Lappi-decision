@@ -254,8 +254,15 @@ fn the_manifest_door_runs_the_content_guard_before_it_parses() {
         &manifest,
     )
     .unwrap();
-    let err = qd_train::held_out::open_training_manifest(&manifest, &config, &dir, false, &OsFiles)
-        .expect_err("a record file offered as a manifest is refused");
+    let err = qd_train::held_out::open_training_manifest(
+        &manifest,
+        &config,
+        &dir,
+        false,
+        &qd_train::pool_rule::RunTarget::this_host(),
+        &OsFiles,
+    )
+    .expect_err("a record file offered as a manifest is refused");
     assert!(
         matches!(&err, DoorError::HeldOut(v) if v.layer == HeldOutLayer::CallerRecord),
         "refused for being a caller record, not for failing to parse: {err}"

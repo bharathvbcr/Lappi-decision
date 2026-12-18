@@ -531,7 +531,7 @@ pub fn heldout_pass(
         "scorer_dense_readout_sha256": scorer_sha256, "binary_sha256": exe,
         "code_commit": code_commit, "label": LABEL,
         "note": "counts and sha256 only; logits mode 0444 under heldout/binn/, never committed, printed or copied off the Mac"});
-    append_row(ledger, &row)?;
+    let row = append_row(ledger, &row)?;
     Ok(row)
 }
 
@@ -794,7 +794,7 @@ pub fn records_pass(
                  "frozen_line_sha256": frozen.sha256, "features_line_sha256": cache.features_line_sha256},
         "binary_sha256": exe, "code_commit": code_commit, "label": LABEL, "claim": CLAIM,
         "note": "counts only; records mode 0400 under heldout/scores/, never committed, printed or copied off the Mac"});
-    append_row(ledger, &row)?;
+    let row = append_row(ledger, &row)?;
     Ok(row)
 }
 
@@ -954,6 +954,6 @@ pub fn report_row(
         "secondary": "report-only; read by no J4 decision", "provenance": prov,
         "j4_provenance": w.provenance, "binary_sha256": exe, "code_commit": code_commit,
         "note": "seed-mean macro-F1 and ECE per slot and cell with intervals; no per-class number"});
-    append_row(ledger, &row)?;
+    let row = append_row(ledger, &row)?;
     Ok(row)
 }

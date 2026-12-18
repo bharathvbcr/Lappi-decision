@@ -52,6 +52,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -227,6 +228,10 @@ pub struct MetalBackend {
     queue_capacity: usize,
     job_timeout: Duration,
     worker: Option<JoinHandle<()>>,
+    /// The tokenizer the worker prefills with, loaded from the same `tokenizer.json`, so the
+    /// runtime can fit a request to a window before it reaches the worker. `None` for the CPU
+    /// choice fixture, which serves no window.
+    encoder: Option<Arc<QwenTokenizer>>,
 }
 
 impl MetalBackend {
@@ -241,6 +246,7 @@ impl MetalBackend {
             return Err(MetalError::Config("calibration_hash is empty".into()));
         }
         let snapshot = crate::config::resolve_snapshot(config.snapshot.as_deref())?;
+        let encoder = Arc::new(QwenTokenizer::load(&snapshot.join("tokenizer.json"))?);
         let (tx, rx) = mpsc::sync_channel::<Job>(config.queue_capacity);
         let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<BackendIdentity>>(1);
         let worker_cfg = config.clone();
@@ -271,6 +277,7 @@ impl MetalBackend {
             queue_capacity: config.queue_capacity,
             job_timeout: config.job_timeout,
             worker: Some(handle),
+            encoder: Some(encoder),
         })
     }
 
@@ -323,6 +330,12 @@ impl Drop for MetalBackend {
 impl DecisionBackend for MetalBackend {
     fn identity(&self) -> &BackendIdentity {
         &self.identity
+    }
+
+    fn prompt_encoder(&self) -> Option<&dyn qd_runtime::window::PromptEncoder> {
+        self.encoder
+            .as_deref()
+            .map(|t| t as &dyn qd_runtime::window::PromptEncoder)
     }
 
     fn prefill(&self, prefix: &str) -> std::result::Result<PrefillHandle, BackendError> {
@@ -1357,7 +1370,7 @@ pub(crate) fn batch_score_rows(seq: u32) -> Option<[u32; 2]> {
 /// The 8 arguments are the call's whole input (the entry's id and state length are only there
 /// to refuse a mismatch); every caller, tests included, passes them by name in this order.
 #[allow(clippy::too_many_arguments)]
-fn continuation_ids(
+pub(crate) fn continuation_ids(
     tok: &QwenTokenizer,
     id: u64,
     state_tokens: u32,
@@ -1451,6 +1464,7 @@ pub(crate) fn start_choice_host(served: ServedChoices, posting: Vec<f32>) -> Res
         queue_capacity: 4,
         job_timeout: Duration::from_secs(30),
         worker: Some(handle),
+        encoder: None,
     })
 }
 

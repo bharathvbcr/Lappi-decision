@@ -283,16 +283,33 @@ pub fn escape_inline(text: &str) -> String {
 /// `python/qd_data/render.py`; a reordering would change the output for a character matched by two
 /// arms.
 fn escape(text: &str, inline: bool) -> String {
+    escape_tracking(text, inline, |_, _| {})
+}
+
+/// Every escape unit's end in `text` and in the escaped output, `(raw, escaped)` in byte offsets,
+/// starting with `(0, 0)`. A unit is one character, or the two characters of `<|`. A cut of the
+/// raw text at a unit end escapes to exactly the escaped text's prefix up to the paired offset,
+/// which is how [`crate::window`] turns a token boundary in the rendered context back into a
+/// boundary in the posting. One scanner for both, so the map cannot drift from the escaping.
+pub(crate) fn escape_block_boundaries(text: &str) -> Vec<(usize, usize)> {
+    let mut out = vec![(0, 0)];
+    escape_tracking(text, false, |raw, esc| out.push((raw, esc)));
+    out
+}
+
+fn escape_tracking(text: &str, inline: bool, mut unit_end: impl FnMut(usize, usize)) -> String {
     let mut out = String::with_capacity(text.len() + text.len() / 8);
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
+    let mut chars = text.char_indices().peekable();
+    while let Some((at, c)) = chars.next() {
+        let mut raw_end = at + c.len_utf8();
         match c {
             '\\' => out.push_str("\\\\"),
             // The one rule the whole defence rests on. A trailing `<` with nothing after it is an
             // ordinary character, exactly as in the Python scanner.
-            '<' if chars.peek() == Some(&'|') => {
+            '<' if chars.peek().map(|(_, n)| *n) == Some('|') => {
                 out.push_str("<\\|");
                 chars.next();
+                raw_end += 1;
             }
             // Block mode keeps real newlines: span labels are line numbers into this text, so the
             // line count must survive escaping untouched.
@@ -308,6 +325,7 @@ fn escape(text: &str, inline: bool) -> String {
             }
             c => out.push(c),
         }
+        unit_end(raw_end, out.len());
     }
     out
 }

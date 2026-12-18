@@ -39,3 +39,9 @@ qd-train = { path = "../qd-train" }
 serde_json.workspace = true
 sha2.workspace = true
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+
+# The train chain test (tests/r1_chain.rs) runs qd-window-rows' pre-pass in-process
+# (qd_metal::window::run_rows). A workspace crate, not a third-party package; no cycle (qd-metal
+# depends on qd-export, qd-runtime and qd-train only).
+[dev-dependencies]
+qd-metal = { path = "../qd-metal" }

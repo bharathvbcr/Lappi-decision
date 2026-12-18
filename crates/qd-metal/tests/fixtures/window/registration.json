@@ -1,0 +1,13 @@
+{
+  "window": {
+    "train": {
+      "tokens": 2048
+    },
+    "eval": {
+      "tokens": 4096
+    },
+    "serve": {
+      "tokens": 4096
+    }
+  }
+}

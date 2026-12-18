@@ -56,7 +56,10 @@
 //! impact: this narrows access only; no row that was refused before is admitted, and every export
 //! the exception admitted is now refused.
 
-use qd_prep::vani_pool::VANI_AGREED_SOURCE;
+use qd_train::pool_rule::{CLOUD_TRAIN_ROWS_PREFIX, entry_is_vani_agreed};
+pub use qd_train::pool_rule::{
+    PolicyError, RunTarget, VANI_AGREED_SOURCE, Visibility, is_vani_agreed, parse_visibility,
+};
 use serde_json::Value;
 
 /// Most row ids a finding names.
@@ -67,12 +70,6 @@ const SHARE_ALIKE_MARKER: &str = "by-sa";
 /// A licence id carrying this is a research-only grant (`qd_data.licences.RESEARCH_ONLY_MARKERS`).
 const RESEARCH_ONLY_MARKER: &str = "research-only";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Visibility {
-    Public,
-    Private,
-}
-
 /// The J5 arm's exception (Fable's ruling of 2026-11-19, item 5); stopped, see [`STOPPED_EXCEPTIONS`].
 pub const J5_EXCEPTION_ID: &str = "EXC-2026-11-19-J5-COLAB-TRAIN-ROWS";
 /// The successor quick arm's exception (owner ruling 2026-11-19, "Yes, quick2 only",
@@ -82,8 +79,14 @@ pub const QUICK2_EXCEPTION_ID: &str = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-RO
 /// serves. Every entry admits the same projection format, pool pin and four families; a manifest
 /// must name its entry's registration. A third entry is a new ruling, never a flag.
 pub const BOUND_EXCEPTIONS: &[(&str, &str)] = &[
-    (J5_EXCEPTION_ID, "campaign/job-model-j5-lora-quick-preregistered.json"),
-    (QUICK2_EXCEPTION_ID, "campaign/job-model-lora-quick2-preregistered.json"),
+    (
+        J5_EXCEPTION_ID,
+        "campaign/job-model-j5-lora-quick-preregistered.json",
+    ),
+    (
+        QUICK2_EXCEPTION_ID,
+        "campaign/job-model-lora-quick2-preregistered.json",
+    ),
 ];
 /// Exceptions whose arm has stopped, with where the stop is recorded. [`check_cloud_train_rows`]
 /// refuses them after every other check, so a manifest that fails for another reason still names
@@ -106,48 +109,6 @@ pub const J5_FAMILIES: [&str; 4] = [
     "career.jd_work_mode",
     "career.jd_seniority",
 ];
-/// The `--run-target` prefix of the exception.
-const CLOUD_TRAIN_ROWS_PREFIX: &str = "cloud-train-rows:";
-
-/// Where a run trains. A run whose target is not stated is neither: see [`check_run_target`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RunTarget {
-    Mac,
-    Cloud,
-    /// `cloud-train-rows:<exception id>`. The id is carried as stated and judged by
-    /// [`check_cloud_train_rows`], so a wrong id is a refusal with a reason, not a usage error.
-    CloudTrainRows { exception: String },
-}
-
-impl RunTarget {
-    pub fn parse(raw: &str) -> Result<Self, PolicyError> {
-        match raw {
-            "mac" => Ok(RunTarget::Mac),
-            "cloud" => Ok(RunTarget::Cloud),
-            other => match other.strip_prefix(CLOUD_TRAIN_ROWS_PREFIX) {
-                Some(id) if !id.trim().is_empty() => Ok(RunTarget::CloudTrainRows {
-                    exception: id.to_owned(),
-                }),
-                Some(_) => Err(PolicyError(
-                    "run target 'cloud-train-rows:' names no exception id".into(),
-                )),
-                None => Err(PolicyError(format!(
-                    "run target must be 'mac', 'cloud' or 'cloud-train-rows:<exception id>', got {other:?}"
-                ))),
-            },
-        }
-    }
-
-    /// The text [`RunTarget::parse`] reads back.
-    pub fn render(&self) -> String {
-        match self {
-            RunTarget::Mac => "mac".to_owned(),
-            RunTarget::Cloud => "cloud".to_owned(),
-            RunTarget::CloudTrainRows { exception } => format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"),
-        }
-    }
-}
-
 /// The run's target from the command line's flag and the manifest's own `run_target`. Either
 /// saying `cloud` is a cloud run. Two stated targets that differ are a conflict and refuse: an
 /// export manifest that names another exception (or the Mac) than the flag is not the run the flag
@@ -170,34 +131,18 @@ pub fn merge_targets(
     }
 }
 
-/// A manifest the policy cannot be read from. Never a pass.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PolicyError(pub String);
-
-impl std::fmt::Display for PolicyError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-/// The manifest's `adapter_visibility`: absent is public, a bad value is an error.
-pub fn parse_visibility(field: Option<&Value>) -> Result<Visibility, PolicyError> {
-    match field {
-        None | Some(Value::Null) => Ok(Visibility::Public),
-        Some(Value::String(s)) if s == "public" => Ok(Visibility::Public),
-        Some(Value::String(s)) if s == "private" => Ok(Visibility::Private),
-        Some(other) => Err(PolicyError(format!(
-            "adapter_visibility must be \"public\" or \"private\" (or absent, read as public), got {other}"
-        ))),
-    }
-}
-
 /// A licence id with `_` and spaces read as `-`, lower-cased and trimmed.
 fn licence_key(raw: &str) -> String {
     raw.trim()
         .to_lowercase()
         .chars()
-        .map(|c| if c == '_' || c.is_whitespace() { '-' } else { c })
+        .map(|c| {
+            if c == '_' || c.is_whitespace() {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -207,14 +152,6 @@ pub fn is_share_alike(licence_id: &str) -> bool {
 
 pub fn is_research_only(licence_id: &str) -> bool {
     licence_key(licence_id).contains(RESEARCH_ONLY_MARKER)
-}
-
-/// A source id (or `source`, or licence id) that names the real-Vani row source: the agreed
-/// source itself or a sub-source under it (`vani-agreed/role_fit`, `vani-agreed:seniority`).
-pub fn is_vani_agreed(source: &str) -> bool {
-    let key = source.trim().to_lowercase();
-    key.strip_prefix(VANI_AGREED_SOURCE)
-        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', ':', '.', '-', '_', ' ']))
 }
 
 /// True when every field of a row that names the `vani-agreed` source (by [`is_vani_agreed`])
@@ -298,13 +235,15 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
         ));
     }
     let mut found = Findings {
-        rows: u64::try_from(entries.len()).map_err(|_| PolicyError("entry count overflows".into()))?,
+        rows: u64::try_from(entries.len())
+            .map_err(|_| PolicyError("entry count overflows".into()))?,
         ..Findings::default()
     };
     for (i, entry) in entries.iter().enumerate() {
-        let (Some(source), Some(licence)) =
-            (str_field(entry, "source_id"), str_field(entry, "licence_id"))
-        else {
+        let (Some(source), Some(licence)) = (
+            str_field(entry, "source_id"),
+            str_field(entry, "licence_id"),
+        ) else {
             return Err(PolicyError(format!(
                 "entry {i} has no string source_id and licence_id; a row that cannot be read is not a row that was cleared"
             )));
@@ -317,7 +256,7 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
             found.research_only.add(&id);
         }
         let named_source = str_field(entry, "source");
-        if is_vani_agreed(source) || is_vani_agreed(licence) || named_source.is_some_and(is_vani_agreed) {
+        if entry_is_vani_agreed(source, licence, named_source) {
             found.vani_agreed.add(&id);
         }
     }
@@ -330,10 +269,14 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
                 continue;
             }
             if is_share_alike(licence) && found.share_alike.count == 0 {
-                found.share_alike.add(&format!("licence_histogram[{licence}]"));
+                found
+                    .share_alike
+                    .add(&format!("licence_histogram[{licence}]"));
             }
             if is_research_only(licence) && found.research_only.count == 0 {
-                found.research_only.add(&format!("licence_histogram[{licence}]"));
+                found
+                    .research_only
+                    .add(&format!("licence_histogram[{licence}]"));
             }
         }
     }
@@ -389,28 +332,42 @@ pub fn check_cloud_train_rows(
         ));
     };
     let Some(manifest) = manifest else {
-        return Err("a cloud-train-rows run needs its export manifest (--manifest); none was given".into());
+        return Err(
+            "a cloud-train-rows run needs its export manifest (--manifest); none was given".into(),
+        );
     };
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
     let expect = |key: &str, want: &str| match text(manifest, key) {
         Some(got) if got == want => Ok(()),
-        Some(got) => Err(format!("the export manifest's {key} is {got:?}, not {want:?}")),
+        Some(got) => Err(format!(
+            "the export manifest's {key} is {got:?}, not {want:?}"
+        )),
         None => Err(format!("the export manifest states no string {key}")),
     };
     expect("format", J5_EXPORT_FORMAT)?;
     expect("exception", exception)?;
     expect("registration", registration)?;
-    let hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let hex64 = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
     if !text(manifest, "registration_sha256").is_some_and(|s| hex64(&s)) {
         return Err("the export manifest states no lowercase sha256 registration_sha256".into());
     }
     expect("rows_scope", "train")?;
     expect("split", "train")?;
-    expect("run_target", &format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"))?;
+    expect(
+        "run_target",
+        &format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"),
+    )?;
     if manifest.get("redacted") != Some(&Value::Bool(true)) {
         return Err("the export manifest does not state redacted: true".into());
     }
-    match manifest.pointer("/pins/agreed_rows_sha256").and_then(Value::as_str) {
+    match manifest
+        .pointer("/pins/agreed_rows_sha256")
+        .and_then(Value::as_str)
+    {
         Some(got) if got == pool_pin => {}
         Some(got) => {
             return Err(format!(
@@ -419,7 +376,11 @@ pub fn check_cloud_train_rows(
         }
         None => return Err("the export manifest states no pins.agreed_rows_sha256".into()),
     }
-    let sub: Vec<&str> = rows.iter().filter(|r| !r.exact_source).map(|r| r.id.as_str()).collect();
+    let sub: Vec<&str> = rows
+        .iter()
+        .filter(|r| !r.exact_source)
+        .map(|r| r.id.as_str())
+        .collect();
     if !sub.is_empty() {
         return Err(format!(
             "{} vani rows whose source is not exactly {VANI_AGREED_SOURCE} (a sub-source is a single-reader pool), first {:?}",
@@ -457,7 +418,10 @@ pub fn check_cloud_train_rows(
 /// This is the count-only form: it knows nothing of the rows' sources or the export manifest, so
 /// it refuses [`RunTarget::CloudTrainRows`] outright. A run on the exception goes through
 /// [`check_cloud_train_rows`], which is given the evidence the exception needs.
-pub fn check_run_target(vani_agreed_rows: u64, target: Option<RunTarget>) -> Result<String, String> {
+pub fn check_run_target(
+    vani_agreed_rows: u64,
+    target: Option<RunTarget>,
+) -> Result<String, String> {
     match (vani_agreed_rows, target) {
         (0, _) => Ok("no vani-agreed row is in the pool".to_owned()),
         (n, Some(RunTarget::Mac)) => Ok(format!(

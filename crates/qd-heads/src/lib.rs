@@ -18,6 +18,9 @@
 //! * [`j5_export`]: the J5 quick LoRA arm's `qd-j5-colab-rows.v1` export, the one entry through which
 //!   train rows leave the Mac (`EXC-2026-11-19-J5-COLAB-TRAIN-ROWS`).
 //!
+//! * [`r1_export`]: registration 1's training rows as text (`qd-r1-text-rows.v1`) for the window
+//!   pre-pass; Mac-local, no exception, the same row selection as [`j5_export`].
+//!
 //! * [`quick2_score`]: the job-model-lora-quick2 arm's Mac-side scorer wrapper: label-free eval rows,
 //!   selection and freeze, the held-out door, the join and the report (the forward itself is
 //!   `tools/job_lora_score.py`).
@@ -48,6 +51,8 @@ pub mod load;
 pub mod metrics;
 #[cfg(target_os = "macos")]
 pub mod quick2_score;
+#[cfg(target_os = "macos")]
+pub mod r1_export;
 #[cfg(target_os = "macos")]
 pub mod run;
 #[cfg(target_os = "macos")]

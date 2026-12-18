@@ -54,6 +54,12 @@ VENV      ?= $(REPO)/.venv
 PY        := $(VENV)/bin/python
 RUFF      := $(VENV)/bin/ruff
 LEDGER    := $(REPO)/ledger/runs.jsonl
+# `ledger-verify` sweeps every *.jsonl here (the lead's ruling of 2026-12-04), not only $(LEDGER):
+# it prints three counts (verified, legacy-unchained, broken) and names each legacy file.
+LEDGER_DIR := $(REPO)/ledger
+# Exit status of `qd_train.ledger verify-all` when nothing is broken or unrun but a pinned legacy
+# ledger (LEGACY_UNCHAINED_LEDGERS) is present: not a pass, not a failure.
+LEGACY    := 4
 
 # The torch environment, and the launcher that borrows it without modifying it.
 #
@@ -203,7 +209,7 @@ TORCH_PYTEST_CMD = if [ ! -x "$(UV)" ]; then printf 'NotRun: torch-pytest - no u
 # other test.
 LEDGER_RECORD_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-record - no interpreter at %s; no row was written.\n' "$(PY)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger record --ledger "$(LEDGER)" --repo "$(REPO)" --toolchain "$(TOOLCHAIN)" --suite "cargo_test_workspace=$(CARGO_TEST_RUN)" --suite "pytest_python_tests=$(PYTEST_RUN)" --suite "pytest_torch_python_tests=$(TORCH_PYTEST_RUN)"
 
-LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -f "$(LEDGER)" ]; then printf 'NotRun: ledger-verify - no ledger at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify --ledger "$(LEDGER)"
+LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -d "$(LEDGER_DIR)" ]; then printf 'NotRun: ledger-verify - no ledger directory at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER_DIR)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify-all --dir "$(LEDGER_DIR)"
 
 # --------------------------------------------------------------------------------
 # Preflight entry points: `make preflight-train` and `make preflight-release`.
@@ -235,6 +241,11 @@ SHARD_DIR        ?=
 # binary refuses. Defaulting it to mac here would make this Makefile claim where a run trains.
 # Any other value is passed through and is a usage error in the binary.
 RUN_TARGET       ?=
+# The train manifest of the TRAIN_SHARDS set, passed as `qd-train-data --manifest` only when set.
+# Unset, the binary looks for <set>/../../data/pool/train.json; a set whose manifest lives elsewhere
+# (a produced window manifest) then leaves the manifest tiers, mac_only among them, NotRun. Optional
+# and with no default: unset is passed as unset, and NOT_RUN keeps its meaning.
+TRAIN_DATA_MANIFEST ?=
 
 # preflight-release arguments. All three are required; none has a default. The release-check step
 # runs `qd-release-check check`, whose `ledger_binding` line FAILS a release whose manifest has no
@@ -275,7 +286,7 @@ qdrun = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: $(1) - carg
 need  = if [ -z "$(strip $(2))" ]; then printf 'NotRun: $(1) - $(3) is not set; this check has no default and did not run.\n'; exit $(NOT_RUN); fi;
 
 BASE_FRESH_CMD     = $(call qdrun,qd-base-fresh) --repo "$(REPO)" --into "$(BASE_INTO)"
-TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
+TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(if $(strip $(TRAIN_DATA_MANIFEST)),--manifest "$(strip $(TRAIN_DATA_MANIFEST))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
 PREREG_BIND_CMD    = $(call need,qd-prereg-bind,$(PREREG),PREREG) $(call need,qd-prereg-bind,$(SHARD_DIR),SHARD_DIR) $(call qdrun,qd-prereg-bind) --prereg "$(PREREG)" --shard-dir "$(SHARD_DIR)" --repo "$(REPO)"
 RELEASE_CHECK_CMD  = $(call need,qd-release-check,$(RELEASE_DIR),RELEASE_DIR) $(call need,qd-release-check,$(REPLAY_RESULTS),REPLAY_RESULTS) $(call need,qd-release-check,$(MIN_ANSWERED),MIN_ANSWERED) $(call need,qd-release-check,$(FT_LEDGER),FT_LEDGER) $(call qdrun,qd-release-check) check --release "$(RELEASE_DIR)" --results "$(REPLAY_RESULTS)" --min-answered "$(MIN_ANSWERED)" --repo "$(REPO)" --ft-ledger "$(FT_LEDGER)" $(if $(strip $(TRAIN_MANIFEST)),--train-manifest "$(TRAIN_MANIFEST)")
 CITE_CMD           = $(call qdrun,qd-cite) --root "$(REPO)"
@@ -419,6 +430,8 @@ gates:
 	  esac; \
 	  if [ $$rc -eq 0 ]; then \
 	    printf '  %-15s PASS\n' "$$t" >> "$$tally"; \
+	  elif [ "$$t" = ledger-verify ] && [ $$rc -eq $(LEGACY) ]; then \
+	    notrun=1; printf '  %-15s LEGACY-UNCHAINED (listed above; not chain-verified, not a pass)\n' "$$t" >> "$$tally"; \
 	  elif [ $$rc -eq $(NOT_RUN) ]; then \
 	    notrun=1; printf '  %-15s NotRun\n' "$$t" >> "$$tally"; \
 	  else \
@@ -429,7 +442,7 @@ gates:
 	if [ $$fail -ne 0 ]; then \
 	  printf '\nRESULT: FAILED - at least one gate ran and failed.\n'; exit 1; \
 	elif [ $$notrun -ne 0 ]; then \
-	  printf '\nRESULT: NotRun - nothing failed, but a gate could not run.\n'; \
+	  printf '\nRESULT: NotRun - nothing failed, but a gate could not run or a ledger is legacy (not chain-verified).\n'; \
 	  printf 'This is not a pass. An unexamined gate is not a clean one.\n'; \
 	  exit $(NOT_RUN); \
 	fi; \

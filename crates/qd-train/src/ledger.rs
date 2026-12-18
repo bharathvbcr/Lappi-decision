@@ -43,11 +43,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::pyjson::{CANONICAL, CANONICAL_ASCII, PyJsonError, dumps, float, obj};
-use ojas_train::lappi::recipe::{LoraHostNames, lora_adapter_layout, lora_param_groups};
+use crate::tristate::{TriState, TriStateError};
 use ojas_io::sha256::to_hex as hex;
+use ojas_train::lappi::recipe::{LoraHostNames, lora_adapter_layout, lora_param_groups};
 use ojas_train::lappi::step::ParamSpec;
 use ojas_train::lappi::trainer::{EtaRule, TrainResult};
-use crate::tristate::{TriState, TriStateError};
 
 /// `ledger.REQUIRED_GATES`, filled `not_run` when a run did not evaluate them.
 pub const REQUIRED_GATES: [&str; 5] = [
@@ -116,7 +116,9 @@ pub const METAL_FULL_FT_OPTIMIZER_RECIPE: &str = "f32";
 #[derive(Debug, Clone, PartialEq)]
 pub struct FtRecipe {
     /// The trainer that wrote the row: [`crate::export::METAL_TRAINER`] for a Metal run, which
-    /// `real_ft_run._metal_row_problems` requires of the row a Metal export is scored against.
+    /// `real_ft_run._metal_row_problems` requires of the row a Metal export is scored against, or
+    /// [`crate::export::CUDA_TRAINER`] for a CUDA run. It names the row's `tool`; any other is
+    /// refused.
     pub trainer: String,
     pub tag: String,
     pub device: String,
@@ -170,8 +172,21 @@ impl FtRecipe {
                 ));
             }
         }
+        let tool = match self.trainer.as_str() {
+            crate::export::METAL_TRAINER => "crates/qd-train-metal",
+            // Built out of tree (the private repo), so its tool is its name, not a path here.
+            crate::export::CUDA_TRAINER => crate::export::CUDA_TRAINER,
+            other => {
+                return refuse(format!(
+                    "recipe.trainer {other:?} is neither {:?} nor {:?}: the row's tool is named by \
+                     its trainer",
+                    crate::export::METAL_TRAINER,
+                    crate::export::CUDA_TRAINER
+                ));
+            }
+        };
         let mut pairs: Vec<(String, Value)> = vec![
-            ("tool".into(), Value::from("crates/qd-train-metal")),
+            ("tool".into(), Value::from(tool)),
             ("trainer".into(), Value::from(self.trainer.as_str())),
             ("tag".into(), Value::from(self.tag.as_str())),
             ("device".into(), Value::from(self.device.as_str())),
@@ -494,6 +509,15 @@ impl Environment {
             transformers_sha: "n/a: Rust trainer, no transformers in the process".into(),
             device: "metal".into(),
             host,
+        }
+    }
+
+    /// The environment of a Rust CUDA trainer (`crates/qd-train-cuda`) on `host`: as
+    /// [`Environment::rust_metal`], with device `cuda`.
+    pub fn rust_cuda(host: String) -> Self {
+        Self {
+            device: crate::export::CUDA_DEVICE.into(),
+            ..Self::rust_metal(host)
         }
     }
 
@@ -925,23 +949,7 @@ pub fn append_line(
     written_at: String,
     line: impl FnOnce(&Stamp) -> Result<String, LedgerError>,
 ) -> Result<Stamp, LedgerError> {
-    let ioe = |e: std::io::Error| LedgerError::Io(format!("{}: {e}", path.display()));
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir).map_err(ioe)?;
-    }
-    let mut f = fs::File::options()
-        .create(true)
-        .append(true)
-        .read(true)
-        .open(path)
-        .map_err(ioe)?;
-    f.lock().map_err(ioe)?;
-    let result = (|| {
-        let mut bytes = Vec::new();
-        fs::File::open(path)
-            .and_then(|mut r| r.read_to_end(&mut bytes))
-            .map_err(ioe)?;
-        let lines = raw_lines(&bytes);
+    append_chained(path, |lines| {
         let needle = format!("\"row_id\":\"{row_id}\"");
         if lines
             .iter()
@@ -956,16 +964,109 @@ pub fn append_line(
             written_at: written_at.clone(),
             prev_row_hash: lines.last().map(|l| hex(&Sha256::digest(l))),
         };
-        let mut out = line(&stamp)?.into_bytes();
-        out.push(b'\n');
-        f.write_all(&out).map_err(ioe)?;
+        Ok((line(&stamp)?, stamp))
+    })
+}
+
+/// `Ledger.append_flat` (`python/qd_train/ledger.py`): append a flat J-track row (a JSON object
+/// with a string `kind`, a `family` that is absent or a string, and no `protocol`) onto the
+/// `prev_row_hash` chain, under the same lock as [`append_line`]. The writer sets
+/// `prev_row_hash` (null on the first line), so a row that states its own is refused, as is any
+/// row that is not flat; nothing is written on a refusal. Returns the row as written (with its
+/// `prev_row_hash`); the line is its `serde_json` serialisation.
+pub fn append_flat(path: &Path, row: &Value) -> Result<Value, LedgerError> {
+    let Value::Object(map) = row else {
+        return refuse("a flat row is a JSON object");
+    };
+    if map.contains_key("prev_row_hash") {
+        return refuse("a flat row does not state prev_row_hash: the writer sets it");
+    }
+    let family_ok = map.get("family").is_none_or(Value::is_string);
+    if map.contains_key("protocol") || !map.get("kind").is_some_and(Value::is_string) || !family_ok
+    {
+        return refuse(
+            "a flat row needs a string kind, a family that is absent or a string, and no protocol",
+        );
+    }
+    append_chained(path, |lines| {
+        let mut out = map.clone();
+        out.insert(
+            "prev_row_hash".to_owned(),
+            lines
+                .last()
+                .map_or(Value::Null, |l| Value::from(hex(&Sha256::digest(l)))),
+        );
+        let written = Value::Object(out);
+        let line = serde_json::to_string(&written)
+            .map_err(|e| LedgerError::Refused(format!("a flat row did not serialise: {e}")))?;
+        Ok((line, written))
+    })
+}
+
+/// The six pinned, unchained J-track ledgers of `LEGACY_UNCHAINED_LEDGERS`
+/// (`python/qd_train/ledger.py`), by file name. Their bytes are pinned there; a chained line
+/// appended to one makes it BROKEN at the gate, so no writer here appends to a file of one of
+/// these names (`append_chained` refuses it before the file is opened).
+pub const LEGACY_UNCHAINED_LEDGERS: [&str; 6] = [
+    "cuda-fla-attribution-quick-2026-11-19.jsonl",
+    "job-model-j2-2026-11-11.jsonl",
+    "job-model-j3-2026-11-12.jsonl",
+    "job-model-j4-2026-11-13.jsonl",
+    "job-model-j5-quick-2026-11-19.jsonl",
+    "job-model-lora-quick2-2026-11-19.jsonl",
+];
+
+/// Refuse a write to a file [`LEGACY_UNCHAINED_LEDGERS`] names.
+pub fn refuse_legacy_write(path: &Path) -> Result<(), LedgerError> {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if LEGACY_UNCHAINED_LEDGERS.contains(&name) {
+        return refuse(format!(
+            "{}: refusing to append: {name} is in LEGACY_UNCHAINED_LEDGERS, the closed table of \
+             pinned, unchained legacy ledgers (python/qd_train/ledger.py, \
+             crates/qd-train/src/ledger.rs). A row appended here would make the file BROKEN at \
+             the gate; write it to a new ledger file",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// The chained append [`append_line`] and [`append_flat`] share: refuse a legacy file
+/// ([`refuse_legacy_write`]), take the exclusive lock, read every line, let `build` make the new
+/// line from them (it may refuse, and then nothing is written), append it with `O_APPEND`, fsync,
+/// unlock.
+fn append_chained<T>(
+    path: &Path,
+    build: impl FnOnce(&[&[u8]]) -> Result<(String, T), LedgerError>,
+) -> Result<T, LedgerError> {
+    refuse_legacy_write(path)?;
+    let ioe = |e: std::io::Error| LedgerError::Io(format!("{}: {e}", path.display()));
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(ioe)?;
+    }
+    let mut f = fs::File::options()
+        .create(true)
+        .append(true)
+        .read(true)
+        .open(path)
+        .map_err(ioe)?;
+    f.lock().map_err(ioe)?;
+    let result: Result<T, LedgerError> = (|| {
+        let mut bytes = Vec::new();
+        fs::File::open(path)
+            .and_then(|mut r| r.read_to_end(&mut bytes))
+            .map_err(ioe)?;
+        let (line, out) = build(&raw_lines(&bytes))?;
+        let mut line = line.into_bytes();
+        line.push(b'\n');
+        f.write_all(&line).map_err(ioe)?;
         f.sync_all().map_err(ioe)?;
-        Ok(stamp)
+        Ok(out)
     })();
     let unlock = f.unlock().map_err(ioe);
-    let stamp = result?;
+    let out = result?;
     unlock?;
-    Ok(stamp)
+    Ok(out)
 }
 
 /// A version-4 UUID from the OS's random source, as `uuid.uuid4()` formats it.
@@ -1209,7 +1310,9 @@ fn is_param_group_summary(s: &str) -> bool {
                 && count.bytes().all(|b| b.is_ascii_digit())
                 && !count.starts_with('0')
                 && count.parse::<usize>().is_ok()
-                && scale.parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0)
+                && scale
+                    .parse::<f64>()
+                    .is_ok_and(|v| v.is_finite() && v >= 0.0)
         })
 }
 
@@ -1229,7 +1332,10 @@ fn check_optimizer_label(
     let Some(label) = recipe.get("optimizer_recipe") else {
         return Ok(());
     };
-    let Some(label) = label.as_str().filter(|l| OPTIMIZER_RECIPE_LABELS.contains(l)) else {
+    let Some(label) = label
+        .as_str()
+        .filter(|l| OPTIMIZER_RECIPE_LABELS.contains(l))
+    else {
         return refuse(format!(
             "recipe.optimizer_recipe {label} is not one of {OPTIMIZER_RECIPE_LABELS:?}"
         ));

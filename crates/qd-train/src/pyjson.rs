@@ -50,6 +50,56 @@ pub fn dumps(value: &Value, opts: DumpOptions) -> Result<String, PyJsonError> {
     ojas_train::lappi::pyjson::dumps(&to_ojas(value)?, opts)
 }
 
+/// `json.dumps(value, indent=indent, sort_keys=True)`: the form `header.json` (indent 2) and
+/// `sequence_index.json` (indent 1) are written in. Members go one per line under `indent`
+/// spaces per level, `", "` becomes `","` before the newline and keys are followed by `": "`;
+/// an empty object or list stays `{}` / `[]`. Keys are sorted and every scalar is written by
+/// [`dumps`] under [`SORTED_DEFAULT`] (`ensure_ascii`), so the bytes are Python's.
+pub fn dumps_indented(value: &Value, indent: usize) -> Result<String, PyJsonError> {
+    fn walk(v: &Value, indent: usize, level: usize, out: &mut String) -> Result<(), PyJsonError> {
+        let pad = |n: usize| " ".repeat(indent * n);
+        match v {
+            Value::Object(map) if !map.is_empty() => {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                out.push('{');
+                for (i, k) in keys.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                    out.push_str(&pad(level + 1));
+                    out.push_str(&dumps(&Value::String((*k).clone()), SORTED_DEFAULT)?);
+                    out.push_str(": ");
+                    walk(&map[*k], indent, level + 1, out)?;
+                }
+                out.push('\n');
+                out.push_str(&pad(level));
+                out.push('}');
+            }
+            Value::Array(items) if !items.is_empty() => {
+                out.push('[');
+                for (i, item) in items.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                    out.push_str(&pad(level + 1));
+                    walk(item, indent, level + 1, out)?;
+                }
+                out.push('\n');
+                out.push_str(&pad(level));
+                out.push(']');
+            }
+            scalar_or_empty => out.push_str(&dumps(scalar_or_empty, SORTED_DEFAULT)?),
+        }
+        Ok(())
+    }
+    let mut out = String::new();
+    walk(value, indent, 0, &mut out)?;
+    Ok(out)
+}
+
 /// `value` as ojas's JSON value. Object members keep the map's order; ojas's `dumps` sorts them
 /// itself when the options say so, so the order handed over carries no meaning.
 fn to_ojas(value: &Value) -> Result<JsonValue, PyJsonError> {

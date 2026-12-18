@@ -223,8 +223,17 @@ def test_BREAK_the_rust_metal_ft_row_records_the_not_covered_metric() -> None:
     """crates/qd-train-metal writes run_kind 'ft' rows through qd_train::ledger::FtRow with the
     reader in hand (`reader.check("shard_code_not_covered")` exists) and never records
     shard.code_not_covered, so a Rust-written ft row on a v2 set is unmarked."""
+    # Lane G (428688cc) moved the metric and its writer into qd-train's run_files, unchanged: run.rs
+    # records what shard_coverage_metrics returns, and that is the metric under this name.
     src = (REPO / "crates" / "qd-train-metal" / "src" / "run.rs").read_text(encoding="utf-8")
-    assert SHARD_NOT_COVERED_METRIC in src, "run.rs never writes shard.code_not_covered"
+    lib = (REPO / "crates" / "qd-train" / "src" / "run_files.rs").read_text(encoding="utf-8")
+    assert "shard_coverage_metrics(&reader)" in src, "run.rs never records the coverage metric"
+    assert f'SHARD_NOT_COVERED_METRIC: &str = "{SHARD_NOT_COVERED_METRIC}"' in lib, (
+        "run_files.rs does not name shard.code_not_covered"
+    )
+    assert "vec![(SHARD_NOT_COVERED_METRIC.to_owned(), state)]" in lib, (
+        "shard_coverage_metrics does not return the shard.code_not_covered metric"
+    )
 
 
 def test_BREAK_the_lora_reference_run_records_the_not_covered_metric() -> None:

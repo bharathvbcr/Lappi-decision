@@ -105,6 +105,7 @@ from qd_train.backbone import (
     remap_text_tower,
 )
 from qd_train.data_access import _file_sha256, assert_path_not_held_out, open_training_data
+from qd_train.pool_rule import this_host
 from qd_train.heads import SpanPointerHead
 from qd_train.ledger import (
     SHARD_NOT_COVERED_METRIC,
@@ -476,7 +477,9 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
     (data, reader), manifest_sha256 = read_with_manifest_sha256(
         cfg.manifest,
         lambda: (
-            open_training_data(cfg.manifest, config=config, repo_root=cfg.out),
+            open_training_data(
+                cfg.manifest, config=config, repo_root=cfg.out, run_target=this_host()
+            ),
             ShardReader(
                 cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
                 expect_rev=cfg.expect_rev, admit_purpose=cfg.purpose,

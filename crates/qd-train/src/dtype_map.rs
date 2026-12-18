@@ -3,7 +3,9 @@
 //! under [`TEXT_PREFIX`], the prefix removed), `sha256("\n".join(f"{name}\t{dtype}" for name in
 //! sorted(names)))`, the dtype as the header spells it (`F32`, `BF16`). Only the header is read.
 //!
-//! Portable: it reads a header and hashes text, so it is tested on any host.
+//! Portable: it reads a header and hashes text, so it is tested on any host. Moved here unchanged
+//! from `qd-train-metal` (Lappi v2 lane G, 2026-12-04), which re-exports it, so every device's
+//! LoRA row hashes the base by one rule.
 
 use std::path::Path;
 

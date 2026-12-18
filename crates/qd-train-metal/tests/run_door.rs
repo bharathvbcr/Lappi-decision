@@ -24,6 +24,7 @@ fn reader() -> ShardReader {
         DataConfig::default(),
         a.data_root.clone(),
         a.qd_data.clone(),
+        qd_train::pool_rule::RunTarget::this_host(),
     );
     opts.expect_rev = a.expect_rev.clone();
     opts.files = Arc::new(OsFiles);
@@ -142,7 +143,12 @@ fn door_reader_under_rule(tag: &str, rule: u64) -> ShardReader {
     raw["shard_hash"] = serde_json::json!(header.shard_hash().unwrap());
     std::fs::write(&path, serde_json::to_vec_pretty(&raw).unwrap()).unwrap();
 
-    let mut opts = ShardOpen::new(DataConfig::default(), a.data_root.clone(), live_qd_data);
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        a.data_root.clone(),
+        live_qd_data,
+        qd_train::pool_rule::RunTarget::this_host(),
+    );
     opts.expect_rev = a.expect_rev.clone();
     opts.files = Arc::new(OsFiles);
     ShardReader::open(&shards, &a.manifest, &opts)

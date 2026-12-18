@@ -196,6 +196,10 @@ impl FtBatch for RealBatch {
     fn span(&self, row: usize) -> Option<&SpanRowPlan> {
         self.spans[row].as_ref()
     }
+
+    fn loss_weight(&self, row: usize) -> f64 {
+        self.batch.loss_weight(row)
+    }
 }
 
 /// L-head's span pointer head and its gradient bank, trained on the host.

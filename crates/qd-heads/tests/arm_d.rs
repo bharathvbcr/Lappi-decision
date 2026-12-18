@@ -304,7 +304,9 @@ fn line(i: usize, uniform: bool) -> String {
 fn world(name: &str) -> World {
     let root = scratch(name);
     let build = root.join("build");
-    let ledger = root.join("ledger").join("job-model-j4-2026-11-13.jsonl");
+    // Not a LEGACY_UNCHAINED_LEDGERS name: the code under test appends here, and the writers refuse
+    // every name in that closed table. The pinned J2 file keeps its name; src reads it by that name.
+    let ledger = root.join("ledger").join("job-model-j4-fixture.jsonl");
     let prereg = root.join("campaign").join("job-model-preregistered.json");
     write(
         &prereg,

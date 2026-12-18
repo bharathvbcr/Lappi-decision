@@ -414,6 +414,58 @@ impl Lit<'_> {
     }
 }
 
+/// The `np.save` bytes of a C-order array (format version 1.0): the magic, the version, the
+/// header length, the header dict padded with spaces to a multiple of 64 bytes and ended by a
+/// newline, then `data`. Byte for byte what numpy writes for a little-endian array, so a member
+/// written here and one written by `np.save` / `np.savez` are the same file.
+/// `data` must hold exactly `product(shape) * itemsize` bytes of `dtype`.
+pub fn encode(dtype: Dtype, shape: &[usize], data: &[u8]) -> Result<Vec<u8>, NpyError> {
+    let count = shape
+        .iter()
+        .try_fold(1usize, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| NpyError::Malformed(format!("shape {shape:?} overflows")))?;
+    if count.checked_mul(dtype.itemsize()) != Some(data.len()) {
+        return Err(NpyError::Malformed(format!(
+            "{} data bytes for shape {shape:?} of {}-byte elements",
+            data.len(),
+            dtype.itemsize()
+        )));
+    }
+    let descr = match dtype {
+        Dtype::Bool => "|b1",
+        Dtype::U8 => "|u1",
+        Dtype::I8 => "|i1",
+        Dtype::U16 => "<u2",
+        Dtype::I16 => "<i2",
+        Dtype::U32 => "<u4",
+        Dtype::I32 => "<i4",
+        Dtype::U64 => "<u8",
+        Dtype::I64 => "<i8",
+    };
+    // numpy's `repr` of the shape tuple: `(n,)` for one dimension, `(a, b)` for more.
+    let dims: Vec<String> = shape.iter().map(usize::to_string).collect();
+    let shape_text = if dims.len() == 1 {
+        format!("({},)", dims[0])
+    } else {
+        format!("({})", dims.join(", "))
+    };
+    let mut header =
+        format!("{{'descr': '{descr}', 'fortran_order': False, 'shape': {shape_text}, }}");
+    while !(MAGIC.len() + 4 + header.len() + 1).is_multiple_of(64) {
+        header.push(' ');
+    }
+    header.push('\n');
+    let header_len = u16::try_from(header.len())
+        .map_err(|_| NpyError::Unsupported("header over a version 1.0 length".to_owned()))?;
+    let mut out = Vec::with_capacity(MAGIC.len() + 4 + header.len() + data.len());
+    out.extend_from_slice(MAGIC);
+    out.extend_from_slice(&[1, 0]);
+    out.extend_from_slice(&header_len.to_le_bytes());
+    out.extend_from_slice(header.as_bytes());
+    out.extend_from_slice(data);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

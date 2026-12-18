@@ -18,6 +18,7 @@ from real_ft_run import BATCH_ORDER_SEED, _resolve_batch_tokens, plan_order_dige
 from qd_data.config import DataConfig  # noqa: E402
 from qd_train.artifacts import assign_buckets  # noqa: E402
 from qd_train.data_access import open_training_data  # noqa: E402
+from qd_train.pool_rule import this_host  # noqa: E402
 from qd_train.shards import ShardReader  # noqa: E402
 
 EXPECT_SNAPSHOT = "23bca9080a24e37c779e152f4027c9a8702b735d8936dd093d853fa9381a94fe"
@@ -27,7 +28,7 @@ SEED = 0
 
 config = DataConfig()
 manifest = out / "data" / "pool" / "train.json"
-data = open_training_data(manifest, config=config, repo_root=out)
+data = open_training_data(manifest, run_target=this_host(), config=config, repo_root=out)
 reader = ShardReader(out / "shards" / "train", config=config, repo_root=out, admit_purpose="parity")
 h = reader.header
 lengths = reader.lengths()

@@ -38,6 +38,7 @@ use qd_runtime::release::{Release, ReleaseRefusal};
 use qd_runtime::render::RenderCaps;
 use qd_runtime::runtime::Runtime;
 use qd_runtime::service::RuntimeFactory;
+use qd_runtime::window::Window;
 
 use crate::backend::{MetalBackend, MetalConfig};
 use crate::choice::ServedChoices;
@@ -53,16 +54,27 @@ pub fn open_release(dir: &Path) -> Result<Release, ReleaseRefusal> {
 
 /// The service's factory: start a backend over `release` and bind it to the release with
 /// [`Runtime::from_release`], which refuses a backend whose weight, tokenizer or calibration hash
-/// is not the release's. Called on every cold start.
+/// is not the release's. Called on every cold start. With `window` (a registration's, read by
+/// `--window-registration`), every request is cut to it before it is rendered, by the same
+/// function that cut the registration's training rows ([`qd_runtime::window::fit_request`]).
 pub fn release_factory(
     release: Release,
     registry: HeadRegistry,
     caps: RenderCaps,
+    window: Option<Window>,
     start: BackendStarter,
 ) -> RuntimeFactory {
     Arc::new(move || {
         let backend = start(&release)?;
-        Runtime::from_release(&release, backend, registry.clone(), caps)
+        let runtime = Runtime::from_release(&release, backend, registry.clone(), caps)?;
+        match window {
+            Some(w) => runtime
+                .with_window(w)
+                .map_err(|e| BackendError::Unavailable {
+                    detail: format!("window: {e}"),
+                }),
+            None => Ok(runtime),
+        }
     })
 }
 

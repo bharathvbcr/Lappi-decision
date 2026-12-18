@@ -770,6 +770,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "qd-export",
+ "qd-metal",
  "qd-preflight",
  "qd-prep",
  "qd-runtime",
@@ -832,6 +833,7 @@ dependencies = [
  "libloading",
  "qd-export",
  "qd-prep",
+ "qd-train",
  "serde",
  "serde_json",
  "sha2",
@@ -844,6 +846,7 @@ dependencies = [
  "clap",
  "qd-lang",
  "qd-runtime",
+ "qd-train",
  "serde_json",
 ]
 

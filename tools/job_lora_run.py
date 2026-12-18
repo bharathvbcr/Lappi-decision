@@ -27,8 +27,9 @@ Ledger
 ------
 Every row is quick (rule 8) and carries the registration's ``label_on_every_row`` verbatim. Rows
 are flat JSON objects with ``family`` and ``kind`` like the job-model ledgers
-(``ledger/job-model-j4-*.jsonl``), appended with O_APPEND and fsync: ``qd_train.ledger.RunKind``
-is a closed set that cannot name ``job-model-j5-quick-train``.
+(``ledger/job-model-j4-*.jsonl``), appended on the prev_row_hash chain by
+``qd_train.ledger.Ledger.append_flat`` (``qd_train.ledger.RunKind`` is a closed set that cannot
+name ``job-model-j5-quick-train``, so they are not LedgerRows).
 A ``started`` row is appended first, so a run that is SIGKILLed still leaves evidence it began; the
 terminal row (completed, killed or failed) names it.
 
@@ -247,15 +248,12 @@ def _is_int(value: object) -> bool:
 
 
 def append_row(ledger: Path, row: Mapping[str, Any]) -> None:
-    """One line, O_APPEND, fsync: never read-modify-write (a concurrent writer's row survives)."""
-    line = json.dumps(row, sort_keys=True, allow_nan=False, separators=(",", ":")) + "\n"
-    Path(ledger).parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(ledger, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
-    try:
-        os.write(fd, line.encode("utf-8"))
-        os.fsync(fd)
-    finally:
-        os.close(fd)
+    """One chained line through the ledger's own writer (``Ledger.append_flat``): under its lock,
+    O_APPEND, fsync, never read-modify-write, and with ``prev_row_hash`` set, so the file verifies
+    as a chain (the lead's ruling of 2026-12-04: no new unchained ledger is written)."""
+    from qd_train.ledger import Ledger
+
+    Ledger(ledger).append_flat(row)
 
 
 # --- the registration door ------------------------------------------------------------------------

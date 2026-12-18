@@ -7,7 +7,6 @@
 //! carry aggregates only; per-class numbers go to a mode-0444 report under the slot directory.
 
 use std::collections::BTreeMap;
-use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -266,16 +265,14 @@ fn sha_file(path: &Path) -> Result<String, String> {
     ))
 }
 
-/// Append one line with O_APPEND and fsync.
-pub fn append_row(ledger: &Path, row: &Value) -> Result<(), String> {
-    let mut f = std::fs::OpenOptions::new()
-        .append(true)
-        .open(ledger)
-        .map_err(|e| format!("{}: {e}", ledger.display()))?;
-    f.write_all(format!("{row}\n").as_bytes())
-        .map_err(|e| format!("{}: {e}", ledger.display()))?;
-    f.sync_all()
-        .map_err(|e| format!("{}: {e}", ledger.display()))
+/// Append one flat row onto the ledger's `prev_row_hash` chain ([`qd_train::ledger::append_flat`]:
+/// under the ledger lock, O_APPEND, fsync), so a qd-heads ledger verifies as a chain (the lead's
+/// ruling of 2026-12-04: no new unchained ledger is written). The ledger must already exist: this
+/// writer never creates one. Returns the row as written, `prev_row_hash` included, so a caller
+/// that hands the row on hands on the line's own content.
+pub fn append_row(ledger: &Path, row: &Value) -> Result<Value, String> {
+    std::fs::metadata(ledger).map_err(|e| format!("{}: {e}", ledger.display()))?;
+    qd_train::ledger::append_flat(ledger, row).map_err(|e| format!("{}: {e}", ledger.display()))
 }
 
 pub struct Ctx<'a> {

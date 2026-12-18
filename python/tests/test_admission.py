@@ -67,6 +67,9 @@ def test_exactly_these_sources_are_admitted_unattended() -> None:
         # Vani's job-posting triage (career.jd_*), by rule: the owner-approved synthetic
         # generator, registered with no pool built or trained.
         "lappi/synth-career",
+        # Registration 2 (ruling 2026-12-04): application-form, skills-picker and bullet-relevance
+        # personas by rule, registered with no pool built or trained.
+        "lappi/synth-form",
     }
 
 

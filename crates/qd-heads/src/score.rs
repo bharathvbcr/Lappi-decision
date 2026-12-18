@@ -780,6 +780,6 @@ pub fn score(inp: &ScoreInputs<'_>, exe: &str, code_commit: &str) -> Result<Valu
         "top1_ties": ties, "interrupted_pass_removed": interrupted, "meta": meta,
         "binary_sha256": exe, "code_commit": code_commit,
         "note": "counts only; records mode 0400 under heldout/scores/, never committed, printed or copied off the Mac"});
-    append_row(inp.ledger, &row)?;
+    let row = append_row(inp.ledger, &row)?;
     Ok(row)
 }

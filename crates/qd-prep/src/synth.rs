@@ -56,12 +56,21 @@ pub const JARVIS_SOURCE: &str = "lappi/synth-jarvis";
 pub const TOOLS_SOURCE: &str = "lappi/synth-tools";
 pub const ROUTE_SOURCE: &str = "lappi/synth-route";
 pub const CAREER_SOURCE: &str = "lappi/synth-career";
+pub const FORM_SOURCE: &str = "lappi/synth-form";
 /// `qd_data.decisions.MAX_POOL_ROWS`: a pool past it is refused at load, so it is refused here.
 pub const MAX_ROWS: usize = 400_000;
 pub const MAX_ROWS_PER_TEMPLATE: usize = 10_000;
 /// Fable's ruling (2026-10-06): at least four templates per label. One goes to val, so at
 /// least three are left to train on.
 pub const MIN_TEMPLATES_PER_CLASS: usize = 4;
+
+/// A template class whose name starts with this prefix is held out of train wholly: every one of
+/// its templates goes to val, whatever the class's size, and none is held out of the pool. A
+/// generator uses it for rows built from values train never shows (an attribute or a skill
+/// withheld from the catalog the train rows draw on), so val measures a value the model has not
+/// met as well as a template it has not. Such a class is exempt from [`MIN_TEMPLATES_PER_CLASS`],
+/// which exists so that val can hold one template out and train keep the rest.
+pub const VAL_ONLY_CLASS_PREFIX: &str = "val-only:";
 /// The probe is a control, not a model: a few hundred full-batch steps on a small hashed space.
 pub const MAX_PROBE_DIM: u32 = 1 << 20;
 pub const MAX_PROBE_ITER: u32 = 20_000;
@@ -75,6 +84,8 @@ pub enum Kind {
     Route,
     /// Vani's job-posting triage (`career.jd_*`), four single-slot families, by rule.
     Career,
+    /// Synthetic-persona form, skills-picker and bullet-relevance rows ([`crate::synth_form`]).
+    Form,
 }
 
 impl Kind {
@@ -85,9 +96,10 @@ impl Kind {
             "tools" => Ok(Self::Tools),
             "route" => Ok(Self::Route),
             "career" => Ok(Self::Career),
+            "form" => Ok(Self::Form),
             other => Err(format!(
-                "config: kind {other:?} is not \"email\", \"jarvis\", \"tools\", \"route\" or \
-                 \"career\""
+                "config: kind {other:?} is not \"email\", \"jarvis\", \"tools\", \"route\", \
+                 \"career\" or \"form\""
             )),
         }
     }
@@ -99,6 +111,7 @@ impl Kind {
             Self::Tools => "tools",
             Self::Route => "route",
             Self::Career => "career",
+            Self::Form => "form",
         }
     }
 
@@ -109,6 +122,7 @@ impl Kind {
             Self::Tools => TOOLS_SOURCE,
             Self::Route => ROUTE_SOURCE,
             Self::Career => CAREER_SOURCE,
+            Self::Form => FORM_SOURCE,
         }
     }
 }
@@ -395,7 +409,8 @@ pub struct Draft {
     /// a family and owned by one `template_class`.
     pub template: String,
     /// The class the template is stratified under for the split: every class gets val
-    /// templates. The gold may still be `noul` (a control removed from a tree).
+    /// templates, except a [`VAL_ONLY_CLASS_PREFIX`] class, which is val wholly. The gold may
+    /// still be `noul` (a control removed from a tree).
     pub template_class: String,
     pub context: String,
     pub question: String,
@@ -451,6 +466,16 @@ fn template_split(cfg: &Config, drafts: &[Draft]) -> Result<(Split, Value), Stri
     let mut split = BTreeMap::new();
     let mut report = serde_json::Map::new();
     for ((family, class), templates) in &by_class {
+        if class.starts_with(VAL_ONLY_CLASS_PREFIX) {
+            for t in templates {
+                split.insert(((*family).to_owned(), (*t).to_owned()), "val");
+            }
+            report.insert(
+                format!("{family}/{class}"),
+                json!({"templates": templates.len(), "val_templates": templates, "heldout_templates": []}),
+            );
+            continue;
+        }
         if templates.len() < MIN_TEMPLATES_PER_CLASS {
             return Err(format!(
                 "{family}/{class}: {} template(s); at least {MIN_TEMPLATES_PER_CLASS} are required \
@@ -875,6 +900,7 @@ pub fn generate(cfg: &Config) -> Result<Generated, String> {
         Kind::Tools => crate::synth_tools::generate(cfg),
         Kind::Route => crate::synth_tools::generate_route(cfg),
         Kind::Career => crate::synth_career::generate(cfg),
+        Kind::Form => crate::synth_form::generate(cfg),
     }
 }
 
@@ -1167,6 +1193,60 @@ pub(crate) mod tests {
             panic!("not refused")
         };
         assert!(err.contains("at least 4 are required"), "{err}");
+    }
+
+    #[test]
+    fn a_val_only_class_goes_wholly_to_val_whatever_its_size_and_is_never_held_out() {
+        let val_only = format!("{VAL_ONLY_CLASS_PREFIX}gamma");
+        let mut ds = Vec::new();
+        for t in 0..5 {
+            for r in 0..2 {
+                ds.push(draft(
+                    &format!("alpha-t{t}"),
+                    "alpha",
+                    0,
+                    &format!("a {t} {r}"),
+                ));
+            }
+        }
+        // Two templates: under the four an ordinary class needs.
+        for t in 0..2 {
+            for r in 0..2 {
+                ds.push(draft(
+                    &format!("unseen-t{t}"),
+                    &val_only,
+                    1,
+                    &format!("g {t} {r}"),
+                ));
+            }
+        }
+        for held in [0, 1] {
+            let mut c = cfg(Kind::Email);
+            c.heldout_templates_per_class = held;
+            let a = assemble(&c, &ds).unwrap();
+            let unseen: Vec<&Candidate> = a
+                .candidates
+                .iter()
+                .filter(|c| c.group_key.starts_with("unseen-"))
+                .collect();
+            assert_eq!(unseen.len(), 4, "held-out templates per class {held}");
+            assert!(unseen.iter().all(|c| c.split == "val"));
+            // The held-out side never takes one of them, and the ordinary class still keeps one
+            // val template and the rest for train.
+            let h = assemble_heldout(&c, &ds).unwrap();
+            assert!(
+                h.candidates
+                    .iter()
+                    .all(|c| !c.group_key.starts_with("unseen-"))
+            );
+            let alpha_val: BTreeSet<&str> = a
+                .candidates
+                .iter()
+                .filter(|c| c.group_key.starts_with("alpha") && c.split == "val")
+                .map(|c| c.group_key.as_str())
+                .collect();
+            assert_eq!(alpha_val.len(), 1);
+        }
     }
 
     #[test]

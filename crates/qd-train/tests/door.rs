@@ -218,6 +218,7 @@ fn the_held_out_manifest_at_its_real_path_is_refused_by_layer_one() {
         &DataConfig::default(),
         &fixture(),
         false,
+        &qd_train::pool_rule::RunTarget::this_host(),
         files.as_ref(),
     )
     .expect_err("data/heldout is the default held-out root");
@@ -274,8 +275,14 @@ fn every_door_fixture_gets_pythons_verdict_at_the_same_layer() {
     ];
     for (name, path, want) in cases {
         let python = &verdicts[name];
-        let rust =
-            open_training_manifest(&path, &DataConfig::default(), &fixture(), false, &OsFiles);
+        let rust = open_training_manifest(
+            &path,
+            &DataConfig::default(),
+            &fixture(),
+            false,
+            &qd_train::pool_rule::RunTarget::this_host(),
+            &OsFiles,
+        );
         assert_eq!(
             rust.is_ok(),
             python["admitted"].as_bool().expect("admitted"),
@@ -314,6 +321,7 @@ fn allow_not_run_snapshot_admits_not_run_but_nothing_admits_ran_and_failed() {
         &DataConfig::default(),
         &fixture(),
         true,
+        &qd_train::pool_rule::RunTarget::this_host(),
         &OsFiles,
     )
     .expect("not_run is admitted when asked for deliberately");
@@ -326,6 +334,7 @@ fn allow_not_run_snapshot_admits_not_run_but_nothing_admits_ran_and_failed() {
         &DataConfig::default(),
         &fixture(),
         true,
+        &qd_train::pool_rule::RunTarget::this_host(),
         &OsFiles,
     );
     assert!(

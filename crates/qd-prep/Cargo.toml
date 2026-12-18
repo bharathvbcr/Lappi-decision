@@ -31,3 +31,6 @@ qd-lang = { path = "../qd-lang" }
 # rather than carrying a second pattern set. Its transitive crates (base64, sha2, thiserror) are
 # already in the workspace lock.
 qd-runtime = { path = "../qd-runtime" }
+# A workspace crate, not a third-party dependency: `shards` writes a shard set through the
+# format's one owner (`qd_train::shard_writer`), whose layout the trainers' reader checks.
+qd-train = { path = "../qd-train" }
