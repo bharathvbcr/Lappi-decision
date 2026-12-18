@@ -431,6 +431,11 @@ pub fn norm_word_ngrams(text: &str, n: usize, hasher: &Keyed) -> Result<Vec<u64>
     word_ngrams(&normalized, n, hasher)
 }
 
+/// Whether a source row's family is code, the only rows the lexical-normalized tier scans.
+fn is_code_family(family: &str) -> bool {
+    family.starts_with("code.")
+}
+
 /// `target_digest`: sha256 over `key \x1f text \x1e` for every row in key order.
 fn set_digest(rows: &[Row<'_>]) -> String {
     let mut h = Sha256::new();
@@ -866,8 +871,13 @@ impl Request<'_> {
                                 }
                             }
                         }
-                        // 2. Pure-Rust lexical-normalized word n-gram containment.
-                        if !ng.is_empty() {
+                        // 2. Pure-Rust lexical-normalized word n-gram containment, for code rows
+                        // only (family `code.*`). Prose has no comments or literals to normalize,
+                        // and `#`, `//` and quotes in it are not comment or string syntax:
+                        // normalizing templated prose (synthetic emails) collapsed distinct rows
+                        // onto held-out targets and excluded every candidate. Prose is still
+                        // scanned by the raw tier above, exactly as before this tier existed.
+                        if !ng.is_empty() && is_code_family(rows[r].family) {
                             let nindex = &norm_indexes[&scan.target];
                             norm_counts.clear();
                             for d in ng {

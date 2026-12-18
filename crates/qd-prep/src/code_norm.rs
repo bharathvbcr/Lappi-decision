@@ -14,7 +14,7 @@ pub const LEXICAL_NORM_VERSION: &str = "lex-norm-v1";
 /// Human-readable description of the lexical normalization pass written into
 /// `attestation.json` (`normalization.rule`).
 pub const LEXICAL_NORM_RULE: &str = "lex-norm-v1: pure-Rust lexical normalization alongside raw \
-    word n-grams; strips //, #, and /* */ comments, collapses whitespace, and normalizes string \
+    word n-grams, on code.* source rows only; strips //, #, and /* */ comments, collapses whitespace, and normalizes string \
     literals to STR and numeric literals to NUM before computing n-gram hashes";
 
 /// Return `true` if `ch` is an identifier/word character that can precede an apostrophe or
