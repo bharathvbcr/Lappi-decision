@@ -9,7 +9,8 @@
 //! * `score` is the **margin** `p_top - p_second`. It is not entropy, and there is no code path in
 //!   this module that computes one.
 //! * `conformal_set` is every row whose calibrated probability is at least the fitted quantile for
-//!   that (slot kind, row count), with the top row always present so the set is never empty.
+//!   that (slot kind, row count). When no row clears the quantile, the set is empty and maps to
+//!   `noul` at runtime.
 //! * `noul` fires when the reserved abstain row wins, or when the margin is below the fitted
 //!   abstain threshold for that entry.
 //!
@@ -204,7 +205,8 @@ pub struct Calibrated {
     pub top: usize,
     /// `p_top - p_second`. The reported `score`. Never entropy.
     pub margin: f64,
-    /// Row indices in the split-conformal set, ascending, always containing `top`.
+    /// Row indices in the split-conformal set, ascending. Can be empty when no row clears
+    /// `conformal_quantile`.
     pub set: Vec<usize>,
 }
 
@@ -253,16 +255,12 @@ pub fn calibrate(
         .fold(0.0f64, f64::max);
     let margin = probs[top] - second;
 
-    let mut set: Vec<usize> = probs
+    let set: Vec<usize> = probs
         .iter()
         .enumerate()
         .filter(|(_, p)| **p >= entry.conformal_quantile)
         .map(|(i, _)| i)
         .collect();
-    if !set.contains(&top) {
-        set.push(top);
-        set.sort_unstable();
-    }
 
     Ok(Calibrated {
         probs,
@@ -303,5 +301,34 @@ mod tests {
             reference.get("by_slot").is_none(),
             "an empty slot map must not change the reference table's bytes"
         );
+    }
+
+    #[test]
+    fn conformal_set_is_empty_when_no_row_clears_quantile() {
+        let entry = CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.9,
+            noul_margin: 0.05,
+        };
+        let cal = calibrate("verdict", &[0.5, 0.2, 0.0], &entry).unwrap();
+        assert_eq!(cal.top, 0);
+        assert!(cal.probs[cal.top] < entry.conformal_quantile);
+        assert!(
+            cal.set.is_empty(),
+            "no row cleared conformal_quantile, so set must be empty: {:?}",
+            cal.set
+        );
+    }
+
+    #[test]
+    fn conformal_set_contains_rows_clearing_quantile_in_ascending_order() {
+        let entry = CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.3,
+            noul_margin: 0.05,
+        };
+        let cal = calibrate("verdict", &[0.0, 1.0, 1.2], &entry).unwrap();
+        assert_eq!(cal.top, 2);
+        assert_eq!(cal.set, vec![1, 2]);
     }
 }
