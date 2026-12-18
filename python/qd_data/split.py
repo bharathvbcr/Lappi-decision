@@ -730,7 +730,10 @@ def _crossing_near_duplicates(
     ``only_pairs_touching`` restricts the crossing pairs to those with an end in that set of
     unit ids (the file-level check asks only about pairs with a composed side)."""
     hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
-    sh = {uid: shingle(text, k=config.shingle_size).shingles for uid, text in texts.items()}
+    sh_results = {uid: shingle(text, k=config.shingle_size) for uid, text in texts.items()}
+    if any(r.truncated for r in sh_results.values()):
+        return None
+    sh = {uid: r.shingles for uid, r in sh_results.items()}
     sigs = {uid: hasher.signature(s) for uid, s in sh.items()}
     cands, truncated = candidate_pairs(
         sigs, config=band_config_for(config), max_pairs=max_candidate_pairs

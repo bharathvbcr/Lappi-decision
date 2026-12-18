@@ -222,11 +222,11 @@ impl Reader for GitReader {
     }
 }
 
-/// One repository's records and counts. A record is `(id, line, file)` where `file` is its
+/// One repository's records and counts. A record is `(id, sha256, line, file)` where `file` is its
 /// `files.jsonl` line: the file's repo, path and the sha256 of its bytes.
 #[derive(Debug, Default)]
 pub struct RepoOut {
-    pub records: Vec<(String, String, String)>,
+    pub records: Vec<(String, String, String, String)>,
     pub tree_blobs: u64,
     pub swift_paths: u64,
     pub refusals: BTreeMap<String, u64>,
@@ -294,15 +294,16 @@ pub fn emit_repo(
             continue;
         };
         let id = format!("own-swift:{}:{}", t.slug, e.path);
+        let sha = sha256_hex(source.as_bytes());
         let line = serde_json::to_string(&json!({
             "id": id, "repo": t.slug, "path": e.path, "source": source,
         }))
         .map_err(|e| e.to_string())?;
         let file = serde_json::to_string(&json!({
-            "repo": t.slug, "path": e.path, "sha256": sha256_hex(source.as_bytes()),
+            "repo": t.slug, "path": e.path, "sha256": sha,
         }))
         .map_err(|e| e.to_string())?;
-        out.records.push((id, line, file));
+        out.records.push((id, sha, line, file));
     }
     Ok(out)
 }
@@ -325,26 +326,21 @@ pub fn build(
     let mut refusals: BTreeMap<String, u64> = BTreeMap::new();
     let (mut records, mut swift_paths, mut tree_blobs) = (0usize, 0u64, 0u64);
     let mut seen_ids = std::collections::BTreeSet::new();
+    let mut seen_content = std::collections::BTreeSet::new();
     for t in &view.train {
         let path = view.code_root.join(&t.repo);
-        let r = emit_repo(t, &path, &view, reader)?;
-        for (k, v) in &r.refusals {
-            *refusals.entry(k.clone()).or_default() += v;
-        }
-        swift_paths += r.swift_paths;
-        tree_blobs += r.tree_blobs;
-        per_repo.insert(
-            t.repo.clone(),
-            json!({
-                "slug": t.slug, "head": t.head, "tree_blobs": r.tree_blobs,
-                "swift_paths": r.swift_paths, "emitted": r.records.len(), "refusals": r.refusals,
-            }),
-        );
-        for (id, line, file) in r.records {
+        let mut r = emit_repo(t, &path, &view, reader)?;
+        let mut repo_emitted = 0usize;
+        for (id, sha, line, file) in r.records {
             if !seen_ids.insert(id.clone()) {
                 return Err(format!("duplicate record id {id}"));
             }
+            if !seen_content.insert(sha) {
+                bump(&mut r.refusals, "duplicate_content");
+                continue;
+            }
             records += 1;
+            repo_emitted += 1;
             if records > MAX_RECORDS {
                 return Err(format!("more than {MAX_RECORDS} records; refusing"));
             }
@@ -356,6 +352,18 @@ pub fn build(
                 return Err(format!("the pool passes {MAX_POOL_BYTES} bytes; refusing"));
             }
         }
+        for (k, v) in &r.refusals {
+            *refusals.entry(k.clone()).or_default() += v;
+        }
+        swift_paths += r.swift_paths;
+        tree_blobs += r.tree_blobs;
+        per_repo.insert(
+            t.repo.clone(),
+            json!({
+                "slug": t.slug, "head": t.head, "tree_blobs": r.tree_blobs,
+                "swift_paths": r.swift_paths, "emitted": repo_emitted, "refusals": r.refusals,
+            }),
+        );
     }
     let manifest = json!({
         "schema": SCHEMA,
@@ -377,7 +385,7 @@ pub fn build(
         "rules": {
             "repositories": "the manifest's split: train rows, each re-checked against own_repos::split_of; held-out rows are never read",
             "files": "blobs in `git ls-tree -r <pinned head>` that qd_lang::language_from_path calls swift; the working tree is never read",
-            "refusals_first_wins": ["inside_nested_repository", "struck_path", "not_a_regular_file", "file_too_large", "binary", "not_utf8"],
+            "refusals_first_wins": ["inside_nested_repository", "struck_path", "not_a_regular_file", "file_too_large", "binary", "not_utf8", "duplicate_content"],
             "max_file_bytes": MAX_FILE_BYTES,
         },
         "heldout_repos_not_read": view.heldout,

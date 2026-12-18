@@ -80,6 +80,7 @@ from .config import (
     DataConfig,
 )
 from .minhash import (
+    DEFAULT_MAX_DOC_BYTES,
     BandConfig,
     MinHasher,
     candidate_pairs,
@@ -94,6 +95,9 @@ __all__ = [
     "EXACT_CONTENT",
     "NEAR_DUPLICATE_POLICY_KEY",
     "NEAR_DUPLICATE_RULING",
+    "WITHIN_REPO_EXACT_ONLY",
+    "WITHIN_REPO_MERGE",
+    "WITHIN_REPO_SKIP",
     "ContentUnit",
     "DedupeReport",
     "DuplicateCluster",
@@ -105,7 +109,16 @@ __all__ = [
     "near_duplicate_policy",
     "text_digest",
     "unit_split_ranks",
+    "unit_within_repo_policies",
 ]
+
+#: Per-unit within-repo deduplication policy codes (shared with ``QDPDDIN1`` in ``qd-prep``).
+#: ``0`` skips within-repo merging (v5 legacy); ``1`` merges confirmed within-repo duplicates
+#: (v6 default for code/diff families); ``2`` merges only exact identical prompts within a repo
+#: (v6 shared-passage QA families such as ``rajpurkar/squad_v2``).
+WITHIN_REPO_SKIP: Final[int] = 0
+WITHIN_REPO_MERGE: Final[int] = 1
+WITHIN_REPO_EXACT_ONLY: Final[int] = 2
 
 #: Row metadata naming how a row's duplicates are found. Absent: MinHash at
 #: ``config.dedupe_threshold`` (the module docstring). Set by the rewriter of a source whose
@@ -190,8 +203,8 @@ class DuplicateCluster:
 
     kept_unit_key: str
     dropped_unit_keys: tuple[str, ...]
-    #: Repos the component spans. Always more than one: same-repo edges are not
-    #: unioned, so a single-repo component cannot exist here.
+    #: Repos the component spans. Under v5 always more than one; under v6 a single-repo
+    #: component is emitted when within-repo duplicates are merged.
     repo_keys: tuple[str, ...]
     #: The lowest exact Jaccard on any confirmed edge in this component, so a cluster
     #: held together by a chain of 0.81 pairs is visible as such.
@@ -249,10 +262,10 @@ class DedupeReport:
     #: Confirmed near-duplicate pairs whose two units sit in different repos. This is
     #: the population a repo-level split alone cannot separate.
     n_cross_repo_pairs: int
-    #: Confirmed pairs inside one repo. **Reported, not dropped** -- see the module
-    #: docstring. A large number here is redundancy, not leakage.
+    #: Confirmed pairs inside one repo. Under v5 all are kept; under v6 non-exempt families
+    #: merge and drop them while exempt shared-passage QA families keep distinct questions.
     n_within_repo_pairs: int
-    #: Units whose text exceeded the shingling bound and were compared on a prefix.
+    #: Units whose text exceeded the shingling bound and were compared on head+tail windows.
     n_truncated_for_shingling: int
     band_config: BandConfig
     threshold: float
@@ -272,6 +285,10 @@ class DedupeReport:
     max_candidate_pairs: int = DEFAULT_MAX_CANDIDATE_PAIRS
     #: ``config.dedupe_keep_rule``. Reported only when it is not v5's, as the bound is.
     keep_rule: str = DEDUPE_KEEP_LEXICAL
+    #: Confirmed within-repo pairs that were NOT merged (v5 legacy or exempt QA families).
+    n_within_repo_pairs_kept: int = 0
+    #: Whether v6 within-repo deduplication was enabled for this run.
+    within_repo_enforced: bool = False
 
     @property
     def n_exact_content_rows(self) -> int:
@@ -306,6 +323,8 @@ class DedupeReport:
             body["max_candidate_pairs"] = self.max_candidate_pairs
         if self.keep_rule != DEDUPE_KEEP_LEXICAL:
             body["dedupe_keep_rule"] = self.keep_rule
+        if self.within_repo_enforced:
+            body["n_within_repo_pairs_kept"] = self.n_within_repo_pairs_kept
         if self.band_config.min_agreement_permille:
             body["lsh_min_agreement_permille"] = self.band_config.min_agreement_permille
         if self.exact_content_rows_by_family:
@@ -392,6 +411,31 @@ def unit_split_ranks(
     return ranks
 
 
+def unit_within_repo_policies(
+    rows: Sequence[DataRow], units: dict[str, ContentUnit], *, config: DataConfig
+) -> dict[str, int]:
+    """Each unit's within-repo deduplication policy code (shared with ``QDPDDIN1``).
+
+    * ``WITHIN_REPO_SKIP`` (0): ``config.dedupe_within_repo`` is False (``legacy_v5``).
+    * ``WITHIN_REPO_EXACT_ONLY`` (2): all rows of the unit belong to
+      ``config.within_repo_exempt_families`` (shared-passage QA such as ``rajpurkar/squad_v2``).
+    * ``WITHIN_REPO_MERGE`` (1): all other units under v6 rules.
+    """
+    if not config.dedupe_within_repo:
+        return dict.fromkeys(units, WITHIN_REPO_SKIP)
+    exempt = frozenset(config.within_repo_exempt_families)
+    by_id = {r.row_id: r for r in rows}
+    out: dict[str, int] = {}
+    for key, unit in units.items():
+        families = {by_id[rid].family_id for rid in unit.row_ids}
+        out[key] = (
+            WITHIN_REPO_EXACT_ONLY
+            if families and families <= exempt
+            else WITHIN_REPO_MERGE
+        )
+    return out
+
+
 def _keeper(members: list[str], ranks: dict[str, int] | None) -> str:
     """The surviving key of ``members`` (sorted): the smallest (v5), or under the v6 rule the
     most protected split's smallest."""
@@ -459,6 +503,7 @@ def dedupe(
             ),
             max_candidate_pairs=bound,
             keep_rule=config.dedupe_keep_rule,
+            within_repo_enforced=config.dedupe_within_repo,
         )
 
     policies = {r.row_id: near_duplicate_policy(r) for r in rows}
@@ -482,6 +527,8 @@ def dedupe(
         if config.dedupe_keep_rule == DEDUPE_KEEP_SPLIT_PRIORITY
         else None
     )
+    within_repo_policies = unit_within_repo_policies(rows, searched, config=config)
+    digests = {key: text_digest(unit.text) for key, unit in searched.items()}
 
     hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
     shingled: dict[str, frozenset[bytes]] = {}
@@ -504,16 +551,43 @@ def dedupe(
 
     uf = _UnionFind(sorted(searched))
     edge_j: dict[tuple[str, str], float] = {}
+    # Exact-content pre-pass across all searched units under v6 rules: distinct files or commits
+    # with identical dedupe_text always collapse to one surviving unit under the keep rule, even
+    # inside one repository or for shared-passage QA families (identical prompt + passage).
+    if config.dedupe_within_repo:
+        by_digest: dict[str, list[str]] = {}
+        for key in sorted(searched):
+            if within_repo_policies[key] != WITHIN_REPO_SKIP:
+                by_digest.setdefault(digests[key], []).append(key)
+        for members in by_digest.values():
+            if len(members) < 2:
+                continue
+            anchor = members[0]
+            for other in members[1:]:
+                edge_j[(anchor, other)] = 1.0
+                uf.union(anchor, other)
+
+    n_cross = 0
     n_within = 0
+    n_within_kept = 0
     for a, b in sorted(cands):
         j = exact_jaccard(shingled[a], shingled[b])
         if j < config.dedupe_threshold:
             continue
         if units[a].repo_key == units[b].repo_key:
-            # Reported, not merged: same repo means same side of the split, so this
-            # pair cannot leak, and deleting it would thin the mixture for nothing.
             n_within += 1
-            continue
+            pa, pb = within_repo_policies[a], within_repo_policies[b]
+            if pa == WITHIN_REPO_SKIP or pb == WITHIN_REPO_SKIP:
+                n_within_kept += 1
+                continue
+            if (
+                (pa == WITHIN_REPO_EXACT_ONLY or pb == WITHIN_REPO_EXACT_ONLY)
+                and digests[a] != digests[b]
+            ):
+                n_within_kept += 1
+                continue
+        else:
+            n_cross += 1
         edge_j[(a, b)] = j
         uf.union(a, b)
 
@@ -584,6 +658,15 @@ def dedupe(
                 + scope_note
             )
         )
+    elif n_truncated > 0:
+        status = NotRun(
+            reason=(
+                f"{n_truncated} content unit(s) exceeded the shingling coverage bound of "
+                f"{DEFAULT_MAX_DOC_BYTES} bytes; head and tail windows were shingled, so "
+                "uncompared middle content prevents a verified deduplicated set"
+                + scope_note
+            )
+        )
     else:
         # Coverage is carried in the **pair** dimension, not the unit dimension.
         # Every unit was signed and banded, so "n units of n units" is true and is
@@ -595,6 +678,12 @@ def dedupe(
         n_units = len(searched)
         n_possible = n_units * (n_units - 1) // 2
         recall = band_config.recall_at_threshold
+        within_clause = (
+            f"{n_within} confirmed pairs were within one repo "
+            f"({n_within - n_within_kept} merged, {n_within_kept} kept)."
+            if config.dedupe_within_repo
+            else f"{n_within} confirmed pairs were within one repo and were kept."
+        )
         status = Ran(
             passed=True,
             value=len(dropped_rows),
@@ -603,9 +692,9 @@ def dedupe(
             detail=(
                 f"{n_minhash_dropped_rows} of {len(rows)} rows dropped across "
                 f"{n_minhash_dropped_units} content units at Jaccard >= "
-                f"{config.dedupe_threshold}; {len(edge_j)} confirmed pairs crossed a repo "
+                f"{config.dedupe_threshold}; {n_cross} confirmed pairs crossed a repo "
                 f"boundary and would have survived a repo-level split alone; "
-                f"{n_within} confirmed pairs were within one repo and were kept. "
+                f"{within_clause} "
                 f"LSH is a probabilistic candidate generator, not an exhaustive "
                 f"search: banding b={band_config.bands}, r={band_config.rows} proposes "
                 f"a pair at J={config.dedupe_threshold} with probability "
@@ -623,7 +712,7 @@ def dedupe(
         n_input_units=len(units),
         n_dropped_rows=len(dropped_rows),
         n_dropped_units=len(dropped_units),
-        n_cross_repo_pairs=len(edge_j),
+        n_cross_repo_pairs=n_cross,
         n_within_repo_pairs=n_within,
         n_truncated_for_shingling=n_truncated,
         band_config=band_config,
@@ -635,6 +724,8 @@ def dedupe(
         exact_content_rows_by_family=exact_by_family,
         exact_content_clusters=tuple(exact_clusters),
         keep_rule=config.dedupe_keep_rule,
+        n_within_repo_pairs_kept=n_within_kept,
+        within_repo_enforced=config.dedupe_within_repo,
     )
 
 

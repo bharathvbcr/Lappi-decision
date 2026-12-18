@@ -28,6 +28,7 @@ __all__ = [
     "DEDUPE_KEEP_SPLIT_PRIORITY",
     "DEFAULT_HELD_OUT_FAMILIES",
     "DEFAULT_MAX_CANDIDATE_PAIRS",
+    "DEFAULT_WITHIN_REPO_EXEMPT_FAMILIES",
     "N_HELD_OUT_FAMILIES",
     "POOL_MAX_CANDIDATE_PAIRS",
     "SPLITS",
@@ -95,6 +96,15 @@ N_HELD_OUT_FAMILIES: Final[int] = 2
 #: would prove nothing about the question.
 DEFAULT_HELD_OUT_FAMILIES: Final[tuple[str, ...]] = ("code.language_id", "qa.answerability")
 
+#: Families whose rows legitimately share a passage inside one repo/article (``rajpurkar/squad_v2``
+#: asks several distinct questions of one paragraph, sitting at Jaccard ~0.85 by construction).
+#: Under v6's within-repo dedupe, these families collapse only identical prompts (exact content)
+#: within a repo rather than merging distinct questions that share a passage.
+DEFAULT_WITHIN_REPO_EXEMPT_FAMILIES: Final[tuple[str, ...]] = (
+    "qa.answerability",
+    "qa.answer_span",
+)
+
 
 @dataclass(frozen=True, slots=True)
 class DataConfig:
@@ -132,6 +142,13 @@ class DataConfig:
     #: split-aware rule by default. In :meth:`fingerprint` only when it is not v5's, so a
     #: :meth:`legacy_v5` config hashes as v5's pinned manifests recorded it.
     dedupe_keep_rule: str = DEDUPE_KEEP_SPLIT_PRIORITY
+    #: Enforce within-repo deduplication (exact-content pre-pass across searched units plus
+    #: within-repo MinHash merging for non-exempt families). True in v6; False in
+    #: :meth:`legacy_v5` so historical v5 manifests remain reproducible.
+    dedupe_within_repo: bool = True
+    #: Families exempt from within-repo near-duplicate merging (shared-passage QA such as
+    #: ``rajpurkar/squad_v2``), which still deduplicate exact identical prompts within a repo.
+    within_repo_exempt_families: tuple[str, ...] = DEFAULT_WITHIN_REPO_EXEMPT_FAMILIES
     #: The LSH agreement prefilter, per mille of the banded signature; v6's by default, 0 is
     #: v5's (none). In :meth:`fingerprint` only when set: it can drop a confirmed pair whose
     #: estimate fell under it, so unlike the bound it can change the data.
@@ -245,6 +262,15 @@ class DataConfig:
                 "benchmark_eval_splits_are_targets must be bool, got "
                 f"{type(self.benchmark_eval_splits_are_targets).__name__}"
             )
+        if not isinstance(self.dedupe_within_repo, bool):
+            raise TypeError(
+                f"dedupe_within_repo must be bool, got {type(self.dedupe_within_repo).__name__}"
+            )
+        for fam in self.within_repo_exempt_families:
+            if not isinstance(fam, str) or not fam.strip():
+                raise ValueError(
+                    f"within_repo_exempt_families entries must be non-empty strings, got {fam!r}"
+                )
 
     @property
     def training_families(self) -> tuple[str, ...]:
@@ -272,6 +298,9 @@ class DataConfig:
         }
         if self.dedupe_keep_rule != DEDUPE_KEEP_LEXICAL:
             body["dedupe_keep_rule"] = self.dedupe_keep_rule
+        if self.dedupe_within_repo:
+            body["dedupe_within_repo"] = True
+            body["within_repo_exempt_families"] = sorted(self.within_repo_exempt_families)
         if self.lsh_min_agreement_permille:
             body["lsh_min_agreement_permille"] = self.lsh_min_agreement_permille
         if self.benchmark_eval_splits_are_targets:
@@ -289,6 +318,8 @@ class DataConfig:
             return replace(
                 self,
                 dedupe_keep_rule=DEDUPE_KEEP_SPLIT_PRIORITY,
+                dedupe_within_repo=True,
+                within_repo_exempt_families=DEFAULT_WITHIN_REPO_EXEMPT_FAMILIES,
                 lsh_min_agreement_permille=V6_LSH_MIN_AGREEMENT_PERMILLE,
                 benchmark_eval_splits_are_targets=True,
                 pairwise_length_band=V6_PAIRWISE_LENGTH_BAND,
@@ -296,6 +327,8 @@ class DataConfig:
         return replace(
             self,
             dedupe_keep_rule=DEDUPE_KEEP_LEXICAL,
+            dedupe_within_repo=False,
+            within_repo_exempt_families=(),
             lsh_min_agreement_permille=0,
             benchmark_eval_splits_are_targets=False,
             pairwise_length_band=None,

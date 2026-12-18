@@ -25,6 +25,8 @@
 //!         | n_units x u32 key lengths | the keys' bytes, concatenated
 //!         | n_units x u32 repo lengths | the repos' bytes, concatenated
 //!         | n_units x u8 split ranks
+//!         | n_units x u8 within_repo_policy (0 = skip, 1 = merge, 2 = exact_only)
+//!         | n_units x 16 bytes text_digests (blake2b-128 of full dedupe_text)
 //!         | a complete QDPMHIN1 request (see `crate::wire`) whose document i is unit i
 //! ```
 //!
@@ -56,6 +58,16 @@ pub const KEEP_LEXICAL: u32 = 0;
 pub const KEEP_SPLIT_PRIORITY: u32 = 1;
 /// The index of `heldout` in `qd_data.config.SPLITS`.
 pub const MAX_SPLIT_RANK: u8 = 2;
+/// `qd_data.dedupe.WITHIN_REPO_SKIP` (v5 legacy: do not merge within-repo pairs).
+pub const WITHIN_REPO_SKIP: u8 = 0;
+/// `qd_data.dedupe.WITHIN_REPO_MERGE` (v6 default: merge confirmed within-repo duplicates).
+pub const WITHIN_REPO_MERGE: u8 = 1;
+/// `qd_data.dedupe.WITHIN_REPO_EXACT_ONLY` (v6 shared-passage QA: merge exact duplicates only).
+pub const WITHIN_REPO_EXACT_ONLY: u8 = 2;
+/// Maximum valid `within_repo_policy` value.
+pub const MAX_WITHIN_REPO_POLICY: u8 = WITHIN_REPO_EXACT_ONLY;
+/// Byte length of each unit's `text_digest` (`blake2b(digest_size=16)`).
+pub const TEXT_DIGEST_BYTES: usize = 16;
 
 /// A parsed request.
 #[derive(Debug)]
@@ -69,6 +81,8 @@ pub struct Request<'b> {
     pub keys: Vec<&'b [u8]>,
     pub repos: Vec<&'b [u8]>,
     pub ranks: Vec<u8>,
+    pub within_repo_policy: Vec<u8>,
+    pub text_digests: Vec<[u8; TEXT_DIGEST_BYTES]>,
     pub minhash: wire::Request<'b>,
 }
 
@@ -174,6 +188,25 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
             "unit {i} has split rank {r}; the ranks are 0..={MAX_SPLIT_RANK}"
         ));
     }
+    let within_repo_policy = buf[c.take(n, "within_repo_policy")?].to_vec();
+    if let Some((i, p)) = within_repo_policy
+        .iter()
+        .enumerate()
+        .find(|(_, p)| **p > MAX_WITHIN_REPO_POLICY)
+    {
+        return Err(format!(
+            "unit {i} has within_repo_policy {p}; the policies are 0..={MAX_WITHIN_REPO_POLICY}"
+        ));
+    }
+    let digest_bytes = c.take(
+        n.checked_mul(TEXT_DIGEST_BYTES)
+            .ok_or("the text_digest byte count overflows")?,
+        "text digests",
+    )?;
+    let text_digests: Vec<[u8; TEXT_DIGEST_BYTES]> = buf[digest_bytes]
+        .as_chunks::<TEXT_DIGEST_BYTES>()
+        .0
+        .to_vec();
     let mut unique: HashSet<&[u8]> = HashSet::with_capacity(n);
     for &key in &keys {
         if !unique.insert(key) {
@@ -206,6 +239,8 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
         keys,
         repos,
         ranks,
+        within_repo_policy,
+        text_digests,
         minhash,
     })
 }
@@ -266,6 +301,30 @@ impl Request<'_> {
 
         let mut forest = UnionFind((0..n as u32).collect());
         let mut edges: Vec<(u32, u32, f64)> = Vec::new();
+        // Exact-content pre-pass across all searched units whose policy is not WITHIN_REPO_SKIP:
+        // identical full-document digests always collapse to one surviving unit under the keep rule.
+        let mut by_digest: HashMap<[u8; TEXT_DIGEST_BYTES], Vec<u32>> = HashMap::new();
+        for unit in 0..n as u32 {
+            if self.within_repo_policy[unit as usize] != WITHIN_REPO_SKIP {
+                by_digest
+                    .entry(self.text_digests[unit as usize])
+                    .or_default()
+                    .push(unit);
+            }
+        }
+        for mut members in by_digest.into_values() {
+            if members.len() < 2 {
+                continue;
+            }
+            members.sort_by(|x, y| self.keys[*x as usize].cmp(self.keys[*y as usize]));
+            let anchor = members[0];
+            for &other in &members[1..] {
+                edges.push((anchor, other, 1.0));
+                forest.union(anchor, other);
+            }
+        }
+
+        let mut n_cross = 0u64;
         let mut n_within = 0u64;
         for &(a, b) in &pairs {
             let (sa, sb) = (&sets[a as usize], &sets[b as usize]);
@@ -288,7 +347,18 @@ impl Request<'_> {
             }
             if self.repos[a as usize] == self.repos[b as usize] {
                 n_within += 1;
-                continue;
+                let pa = self.within_repo_policy[a as usize];
+                let pb = self.within_repo_policy[b as usize];
+                if pa == WITHIN_REPO_SKIP || pb == WITHIN_REPO_SKIP {
+                    continue;
+                }
+                if (pa == WITHIN_REPO_EXACT_ONLY || pb == WITHIN_REPO_EXACT_ONLY)
+                    && self.text_digests[a as usize] != self.text_digests[b as usize]
+                {
+                    continue;
+                }
+            } else {
+                n_cross += 1;
             }
             edges.push((a, b, j));
             forest.union(a, b);
@@ -339,7 +409,7 @@ impl Request<'_> {
         Ok(Outcome {
             truncated,
             n_candidate_pairs: pairs.len() as u64,
-            n_cross_repo_pairs: edges.len() as u64,
+            n_cross_repo_pairs: n_cross,
             n_within_repo_pairs: n_within,
             clusters,
         })

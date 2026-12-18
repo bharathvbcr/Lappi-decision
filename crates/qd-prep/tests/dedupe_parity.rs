@@ -62,6 +62,29 @@ fn request(fixture: &Value, case: &Value) -> Vec<u8> {
     for u in units {
         out.push(u8::try_from(u["split_rank"].as_u64().expect("rank")).expect("u8"));
     }
+    if let Some(policies) = case["within_repo_policies"].as_array() {
+        for p in policies {
+            out.push(u8::try_from(p.as_u64().expect("within_repo_policy")).expect("u8"));
+        }
+    } else {
+        for u in units {
+            out.push(
+                u8::try_from(
+                    u["within_repo_policy"]
+                        .as_u64()
+                        .expect("within_repo_policy"),
+                )
+                .expect("u8"),
+            );
+        }
+    }
+    for u in units {
+        let hex = u["text_digest_hex"].as_str().expect("text_digest_hex");
+        assert_eq!(hex.len(), 32, "16-byte blake2b digest hex");
+        for i in (0..hex.len()).step_by(2) {
+            out.push(u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"));
+        }
+    }
     out.extend_from_slice(b"QDPMHIN1");
     out.extend_from_slice(&le_u32(a.len()));
     out.extend_from_slice(&le_u32(key.len()));
@@ -148,12 +171,14 @@ fn every_fixture_case_is_the_references_answer() {
 
 #[test]
 fn the_keep_rule_alone_moves_the_survivor_to_the_eval_copy() {
-    // The v5 and v6 cases differ in the prefilter too; this isolates the keep rule: the v6 case
-    // re-run under rule 0 keeps exactly what v5 kept.
+    // The v5 and v6 cases differ in the prefilter and within-repo policy too; this isolates the
+    // keep rule: the v6 case re-run under rule 0 and v5's within_repo_policies keeps exactly what
+    // v5 kept.
     let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture parses");
     let cases = fixture["cases"].as_array().expect("cases");
     let mut v6 = cases[1].clone();
     v6["keep_rule"] = Value::from(dedupe::KEEP_LEXICAL);
+    v6["within_repo_policies"] = cases[0]["within_repo_policies"].clone();
     let got = dedupe::parse(&request(&fixture, &v6))
         .expect("parses")
         .run(2)
@@ -222,5 +247,13 @@ fn malformed_requests_are_refused() {
         dedupe::parse(&dup_buf)
             .unwrap_err()
             .contains("appears twice")
+    );
+    let mut bad_policy = fixture["cases"][1].clone();
+    bad_policy["within_repo_policies"][0] = Value::from(3u64);
+    let bad_policy_buf = request(&fixture, &bad_policy);
+    assert!(
+        dedupe::parse(&bad_policy_buf)
+            .unwrap_err()
+            .contains("within_repo_policy")
     );
 }

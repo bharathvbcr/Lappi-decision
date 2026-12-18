@@ -264,13 +264,6 @@ impl Config {
                     "config: refused_licences.{family} is empty or repeats a licence"
                 ));
             }
-            // A licence rule applies to drawn rows only: an as-built pool passes untouched.
-            if !train_caps.contains_key(family) {
-                return Err(format!(
-                    "config: refused_licences names {family:?}, which train_caps does not cap; \
-                     a licence is refused only in a capped family"
-                ));
-            }
             refused_licences.insert(family.clone(), set);
         }
         let stated_zero = decisions::str_map(&v, "stated_zero_train_families")?;
@@ -580,17 +573,14 @@ pub fn largest_remainder(n: usize, avail: &[usize]) -> Vec<usize> {
     take
 }
 
-/// The exact-dedupe key: the row's family, group and rendered text (context and options),
-/// length-prefixed and hashed. `qd_data`'s `identity_key` less its split segment: the split is
-/// what the keep rule chooses between, so it cannot be part of the key.
+/// The exact-dedupe key: the row's family and rendered text (context and options),
+/// length-prefixed and hashed. Omits both split (what the keep rule chooses between) and
+/// `group_key` (which can carry per-commit SHAs such as `commit_type.rs`'s `slug@sha`), so
+/// identical prompts across commits collide deterministically under `split_priority`.
 fn identity_key(c: &Candidate) -> [u8; 32] {
     let mut h = Sha256::new();
     let rendered = c.rendered_context();
-    let parts = [
-        c.family_id.as_str(),
-        c.group_key.as_str(),
-        rendered.as_str(),
-    ];
+    let parts = [c.family_id.as_str(), rendered.as_str()];
     for p in parts
         .iter()
         .copied()
@@ -765,15 +755,16 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         }
     }
 
-    // The record of each input, then its rows: as-built ones aside, capped ones through the
-    // licence refusals and the exact dedupe across every capped pool.
+    // The record of each input, then its rows: every pool (both as_built and capped) runs
+    // through licence refusal checks and exact deduplication under split_priority; only capped
+    // pools then enter train/val cap selection.
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     digests.insert("config".to_owned(), sha256_hex(&config_bytes));
     let mut pools_record = serde_json::Map::new();
     let mut as_built_rows: Vec<(usize, usize, Candidate)> = Vec::new();
     let mut refused: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-    // (pool, line index, row, dropped) of every capped row past the licence rule.
-    let mut kept: Vec<(usize, usize, Candidate, bool)> = Vec::new();
+    // (pool, line index, row, dropped, is_as_built) of every row past the licence rule.
+    let mut kept: Vec<(usize, usize, Candidate, bool, bool)> = Vec::new();
     let mut by_key: BTreeMap<[u8; 32], usize> = BTreeMap::new();
     let mut dedupe_by_family: BTreeMap<String, Tally> = BTreeMap::new();
     let (mut cross_pool, mut within_pool) = (0usize, 0usize);
@@ -810,12 +801,8 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
             r.manifest_sha256.clone(),
         );
         let rows = std::mem::take(&mut r.rows);
-        if spec.as_built {
-            as_built_rows.extend(rows.into_iter().enumerate().map(|(i, c)| (p, i, c)));
-            continue;
-        }
         for (i, c) in rows.into_iter().enumerate() {
-            if stratum_family(&c.stratum) != c.family_id {
+            if !spec.as_built && stratum_family(&c.stratum) != c.family_id {
                 return Err(format!(
                     "pool {name} row {}: stratum {:?} is not under its family {:?}; the caps \
                      read a stratum's family from its first segment",
@@ -837,7 +824,7 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
             let key = identity_key(&c);
             let Some(k) = by_key.get(&key).copied() else {
                 by_key.insert(key, kept.len());
-                kept.push((p, i, c, false));
+                kept.push((p, i, c, false, spec.as_built));
                 continue;
             };
             // The more protected split survives; among equals the earlier row (pool order,
@@ -860,17 +847,21 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
             if new_wins {
                 kept[k].3 = true;
                 by_key.insert(key, kept.len());
-                kept.push((p, i, c, false));
+                kept.push((p, i, c, false, spec.as_built));
             }
         }
     }
     drop(reads);
     let mut origins: Vec<(usize, usize)> = Vec::new();
     let mut cands: Vec<Candidate> = Vec::new();
-    for (p, i, c, gone) in kept {
+    for (p, i, c, gone, is_as_built) in kept {
         if !gone {
-            origins.push((p, i));
-            cands.push(c);
+            if is_as_built {
+                as_built_rows.push((p, i, c));
+            } else {
+                origins.push((p, i));
+                cands.push(c);
+            }
         }
     }
 
@@ -998,8 +989,8 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         "stated_zero_train_families": cfg.stated_zero,
         "refusals": {"licence": refused, "total": refused_total},
         "dedupe": {
-            "key": "family_id, group_key, rendered context and options (qd_data's identity_key \
-                    less its split), sha256, across every capped pool",
+            "key": "family_id, rendered context and options (without group_key), sha256, \
+                    across all pools (as_built and capped)",
             "keep_rule": "split_priority: held-out, then val, then train; among equals the \
                           earlier row in pool then file order",
             "dropped_total": dropped_total,

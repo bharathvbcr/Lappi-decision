@@ -679,3 +679,110 @@ fn a_duplicate_key_in_the_config_is_refused() {
         assert!(err.contains("duplicate key"), "{tag}: {err}");
     }
 }
+
+#[test]
+fn as_built_pools_enforce_refused_licences_and_exact_deduplication() {
+    let d = scratch("as-built-dedupe-licence");
+    let rows = vec![
+        row(&R {
+            id: "a-train",
+            family: "fam.asbuilt",
+            stratum: "fam.asbuilt/x",
+            split: "train",
+            group: "repo/a",
+            licence: "mit",
+            context: "duplicate prompt body",
+        }),
+        row(&R {
+            id: "a-val",
+            family: "fam.asbuilt",
+            stratum: "fam.asbuilt/x",
+            split: "val",
+            group: "repo/b",
+            licence: "mit",
+            context: "duplicate prompt body",
+        }),
+        row(&R {
+            id: "a-bad-licence",
+            family: "fam.asbuilt",
+            stratum: "fam.asbuilt/x",
+            split: "train",
+            group: "repo/c",
+            licence: "gpl-3.0",
+            context: "distinct body under refused licence",
+        }),
+        row(&R {
+            id: "a-unique",
+            family: "fam.asbuilt",
+            stratum: "fam.asbuilt/x",
+            split: "train",
+            group: "repo/d",
+            licence: "mit",
+            context: "unique surviving body",
+        }),
+    ];
+    let (p, sha) = pool(&d, "p", &rows);
+    let cfg = config(
+        &d,
+        &[("p", &sha, "as_built")],
+        json!({}),
+        json!({"refused_licences": {"fam.asbuilt": ["gpl-3.0"]}}),
+    );
+    let out = d.join("out");
+    ok(&run(&cfg, &[("p", &p)], &out, 2));
+    let kept = rows_of(&out);
+    let ids: Vec<&str> = kept.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(ids, vec!["a-val", "a-unique"]);
+    let m = manifest(&out);
+    assert_eq!(m["refusals"]["licence"]["fam.asbuilt"]["gpl-3.0"], 1);
+    assert_eq!(m["dedupe"]["dropped_total"], 1);
+}
+
+#[test]
+fn identical_prompts_with_distinct_commit_group_keys_collapse_under_split_priority() {
+    let d = scratch("commit-group-key-dedupe");
+    let rows = vec![
+        row(&R {
+            id: "c-train",
+            family: "fam.commit_type",
+            stratum: "fam.commit_type/fix",
+            split: "train",
+            group: "owner/repo@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            licence: "mit",
+            context: "diff --git a/foo.rs b/foo.rs\n+fn bar() {}",
+        }),
+        row(&R {
+            id: "c-val",
+            family: "fam.commit_type",
+            stratum: "fam.commit_type/fix",
+            split: "val",
+            group: "owner/repo@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            licence: "mit",
+            context: "diff --git a/foo.rs b/foo.rs\n+fn bar() {}",
+        }),
+        row(&R {
+            id: "c-train-2",
+            family: "fam.commit_type",
+            stratum: "fam.commit_type/fix",
+            split: "train",
+            group: "owner/repo@cccccccccccccccccccccccccccccccccccccccc",
+            licence: "mit",
+            context: "diff --git a/other.rs b/other.rs\n+fn baz() {}",
+        }),
+    ];
+    let (p, sha) = pool(&d, "p", &rows);
+    let cfg = config(
+        &d,
+        &[("p", &sha, "capped")],
+        json!({"fam.commit_type": 10}),
+        json!({}),
+    );
+    let out = d.join("out");
+    ok(&run(&cfg, &[("p", &p)], &out, 2));
+    let kept = rows_of(&out);
+    let ids: Vec<&str> = kept.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    // Val survives over train for the duplicate prompt, even though group_key differs.
+    assert_eq!(ids, vec!["c-val", "c-train-2"]);
+    let m = manifest(&out);
+    assert_eq!(m["dedupe"]["dropped_total"], 1);
+}

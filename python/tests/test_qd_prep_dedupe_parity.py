@@ -31,7 +31,9 @@ from qd_data.dedupe import (
     band_config_for,
     dedupe,
     near_duplicate_policy,
+    text_digest,
     unit_split_ranks,
+    unit_within_repo_policies,
 )
 from qd_data.minhash import MinHasher, shingle
 from qd_data.mixture import build_mixture
@@ -75,8 +77,11 @@ def _row(row_id: str, *, repo: str, text: str, pinned: str | None,
 def fixture_rows() -> list[DataRow]:
     """Built to separate the rules: train keys sort first in every cross-split component, one
     component spans all three splits plus a near (not exact) copy, one unit is held out by its
-    family rather than its split, one pair sits inside one repo, one unit stands alone."""
+    family rather than its split, one exact pair and one near-duplicate pair sit inside code
+    repos, one shared-passage QA pair sits inside one SQuAD article, and one unit stands alone."""
     ta, tb, tc, td, te = (code_body(t, lines=10) for t in ("ta", "tb", "tc", "td", "te"))
+    tf = code_body("tf", lines=16)
+    passage = " ".join(f"passage_word_{i}" for i in range(60))
     return [
         _row("a", repo="org/a-train", text=ta, pinned="train"),
         _row("b", repo="org/b-val", text=ta, pinned="val"),
@@ -86,25 +91,34 @@ def fixture_rows() -> list[DataRow]:
         _row("f", repo="org/f-train", text=tb + "\n    extra_line = 1", pinned="train"),
         _row("g1", repo="org/g", text=tc, pinned="train", path="x.py"),
         _row("g2", repo="org/g", text=tc, pinned="train", path="y.py"),
+        _row("g3", repo="org/g-near", text=tf, pinned="train", path="m.py"),
+        _row("g4", repo="org/g-near", text=tf + "\n    near_line = 2", pinned="train", path="n.py"),
         _row("h", repo="org/h", text=td, pinned="train"),
         _row("i1", repo="org/i-train", text=te, pinned="train"),
         _row("i2", repo="org/i-train", text=te, pinned="train", family="code.language_id"),
         _row("j", repo="org/j-val", text=te, pinned="val"),
+        _row("q1", repo="squad-title:Article", text=f"Question alpha?\n{passage}", pinned="train",
+             family="qa.answer_span", path="q1"),
+        _row("q2", repo="squad-title:Article", text=f"Question beta?\n{passage}", pinned="train",
+             family="qa.answer_span", path="q2"),
     ]
 
 
 def _units(rows: list[DataRow], config: DataConfig) -> list[dict[str, Any]]:
     """The searched content units the reference builds, in key order, with their shingles
-    (sorted, as text) and split ranks."""
+    (sorted, as text), split ranks, within-repo policy codes, and full-document text digests."""
     units = _build_units(tuple(rows))
     policies = {r.row_id: near_duplicate_policy(r) for r in rows}
     searched = {k: u for k, u in units.items() if all(policies[i] is None for i in u.row_ids)}
     ranks = unit_split_ranks(rows, units, config=config)
+    wr_policies = unit_within_repo_policies(rows, searched, config=config)
     return [
         {
             "key": key,
             "repo": searched[key].repo_key,
             "split_rank": ranks[key],
+            "within_repo_policy": wr_policies[key],
+            "text_digest_hex": text_digest(searched[key].text),
             "shingles": sorted(
                 s.decode("utf-8")
                 for s in shingle(searched[key].text, k=config.shingle_size).shingles
@@ -140,6 +154,10 @@ def _expect(report: DedupeReport) -> dict[str, Any]:
 
 def _case(name: str, rows: list[DataRow], config: DataConfig, max_pairs: int) -> dict[str, Any]:
     banding = band_config_for(config)
+    units = _build_units(tuple(rows))
+    policies = {r.row_id: near_duplicate_policy(r) for r in rows}
+    searched = {k: u for k, u in units.items() if all(policies[i] is None for i in u.row_ids)}
+    wr_policies = unit_within_repo_policies(rows, searched, config=config)
     return {
         "name": name,
         "threshold": config.dedupe_threshold,
@@ -147,6 +165,7 @@ def _case(name: str, rows: list[DataRow], config: DataConfig, max_pairs: int) ->
         "rows": banding.rows,
         "min_agreement_permille": banding.min_agreement_permille,
         "keep_rule": KEEP_CODES[config.dedupe_keep_rule],
+        "within_repo_policies": [wr_policies[k] for k in sorted(searched)],
         "max_pairs": max_pairs,
         "expect": _expect(dedupe(rows, config=config, max_candidate_pairs=max_pairs)),
     }
@@ -177,6 +196,10 @@ def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
     n = len(units)
     key = bytes.fromhex(family["key_hex"])
     k = len(family["a"])
+    wr_policies = case.get(
+        "within_repo_policies", [u["within_repo_policy"] for u in units]
+    )
+    digests = b"".join(bytes.fromhex(u["text_digest_hex"]) for u in units)
     parts = [
         REQUEST_MAGIC,
         struct.pack("<dIIIIQQ", case["threshold"], case["bands"], case["rows"],
@@ -184,6 +207,8 @@ def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
         struct.pack(f"<{n}I", *map(len, keys)), b"".join(keys),
         struct.pack(f"<{n}I", *map(len, repos)), b"".join(repos),
         bytes(u["split_rank"] for u in units),
+        bytes(wr_policies),
+        digests,
         MINHASH_MAGIC, struct.pack("<II", k, len(key)), key,
         struct.pack(f"<{k}Q", *family["a"]), struct.pack(f"<{k}Q", *family["b"]),
         struct.pack("<Q", n),
@@ -235,16 +260,19 @@ def test_the_committed_fixture_is_the_references_answer() -> None:
 
 
 def test_the_fixture_separates_the_rules() -> None:
-    """Vacuity guard: the two keep rules disagree on every cross-split component, the truncated
-    case truncates, and the within-repo pair is counted, not merged."""
+    """Vacuity guard: the two keep rules disagree on every cross-split component, v6 merges
+    within-repo code exact & near duplicates while keeping distinct SQuAD questions on one
+    passage, v5 keeps all within-repo pairs, and the truncated case truncates."""
     cases = {c["name"]: c["expect"] for c in build_fixture()["cases"]}
     v5, v6 = cases["v5-lexical"], cases["v6-split-priority-prefiltered"]
     assert [c["kept"] for c in v5["clusters"]] != [c["kept"] for c in v6["clusters"]]
     assert {c["kept"].split("::")[0] for c in v6["clusters"]} == {
-        "org/b-val", "org/d-heldout", "org/i-train"
+        "org/b-val", "org/d-heldout", "org/g", "org/g-near", "org/i-train"
     }
-    assert all(c["kept"].split("::")[0].endswith("-train") for c in v5["clusters"])
-    assert v5["n_within_repo_pairs"] == v6["n_within_repo_pairs"] == 1
+    assert {c["kept"].split("::")[0] for c in v5["clusters"]} == {
+        "org/a-train", "org/c-train", "org/i-train"
+    }
+    assert v5["n_within_repo_pairs"] == v6["n_within_repo_pairs"] == 3
     assert cases["v6-truncated"]["truncated"] and not v6["truncated"]
 
 

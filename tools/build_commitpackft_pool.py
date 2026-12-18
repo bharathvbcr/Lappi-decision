@@ -95,6 +95,8 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
     for path in sources:
         assert_no_caller_records(path)
 
+    seen_ids: set[str] = set()
+    seen_content: set[str] = set()
     with out_path.open("w", encoding="utf-8") as sink:
         for path in sources:
             for index, line in enumerate(jsonl_lines(path)):
@@ -132,8 +134,27 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
                     dropped["empty new_contents"] += 1
                     continue
 
+                record_id = f"{row.commit}:{row.new_file}"
+                if record_id in seen_ids:
+                    dropped["duplicate record id"] += 1
+                    continue
+
+                new_bytes = row.new_contents.encode("utf-8")
+                old_bytes = row.old_contents.encode("utf-8")
+                content_hasher = hashlib.sha256()
+                content_hasher.update(len(new_bytes).to_bytes(8, "little"))
+                content_hasher.update(new_bytes)
+                content_hasher.update(len(old_bytes).to_bytes(8, "little"))
+                content_hasher.update(old_bytes)
+                content_digest = content_hasher.hexdigest()
+                if content_digest in seen_content:
+                    dropped["duplicate content (sha256)"] += 1
+                    continue
+
+                seen_ids.add(record_id)
+                seen_content.add(content_digest)
                 record = {
-                    "id": f"{row.commit}:{row.new_file}",
+                    "id": record_id,
                     "repo": row.primary_repo,
                     "path": row.new_file,
                     "source": row.new_contents,

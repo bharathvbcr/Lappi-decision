@@ -278,8 +278,10 @@ def test_the_v6_rules_reach_the_fingerprint_and_v5_fingerprints_as_it_did() -> N
                "train_fraction", "val_fraction", "admitted_by_human"}
     assert set(DataConfig.legacy_v5().fingerprint()) == v5_keys
     v6 = _v6().fingerprint()
-    assert set(v6) - v5_keys == {"dedupe_keep_rule", "lsh_min_agreement_permille",
-                                 "benchmark_eval_splits_are_targets", "pairwise_length_band"}
+    assert set(v6) - v5_keys == {"dedupe_keep_rule", "dedupe_within_repo",
+                                 "lsh_min_agreement_permille",
+                                 "benchmark_eval_splits_are_targets", "pairwise_length_band",
+                                 "within_repo_exempt_families"}
     assert (v6["dedupe_keep_rule"], v6["lsh_min_agreement_permille"]) == ("split_priority", 650)
     for bad in ({"dedupe_keep_rule": "newest"}, {"lsh_min_agreement_permille": 1001},
                 {"lsh_min_agreement_permille": True}):
@@ -536,3 +538,106 @@ def test_a_truncated_pair_search_is_still_not_run_not_a_thinner_bound() -> None:
     # run -- but it must not be mistaken for a completed measurement.
     assert report.to_json()["lsh_per_pair_recall_at_threshold"] < 1.0
     assert report.to_json()["status"]["state"] == "not_run"
+
+
+# -- v6 within-repo dedupe, SQuAD exemption, exact pre-pass, and oversized docs --------------
+
+
+def test_v6_enforces_within_repo_exact_and_near_duplicate_dedupe() -> None:
+    """Default v6 configs collapse within-repo exact and near-duplicate code rows."""
+    config = _v6()
+    base = code_body("dup", lines=40)
+    near = base + "\n# tiny comment tweak\n"
+    rows = [
+        commitpackft_row(1, repo="org/one", body=base, path="a.py"),
+        commitpackft_row(2, repo="org/one", body=base, path="b.py"),
+        commitpackft_row(3, repo="org/one", body=near, path="c.py"),
+    ]
+    mixture = build_mixture({"bigcode/commitpackft": rows}, config=config)
+    report = dedupe(list(mixture.rows), config=config)
+    assert report.within_repo_enforced is True
+    assert report.n_within_repo_pairs_kept == 0
+    assert report.n_dropped_units == 2
+    assert len({content_unit_key(r) for r in report.kept}) == 1
+    assert isinstance(report.status, Ran) and report.status.passed
+
+
+def test_v6_keeps_distinct_squad_questions_on_one_passage_but_drops_identical_prompts() -> None:
+    """Shared-passage QA families keep distinct questions while collapsing identical prompts."""
+    config = _v6()
+    base = squad_row(0, force_impossible=False)
+    cls = type(base)
+    long_context = (
+        base.context
+        + " "
+        + " ".join(f"background_fact_{i} explains detail_{i} about the passage." for i in range(40))
+    )
+    distinct_a = cls(
+        qid="q0",
+        title="Article0",
+        context=long_context,
+        question="Which distinct question number 0 is asked here?",
+        answers=base.answers,
+        answer_starts=base.answer_starts,
+        is_impossible=False,
+    )
+    distinct_b = cls(
+        qid="q1",
+        title="Article0",
+        context=long_context,
+        question="Which distinct question number 1 is asked here?",
+        answers=base.answers,
+        answer_starts=base.answer_starts,
+        is_impossible=False,
+    )
+    exact_dup_of_a = cls(
+        qid="q2",
+        title="Article0",
+        context=long_context,
+        question="Which distinct question number 0 is asked here?",
+        answers=base.answers,
+        answer_starts=base.answer_starts,
+        is_impossible=False,
+    )
+    mixture = build_mixture(
+        {"rajpurkar/squad_v2": [distinct_a, distinct_b, exact_dup_of_a]},
+        config=config,
+    )
+    report = dedupe(list(mixture.rows), config=config)
+    # q0 and q1 survive (2 units x 2 families = 4 rows), while exact duplicate q2 collapses.
+    assert report.n_input_units == 3
+    assert report.n_dropped_units == 1
+    assert len({content_unit_key(r) for r in report.kept}) == 2
+    assert report.n_within_repo_pairs_kept >= 1
+
+
+def test_oversized_document_fails_closed_as_not_run_in_dedupe_and_split(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Documents exceeding the shingling coverage bound must never report Ran(passed=True)."""
+    from qd_data import dedupe as dedupe_mod
+    from qd_data import minhash as minhash_mod
+    from qd_data import split as split_mod
+
+    orig_shingle = minhash_mod.shingle
+
+    def bounded_shingle(text: str, *, k: int, max_doc_bytes: int = 256):
+        return orig_shingle(text, k=k, max_doc_bytes=min(max_doc_bytes, 256))
+
+    monkeypatch.setattr(dedupe_mod, "shingle", bounded_shingle)
+    monkeypatch.setattr(split_mod, "shingle", bounded_shingle)
+
+    config = _v6()
+    big = " ".join(f"tok_{i}" for i in range(100))
+    assert len(big.encode("utf-8")) > 256
+    small = "short text one two three four five six"
+    rows = [
+        _row("big0", repo="org/a", text=big, path="big.py"),
+        _row("small0", repo="org/b", text=small, path="small.py"),
+    ]
+    report = dedupe(rows, config=config)
+    assert report.n_truncated_for_shingling == 1
+    assert isinstance(report.status, NotRun)
+    assert "shingling coverage bound" in report.status.reason
+    split_report = split(report, config=config)
+    assert isinstance(split_report.status, NotRun)

@@ -77,9 +77,9 @@ __all__ = [
 #: estimators are comparable in the cross-check test.
 MERSENNE_PRIME: Final[int] = (1 << 61) - 1
 
-#: Documents longer than this are shingled over their first ``N`` bytes only. The
-#: count of truncated documents is carried to the manifest: a bound that silently
-#: changes what "duplicate" means is the same defect class as a truncated context.
+#: Documents longer than this are shingled across head and tail windows rather than silently
+#: truncated to a prefix alone, and marked ``truncated=True`` so callers fail closed with
+#: ``NotRun`` rather than reporting a clean deduplication pass over uncompared middle bytes.
 DEFAULT_MAX_DOC_BYTES: Final[int] = 262_144
 
 _WS: Final[re.Pattern[str]] = re.compile(r"\s+")
@@ -87,14 +87,26 @@ _WS: Final[re.Pattern[str]] = re.compile(r"\s+")
 
 @dataclass(frozen=True, slots=True)
 class ShingleResult:
-    """A document's shingle set, plus whether the document was bounded to produce it."""
+    """A document's shingle set, plus its full-document digest and coverage bound status."""
 
     shingles: frozenset[bytes]
     truncated: bool
     n_tokens: int
+    content_digest: str = ""
 
     def __bool__(self) -> bool:
         return bool(self.shingles)
+
+
+def _shingle_window(text: str, *, k: int) -> tuple[list[str], int]:
+    tokens = _WS.sub(" ", text).strip().split(" ")
+    if tokens == [""]:
+        tokens = []
+    if len(tokens) < k:
+        grams = [" ".join(tokens)] if tokens else []
+    else:
+        grams = [" ".join(tokens[i : i + k]) for i in range(len(tokens) - k + 1)]
+    return grams, len(tokens)
 
 
 def shingle(
@@ -114,6 +126,12 @@ def shingle(
     token tuple. Returning an empty set instead would make every short row a
     duplicate of every other short row under Jaccard's 0/0 convention, which is the
     quiet hole this avoids.
+
+    Always hashes the full UTF-8 document bytes into ``content_digest``. When a
+    document exceeds ``max_doc_bytes``, shingles both head and tail windows (splitting
+    the byte budget evenly, without bridging across the uncompared gap) and sets
+    ``truncated=True`` so callers fail closed rather than passing with uncompared
+    content.
     """
     if k < 1:
         raise ValueError(f"shingle size must be >= 1, got {k}")
@@ -121,25 +139,28 @@ def shingle(
         raise ValueError(f"max_doc_bytes must be >= 1, got {max_doc_bytes}")
 
     raw = text.encode("utf-8")
+    content_digest = hashlib.blake2b(raw, digest_size=16).hexdigest()
     truncated = len(raw) > max_doc_bytes
     if truncated:
-        # Cut on a codepoint boundary; a partial sequence would decode-error.
-        raw = raw[:max_doc_bytes]
-        text = raw.decode("utf-8", errors="ignore")
-
-    tokens = _WS.sub(" ", text).strip().split(" ")
-    if tokens == [""]:
-        tokens = []
-
-    if len(tokens) < k:
-        grams = [" ".join(tokens)] if tokens else []
+        head_bytes = (max_doc_bytes + 1) // 2
+        tail_bytes = max_doc_bytes - head_bytes
+        head_text = raw[:head_bytes].decode("utf-8", errors="ignore")
+        head_grams, n_head = _shingle_window(head_text, k=k)
+        if tail_bytes > 0:
+            tail_text = raw[-tail_bytes:].decode("utf-8", errors="ignore")
+            tail_grams, n_tail = _shingle_window(tail_text, k=k)
+        else:
+            tail_grams, n_tail = [], 0
+        grams = head_grams + tail_grams
+        n_tokens = n_head + n_tail
     else:
-        grams = [" ".join(tokens[i : i + k]) for i in range(len(tokens) - k + 1)]
+        grams, n_tokens = _shingle_window(text, k=k)
 
     return ShingleResult(
         shingles=frozenset(g.encode("utf-8") for g in grams),
         truncated=truncated,
-        n_tokens=len(tokens),
+        n_tokens=n_tokens,
+        content_digest=content_digest,
     )
 
 

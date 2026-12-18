@@ -81,6 +81,8 @@ fn read_json(p: &Path) -> Value {
 
 const SWIFT: &str = "struct Item { let weight: Int }\n\nfunc totalWeight(_ items: [Item]) -> Int {\n    var total = 0\n    for it in items {\n        total += it.weight\n    }\n    if total > 100 {\n        return 100\n    }\n    return total\n}\n";
 
+const SWIFT_SCHOLAR: &str = "struct Score { let value: Int }\n\nfunc maxScore(_ scores: [Score]) -> Int {\n    var best = 0\n    for s in scores {\n        if s.value > best {\n            best = s.value\n        }\n    }\n    return best\n}\n";
+
 /// A code root with: a train repo (gusset) holding Swift, a non-Swift file and a symlink; the
 /// held-out GitPulse holding Swift; and the train repo ScholarLM whose tree also tracks files
 /// under `wisdev-arc/`, which is the held-out repository WisDev nested inside it.
@@ -108,7 +110,7 @@ fn fixture(root: &Path) -> (PathBuf, Value) {
 
     let scholarlm = code.join("scholarlm");
     init(&scholarlm, "https://github.com/bharathvbcr/ScholarLM.git");
-    write(&scholarlm, "app/Ok.swift", SWIFT);
+    write(&scholarlm, "app/Ok.swift", SWIFT_SCHOLAR);
     write(&scholarlm, "wisdev-arc/Held.swift", SWIFT);
     commit(&scholarlm);
     init(
@@ -298,6 +300,63 @@ fn the_pool_is_deterministic_and_never_overwritten() {
     let again = own_swift(&manifest, &a);
     assert!(!again.status.success());
     assert!(String::from_utf8_lossy(&again.stderr).contains("refusing to overwrite"));
+}
+
+#[test]
+fn duplicate_swift_content_is_deduplicated_within_and_across_repos() {
+    let s = scratch("dedupe");
+    let code = s.join("Code");
+    let gusset = code.join("devtools/gusset");
+    init(&gusset, "https://github.com/bharathvbcr/gusset.git");
+    write(&gusset, "Sources/A.swift", SWIFT);
+    // Exact duplicate within the same repo.
+    write(&gusset, "Sources/B.swift", SWIFT);
+    commit(&gusset);
+
+    let scholarlm = code.join("scholarlm");
+    init(&scholarlm, "https://github.com/bharathvbcr/ScholarLM.git");
+    // Exact duplicate across repos.
+    write(&scholarlm, "app/Copy.swift", SWIFT);
+    write(&scholarlm, "app/Unique.swift", SWIFT_SCHOLAR);
+    commit(&scholarlm);
+
+    let manifest = s.join("own-repos.json");
+    let o = run(
+        BIN,
+        &[
+            "own-repos",
+            "--code-root",
+            code.to_str().unwrap(),
+            "--out",
+            manifest.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let out = s.join("pool");
+    let o = own_swift(&manifest, &out);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let recs = pool_lines(&out);
+    let ids: Vec<&str> = recs.iter().map(|r| r["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        ids,
+        [
+            "own-swift:bharathvbcr/gusset:Sources/A.swift",
+            "own-swift:bharathvbcr/scholarlm:app/Unique.swift",
+        ]
+    );
+    let m = read_json(&out.join("manifest.json"));
+    assert_eq!(m["totals"]["records"], 2);
+    assert_eq!(m["totals"]["refusals"]["duplicate_content"], 2);
+    assert_eq!(
+        m["per_repo"]["devtools/gusset"]["refusals"]["duplicate_content"],
+        1
+    );
+    assert_eq!(
+        m["per_repo"]["scholarlm"]["refusals"]["duplicate_content"],
+        1
+    );
 }
 
 #[test]

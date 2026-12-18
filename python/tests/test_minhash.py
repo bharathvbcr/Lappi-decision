@@ -134,7 +134,33 @@ def test_a_document_shorter_than_k_yields_one_shingle_not_none() -> None:
 def test_oversized_documents_are_truncated_and_say_so() -> None:
     result = shingle("word " * 5000, k=3, max_doc_bytes=256)
     assert result.truncated is True
+    assert result.content_digest != ""
     assert shingle("word " * 10, k=3, max_doc_bytes=256).truncated is False
+
+
+def test_oversized_documents_hash_full_content_and_shingle_head_and_tail() -> None:
+    """Prefix-only truncation missed differences or copies after the 256 KiB prefix."""
+    shared_head = " ".join(f"head_{i}" for i in range(60))
+    shared_mid = " ".join(f"mid_{i}" for i in range(120))
+    tail_a = " ".join(f"tail_alpha_{i}" for i in range(60))
+    tail_b = " ".join(f"tail_beta_{i}" for i in range(60))
+
+    doc_a = f"{shared_head} {shared_mid} {tail_a}"
+    doc_b = f"{shared_head} {shared_mid} {tail_b}"
+    res_a = shingle(doc_a, k=3, max_doc_bytes=256)
+    res_b = shingle(doc_b, k=3, max_doc_bytes=256)
+
+    assert res_a.truncated is True and res_b.truncated is True
+    assert res_a.content_digest != res_b.content_digest
+    assert res_a.shingles != res_b.shingles
+    assert 0.0 < exact_jaccard(res_a.shingles, res_b.shingles) < 1.0
+
+    # Two docs with completely different heads but identical tails still share tail shingles.
+    other_head = " ".join(f"other_{i}" for i in range(60))
+    doc_c = f"{other_head} {shared_mid} {tail_a}"
+    res_c = shingle(doc_c, k=3, max_doc_bytes=256)
+    assert res_c.truncated is True
+    assert exact_jaccard(res_a.shingles, res_c.shingles) > 0.0
 
 
 @settings(max_examples=200, deadline=None, suppress_health_check=[HealthCheck.too_slow])
