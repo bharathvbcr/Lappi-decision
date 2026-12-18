@@ -123,6 +123,7 @@ from qd_train.artifacts import (
 )
 from qd_train.contrast import ContrastRecord, apply_contrast
 from qd_train.exclusions import (
+    ATTESTATION_NAME,
     SAME_FAMILY_SCOPE_KEY,
     Exclusions,
     apply_exclusions,
@@ -3754,6 +3755,120 @@ def rederive_split_after_exclusions(
     return dataclasses.replace(redone, rows_by_split=post.rows_by_split)
 
 
+#: Bound decontamination sidecar and strip-v2 examples written into every training shard dir.
+DECONTAM_SIDECAR_NAME: Final[str] = "decontam_sidecar.json"
+SHARD_EXAMPLES_NAME: Final[str] = "examples.jsonl"
+DECONTAM_SIDECAR_VERSION: Final[int] = 1
+
+
+def require_exclusion_bundle(
+    *,
+    exclude_identity_keys: Path | None,
+    purpose: str,
+    report_only_slice: Path | None,
+    v6_data_rules: bool,
+) -> None:
+    """Refuse a training shard build that omits a verified containment exclusion bundle."""
+    if (
+        purpose == "train"
+        and report_only_slice is None
+        and v6_data_rules
+        and exclude_identity_keys is None
+    ):
+        raise SystemExit(
+            "training builds require --exclude-identity-keys (a verified qd-prep containment "
+            "exclusion bundle with a version-3 attestation.json beside it); pass "
+            "--legacy-v5-data-rules only when reproducing an already-pinned legacy v5 set"
+        )
+
+
+def _example_text_for_sidecar(row: DataRow) -> str:
+    """Strip-v2 text for one training row, falling back to ``dedupe_text`` if unrenderable."""
+    from qd_data.render import render
+    from qd_train.containment_strip import slot_parts, strip_template
+
+    try:
+        rendered = render(row.request, seed=None)
+        parts: list[str] = []
+        for slot in row.request.slots:
+            prompt = rendered.prompt_for(slot.name)
+            parts.append(strip_template(slot_parts(prompt, family_id=row.family_id)))
+        joined = "\n".join(p for p in parts if p)
+        if joined:
+            return joined
+    except Exception:
+        pass
+    return row.dedupe_text
+
+
+def write_decontam_sidecar(
+    shard_dir: Path,
+    *,
+    data_snapshot_hash: str,
+    shard_hash: str,
+    exclusions: Exclusions,
+    train_rows: Sequence[DataRow],
+    split_report: SplitReport,
+    excluded_rows: int,
+) -> Path:
+    """Write ``examples.jsonl`` and the bound ``decontam_sidecar.json`` into ``shard_dir``."""
+    examples_lines = [
+        json.dumps(
+            {
+                "id": row.row_id,
+                "source_id": row.source_id,
+                "family_id": row.family_id,
+                "context": _example_text_for_sidecar(row),
+                "options": [],
+            },
+            sort_keys=True,
+        )
+        for row in train_rows
+    ]
+    examples_bytes = ("\n".join(examples_lines) + ("\n" if examples_lines else "")).encode("utf-8")
+    examples_path = shard_dir / SHARD_EXAMPLES_NAME
+    examples_path.write_bytes(examples_bytes)
+    examples_sha256 = hashlib.sha256(examples_bytes).hexdigest()
+
+    att = exclusions.attestation
+    att_path = exclusions.path.parent / ATTESTATION_NAME
+    att_sha256 = (
+        hashlib.sha256(att_path.read_bytes()).hexdigest()
+        if att_path.is_file()
+        else hashlib.sha256(json.dumps(dict(att), sort_keys=True).encode("utf-8")).hexdigest()
+    )
+    exact_short = att.get("exact_short")
+    exact_short_rule = (
+        str(exact_short.get("rule", "")) if isinstance(exact_short, Mapping) else ""
+    )
+    holdout_check = (
+        split_report.task_holdout_content_disjoint.to_json()
+        if split_report.task_holdout_content_disjoint is not None
+        else {"state": "not_run", "reason": "task_holdout_content_disjoint absent"}
+    )
+    sidecar = {
+        "version": DECONTAM_SIDECAR_VERSION,
+        "attestation_version": int(att["version"]),
+        "data_snapshot_hash": data_snapshot_hash,
+        "shard_hash": shard_hash,
+        "exclusions_sha256": exclusions.sha256,
+        "attestation_sha256": att_sha256,
+        "exact_short_rule": exact_short_rule,
+        "clean": bool(att.get("clean")),
+        "n": int(att["n"]),
+        "code_k": int(att.get("code_k", 3)),
+        "threshold": float(att["threshold"]),
+        "n_exclusions": len(exclusions.keys),
+        "excluded_rows": int(excluded_rows),
+        "examples_file": SHARD_EXAMPLES_NAME,
+        "examples_sha256": examples_sha256,
+        "task_holdout_content_disjoint": holdout_check,
+    }
+    sidecar_path = shard_dir / DECONTAM_SIDECAR_NAME
+    sidecar_path.write_text(json.dumps(sidecar, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return sidecar_path
+
+
 def run(
     *,
     out: Path,
@@ -3850,6 +3965,12 @@ def run(
             "--replay-exclude needs --replay-shards: it removes rows from the replay slice, "
             "and without one there is nothing to remove them from"
         )
+    require_exclusion_bundle(
+        exclude_identity_keys=exclude_identity_keys,
+        purpose=purpose,
+        report_only_slice=report_only_slice,
+        v6_data_rules=v6_data_rules,
+    )
     exclude_keys = (
         read_replay_exclude(replay_exclude) if replay_exclude is not None else frozenset()
     )
@@ -4594,6 +4715,17 @@ def run(
     print(f"  header: n_sequences={header.n_sequences} total_tokens={header.total_tokens} "
           f"max_seq_len={header.max_seq_len} vocab_size={header.vocab_size}")
     print(f"  buckets: {list(header.buckets)}")
+    if exclusions is not None:
+        sidecar_path = write_decontam_sidecar(
+            shard_dir,
+            data_snapshot_hash=header.data_snapshot_hash,
+            shard_hash=header.shard_hash(),
+            exclusions=exclusions,
+            train_rows=train_rows,
+            split_report=split_report,
+            excluded_rows=len(excluded_rows),
+        )
+        print(f"  decontamination sidecar: {sidecar_path}")
     coverage = json.loads((shard_dir / COVERAGE_NAME).read_text(encoding="utf-8"))
     print(f"  coverage.json: {json.dumps(coverage, sort_keys=True)[:400]}")
     if header.n_sequences != cen.sequences_out:
@@ -5076,10 +5208,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--exclude-identity-keys", type=Path, default=None,
         help=(
-            "an exclusions.txt written by qd-prep containment (tools/containment_scan.py), "
-            "with its attestation.json beside it: those train rows leave the train split "
-            "before the replay draw (Fable's v5 decontamination rule). Refused unless the "
-            "attestation is CLEAN, for this corpus, and every key names a train row"
+            "REQUIRED for training builds: an exclusions.txt written by qd-prep containment "
+            "(tools/containment_scan.py), with its version-3 attestation.json beside it. Those "
+            "train rows leave the train split before the replay draw, and a bound "
+            "decontam_sidecar.json + examples.jsonl are written into the shard directory. "
+            "Refused unless the attestation is CLEAN, version 3, for this corpus, and every key "
+            "names a train row"
         ),
     )
     parser.add_argument(
@@ -5166,6 +5300,12 @@ def main(argv: list[str] | None = None) -> int:
             "--replay-exclude needs --replay-shards: it removes rows from the replay slice, "
             "and without one there is nothing to remove them from"
         )
+    require_exclusion_bundle(
+        exclude_identity_keys=args.exclude_identity_keys,
+        purpose=args.purpose,
+        report_only_slice=args.report_only_slice,
+        v6_data_rules=not args.legacy_v5_data_rules,
+    )
     # `--max-pairs` bounds what `base_sources` reads from history or samples from the
     # download. With neither in play it would determine nothing and still land in the
     # recipe, which feeds recipe_hash.

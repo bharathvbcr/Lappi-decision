@@ -38,10 +38,12 @@ use std::path::{Path, PathBuf};
 
 use qd_prep::blake2b::Keyed;
 use qd_prep::code_screen::{CodeRefusal, screen_code};
+use qd_prep::containment::ATTESTATION_VERSION;
 use qd_prep::decisions::{Candidate, Gold, TargetSet};
-use qd_prep::exact_short::{ShortTargets, word_count};
+use qd_prep::exact_short::{ShortTargets, code_tokens, token_count};
 use qd_prep::heldout::refuse_training_input;
 use qd_prep::pool;
+use qd_prep::sha256::sha256_hex;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -85,6 +87,10 @@ pub const REQUIRED_MANIFEST_SUITES: [&str; 9] = [
 pub const SAMPLE_IDS: usize = 8;
 /// Most planted copies the `exact_short` control plants (the n-gram control has qd-prep's bound).
 pub const EXACT_CONTROL_MAX: usize = 4096;
+/// Bound decontamination sidecar written into every training shard directory.
+pub const DECONTAM_SIDECAR_NAME: &str = "decontam_sidecar.json";
+/// Expected prefix of `exact_short_rule` in the sidecar (matches `qd_prep::exact_short`).
+pub const EXACT_SHORT_RULE_PREFIX: &str = "exact-short-v2:";
 /// Bound on the train manifest read.
 const MAX_MANIFEST_BYTES: u64 = 8 << 30;
 
@@ -463,6 +469,144 @@ struct Header {
     data_snapshot_hash: String,
 }
 
+#[derive(Deserialize)]
+struct DecontamSidecar {
+    version: u32,
+    attestation_version: u32,
+    data_snapshot_hash: String,
+    exclusions_sha256: String,
+    attestation_sha256: String,
+    exact_short_rule: String,
+    clean: bool,
+    examples_file: String,
+    examples_sha256: String,
+    #[serde(default)]
+    task_holdout_content_disjoint: Option<Value>,
+}
+
+/// Validate `decontam_sidecar.json` inside a shard directory against `header.json`, verify
+/// `task_holdout_content_disjoint`, verify the bundled `examples_file` sha256, and return its
+/// resolved path. Any missing or invalid artifact fails closed.
+fn verify_shard_sidecar(shard_dir: &Path) -> Result<(PathBuf, String), String> {
+    let header_path = shard_dir.join("header.json");
+    let header: Header = read_json(&header_path)?;
+    let sidecar_path = shard_dir.join(DECONTAM_SIDECAR_NAME);
+    let sidecar: DecontamSidecar = read_json(&sidecar_path).map_err(|e| {
+        format!(
+            "missing or unreadable decontamination sidecar {DECONTAM_SIDECAR_NAME} ({e}); \
+             rebuild the shard set with --exclude-identity-keys"
+        )
+    })?;
+    if sidecar.version < 1 {
+        return Err(format!(
+            "{}: invalid sidecar version {}",
+            sidecar_path.display(),
+            sidecar.version
+        ));
+    }
+    if sidecar.attestation_version < ATTESTATION_VERSION {
+        return Err(format!(
+            "{}: attestation_version {} is older than required version {ATTESTATION_VERSION}; \
+             old v6 attestations cannot satisfy this gate",
+            sidecar_path.display(),
+            sidecar.attestation_version
+        ));
+    }
+    if !sidecar.clean {
+        return Err(format!(
+            "{}: decontamination attestation is not clean",
+            sidecar_path.display()
+        ));
+    }
+    if sidecar.data_snapshot_hash != header.data_snapshot_hash {
+        return Err(format!(
+            "{}: data_snapshot_hash {} does not match {} ({})",
+            sidecar_path.display(),
+            sidecar.data_snapshot_hash,
+            header_path.display(),
+            header.data_snapshot_hash
+        ));
+    }
+    if sidecar.exclusions_sha256.is_empty() || sidecar.attestation_sha256.is_empty() {
+        return Err(format!(
+            "{}: exclusions_sha256 and attestation_sha256 must be non-empty",
+            sidecar_path.display()
+        ));
+    }
+    if !sidecar
+        .exact_short_rule
+        .starts_with(EXACT_SHORT_RULE_PREFIX)
+    {
+        return Err(format!(
+            "{}: exact_short_rule {:?} does not start with {:?}",
+            sidecar_path.display(),
+            sidecar.exact_short_rule,
+            EXACT_SHORT_RULE_PREFIX
+        ));
+    }
+    match &sidecar.task_holdout_content_disjoint {
+        None => {
+            return Err(format!(
+                "{}: task_holdout_content_disjoint check is missing",
+                sidecar_path.display()
+            ));
+        }
+        Some(val) => {
+            let state = val.get("state").and_then(Value::as_str).unwrap_or("");
+            let passed = val.get("passed").and_then(Value::as_bool);
+            if state == "ran" && passed == Some(false) {
+                return Err(format!(
+                    "{}: task_holdout_content_disjoint failed ({val})",
+                    sidecar_path.display()
+                ));
+            }
+            if state != "ran" && state != "not_run" {
+                return Err(format!(
+                    "{}: task_holdout_content_disjoint has invalid state ({val})",
+                    sidecar_path.display()
+                ));
+            }
+        }
+    }
+    let rel = Path::new(&sidecar.examples_file);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(format!(
+            "{}: examples_file {:?} must be a relative path inside the shard directory",
+            sidecar_path.display(),
+            sidecar.examples_file
+        ));
+    }
+    let examples_path = shard_dir.join(rel);
+    let raw = std::fs::read(&examples_path).map_err(|e| {
+        format!(
+            "{}: bundled examples file {} unreadable ({e})",
+            sidecar_path.display(),
+            examples_path.display()
+        )
+    })?;
+    let got_sha = sha256_hex(&raw);
+    if got_sha != sidecar.examples_sha256 {
+        return Err(format!(
+            "{}: {} sha256 {} does not match pinned {}",
+            sidecar_path.display(),
+            examples_path.display(),
+            got_sha,
+            sidecar.examples_sha256
+        ));
+    }
+    let detail = format!(
+        "verified {DECONTAM_SIDECAR_NAME} (attestation v{}, exclusions {}, examples {})",
+        sidecar.attestation_version,
+        &sidecar.exclusions_sha256[..sidecar.exclusions_sha256.len().min(12)],
+        sidecar.examples_file
+    );
+    Ok((examples_path, detail))
+}
+
 /// The train manifest of a shard set and whether its hash is the header's. Every refusal is a
 /// reason string: the manifest-level tiers are then `NOT_RUN`, never silently clean.
 fn read_manifest(
@@ -721,13 +865,11 @@ fn tier_clinc_digest(
     ))
 }
 
-/// Target sets with at least one row of n or more words: the n-gram tier's. A set whose every row
-/// is shorter would fail qd-prep's positive control by design (nothing in it can ever match), so
-/// it is left to the exact tier and counted there.
+/// Target sets with at least one row of n or more tokens: the n-gram tier's.
 fn ngram_targets(targets: &[TargetSet], n: usize) -> Vec<TargetSet> {
     targets
         .iter()
-        .filter(|(_, rows)| rows.iter().any(|(_, t)| word_count(t) >= n))
+        .filter(|(_, rows)| rows.iter().any(|(_, t)| token_count(t) >= n))
         .cloned()
         .collect()
 }
@@ -744,10 +886,12 @@ fn tier_ngram(
     };
     let usable = ngram_targets(targets, inputs.n as usize);
     if usable.is_empty() {
-        return Tier::not_run(
+        return Tier::ran(
             name,
+            0,
+            Vec::new(),
             format!(
-                "no target set has a row of {} or more words, so no n-gram scan can run",
+                "0 targets have {} or more tokens; all targets are scanned by exact_short",
                 inputs.n
             ),
         );
@@ -917,15 +1061,15 @@ pub struct Embedded {
     pub targets: u64,
 }
 
-/// The exact-short tier, over the strip-v2 text of the train rows (`--examples`: the stripped
-/// export, e.g. `tools/train_examples_export.py`'s `stripped.jsonl`). One matcher with the
-/// builder's containment scan: [`qd_prep::exact_short`]. A row is a hit when its WHOLE text,
-/// normalised, equals a short target; an embedded match is only counted ([`Embedded`]).
+/// The unified code-aware short-target tier over the train rows. One matcher with `qd-prep`:
+/// [`qd_prep::exact_short::ShortTargets`]. Both whole-text matches AND embedded line/code-kgram
+/// matches (e.g. `a != b` or `x <= y` inside a longer file) are hard gate failures.
 fn tier_exact_short(
     examples: Option<&[pool::ExampleText]>,
     why: &str,
     targets: &[TargetSet],
     n: usize,
+    threshold: f64,
 ) -> (Tier, Embedded) {
     let name = "exact_short";
     let Some(examples) = examples else {
@@ -942,13 +1086,14 @@ fn tier_exact_short(
                 name,
                 0,
                 Vec::new(),
-                format!("no target is shorter than {n} words"),
+                format!("no target is shorter than {n} tokens"),
             ),
             Embedded::default(),
         );
     }
-    // The control: each (bounded) distinct short target planted as the whole text of a synthetic
-    // example must be matched, or a zero here would say nothing about the train set.
+    // Positive control: each (bounded) distinct short target planted BOTH directly AND embedded
+    // inside a multi-line wrapper must be matched (covering both prose and short operator-only
+    // code patches).
     let keys: Vec<&str> = short.iter().map(|(k, _)| k).collect();
     let planted: Vec<&str> = if keys.len() <= EXACT_CONTROL_MAX {
         keys
@@ -959,7 +1104,10 @@ fn tier_exact_short(
     };
     let missed: Vec<&&str> = planted
         .iter()
-        .filter(|k| short.whole(k).is_none())
+        .filter(|k| {
+            let wrapped = format!("fn wrapper() {{\n{}\n}}", k);
+            short.whole(k).is_none() || short.match_rows(&wrapped, threshold).is_empty()
+        })
         .take(SAMPLE_IDS)
         .collect();
     if !missed.is_empty() {
@@ -974,19 +1122,18 @@ fn tier_exact_short(
         );
     }
     let mut hit_ids = Vec::new();
-    let mut targets_hit: BTreeSet<&str> = BTreeSet::new();
     let mut embedded = Embedded::default();
     let mut embedded_targets: BTreeSet<&str> = BTreeSet::new();
     for e in examples {
         if short.whole(&e.text).is_some() {
             hit_ids.push(e.id.clone());
-            targets_hit.insert(&e.id);
             continue;
         }
-        let inside = short.embedded(&e.text);
-        if !inside.is_empty() {
+        let matched = short.match_rows(&e.text, threshold);
+        if !matched.is_empty() {
+            hit_ids.push(e.id.clone());
             embedded.rows += 1;
-            embedded_targets.extend(inside);
+            embedded_targets.extend(short.embedded(&e.text));
         }
     }
     embedded.targets = embedded_targets.len() as u64;
@@ -996,16 +1143,15 @@ fn tier_exact_short(
             hit_ids.len() as u64,
             hit_ids.clone(),
             format!(
-                "{} of {} train rows have a whole stripped text equal to a short target \
-                 (strip-v2 text, whole-text rule); positive control planted {} of {} distinct \
-                 short targets; residual, not hits: {} rows hold a short target ({} distinct) as \
-                 one line inside a longer text",
+                "{} of {} train rows match a short target (whole or embedded code/line match; \
+                 {} embedded rows across {} distinct targets); positive control planted {} of {} \
+                 distinct short targets",
                 hit_ids.len(),
                 examples.len(),
+                embedded.rows,
+                embedded.targets,
                 planted.len(),
                 short.distinct(),
-                embedded.rows,
-                embedded.targets
             ),
         ),
         embedded,
@@ -1120,8 +1266,24 @@ pub fn check(inputs: &Inputs) -> Verdict {
     let mut manifest_doc: Option<Value> = None;
     let mut examples: Option<Vec<pool::ExampleText>> = None;
     let mut text_why = String::new();
-    let examples_path = if is_dir {
-        inputs.examples.as_deref()
+    let mut sidecar_tier: Option<Tier> = None;
+    let mut auto_examples: Option<PathBuf> = None;
+    if is_dir {
+        match verify_shard_sidecar(&inputs.train) {
+            Ok((bundled_examples, detail)) => {
+                auto_examples = Some(bundled_examples);
+                sidecar_tier = Some(Tier::ran("decontam_sidecar", 0, Vec::new(), detail));
+            }
+            Err(reason) => {
+                sidecar_tier = Some(Tier::ran("decontam_sidecar", 1, Vec::new(), reason.clone()));
+                if inputs.examples.is_none() {
+                    text_why = reason;
+                }
+            }
+        }
+    }
+    let examples_path: Option<&Path> = if is_dir {
+        inputs.examples.as_deref().or(auto_examples.as_deref())
     } else {
         Some(inputs.train.as_path())
     };
@@ -1131,9 +1293,10 @@ pub fn check(inputs: &Inputs) -> Verdict {
             Err(reason) => text_why = format!("cannot read the examples: {reason}"),
         },
         None => {
-            text_why = "a shard set holds token ids, not text: pass --examples (the pool's \
-                        examples.jsonl) to run the text tiers"
-                .into();
+            if text_why.is_empty() {
+                text_why =
+                    "shard set has no bundled examples.jsonl and --examples was not passed".into();
+            }
         }
     }
     if is_dir {
@@ -1182,6 +1345,9 @@ pub fn check(inputs: &Inputs) -> Verdict {
     if let Some(mt) = manifest_tier {
         tiers.push(mt);
     }
+    if let Some(st) = sidecar_tier {
+        tiers.push(st);
+    }
     tiers.push(tier_forbidden_family(
         entries.as_deref(),
         &entries_why,
@@ -1198,7 +1364,13 @@ pub fn check(inputs: &Inputs) -> Verdict {
                 .unwrap_or_else(|reason| Tier::not_run("clinc_digest", reason)),
         );
         tiers.push(tier_ngram(examples.as_deref(), &text_why, &targets, inputs));
-        let (exact_tier, embedded) = tier_exact_short(examples.as_deref(), &text_why, &targets, n);
+        let (exact_tier, embedded) = tier_exact_short(
+            examples.as_deref(),
+            &text_why,
+            &targets,
+            n,
+            inputs.threshold,
+        );
         tiers.push(exact_tier);
         embedded
     };
@@ -1233,10 +1405,14 @@ pub fn check(inputs: &Inputs) -> Verdict {
         ));
     }
 
+    let ngram_ran = tiers
+        .iter()
+        .find(|t| t.name == "ngram")
+        .is_some_and(|t| t.state.did_run());
     let exact_ran = tiers
         .iter()
-        .any(|t| t.name == "exact_short" && t.state.did_run());
-    let ngram_ran = tiers.iter().any(|t| t.name == "ngram" && t.state.did_run());
+        .find(|t| t.name == "exact_short")
+        .is_some_and(|t| t.state.did_run());
     let mut coverage = Coverage {
         target_sets: targets.len(),
         short_embedded_rows: embedded.rows,
@@ -1246,7 +1422,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     for (_, rows) in &targets {
         for (_, text) in rows {
             coverage.targets += 1;
-            match word_count(text) {
+            match code_tokens(text).len() {
                 0 => coverage.no_words += 1,
                 w if w < n => coverage.short += 1,
                 _ => coverage.ngram_scannable += 1,
@@ -1263,6 +1439,15 @@ pub fn check(inputs: &Inputs) -> Verdict {
 
     let parts: Vec<(&str, TriState)> = tiers.iter().map(|t| (t.name, t.state.clone())).collect();
     let mut overall = aggregate("qd-train-data", &parts);
+    // Fail closed if any text containment tier is NOT_RUN (missing examples or failed control):
+    // never PASS. It is NotRun (exit 3), not FAILED, by this repo's tri-state rule (Makefile, "The
+    // three outcomes"): the scan could not run, which is not the same as a scan that found a hit.
+    // FAILED from any tier still outranks it.
+    if !matches!(overall, TriState::Ran { passed: false, .. }) && (!ngram_ran || !exact_ran) {
+        overall = TriState::not_run(format!(
+            "text containment tier did not run (ngram_ran={ngram_ran}, exact_short_ran={exact_ran}): {text_why}"
+        ));
+    }
     if overall.is_pass() && coverage.unscanned > 0 {
         overall = TriState::not_run(format!(
             "every tier ran clean, but {} of {} targets could not be scanned by any of them",
@@ -1326,8 +1511,8 @@ pub fn summary_lines(v: &Verdict) -> Vec<String> {
         c.targets, c.target_sets, c.ngram_scannable, c.short, c.no_words, c.unscanned
     ));
     out.push(format!(
-        "residual (not hits): {} train rows hold a short target ({} distinct) as one line inside \
-         a longer text; the exact tier matches a row's whole stripped text only",
+        "embedded short-target hits: {} train rows ({} distinct short targets) matched inside \
+         a longer text (enforced as exact_short failures)",
         c.short_embedded_rows, c.short_embedded_targets
     ));
     if !v.suite_coverage.is_empty() {
@@ -1460,9 +1645,8 @@ mod tests {
         assert_eq!(tier(&v, "ngram").hits, 1);
     }
 
-    /// The 8-gram scan cannot see a target under 8 words; the exact tier must, on the WHOLE
-    /// stripped text of a row (owner ruling 2026-10-19). This one pins that a whole-text row is
-    /// still a hit; the next pins what stopped being one.
+    /// Both the unified containment scan (`ngram` via `pool::scan`) and `exact_short` catch a
+    /// short target matching a row's whole stripped text.
     #[test]
     fn a_row_whose_whole_stripped_text_is_a_short_target_is_caught_by_the_exact_tier() {
         let dir = tmp("short");
@@ -1472,17 +1656,19 @@ mod tests {
         );
         let v = check(&inputs(ex, write_targets(&dir)));
         assert_eq!(v.exit_code(), EXIT_FAILED);
-        assert_eq!(tier(&v, "ngram").hits, 0, "the n-gram scan is blind to it");
+        assert_eq!(
+            tier(&v, "ngram").hits,
+            1,
+            "the unified pool::scan also catches short targets"
+        );
         assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
         assert_eq!(v.coverage.short_embedded_rows, 0);
     }
 
-    /// The owner's ruling of 2026-10-19 (`human-ruling-2026-10-19.md`, "Strip, whole-text
-    /// match"): a short target equal to one line inside a longer text is NOT a hit. It is a
-    /// counted residual in the coverage output. The per-line rule this replaces called it a hit
-    /// (the test that stood here planted exactly this text and expected `EXIT_FAILED`).
+    /// Embedded short-target hits (both prose lines and short operator-only code patches) are now
+    /// hard gate failures under the unified code-aware gate.
     #[test]
-    fn a_short_target_inside_a_longer_text_is_a_counted_residual_not_a_hit() {
+    fn a_short_target_inside_a_longer_text_fails_closed_as_an_exact_short_hit() {
         let dir = tmp("embedded");
         let ex = write_bare_examples(
             &dir,
@@ -1504,11 +1690,12 @@ mod tests {
         let v = check(&inputs(ex, write_targets(&dir)));
         assert_eq!(
             tier(&v, "exact_short").hits,
-            0,
+            1,
             "{:?}",
             tier(&v, "exact_short").state
         );
-        assert_eq!(v.exit_code(), 0, "{:?}", v.overall);
+        assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
+        assert_eq!(v.exit_code(), EXIT_FAILED, "{:?}", v.overall);
         assert_eq!(v.coverage.short_embedded_rows, 1);
         assert_eq!(v.coverage.short_embedded_targets, 1);
         let json = v.to_json();
@@ -1516,12 +1703,12 @@ mod tests {
         assert!(
             summary_lines(&v)
                 .iter()
-                .any(|l| l.contains("residual (not hits): 1 train rows"))
+                .any(|l| l.contains("embedded short-target hits: 1 train rows"))
         );
     }
 
     #[test]
-    fn a_shard_set_without_text_is_not_run_not_pass() {
+    fn a_shard_set_without_sidecar_or_text_fails_closed() {
         let dir = tmp("shards");
         let set = dir.join("shards").join("train");
         fs::create_dir_all(&set).expect("set");
@@ -1537,7 +1724,8 @@ mod tests {
         .expect("manifest");
         let v = check(&inputs(set, write_targets(&dir)));
         assert!(!v.overall.is_pass());
-        assert_eq!(v.exit_code(), EXIT_NOT_RUN, "{:?}", v.overall);
+        assert_eq!(v.exit_code(), EXIT_FAILED, "{:?}", v.overall);
+        assert!(!tier(&v, "decontam_sidecar").state.is_pass());
         assert!(!tier(&v, "ngram").state.did_run());
         assert!(v.coverage.unscanned > 0);
     }
@@ -1584,7 +1772,7 @@ mod tests {
         .expect("manifest");
         let v = check(&inputs(set, write_targets(&dir)));
         assert!(!tier(&v, "forbidden_family").state.did_run());
-        assert_eq!(v.exit_code(), EXIT_NOT_RUN);
+        assert_eq!(v.exit_code(), EXIT_FAILED);
     }
 
     #[test]
@@ -1663,7 +1851,17 @@ mod tests {
         .expect("manifest");
         let v = check(&inputs(set, write_targets(&dir)));
         assert!(!tier(&v, "secret_pii_screen").state.did_run());
-        assert_eq!(v.exit_code(), EXIT_NOT_RUN);
+        // The set carries no decontam_sidecar.json, so the sidecar tier (PR #35) fails it closed:
+        // FAILED outranks this tier's NotRun. Never a pass either way.
+        assert!(
+            matches!(
+                tier(&v, "decontam_sidecar").state,
+                TriState::Ran { passed: false, .. }
+            ),
+            "{:?}",
+            tier(&v, "decontam_sidecar").state
+        );
+        assert_eq!(v.exit_code(), EXIT_FAILED);
 
         // Fail closed if the planted-positive control fails to match.
         let sample = vec![pool::ExampleText {
@@ -1945,5 +2143,134 @@ mod tests {
         let v_he = check(&inp);
         assert_eq!(v_he.exit_code(), EXIT_FAILED, "{:?}", v_he.overall);
         assert_eq!(tier(&v_he, "ngram").sample_ids, vec!["r-he".to_owned()]);
+    }
+
+    fn write_shard_with_sidecar(
+        dir: &Path,
+        attestation_version: u32,
+        holdout_passed: bool,
+        tamper_examples: bool,
+    ) -> PathBuf {
+        let set = dir.join("shards").join("train");
+        fs::create_dir_all(&set).expect("set");
+        fs::write(set.join("header.json"), r#"{"data_snapshot_hash": "abc"}"#).expect("header");
+        let pool_dir = dir.join("data").join("pool");
+        fs::create_dir_all(&pool_dir).expect("pool");
+        fs::write(
+            pool_dir.join("train.json"),
+            json!({"data_snapshot_hash": "abc", "n_rows": 1, "entries": [
+                {"row_id": "pool:1", "source_id": "x/y", "family_id": "fam.a"}]})
+            .to_string(),
+        )
+        .expect("manifest");
+        let examples_body = format!(
+            "{}\n",
+            json!({"id": "pool:1", "source_id": "x/y", "family_id": "fam.a",
+                   "context": "clean unrelated training example with plenty of words",
+                   "options": []})
+        );
+        let examples_path = set.join("examples.jsonl");
+        fs::write(&examples_path, &examples_body).expect("examples");
+        let examples_sha = sha256_hex(examples_body.as_bytes());
+        if tamper_examples {
+            fs::write(&examples_path, format!("{examples_body}\n")).expect("tamper");
+        }
+        let sidecar = json!({
+            "version": 1,
+            "data_snapshot_hash": "abc",
+            "exclusions_sha256": "0".repeat(64),
+            "attestation_sha256": "1".repeat(64),
+            "attestation_version": attestation_version,
+            "exact_short_rule": "exact-short-v2: code-aware normalised whole + embedded line + code k-gram match",
+            "clean": true,
+            "examples_file": "examples.jsonl",
+            "examples_sha256": examples_sha,
+            "n_examples": 1,
+            "task_holdout_content_disjoint": {
+                "state": "ran",
+                "passed": holdout_passed,
+                "overlaps": if holdout_passed { 0 } else { 2 },
+            }
+        });
+        fs::write(set.join(DECONTAM_SIDECAR_NAME), sidecar.to_string()).expect("sidecar");
+        set
+    }
+
+    #[test]
+    fn a_shard_set_with_valid_sidecar_and_examples_passes_automatically() {
+        let dir = tmp("sidecar-ok");
+        let set = write_shard_with_sidecar(&dir, ATTESTATION_VERSION, true, false);
+        let v = check(&inputs(set, write_targets(&dir)));
+        assert_eq!(v.exit_code(), 0, "{:?}", v.tiers);
+        assert!(tier(&v, "decontam_sidecar").state.is_pass());
+        assert!(tier(&v, "ngram").state.is_pass());
+        assert!(tier(&v, "exact_short").state.is_pass());
+    }
+
+    #[test]
+    fn a_shard_set_with_old_v2_attestation_fails_closed() {
+        let dir = tmp("sidecar-v2");
+        let set = write_shard_with_sidecar(&dir, 2, true, false);
+        let v = check(&inputs(set, write_targets(&dir)));
+        assert_eq!(v.exit_code(), EXIT_FAILED, "{:?}", v.overall);
+        assert!(!tier(&v, "decontam_sidecar").state.is_pass());
+    }
+
+    #[test]
+    fn a_shard_set_with_tampered_examples_or_failed_holdout_check_fails_closed() {
+        let dir1 = tmp("sidecar-tampered");
+        let set1 = write_shard_with_sidecar(&dir1, ATTESTATION_VERSION, true, true);
+        let v1 = check(&inputs(set1, write_targets(&dir1)));
+        assert_eq!(v1.exit_code(), EXIT_FAILED, "{:?}", v1.overall);
+        assert!(!tier(&v1, "decontam_sidecar").state.is_pass());
+
+        let dir2 = tmp("sidecar-holdout-fail");
+        let set2 = write_shard_with_sidecar(&dir2, ATTESTATION_VERSION, false, false);
+        let v2 = check(&inputs(set2, write_targets(&dir2)));
+        assert_eq!(v2.exit_code(), EXIT_FAILED, "{:?}", v2.overall);
+        assert!(!tier(&v2, "decontam_sidecar").state.is_pass());
+    }
+
+    #[test]
+    fn embedded_short_operator_patch_fails_while_operator_flipped_passes() {
+        let dir = tmp("op-patch");
+        let targets_path = dir.join("targets.jsonl");
+        let targets = [
+            json!({"id": "t-long", "text": LONG}).to_string(),
+            json!({"id": "t-op", "text": "return x <= y"}).to_string(),
+        ];
+        fs::write(&targets_path, targets.join("\n") + "\n").expect("targets");
+
+        let hit_dir = dir.join("hit");
+        let clean_dir = dir.join("clean");
+        fs::create_dir_all(&hit_dir).expect("hit_dir");
+        fs::create_dir_all(&clean_dir).expect("clean_dir");
+        let ex_hit = write_bare_examples(
+            &hit_dir,
+            &[(
+                "r-hit",
+                "x/y",
+                "fam.a",
+                "def check(a, b, x, y):\n    # comment\n    if a != b:\n        return x <= y\n    return False",
+            )],
+        );
+        let v_hit = check(&inputs(ex_hit, targets_path.clone()));
+        assert_eq!(v_hit.exit_code(), EXIT_FAILED);
+        assert_eq!(
+            tier(&v_hit, "exact_short").sample_ids,
+            vec!["r-hit".to_owned()]
+        );
+
+        let ex_clean = write_bare_examples(
+            &clean_dir,
+            &[(
+                "r-clean",
+                "x/y",
+                "fam.a",
+                "def check(a, b, x, y):\n    if a == b:\n        return x < y\n    return False",
+            )],
+        );
+        let v_clean = check(&inputs(ex_clean, targets_path));
+        assert_eq!(v_clean.exit_code(), 0, "{:?}", v_clean.tiers);
     }
 }

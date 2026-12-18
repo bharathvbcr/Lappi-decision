@@ -348,7 +348,7 @@ class SplitReport:
     task_holdout_content_disjoint: TriState | None = None
     #: ``DataConfig.refuse_task_holdout_content_overlap``: whether the check above feeds
     #: :attr:`status`. It is reported either way.
-    refuse_task_holdout_content_overlap: bool = False
+    refuse_task_holdout_content_overlap: bool = True
     #: No file block of a composed (multi-file) row near-duplicates a file block of a row on
     #: the other side of the repo split (:func:`_composed_file_near_duplicates`). ``None`` when
     #: no row is composed, and then absent from every report, so a corpus without composed rows

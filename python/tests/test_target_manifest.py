@@ -82,9 +82,14 @@ def _raw_suite_rows() -> dict[str, list[dict[str, object]]]:
             {
                 "instance_id": "django__django-99999",
                 "problem_statement": SWE_BENCH_TEXT,
+                # A real patch carries a hunk: a bare diff header has no code tokens once the
+                # code-aware tokenizer (PR #35) strips diff markers, so no tier could scan it.
                 "patch": (
                     "diff --git a/django/db/models/sql/query.py "
-                    "b/django/db/models/sql/query.py"
+                    "b/django/db/models/sql/query.py\n"
+                    "@@ -1 +1 @@\n"
+                    "-        return self.annotation_select\n"
+                    "+        return dict(self.annotation_select)"
                 ),
             }
         ],

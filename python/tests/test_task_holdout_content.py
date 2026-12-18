@@ -72,6 +72,13 @@ def test_no_held_out_row_is_not_run_rather_than_passed() -> None:
     assert isinstance(report.task_holdout_content_disjoint, NotRun)
 
 
+def test_default_data_config_refuses_task_holdout_content_overlap() -> None:
+    """Current default DataConfig enforces task_holdout_content_disjoint (fail-closed)."""
+    cfg = DataConfig()
+    assert cfg.refuse_task_holdout_content_overlap is True
+    assert DataConfig.legacy_v5().refuse_task_holdout_content_overlap is False
+
+
 def test_a_copy_under_another_path_is_caught_by_the_content_digest() -> None:
     config = DataConfig.legacy_v5()
     mixture = build_mixture({"bigcode/commitpackft": [commitpackft_row(i) for i in range(8)]},
