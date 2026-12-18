@@ -673,8 +673,63 @@ fn the_owner_keys_are_the_labels_at_the_snapshot_and_any_other_count_is_refused(
         "half a second late is after the freeze"
     );
     assert_eq!(got.all.len(), 29);
-    rows.push(line(5, "2026-11-01T00:00:00Z"));
-    assert!(owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").is_err());
+
+    // Appending a post-freeze update for an existing pre-freeze key folds by earliest timestamp
+    // and deduplicates identical (key, text_sha256) pairs.
+    rows.push(line(5, "2026-11-12T00:00:00Z"));
+    let folded = owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
+    assert_eq!(folded.at_snapshot.len(), 28);
+    assert!(folded.at_snapshot.contains("o5"));
+    assert_eq!(folded.all.len(), 29);
+
+    // A post-freeze update on a new text hash preserves both distinct (key, text_sha256) pairs.
+    rows.push(
+        json!({
+            "key": "o5",
+            "labeled_at": "2026-11-13T00:00:00Z",
+            "first_labeled_at": "2026-11-01T00:00:00Z",
+            "text_sha256": "y"
+        })
+        .to_string(),
+    );
+    let with_hist = owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
+    assert_eq!(with_hist.at_snapshot.len(), 28);
+    assert_eq!(with_hist.all.len(), 30);
+    assert!(with_hist.all.contains(&("o5".to_owned(), "x".to_owned())));
+    assert!(with_hist.all.contains(&("o5".to_owned(), "y".to_owned())));
+
+    // Folded owner_labels.jsonl with first_labeled_at and text_sha256s (no labeled_at) works.
+    let mut export_rows: Vec<String> = (0..28)
+        .map(|i| {
+            let mut obj = json!({
+                "v": 1,
+                "key": format!("o{i}"),
+                "text_sha256": "norm",
+                "first_labeled_at": "2026-11-01T00:00:00Z",
+                "text_sha256s": ["x"]
+            });
+            if i == 5 {
+                obj["text_sha256s"] = json!(["x", "y"]);
+            }
+            obj.to_string()
+        })
+        .collect();
+    export_rows.push(
+        json!({
+            "v": 1,
+            "key": "o99",
+            "text_sha256": "norm99",
+            "first_labeled_at": "2026-11-09T20:53:47.5Z",
+            "text_sha256s": ["x"]
+        })
+        .to_string(),
+    );
+    let exported =
+        owner_labels(export_rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").unwrap();
+    assert_eq!(exported.at_snapshot.len(), 28);
+    assert_eq!(exported.all.len(), 30);
+
+    // Fewer than 28 pre-freeze keys is still refused.
     rows.truncate(27);
     assert!(owner_labels(rows.join("\n").as_bytes(), "2026-11-09T20:53:47Z").is_err());
 }
@@ -1367,5 +1422,129 @@ fn train_output_under_a_held_out_marker_and_held_out_output_without_one_are_refu
     assert!(run(&fx.inputs(&split_dir, &marked, &held)).is_err());
     assert!(run(&fx.inputs(&split_dir, &fx.dir.join("pairs"), &unmarked)).is_err());
     assert!(!marked.exists() && !unmarked.exists() && !held.exists());
+    fx.remove();
+}
+
+#[test]
+fn split_succeeds_with_folded_owner_labels_and_post_freeze_updates() {
+    let fx = Fixture::new("folded-and-appended-labels");
+    // Add a second description version for owner0 to the snapshot and refresh the freeze manifest.
+    let owner0_v1 = words("own0", 20);
+    let owner0_v2 = words("own0rev", 20);
+    let mut snap = std::fs::read_to_string(&fx.snapshot).unwrap();
+    let salt = job_split::load_freeze(&real_freeze()).unwrap().salt;
+    let train_co = (0..5000)
+        .map(|i| format!("co-{i}"))
+        .find(|c| job_split::employer_bucket(&salt, c) == 2)
+        .unwrap();
+    let mut extra_ev: Value = serde_json::from_str(&event(
+        "owner0",
+        "2026-10-26T12:00:00Z",
+        Some(&owner0_v2),
+        json!({}),
+    ))
+    .unwrap();
+    extra_ev["posting"]["company"] = json!(train_co);
+    snap.push_str(&extra_ev.to_string());
+    snap.push('\n');
+    std::fs::write(&fx.snapshot, &snap).unwrap();
+    let freeze = freeze_with(snap.as_bytes(), 34, &fx.dir);
+
+    let h_v1 = sha256_hex(owner0_v1.as_bytes());
+    let h_v2 = sha256_hex(owner0_v2.as_bytes());
+
+    // 1. Folded Vani owner_labels.jsonl (one sorted row per key, first_labeled_at + text_sha256s).
+    let mut export_rows: Vec<String> = (0..28)
+        .map(|i| {
+            let h = sha256_hex(words(&format!("own{i}"), 20).as_bytes());
+            let hashes = if i == 0 {
+                vec![h_v1.clone(), h_v2.clone()]
+            } else {
+                vec![h.clone()]
+            };
+            json!({
+                "v": 1,
+                "key": format!("owner{i}"),
+                "text_sha256": h,
+                "first_labeled_at": "2026-11-01T00:00:00Z",
+                "text_sha256s": hashes,
+            })
+            .to_string()
+        })
+        .collect();
+    let late_h = sha256_hex(words("late", 20).as_bytes());
+    export_rows.push(
+        json!({
+            "v": 1,
+            "key": "late-owner",
+            "text_sha256": late_h,
+            "first_labeled_at": "2026-11-11T00:00:00Z",
+            "text_sha256s": [late_h],
+        })
+        .to_string(),
+    );
+    let export_path = fx.dir.join("owner_labels.jsonl");
+    std::fs::write(&export_path, export_rows.join("\n")).unwrap();
+
+    // 2. Raw append-only labels.jsonl with post-freeze audit update carrying first_labeled_at.
+    let mut appended = std::fs::read_to_string(&fx.labels).unwrap();
+    appended.push('\n');
+    appended.push_str(
+        &json!({
+            "v": 1,
+            "key": "owner0",
+            "labels": {"role_fit": "strong_fit", "would_apply": "yes"},
+            "text_sha256": h_v2,
+            "labeled_at": "2026-11-15T12:00:00Z",
+            "first_labeled_at": "2026-11-01T00:00:00Z",
+            "source": "decile:10",
+            "p_select": 0.5
+        })
+        .to_string(),
+    );
+    let appended_path = fx.dir.join("labels-appended.jsonl");
+    std::fs::write(&appended_path, &appended).unwrap();
+
+    // 3. Legacy raw append-only labels.jsonl without first_labeled_at updated after taken_utc.
+    let mut legacy = std::fs::read_to_string(&fx.labels).unwrap();
+    legacy.push('\n');
+    legacy.push_str(
+        &json!({
+            "v": 1,
+            "key": "owner0",
+            "labels": {"role_fit": "strong_fit", "would_apply": "no"},
+            "text_sha256": h_v2,
+            "labeled_at": "2026-11-16T12:00:00Z",
+            "source": "manual"
+        })
+        .to_string(),
+    );
+    let legacy_path = fx.dir.join("labels-legacy.jsonl");
+    std::fs::write(&legacy_path, &legacy).unwrap();
+
+    let run_export = split_in_dir(
+        &fx.snapshot,
+        &freeze,
+        &export_path,
+        &fx.dir.join("heldout").join("s-export"),
+    )
+    .unwrap();
+    let run_appended = split_in_dir(
+        &fx.snapshot,
+        &freeze,
+        &appended_path,
+        &fx.dir.join("heldout").join("s-appended"),
+    )
+    .unwrap();
+    let run_legacy = split_in_dir(
+        &fx.snapshot,
+        &freeze,
+        &legacy_path,
+        &fx.dir.join("heldout").join("s-legacy"),
+    )
+    .unwrap();
+
+    assert_eq!(run_export.placements, run_appended.placements);
+    assert_eq!(run_export.placements, run_legacy.placements);
     fx.remove();
 }

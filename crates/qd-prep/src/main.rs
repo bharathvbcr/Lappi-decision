@@ -361,7 +361,7 @@ struct JobSplitIo {
     /// `campaign/job-model-split-2026-11-09.json`.
     #[arg(long)]
     freeze: PathBuf,
-    /// A read-only copy of Vani's `eval/labels/labels.jsonl` (dated owner labels).
+    /// A read-only copy of Vani's `export/heldout/owner_labels.jsonl` or `eval/labels/labels.jsonl` (dated owner labels).
     #[arg(long)]
     labels: PathBuf,
     /// The directory to create; refused unless it carries a held-out marker.

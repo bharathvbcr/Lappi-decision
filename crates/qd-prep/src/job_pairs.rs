@@ -904,14 +904,15 @@ pub struct OwnerLabels {
     pub all: Vec<(String, String)>,
 }
 
-/// The owner's labels (Vani `eval/labels/labels.jsonl`): the keys labelled at or before
-/// `taken_utc` (refused unless exactly [`OWNER_KEYS_AT_FREEZE`]) and every labelled posting.
+/// The owner's labels (Vani `export/heldout/owner_labels.jsonl` or raw `eval/labels/labels.jsonl`):
+/// the keys first labelled at or before `taken_utc` (refused unless exactly [`OWNER_KEYS_AT_FREEZE`])
+/// and every distinct `(key, text_sha256)` pair across all rows.
 pub fn owner_labels(bytes: &[u8], taken_utc: &str) -> Result<OwnerLabels, String> {
     let cutoff = utc_micros(taken_utc)?;
     let text = std::str::from_utf8(bytes).map_err(|e| format!("--labels: not UTF-8: {e}"))?;
-    let mut at_snapshot = HashSet::new();
+    let mut earliest: HashMap<String, i128> = HashMap::new();
     let mut all = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen_pairs: HashSet<(String, String)> = HashSet::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -919,21 +920,61 @@ pub fn owner_labels(bytes: &[u8], taken_utc: &str) -> Result<OwnerLabels, String
         let row: Value =
             serde_json::from_str(line).map_err(|e| format!("--labels line {}: {e}", i + 1))?;
         let get = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
-        let (key, at, sha) = (get("key"), get("labeled_at"), get("text_sha256"));
-        if key.is_empty() || at.is_empty() || sha.is_empty() {
+        let key = get("key");
+        let first_at = get("first_labeled_at");
+        let at = if !first_at.is_empty() {
+            first_at
+        } else {
+            get("labeled_at")
+        };
+        let mut hashes: Vec<&str> = Vec::new();
+        if let Some(arr_val) = row.get("text_sha256s") {
+            let arr = arr_val.as_array().ok_or_else(|| {
+                format!("--labels line {}: text_sha256s must be an array of strings", i + 1)
+            })?;
+            for item in arr {
+                let s = item.as_str().unwrap_or("");
+                if s.is_empty() {
+                    return Err(format!(
+                        "--labels line {}: text_sha256s contains an empty or non-string entry",
+                        i + 1
+                    ));
+                }
+                hashes.push(s);
+            }
+        }
+        if hashes.is_empty() {
+            let sha = get("text_sha256");
+            if !sha.is_empty() {
+                hashes.push(sha);
+            }
+        }
+        if key.is_empty() || at.is_empty() || hashes.is_empty() {
             return Err(format!(
-                "--labels line {}: a label needs key, labeled_at and text_sha256",
+                "--labels line {}: a label needs key, first_labeled_at or labeled_at, and text_sha256",
                 i + 1
             ));
         }
-        if !seen.insert(key.to_owned()) {
-            return Err(format!("--labels line {}: a key labelled twice", i + 1));
+        let micros = utc_micros(at).map_err(|e| format!("--labels line {}: {e}", i + 1))?;
+        earliest
+            .entry(key.to_owned())
+            .and_modify(|prev| {
+                if micros < *prev {
+                    *prev = micros;
+                }
+            })
+            .or_insert(micros);
+        for sha in hashes {
+            let pair = (key.to_owned(), sha.to_owned());
+            if seen_pairs.insert(pair.clone()) {
+                all.push(pair);
+            }
         }
-        if utc_micros(at).map_err(|e| format!("--labels line {}: {e}", i + 1))? <= cutoff {
-            at_snapshot.insert(key.to_owned());
-        }
-        all.push((key.to_owned(), sha.to_owned()));
     }
+    let at_snapshot: HashSet<String> = earliest
+        .into_iter()
+        .filter_map(|(k, micros)| (micros <= cutoff).then_some(k))
+        .collect();
     if at_snapshot.len() != OWNER_KEYS_AT_FREEZE {
         return Err(format!(
             "{} owner-labelled keys at {taken_utc}; the freeze recorded {OWNER_KEYS_AT_FREEZE}",
