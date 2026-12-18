@@ -115,7 +115,11 @@ def main(argv: list[str] | None = None) -> int:
     config = DataConfig()
     rev = resolve_rev(ft.REPO, args.rev)
     reader = ShardReader(
-        args.out / "shards" / "train", config=config, repo_root=args.out, expect_rev=rev
+        args.out / "shards" / "train",
+        manifest=args.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=args.out,
+        expect_rev=rev,
     )
     commits, _, _ = pipeline.code_rows(
         commitpackft=args.commitpackft, max_pairs=args.max_pairs, rev=rev

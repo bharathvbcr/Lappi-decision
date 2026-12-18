@@ -77,8 +77,18 @@ def test_the_val_split_is_written_under_the_remap_the_train_split_uses(tmp_path)
     assert isinstance(held_out, Ran) and "train and val remap kept" in held_out.detail
 
     config = DataConfig()
-    train = ShardReader(tmp_path / "shards" / "train", config=config, repo_root=tmp_path)
-    val = ShardReader(tmp_path / "shards" / "val", config=config, repo_root=tmp_path)
+    train = ShardReader(
+        tmp_path / "shards" / "train",
+        manifest=tmp_path / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=tmp_path,
+    )
+    val = ShardReader(
+        tmp_path / "shards" / "val",
+        manifest=tmp_path / "data" / "pool" / "val.json",
+        config=config,
+        repo_root=tmp_path,
+    )
     assert val.header.split == "val"
     assert val.header.vocab_size == train.header.vocab_size
     assert val.header.remap_hash == train.header.remap_hash, "scored under another remap"
@@ -105,7 +115,10 @@ def test_the_default_full_vocabulary_writes_every_id_and_counts_nothing(tmp_path
         got = measured.metrics[name]
         assert isinstance(got, NotRun) and "--vocab full" in got.reason, (name, got)
     train = ShardReader(
-        tmp_path / "shards" / "train", config=V5_RULES, repo_root=tmp_path
+        tmp_path / "shards" / "train",
+        manifest=tmp_path / "data" / "pool" / "train.json",
+        config=V5_RULES,
+        repo_root=tmp_path,
     )
     assert train.header.vocab_size == vocabulary.n_total
     # Every embedding row of the checkpoint, including the padding past the tokenizer, so the

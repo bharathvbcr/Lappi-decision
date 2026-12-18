@@ -38,8 +38,12 @@ import hashlib
 import io
 import json
 import math
+import os
 import re
-from collections import Counter, defaultdict
+import shutil
+import struct
+import subprocess
+import tempfile
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -67,8 +71,12 @@ __all__ = [
 
 #: RSI's n and threshold.
 DEFAULT_N: Final[int] = 8
+DEFAULT_CODE_K: Final[int] = 3
 DEFAULT_THRESHOLD: Final[float] = 0.5
 ATTESTATION_VERSION: Final[int] = 1
+_QDPCTIN_MAGIC: Final[bytes] = b"QDPCTIN2"
+_PREP_BIN_ENV: Final[str] = "QD_PREP_BIN"
+_DEFAULT_TIMEOUT_S: Final[float] = 3600.0
 #: Bounds on what one decontamination compares, so a mis-pointed target cannot run for ever.
 MAX_ROWS_PER_SIDE: Final[int] = 2_000_000
 #: How many hits the attestation spells out; the count is always complete.
@@ -149,6 +157,8 @@ class DecontamPair:
 
     @property
     def containment(self) -> float:
+        if self.target_ngrams == 0:
+            return 1.0
         return self.shared / self.target_ngrams
 
 
@@ -195,20 +205,49 @@ class DecontamReport:
         }
 
 
+def _resolve_qd_prep_bin(explicit: Path | None = None) -> Path:
+    """Locate the ``qd-prep`` binary, failing closed if unavailable."""
+    candidates: list[Path] = []
+    if explicit is not None:
+        candidates.append(explicit)
+    env_bin = os.environ.get(_PREP_BIN_ENV)
+    if env_bin:
+        candidates.append(Path(env_bin))
+    repo_root = Path(__file__).resolve().parents[2]
+    candidates.append(repo_root / "target" / "release" / "qd-prep")
+    candidates.append(repo_root / "target" / "debug" / "qd-prep")
+    on_path = shutil.which("qd-prep")
+    if on_path:
+        candidates.append(Path(on_path))
+    for path in candidates:
+        if path.is_file() and os.access(path, os.X_OK):
+            return path
+    raise ReplayRefusal(
+        "qd-prep binary not found; build it with `cargo build -p qd-prep` or set "
+        f"{_PREP_BIN_ENV}"
+    )
+
+
+def _pack_str(fh: io.BufferedWriter, value: str) -> None:
+    raw = value.encode("utf-8")
+    fh.write(struct.pack("<I", len(raw)))
+    fh.write(raw)
+
+
 def decontaminate(
     replay: Mapping[str, str],
     targets: Mapping[str, Mapping[str, str]],
     *,
     n: int = DEFAULT_N,
+    code_k: int = DEFAULT_CODE_K,
     threshold: float = DEFAULT_THRESHOLD,
+    qd_prep_bin: Path | None = None,
 ) -> DecontamReport:
-    """Compare every replay row against every row of every target set.
+    """Compare every replay row against every row of every target set using ``qd-prep``.
 
-    A replay row hits target set ``T`` when, for some row ``t`` of ``T``, it contains at
-    least ``threshold`` of ``t``'s n-grams (RSI's ``Containment.hit``). ``hits[T]`` counts
-    replay rows, not pairs. Target rows with no n-gram are counted and cannot be hit.
-    ``pairs`` lists every (replay row, target row) at or over the threshold, in replay-row
-    order, then target-set order, then target-row order.
+    Delegates directly to ``qd-prep containment`` so replay decontamination uses the exact
+    same code-aware tokenizer, short code k-grams, and line-level short-target matching as
+    pool builders and preflight.
     """
     if n < 1 or not (0.0 < threshold <= 1.0):
         raise ReplayRefusal(f"n={n} threshold={threshold} is not a containment test")
@@ -216,59 +255,146 @@ def decontaminate(
         raise ReplayRefusal("no target set: decontamination against nothing is not a check")
     if len(replay) > MAX_ROWS_PER_SIDE:
         raise ReplayRefusal(f"{len(replay)} replay rows exceeds {MAX_ROWS_PER_SIDE}")
-    report_targets: dict[str, dict[str, Any]] = {}
-    indexes: dict[str, tuple[dict[bytes, list[str]], dict[str, int]]] = {}
     for name, rows in targets.items():
         if len(rows) > MAX_ROWS_PER_SIDE:
             raise ReplayRefusal(f"target {name!r}: {len(rows)} rows exceeds {MAX_ROWS_PER_SIDE}")
-        index: dict[bytes, list[str]] = defaultdict(list)
-        size: dict[str, int] = {}
-        for tid, text in rows.items():
-            grams = word_ngrams(text, n)
-            if not grams:
-                continue
-            size[tid] = len(grams)
-            for g in grams:
-                index[g].append(tid)
-        indexes[name] = (index, size)
-        report_targets[name] = {
-            "rows": len(rows),
-            "rows_indexed": len(size),
-            "rows_too_short": len(rows) - len(size),
-            "digest": target_digest(rows),
+        if not rows:
+            raise ReplayRefusal(f"target {name!r}: empty target set is not a check")
+
+    target_names = list(targets.keys())
+    if not replay:
+        report_targets = {
+            name: {
+                "rows": len(rows),
+                "rows_indexed": 0,
+                "rows_too_short": len(rows),
+                "digest": target_digest(rows),
+            }
+            for name, rows in targets.items()
         }
-    hits = {name: 0 for name in targets}
-    examples: list[dict[str, Any]] = []
+        return DecontamReport(
+            n=n,
+            threshold=threshold,
+            replay_rows_total=0,
+            replay_rows_checked=0,
+            replay_rows_too_short=0,
+            targets=report_targets,
+            hits={name: 0 for name in target_names},
+            hit_examples=[],
+            pairs=(),
+        )
+
+    binary = _resolve_qd_prep_bin(qd_prep_bin)
+    eff_code_k = min(max(1, code_k), max(1, n))
+    # Avoid set name collisions if a target set happens to be called "replay".
+    replay_set = "__replay__" if "replay" in targets else "replay"
+    set_names = [replay_set, *target_names]
+
+    with tempfile.TemporaryDirectory(prefix="qd-replay-decontam-") as tmp:
+        tmp_dir = Path(tmp)
+        req_path = tmp_dir / "request.bin"
+        out_dir = tmp_dir / "out"
+        with req_path.open("wb") as fh:
+            fh.write(_QDPCTIN_MAGIC)
+            fh.write(struct.pack("<II", n, eff_code_k))
+            fh.write(struct.pack("<d", threshold))
+            _pack_str(fh, json.dumps({"tool": "qd_train.replay.decontaminate"}, sort_keys=True))
+            _pack_str(fh, "{}")
+            fh.write(struct.pack("<I", 0))  # n_checks
+            fh.write(struct.pack("<I", len(set_names)))
+            for sname in set_names:
+                _pack_str(fh, sname)
+            fh.write(struct.pack("<I", len(target_names)))
+            for ti in range(len(target_names)):
+                fh.write(struct.pack("<IIB", 0, ti + 1, 1))
+            total_rows = len(replay) + sum(len(rows) for rows in targets.values())
+            fh.write(struct.pack("<Q", total_rows))
+            for rid, text in replay.items():
+                fh.write(struct.pack("<I", 0))
+                _pack_str(fh, rid)
+                _pack_str(fh, rid)
+                _pack_str(fh, "replay")
+                _pack_str(fh, text)
+            for ti, name in enumerate(target_names, start=1):
+                for tid, text in targets[name].items():
+                    fh.write(struct.pack("<I", ti))
+                    _pack_str(fh, tid)
+                    _pack_str(fh, tid)
+                    _pack_str(fh, name)
+                    _pack_str(fh, text)
+
+        try:
+            done = subprocess.run(
+                [str(binary), "containment", "--input", str(req_path), "--out-dir", str(out_dir)],
+                capture_output=True,
+                text=True,
+                timeout=_DEFAULT_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ReplayRefusal(f"{binary} containment failed to execute: {exc}") from exc
+        if done.returncode != 0:
+            raise ReplayRefusal(
+                f"{binary} containment exited {done.returncode}: {done.stderr.strip()[-2000:]}"
+            )
+
+        att = json.loads((out_dir / "attestation.json").read_text(encoding="utf-8"))
+        pairs_lines = (out_dir / "pairs.tsv").read_text(encoding="utf-8").splitlines()[1:]
+
     pairs: list[DecontamPair] = []
-    checked = too_short = 0
-    for rid, text in sorted(replay.items()):
-        grams = word_ngrams(text, n)
-        if not grams:
-            too_short += 1
+    hit_rows_by_target: dict[str, set[str]] = {name: set() for name in target_names}
+    best_by_row_target: dict[tuple[str, str], tuple[str, float]] = {}
+    for line in pairs_lines:
+        if not line:
             continue
-        checked += 1
-        for name, (index, size) in indexes.items():
-            counts = Counter(t for g in grams for t in index.get(g, ()))
-            best = max(((t, c / size[t]) for t, c in counts.items()), key=lambda z: z[1],
-                       default=None)
-            if best is not None and best[1] >= threshold:
-                hits[name] += 1
-                if len(examples) < MAX_HIT_EXAMPLES:
-                    examples.append(
-                        {"replay_row": rid, "target": name, "target_row": best[0],
-                         "containment": round(best[1], 4)}
-                    )
-                # Every target row over the threshold, not only `best`: the same comparison
-                # `best` was chosen by, so a row has pairs exactly when it is a hit.
-                pairs.extend(
-                    DecontamPair(rid, name, t, c, size[t])
-                    for t, c in sorted(counts.items())
-                    if c / size[t] >= threshold
-                )
+        _src_set, src_key, _src_id, _src_fam, tgt_set, tgt_key, _tgt_fam, shared_s, total_s = (
+            line.split("\t")
+        )
+        shared = int(shared_s)
+        target_ngrams = int(total_s)
+        pair = DecontamPair(src_key, tgt_set, tgt_key, shared, target_ngrams)
+        pairs.append(pair)
+        hit_rows_by_target[tgt_set].add(src_key)
+        score = pair.containment
+        prev = best_by_row_target.get((src_key, tgt_set))
+        if prev is None or score > prev[1]:
+            best_by_row_target[(src_key, tgt_set)] = (tgt_key, score)
+
+    examples: list[dict[str, Any]] = []
+    for (rid, tname), (tid, score) in best_by_row_target.items():
+        if len(examples) >= MAX_HIT_EXAMPLES:
+            break
+        examples.append(
+            {
+                "replay_row": rid,
+                "target": tname,
+                "target_row": tid,
+                "containment": round(score, 4),
+            }
+        )
+
+    att_sets = att["sets"]
+    replay_info = att_sets[replay_set]
+    report_targets: dict[str, dict[str, Any]] = {}
+    for name in target_names:
+        info = att_sets[name]
+        report_targets[name] = {
+            "rows": int(info["rows"]),
+            "rows_indexed": int(info["indexed"]),
+            "rows_too_short": int(info["too_short"]),
+            "digest": str(info["digest"]),
+        }
+
     return DecontamReport(
-        n=n, threshold=threshold, replay_rows_total=len(replay), replay_rows_checked=checked,
-        replay_rows_too_short=too_short, targets=report_targets, hits=hits,
-        hit_examples=examples, pairs=tuple(pairs),
+        n=n,
+        threshold=threshold,
+        replay_rows_total=int(replay_info["rows"]),
+        replay_rows_checked=int(replay_info["indexed"]),
+        replay_rows_too_short=int(replay_info["too_short"]),
+        targets=report_targets,
+        hits={name: len(hit_rows_by_target[name]) for name in target_names},
+        hit_examples=examples,
+        pairs=tuple(pairs),
     )
 
 

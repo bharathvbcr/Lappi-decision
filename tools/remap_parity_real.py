@@ -147,7 +147,8 @@ def module_tree_check(model: torch.nn.Module, *, full_rows: tuple[int, ...]) -> 
 
 def open_shards(shards: Path) -> ShardReader:
     """The shard set, through the rule-3 door, refused if it carries no remap to test."""
-    reader = ShardReader(shards, config=DataConfig(), repo_root=REPO)
+    manifest = shards.parent.parent / "data" / "pool" / f"{shards.name}.json"
+    reader = ShardReader(shards, manifest=manifest, config=DataConfig(), repo_root=REPO)
     if reader.remap is None:
         raise SystemExit(
             f"{shards} carries no remap table, so there is no remap to test. A parity run "

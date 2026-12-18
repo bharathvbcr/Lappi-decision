@@ -223,24 +223,48 @@ impl Views {
             let source_path = decisions::get_str(e, "source_path", what)?;
             // An entry a fetch-record addendum moved away from training (TSSB-3M to
             // `held-out-only`, 2026-10-06): its use and path differ from the record by design.
-            // It must carry no view and the record's sha256; it is kept out of `entries`, so no
-            // reader of either kind can reach it.
+            // It must carry the record's sha256 and never a `rows` view. It may carry a read-only
+            // `target-text` view exposed solely under `target-only` semantics for decontamination
+            // (`Views::target_texts`), while `train_rows` and `target_rows` continue to refuse it.
             if let Some(reason) = e.get("not_viewed") {
-                let has_views = e
-                    .get("views")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty());
-                if has_views
-                    || source_sha != *sha
-                    || source_use == TRAIN
-                    || source_use == TARGET_ONLY
-                {
+                if source_sha != *sha || source_use == TRAIN || source_use == TARGET_ONLY {
                     return Err(format!(
                         "view record: {dataset} {file} is marked not_viewed ({reason}) but has \
-                         views, a sha256 other than the record's, or use {source_use:?}"
+                         a sha256 other than the record's, or use {source_use:?}"
                     ));
                 }
+                let mut target_text_views = Vec::new();
+                if let Some(raw_views) = e.get("views") {
+                    for v in raw_views
+                        .as_array()
+                        .ok_or("view record: not_viewed views is not a list")?
+                    {
+                        let kind = decisions::get_str(v, "kind", what)?;
+                        if kind != "target-text" {
+                            return Err(format!(
+                                "view record: {dataset} {file} is marked not_viewed ({reason}) \
+                                 but has non-target-text view {kind:?}"
+                            ));
+                        }
+                        target_text_views.push(View {
+                            kind: kind.to_owned(),
+                            path: PathBuf::from(decisions::get_str(v, "path", what)?),
+                            sha256: decisions::get_str(v, "sha256", what)?.to_owned(),
+                            rows: decisions::get_u64(v, "rows", what)?,
+                        });
+                    }
+                }
                 not_viewed.push(format!("{dataset} {file}: {source_use}"));
+                if !target_text_views.is_empty() {
+                    entries.push(Entry {
+                        dataset: dataset.to_owned(),
+                        file: file.to_owned(),
+                        use_: TARGET_ONLY.to_owned(),
+                        source_path: PathBuf::from(source_path),
+                        source_sha256: source_sha.to_owned(),
+                        views: target_text_views,
+                    });
+                }
                 continue;
             }
             if source_sha != *sha || source_use != *use_ || source_path != *path {
@@ -801,11 +825,12 @@ pub struct Inputs {
 }
 
 /// The pools and outputs `qd-prep convert --pool` names.
-pub const POOLS: [&str; 6] = [
+pub const POOLS: [&str; 7] = [
     "tools",
     "mnli",
     "scirepeval",
     "csn",
+    "swe-rebench",
     "swe-rebench-filter",
     "injections",
 ];
@@ -839,6 +864,7 @@ pub fn run(inputs: &Inputs, out_dir: &Path, threads: usize) -> Result<String, St
                 .ok_or("--licence-cache is required for csn")?;
             crate::convert_code::build_csn(&cfg, &views, cache, digests, threads)?
         }
+        "swe-rebench" => crate::convert_code::build_swe_rebench(&cfg, &views, digests, threads)?,
         "swe-rebench-filter" => {
             return crate::convert_code::swe_rebench_filter(&cfg, &views, digests, out_dir);
         }
@@ -1066,6 +1092,72 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn tssb_held_out_exposes_target_text_under_target_only_while_refusing_train_rows() {
+        let dir = scratch("tssb-target-text");
+        let train_src = dir.join("ds__a/rev/train.parquet");
+        let target_dir = dir.join("targets/tssb-3m");
+        std::fs::create_dir_all(train_src.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(&target_dir).unwrap();
+        let train_view = view_of(
+            train_src.parent().unwrap(),
+            "train.jsonl",
+            &[json!({"x": 1})],
+        );
+        let tssb_target_view = view_of(
+            &target_dir,
+            "tssb-3m.jsonl",
+            &[json!({"id": "tssb-1", "text": "fix null dereference before reading buffer length"})],
+        );
+        let fr = json!([
+            {"dataset": "ds/a", "file": "train.parquet", "use": "train", "sha256": "aa",
+             "file_path": train_src.display().to_string()},
+            {"dataset": "zenodo/TSSB-3M", "file": "tssb.zip", "use": "train", "sha256": "cc",
+             "file_path": dir.join("zenodo__TSSB-3M/1/tssb.zip").display().to_string()},
+        ]);
+        let fr_bytes = serde_json::to_vec(&fr).unwrap();
+        let fr_path = dir.join("fetch.json");
+        std::fs::write(&fr_path, &fr_bytes).unwrap();
+        let fr_sha = sha256_hex(&fr_bytes);
+        let vr = json!({
+            "schema": VIEW_RECORD_SCHEMA,
+            "fetch_record": fr_path.display().to_string(),
+            "fetch_record_sha256": fr_sha,
+            "entries": [
+                {"dataset": "ds/a", "file": "train.parquet", "use": "train", "source_sha256": "aa",
+                 "source_path": train_src.display().to_string(),
+                 "views": [{"kind": "rows", "path": train_view.path.display().to_string(),
+                            "sha256": train_view.sha256, "rows": 1}]},
+                {"dataset": "zenodo/TSSB-3M", "file": "tssb.zip", "use": "held-out-only",
+                 "source_sha256": "cc",
+                 "source_path": dir.join("heldout/tssb-3m/1/tssb.zip").display().to_string(),
+                 "not_viewed": "held-out-only (addendum fetch.addendum-tssb-heldout.json)",
+                 "views": [{"kind": "target-text", "path": tssb_target_view.path.display().to_string(),
+                            "sha256": tssb_target_view.sha256, "rows": 1}]}
+            ]
+        });
+        let vr_path = dir.join("view-record.json");
+        std::fs::write(&vr_path, serde_json::to_vec(&vr).unwrap()).unwrap();
+
+        let views = Views::load(&vr_path, &fr_sha).unwrap();
+        // Still accounted in not_viewed and strictly refused for training and full-row reads.
+        assert_eq!(views.not_viewed, ["zenodo/TSSB-3M tssb.zip: held-out-only"]);
+        assert!(views.train_rows("zenodo/TSSB-3M", "tssb.zip").is_err());
+        assert!(views.target_rows("zenodo/TSSB-3M", "tssb.zip").is_err());
+        // Read-only decontamination target_texts succeeds and verifies sha256.
+        let (targets, digests) = views
+            .target_texts(&[("tssb-3m", "zenodo/TSSB-3M", "tssb.zip")])
+            .unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, "tssb-3m");
+        assert_eq!(targets[0].1.len(), 1);
+        assert_eq!(targets[0].1[0].0, "tssb-1");
+        assert_eq!(
+            digests.get("target/tssb-3m").map(String::as_str),
+            Some(tssb_target_view.sha256.as_str())
+        );
+    }
+
+    #[test]
     fn a_pool_manifest_states_what_an_addendum_moved_out_of_reach() {
         let dir = scratch("heldout-manifest");
         let (vr, pin) = records_with_held_out(&dir, false, "cc");
@@ -1135,8 +1227,15 @@ pub(crate) mod tests {
             "../../../data/convert/convert-v6-2026-10-06.json"
         ))
         .unwrap();
+        // swe-rebench (PR #17) postdates this dated config. Its conversion waits on the fetch
+        // sign-off in docs/lappi-v2-plan-2026-10-20.md, and its caps belong in a new dated
+        // config, so here it is refused by name rather than run with invented caps.
         for p in POOLS {
-            assert!(c.pool(p).is_ok(), "{p}");
+            if p == "swe-rebench" {
+                assert_eq!(c.pool(p).unwrap_err(), "config: no pools.swe-rebench");
+            } else {
+                assert!(c.pool(p).is_ok(), "{p}");
+            }
         }
         assert_eq!(
             c.fetch_record_sha256,

@@ -501,7 +501,7 @@ pub fn eval_lines(rel: &str, body: &[u8], specs: &[Spec]) -> Result<Vec<EvalLine
             line: i + 1,
             title: field("title")?,
             location: field("location")?,
-            description: field("description")?,
+            description: qd_prep::vani_pool::screen_eval_text(&field("description")?).text,
             stratum: v["stratum"].as_str().map(str::to_owned),
             refs,
         });

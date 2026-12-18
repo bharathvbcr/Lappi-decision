@@ -28,12 +28,12 @@ use qd_export::safetensors::{Dtype, SafeTensorsFile};
 use crate::objective::{self, FtBatch, LetterTarget};
 use crate::run_control::ConsumedPrefix;
 use crate::run_control::{sidecar_digest, tensor_ref_digest};
-use ojas_io::sha256::to_hex as hex;
 use crate::shards::Batch;
 use crate::span_head::{self, PARAMETER_NAMES, SpanGold, SpanRowInput, SpanRowPlan};
 use crate::step::ParamSpec;
 use crate::supervision::{ft_supervision, plan_span_batch};
 use crate::trainer::{ConsumedBatch, HostParams, TrainError};
+use ojas_io::sha256::to_hex as hex;
 
 fn refuse<T>(m: impl Into<String>) -> Result<T, TrainError> {
     Err(TrainError::Refused(m.into()))

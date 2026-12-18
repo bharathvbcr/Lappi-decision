@@ -366,8 +366,12 @@ def test_the_real_slice_opens_aligns_and_scores_its_gold_perfectly():
     env = _real_slice_env()
     assert env is not None
     config = DataConfig()
-    train = rft.ShardReader(env["QD_SLICE_TRAIN_OUT"] / "shards" / "train", config=config,
-                            repo_root=env["QD_SLICE_TRAIN_OUT"])
+    train = rft.ShardReader(
+        env["QD_SLICE_TRAIN_OUT"] / "shards" / "train",
+        manifest=env["QD_SLICE_TRAIN_OUT"] / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=env["QD_SLICE_TRAIN_OUT"],
+    )
     pool = env["QD_SLICE_REPO_ROOT"] / "data" / "pool"
     composed = rft.open_composed_slice(
         env["QD_SLICE_OUT"], corpus_dir=pool / "commitpackft-composed-slice-v1",
