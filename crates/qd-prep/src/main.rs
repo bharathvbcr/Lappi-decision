@@ -196,6 +196,9 @@ enum Command {
     /// Why the job split's repost closure emptied train: the frozen rule re-run beside exact
     /// and boilerplate-free variants (`qd_prep::job_dedupe_audit::run`).
     JobDedupeAudit(JobDedupeAuditIo),
+    /// AST-aware secret rejection and comment/string PII redaction over JSONL source records
+    /// (`qd_prep::code_sanitize::run_batch`).
+    Sanitize(Io),
 }
 
 /// `qd-prep job-floor`'s inputs. Every one is required; none has a default.
@@ -861,6 +864,7 @@ fn main() -> ExitCode {
             config_sha256: &io.config_sha256,
             out_dir: &io.out_dir,
         }),
+        Command::Sanitize(io) => qd_prep::code_sanitize::run_batch(&io.input, &io.output),
     };
     match result {
         Ok(line) => {

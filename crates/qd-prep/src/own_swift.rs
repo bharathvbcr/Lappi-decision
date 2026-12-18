@@ -40,6 +40,7 @@ use std::path::{Path, PathBuf};
 use qd_lang::{LangId, language_from_path};
 use serde_json::{Value, json};
 
+use crate::code_sanitize::{self, SanitizeCounts};
 use crate::gitcli::{self, is_full_sha};
 use crate::heldout::refuse_training_input;
 use crate::natural_bugs;
@@ -230,6 +231,7 @@ pub struct RepoOut {
     pub tree_blobs: u64,
     pub swift_paths: u64,
     pub refusals: BTreeMap<String, u64>,
+    pub sanitization: SanitizeCounts,
 }
 
 fn bump(m: &mut BTreeMap<String, u64>, k: &str) {
@@ -289,10 +291,23 @@ pub fn emit_repo(
             bump(&mut out.refusals, "binary");
             continue;
         }
-        let Ok(source) = String::from_utf8(bytes) else {
+        let Ok(raw_source) = String::from_utf8(bytes) else {
             bump(&mut out.refusals, "not_utf8");
             continue;
         };
+        let sanitized =
+            match code_sanitize::sanitize_code(&raw_source, Some(LANGUAGE), Some(&e.path)) {
+                Ok(s) => {
+                    out.sanitization.record_ok(&s);
+                    s
+                }
+                Err(reason) => {
+                    out.sanitization.record_reject(reason);
+                    bump(&mut out.refusals, reason.key());
+                    continue;
+                }
+            };
+        let source = sanitized.text;
         let id = format!("own-swift:{}:{}", t.slug, e.path);
         let line = serde_json::to_string(&json!({
             "id": id, "repo": t.slug, "path": e.path, "source": source,
@@ -323,6 +338,7 @@ pub fn build(
     let mut files_jsonl: Vec<u8> = Vec::new();
     let mut per_repo = BTreeMap::new();
     let mut refusals: BTreeMap<String, u64> = BTreeMap::new();
+    let mut sanitization = SanitizeCounts::default();
     let (mut records, mut swift_paths, mut tree_blobs) = (0usize, 0u64, 0u64);
     let mut seen_ids = std::collections::BTreeSet::new();
     for t in &view.train {
@@ -331,6 +347,7 @@ pub fn build(
         for (k, v) in &r.refusals {
             *refusals.entry(k.clone()).or_default() += v;
         }
+        sanitization.add(&r.sanitization);
         swift_paths += r.swift_paths;
         tree_blobs += r.tree_blobs;
         per_repo.insert(
@@ -338,6 +355,7 @@ pub fn build(
             json!({
                 "slug": t.slug, "head": t.head, "tree_blobs": r.tree_blobs,
                 "swift_paths": r.swift_paths, "emitted": r.records.len(), "refusals": r.refusals,
+                "sanitization": r.sanitization.to_json(),
             }),
         );
         for (id, line, file) in r.records {
@@ -385,6 +403,7 @@ pub fn build(
         "totals": {
             "train_repos": view.train.len(), "tree_blobs": tree_blobs,
             "swift_paths": swift_paths, "records": records, "refusals": refusals,
+            "sanitization": sanitization.to_json(),
         },
         "record_shape": "qd-mutate pool::PoolRecord {id, repo, path, source}; hunks and prior_source absent (a pool walked off a pinned tree has no diff attached)",
         "downstream": [

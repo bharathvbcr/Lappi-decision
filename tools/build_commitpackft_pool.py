@@ -53,6 +53,7 @@ from qd_data.caller_records import assert_no_caller_records, jsonl_lines  # noqa
 from qd_data.licences import LicenceTier, classify  # noqa: E402
 from qd_data.lines import lf_lines  # noqa: E402
 from qd_data.loaders import parse_commitpackft  # noqa: E402
+from qd_data.sanitize import SanitizeItem, prep_binary, sanitize_batch  # noqa: E402
 
 #: A record with no recoverable hunk is dropped rather than written with `hunks: null`.
 #: `pool.rs` carries a null as "whole file, every site fair game", which is the
@@ -95,6 +96,86 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
     for path in sources:
         assert_no_caller_records(path)
 
+    # Fail closed before opening output if the Rust sanitizer binary is unavailable.
+    binary = prep_binary()
+
+    # Batch-sanitize candidate rows through `qd-prep sanitize` so Python carries no duplicate
+    # secret or PII patterns and spawns the Rust binary in bounded chunks rather than per row.
+    batch_size = 512
+    pending: list[tuple[str, object, list[tuple[int, int]]]] = []
+    redacted_records = 0
+    emails_redacted = 0
+    phones_redacted = 0
+
+    def flush_pending(sink) -> None:
+        nonlocal kept, redacted_records, emails_redacted, phones_redacted
+        if not pending:
+            return
+        items: list[SanitizeItem] = []
+        for idx, (_stem, row, _spans) in enumerate(pending):
+            items.append(
+                SanitizeItem(
+                    id=f"{idx}:old",
+                    path=row.old_file,
+                    source=row.old_contents,
+                    language=row.lang,
+                )
+            )
+            items.append(
+                SanitizeItem(
+                    id=f"{idx}:new",
+                    path=row.new_file,
+                    source=row.new_contents,
+                    language=row.lang,
+                )
+            )
+        results = sanitize_batch(items, binary=binary)
+        for idx, (stem, row, spans) in enumerate(pending):
+            if max_records is not None and kept >= max_records:
+                dropped["max_records reached"] += 1
+                continue
+            old_res = results[2 * idx]
+            new_res = results[2 * idx + 1]
+            if not old_res.ok:
+                dropped[f"sanitize:{old_res.reason}"] += 1
+                continue
+            if not new_res.ok:
+                dropped[f"sanitize:{new_res.reason}"] += 1
+                continue
+            assert old_res.source is not None and new_res.source is not None
+            if len(lf_lines(old_res.source)) != len(lf_lines(row.old_contents)) or len(
+                lf_lines(new_res.source)
+            ) != len(lf_lines(row.new_contents)):
+                dropped["sanitize:line_count_changed"] += 1
+                continue
+            row_emails = old_res.emails_redacted + new_res.emails_redacted
+            row_phones = old_res.phones_redacted + new_res.phones_redacted
+            if row_emails > 0 or row_phones > 0:
+                redacted_records += 1
+                emails_redacted += row_emails
+                phones_redacted += row_phones
+
+            record = {
+                "id": f"{row.commit}:{row.new_file}",
+                "repo": row.primary_repo,
+                "path": row.new_file,
+                "source": new_res.source,
+                "hunks": [{"start_line": a, "end_line": b} for a, b in spans],
+                # The pre-image, which this tool has always READ -- `changed_line_spans`
+                # diffs against it to produce the hunks above -- and used to discard.
+                # Discarding it is why `clean` examples carried an empty diff: qd-mutate
+                # calls a clean example "the original agent diff, unmodified" and had no
+                # before-image to make one from, so it emitted the absence of a change
+                # instead. On this corpus that made an empty context mean `clean` and
+                # nothing else. See AUDIT/after-vs-diff-leak.md.
+                "prior_source": old_res.source,
+            }
+            sink.write(json.dumps(record, sort_keys=True) + "\n")
+            kept += 1
+            by_lang[stem] += 1
+            hunk_lines.append(sum(b - a + 1 for a, b in spans))
+        pending.clear()
+
     with out_path.open("w", encoding="utf-8") as sink:
         for path in sources:
             for index, line in enumerate(jsonl_lines(path)):
@@ -132,25 +213,10 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
                     dropped["empty new_contents"] += 1
                     continue
 
-                record = {
-                    "id": f"{row.commit}:{row.new_file}",
-                    "repo": row.primary_repo,
-                    "path": row.new_file,
-                    "source": row.new_contents,
-                    "hunks": [{"start_line": a, "end_line": b} for a, b in spans],
-                    # The pre-image, which this tool has always READ -- `changed_line_spans`
-                    # diffs against it to produce the hunks above -- and used to discard.
-                    # Discarding it is why `clean` examples carried an empty diff: qd-mutate
-                    # calls a clean example "the original agent diff, unmodified" and had no
-                    # before-image to make one from, so it emitted the absence of a change
-                    # instead. On this corpus that made an empty context mean `clean` and
-                    # nothing else. See AUDIT/after-vs-diff-leak.md.
-                    "prior_source": row.old_contents,
-                }
-                sink.write(json.dumps(record, sort_keys=True) + "\n")
-                kept += 1
-                by_lang[path.stem] += 1
-                hunk_lines.append(sum(b - a + 1 for a, b in spans))
+                pending.append((path.stem, row, spans))
+                if len(pending) >= batch_size:
+                    flush_pending(sink)
+        flush_pending(sink)
 
     digest = hashlib.sha256(out_path.read_bytes()).hexdigest()
     return {
@@ -161,6 +227,11 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
         "dropped_by_reason": dict(dropped.most_common()),
         "dropped_total": sum(dropped.values()),
         "mean_hunk_lines": (sum(hunk_lines) / len(hunk_lines)) if hunk_lines else 0.0,
+        "sanitization": {
+            "redacted_records": redacted_records,
+            "emails_redacted": emails_redacted,
+            "phones_redacted": phones_redacted,
+        },
     }
 
 

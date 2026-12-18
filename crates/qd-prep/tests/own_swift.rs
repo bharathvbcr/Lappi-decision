@@ -356,3 +356,69 @@ fn the_pool_round_trips_through_qd_mutate_generate() {
         assert!(e["repo"] != "bharathvbcr/gitpulse");
     }
 }
+
+#[test]
+fn own_swift_redacts_header_emails_and_rejects_secrets_with_manifest_counts() {
+    let s = scratch("sanitize");
+    let code = s.join("Code");
+    let gusset = code.join("devtools/gusset");
+    init(&gusset, "https://github.com/bharathvbcr/gusset.git");
+    write(
+        &gusset,
+        "Sources/Header.swift",
+        "// Author: alice@example.com, tel +1 (415) 555-1234\n@MainActor\nstruct Header { let v = 1 }\n",
+    );
+    write(
+        &gusset,
+        "Sources/Secret.swift",
+        "let token = \"sk-ant-api03-1234567890abcdef\"\n",
+    );
+    commit(&gusset);
+
+    let manifest = s.join("own-repos.json");
+    let o = run(
+        BIN,
+        &[
+            "own-repos",
+            "--code-root",
+            code.to_str().unwrap(),
+            "--out",
+            manifest.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let out = s.join("pool");
+    let o = run(
+        BIN,
+        &[
+            "own-swift",
+            "--manifest",
+            manifest.to_str().unwrap(),
+            "--out-dir",
+            out.to_str().unwrap(),
+        ],
+    );
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+
+    let pool_text = fs::read_to_string(out.join("pool.jsonl")).unwrap();
+    let recs: Vec<Value> = pool_text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(recs.len(), 1);
+    let src = recs[0]["source"].as_str().unwrap();
+    assert!(src.contains("[EMAIL]") && !src.contains("alice@example.com"));
+    assert!(src.contains("[PHONE]") && !src.contains("415"));
+    assert!(src.contains("@MainActor"));
+
+    let m = read_json(&out.join("manifest.json"));
+    assert_eq!(m["totals"]["refusals"]["secret_like"], 1);
+    assert_eq!(m["totals"]["sanitization"]["redacted_rows"], 1);
+    assert_eq!(m["totals"]["sanitization"]["emails_redacted"], 1);
+    assert_eq!(m["totals"]["sanitization"]["phones_redacted"], 1);
+    assert_eq!(
+        m["totals"]["sanitization"]["rejected_by_reason"]["secret_like"],
+        1
+    );
+}

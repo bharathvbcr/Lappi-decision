@@ -34,8 +34,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use qd_lang::LangId;
 use serde_json::{Value, json};
 
+use crate::code_sanitize::{self, SanitizeCounts};
 use crate::convert::{self, Acc, Config, PoolFacts, Row, Tally, Views};
 use crate::convert_licence::{self, Verdict};
 use crate::decisions::{self, Gold};
@@ -214,6 +216,8 @@ pub struct Func {
     pub query: String,
     pub code: String,
     pub licence: String,
+    pub emails_redacted: usize,
+    pub phones_redacted: usize,
 }
 
 /// What one row of a CSN view is: an admitted function, or the reason it is refused.
@@ -251,6 +255,10 @@ pub fn csn_func(
     if collapse(&code).contains(&probe) {
         return Err("docstring_not_stripped".into());
     }
+    let query_san =
+        code_sanitize::sanitize_prose_or_diff(&query).map_err(|r| r.key().to_owned())?;
+    let code_san = code_sanitize::sanitize_code(&code, LangId::parse(lang), Some(path))
+        .map_err(|r| r.key().to_owned())?;
     let id = sha256_hex(url.as_bytes())[..16].to_owned();
     Ok((
         repo.to_owned(),
@@ -259,9 +267,11 @@ pub fn csn_func(
             id,
             lang,
             path: path.to_owned(),
-            query,
-            code,
+            query: query_san.text,
+            code: code_san.text,
             licence,
+            emails_redacted: code_san.emails_redacted,
+            phones_redacted: code_san.phones_redacted,
         },
         masked,
     ))
@@ -350,6 +360,7 @@ pub fn build_csn(
     let (cache, cache_sha) = read_cache(cache_path, pin)?;
     decisions::record_input(&mut digests, "csn_licence_cache".to_owned(), cache_sha);
     let mut functions = Tally::default();
+    let mut sanitization = SanitizeCounts::default();
     let mut masked = 0usize;
     let mut repos: BTreeMap<String, Vec<Func>> = BTreeMap::new();
     let mut reservoir_dropped = 0usize;
@@ -358,9 +369,26 @@ pub fn build_csn(
         let got = convert::read_view(views.train_rows(CSN, &file)?, |_, r| {
             functions.offered += 1;
             match csn_func(cfg.seed, lang, &cache, &r) {
-                Err(reason) => functions.refuse(&reason),
+                Err(reason) => {
+                    if matches!(
+                        reason.as_str(),
+                        "secret_like"
+                            | "nul_byte"
+                            | "parse_failed"
+                            | "unsupported_language_pii"
+                            | "residual_pii"
+                    ) {
+                        *sanitization.rejected.entry(reason.clone()).or_default() += 1;
+                    }
+                    functions.refuse(&reason);
+                }
                 Ok((repo, f, m)) => {
                     functions.kept += 1;
+                    if f.emails_redacted > 0 || f.phones_redacted > 0 {
+                        sanitization.redacted_rows += 1;
+                        sanitization.emails_redacted += f.emails_redacted as u64;
+                        sanitization.phones_redacted += f.phones_redacted as u64;
+                    }
                     masked += usize::from(m > 0);
                     let v = repos.entry(format!("{lang}:{repo}")).or_default();
                     v.push(f);
@@ -431,6 +459,7 @@ pub fn build_csn(
             "functions_without_negatives": no_negatives,
             "repositories_with_admitted_functions": n_repos,
             "queries_with_own_name_masked": masked,
+            "sanitization": sanitization.to_json(),
         }),
         id_checks: json!({"state": "not_applicable",
             "reason": "CodeSearchNet's train/test/validation split is by repository upstream; text \
@@ -491,10 +520,12 @@ pub fn swe_verdict(
     if !seen.insert(id.to_owned()) {
         return Err("duplicate_instance_id".into());
     }
-    match convert_licence::gate(convert::opt_str(r, "license_name"))? {
-        Verdict::Admitted(l) => Ok(l),
-        Verdict::Pending(l) => Err(format!("licence_pending_not_for_code:{l}")),
-    }
+    let licence = match convert_licence::gate(convert::opt_str(r, "license_name"))? {
+        Verdict::Admitted(l) => l,
+        Verdict::Pending(l) => return Err(format!("licence_pending_not_for_code:{l}")),
+    };
+    code_sanitize::screen_json_value(r).map_err(|reason| reason.key().to_owned())?;
+    Ok(licence)
 }
 
 /// SWE-rebench's row filter: `DIR/{rows.jsonl, counts.json}`.
@@ -703,6 +734,8 @@ mod tests {
             query: query.into(),
             code: format!("def {id}(): pass"),
             licence: "mit".into(),
+            emails_redacted: 0,
+            phones_redacted: 0,
         }
     }
 
@@ -771,6 +804,52 @@ mod tests {
             swe_verdict(&row("a__b-4", json!("BSD License")), &excluded, &mut seen)
                 .unwrap_err()
                 .starts_with("licence_needs_human_call")
+        );
+        // Secret and residual PII screening on SWE-rebench rows.
+        let secret_row = json!({
+            "instance_id": "a__b-5",
+            "license_name": "MIT License",
+            "patch": "+TOKEN = 'ghp_1234567890abcdef1234'\n"
+        });
+        assert_eq!(
+            swe_verdict(&secret_row, &excluded, &mut seen).unwrap_err(),
+            "secret_like"
+        );
+        let pii_row = json!({
+            "instance_id": "a__b-6",
+            "license_name": "MIT License",
+            "problem_statement": "Email alice@example.com for details"
+        });
+        assert_eq!(
+            swe_verdict(&pii_row, &excluded, &mut seen).unwrap_err(),
+            "residual_pii"
+        );
+    }
+
+    #[test]
+    fn csn_func_redacts_comment_emails_and_rejects_secrets() {
+        let with_email = "def area(self, w, h):\n        \"\"\"\n        Compute the area of a rectangle from width and height.\n        \"\"\"\n        # author: alice@example.com\n        return w * h";
+        let doc = "Compute the area of a rectangle from width and height.";
+        let (_, f, _) = csn_func(
+            1,
+            "python",
+            &cache(),
+            &py_row("ok/repo", "Shape.area", with_email, doc),
+        )
+        .unwrap();
+        assert!(f.code.contains("# author: [EMAIL]"), "{}", f.code);
+        assert_eq!(f.emails_redacted, 1);
+
+        let with_secret = "def area(self, w, h):\n        \"\"\"\n        Compute the area of a rectangle from width and height.\n        \"\"\"\n        key = 'sk-ant-api03-1234567890abcdef'\n        return w * h";
+        assert_eq!(
+            csn_func(
+                1,
+                "python",
+                &cache(),
+                &py_row("ok/repo", "Shape.area", with_secret, doc),
+            )
+            .unwrap_err(),
+            "secret_like"
         );
     }
 }

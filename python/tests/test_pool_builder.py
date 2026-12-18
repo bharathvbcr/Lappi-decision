@@ -15,7 +15,10 @@ from qd_data.pool_builder import (
     build_pool,
     write_pool,
 )
+from qd_data.sanitize import SanitizerUnavailable
 from qd_train.tristate import NotRun, Ran
+
+pytestmark = pytest.mark.usefixtures("qd_prep")
 
 #: ``language_from_path`` moved here from ``crates/qd-mutate/src/pool.rs`` (which re-exports
 #: it) so the serving runtime can read it without the grammars.
@@ -273,3 +276,42 @@ def test_the_summary_of_a_capped_build_shows_it_did_not_complete(tmp_path: Path)
     tree(tmp_path, {f"f{i}.py": "def f():\n    return 1\n" for i in range(5)})
     report = build_pool(tmp_path, repo="r", licence=MIT, max_files=2)
     assert "capped sample" in report.summary()
+
+
+def test_build_pool_redacts_pii_in_comments_and_rejects_secrets(tmp_path: Path):
+    tree(
+        tmp_path,
+        {
+            "ok.swift": (
+                "// Copyright 2026 Jane <jane@example.com> tel +1 (415) 555-1234\n"
+                "@MainActor\n"
+                "struct ViewModel { let x = 1 }\n"
+            ),
+            "secret.py": "TOKEN = 'sk-proj-1234567890abcdef'\n",
+            "broken.py": "def broken(:\n    # a@b.com\n",
+        },
+    )
+    report = build_pool(tmp_path, repo="r", licence=MIT)
+    assert [r.path for r in report.records] == ["ok.swift"]
+    rec = report.records[0]
+    assert "[EMAIL]" in rec.source and "jane@example.com" not in rec.source
+    assert "[PHONE]" in rec.source and "415" not in rec.source
+    assert "@MainActor" in rec.source
+    assert report.redacted_files == 1
+    assert report.emails_redacted == 1
+    assert report.phones_redacted == 1
+    assert report.skipped["sanitize:secret_like"] == 1
+    assert report.skipped["sanitize:parse_failed"] == 1
+
+
+def test_build_pool_fails_when_qd_prep_binary_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    tree(tmp_path, {"a.py": "def f():\n    return 1\n"})
+    monkeypatch.delenv("QD_PREP_BIN", raising=False)
+    with pytest.raises(SanitizerUnavailable, match="QD_PREP_BIN is unset"):
+        build_pool(tmp_path, repo="r", licence=MIT)
+
+    monkeypatch.setenv("QD_PREP_BIN", "/nonexistent/qd-prep")
+    with pytest.raises(SanitizerUnavailable, match="not an absolute path to an executable"):
+        build_pool(tmp_path, repo="r", licence=MIT)

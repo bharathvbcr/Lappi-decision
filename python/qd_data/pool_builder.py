@@ -38,6 +38,7 @@ from typing import Any, Final
 from qd_train.tristate import NotRun, Ran, TriState
 
 from .licences import DEFAULT_LICENCE_CONFIG, LicenceConfig, admit_licence
+from .sanitize import SanitizeItem, prep_binary, sanitize_batch
 
 __all__ = [
     "MAX_SOURCE_BYTES",
@@ -140,6 +141,9 @@ class PoolBuildReport:
     status: TriState = field(default_factory=lambda: NotRun(reason="build_pool did not run"))
     licence_id: str = ""
     obligations: tuple[str, ...] = ()
+    redacted_files: int = 0
+    emails_redacted: int = 0
+    phones_redacted: int = 0
 
     def coverage(self) -> str:
         """``selected/seen``. The pair, never the first number alone."""
@@ -193,7 +197,10 @@ def build_pool(
     if not root.is_dir():
         raise NotADirectoryError(f"pool root {root} is not a directory")
 
-    records: list[PoolRecord] = []
+    # Fail closed before emitting any record if the Rust sanitizer binary is unavailable.
+    binary = prep_binary()
+
+    candidates: list[tuple[str, str]] = []
     skipped: Counter[str] = Counter()
     seen = 0
     capped = False
@@ -223,11 +230,31 @@ def build_pool(
             skipped["empty"] += 1
             continue
 
-        records.append(PoolRecord(id=f"{repo}:{rel}", repo=repo, path=rel, source=source))
+        candidates.append((rel, source))
 
-        if max_files is not None and len(records) >= max_files:
+        if max_files is not None and len(candidates) >= max_files:
             capped = True
             break
+
+    batch_items = [
+        SanitizeItem(id=f"{repo}:{rel}", path=rel, source=source) for rel, source in candidates
+    ]
+    sanitized = sanitize_batch(batch_items, binary=binary)
+
+    records: list[PoolRecord] = []
+    redacted_files = 0
+    emails_redacted = 0
+    phones_redacted = 0
+    for (rel, _raw), res in zip(candidates, sanitized, strict=True):
+        if not res.ok:
+            skipped[f"sanitize:{res.reason}"] += 1
+            continue
+        assert res.source is not None
+        if res.emails_redacted > 0 or res.phones_redacted > 0:
+            redacted_files += 1
+            emails_redacted += res.emails_redacted
+            phones_redacted += res.phones_redacted
+        records.append(PoolRecord(id=f"{repo}:{rel}", repo=repo, path=rel, source=res.source))
 
     if capped:
         status: TriState = NotRun(
@@ -260,6 +287,9 @@ def build_pool(
         status=status,
         licence_id=policy.licence_id,
         obligations=tuple(policy.obligations),
+        redacted_files=redacted_files,
+        emails_redacted=emails_redacted,
+        phones_redacted=phones_redacted,
     )
 
 

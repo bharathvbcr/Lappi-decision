@@ -15,14 +15,23 @@ path = "src/lib.rs"
 name = "qd-prep"
 path = "src/main.rs"
 
-# Nothing beyond what the workspace already declares, and nothing that links C: BLAKE2b is
-# written out here (RFC 7693) because no blake2 crate is in [workspace.dependencies], and the
-# threads are std::thread::scope. The binary is cross-built for the aarch64 box, which has no
-# Rust toolchain, so every dependency added here is one more thing that has to cross-compile.
+# Nothing beyond what the workspace already declares: BLAKE2b is written out here (RFC 7693)
+# because no blake2 crate is in [workspace.dependencies], and the threads are std::thread::scope.
+# The binary is cross-built for the aarch64 box, which has no Rust toolchain; linking the
+# workspace-pinned tree-sitter C grammars for AST-aware PII redaction (`code_sanitize`) requires
+# C cross-compilation support (e.g. aarch64 C compiler in the cross-build sysroot).
 # serde_json (pure Rust, already in the lock) parses the decision sources for `decisions`.
 [dependencies]
 clap.workspace = true
 serde_json.workspace = true
+# Workspace-pinned tree-sitter grammars (no new third-party dependencies) for AST-aware comment
+# and string-literal PII redaction in `code_sanitize`.
+tree-sitter.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-typescript.workspace = true
+tree-sitter-swift.workspace = true
 # A workspace crate (no C, serde only), not a new dependency: `natural-bugs` admits a file by
 # the one owner of the path-to-language map, as the runtime's admission check does.
 qd-lang = { path = "../qd-lang" }

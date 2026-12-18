@@ -46,6 +46,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::code_sanitize::{self, SanitizeCounts};
 use crate::decisions::{self, Candidate, Gold};
 use crate::gitcli::{self, GitError};
 use crate::natural_bugs;
@@ -332,6 +333,7 @@ struct Tally {
     drops_agent: usize,
     drops_human: usize,
     other_types: BTreeMap<String, usize>,
+    sanitization: SanitizeCounts,
 }
 
 impl Tally {
@@ -368,6 +370,7 @@ pub fn candidates_capped(
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut per_repo = serde_json::Map::new();
     let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut total_sanitization = SanitizeCounts::default();
     for t in &view.train {
         let mut tally = Tally::default();
         let mut eligible: Vec<(String, Option<String>, String, usize, bool)> = Vec::new();
@@ -422,10 +425,17 @@ pub fn candidates_capped(
                 tally.drop("empty_diff", agent);
                 continue;
             }
-            if qd_runtime::caller_record::secret_like_prefix(&context).is_some() {
-                tally.drop("secret_like", agent);
-                continue;
-            }
+            let context = match code_sanitize::sanitize_prose_or_diff(&context) {
+                Ok(s) => {
+                    tally.sanitization.record_ok(&s);
+                    s.text
+                }
+                Err(reason) => {
+                    tally.sanitization.record_reject(reason);
+                    tally.drop(reason.key(), agent);
+                    continue;
+                }
+            };
             if crate::pyunicode::check_assigned(&context).is_err() {
                 tally.drop("unassigned_code_point", agent);
                 continue;
@@ -475,6 +485,7 @@ pub fn candidates_capped(
                 return Err(format!("more than {MAX_ROWS} rows; refusing"));
             }
         }
+        total_sanitization.add(&tally.sanitization);
         per_repo.insert(
             t.repo.clone(),
             json!({
@@ -483,6 +494,7 @@ pub fn candidates_capped(
                 "dropped": tally.drops, "dropped_agent_authored": tally.drops_agent,
                 "dropped_human_authored": tally.drops_human,
                 "prefixes_outside_known_types": tally.other_types,
+                "sanitization": tally.sanitization.to_json(),
             }),
         );
     }
@@ -494,7 +506,8 @@ pub fn candidates_capped(
         "heldout_repos_not_read": view.heldout,
         "refused_producers": REFUSED_PRODUCERS,
         "heldout_blob_ids_checked": heldout_blobs.len(),
-        "secret_screen": "qd_runtime::caller_record::secret_like_prefix over every diff",
+        "secret_screen": "qd_prep::code_sanitize::sanitize_prose_or_diff (secret_like_prefix + residual PII) over every diff",
+        "sanitization": total_sanitization.to_json(),
     });
     Ok((out, report))
 }

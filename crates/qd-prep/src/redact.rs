@@ -138,7 +138,7 @@ fn dot_token(chars: &[char], i: usize) -> Option<usize> {
 }
 
 /// The email spans of `chars` as `(start, end)`, in order and disjoint.
-fn email_spans(chars: &[char]) -> Vec<(usize, usize)> {
+pub(crate) fn email_spans(chars: &[char]) -> Vec<(usize, usize)> {
     let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut floor = 0usize;
     let mut i = 0usize;
@@ -189,7 +189,7 @@ fn email_spans(chars: &[char]) -> Vec<(usize, usize)> {
 }
 
 /// The value of a decimal digit in the scripts postings use, or `None`.
-fn digit(c: char) -> Option<u32> {
+pub(crate) fn digit(c: char) -> Option<u32> {
     let cp = u32::from(c);
     for zero in [0x30u32, 0xff10, 0x660, 0x6f0, 0x966] {
         if (zero..zero + 10).contains(&cp) {
@@ -212,7 +212,7 @@ const PHONE_KEYWORDS: [&str; 10] = [
 ];
 
 /// A keyword as a whole word in the 20 characters before `start` ("context" is not "text").
-fn keyword_before(chars: &[char], start: usize) -> bool {
+pub(crate) fn keyword_before(chars: &[char], start: usize) -> bool {
     let from = start.saturating_sub(20);
     let before: String = chars[from..start].iter().collect::<String>().to_lowercase();
     before
@@ -278,7 +278,7 @@ fn is_phone(chars: &[char], start: usize, run: &[char]) -> bool {
 /// The phone-number spans of `chars`. Candidates start at a digit, `+` or `(`, are not preceded
 /// by an alphanumeric (`abc123456789` is an identifier), end on a digit or `)`, and are not
 /// followed by one.
-fn phone_spans(chars: &[char]) -> Vec<(usize, usize)> {
+pub(crate) fn phone_spans(chars: &[char]) -> Vec<(usize, usize)> {
     let mut spans = Vec::new();
     let mut i = 0usize;
     while i < chars.len() {
@@ -438,7 +438,7 @@ fn redact_names(text: &str) -> (String, usize) {
     (out, count)
 }
 
-fn replace_spans(chars: &[char], spans: &[(usize, usize)], placeholder: &str) -> String {
+pub(crate) fn replace_spans(chars: &[char], spans: &[(usize, usize)], placeholder: &str) -> String {
     let mut out = String::with_capacity(chars.len());
     let mut at = 0usize;
     for (s, e) in spans {

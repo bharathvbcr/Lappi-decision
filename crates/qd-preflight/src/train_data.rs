@@ -37,6 +37,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use qd_prep::blake2b::Keyed;
+use qd_prep::code_sanitize;
 use qd_prep::decisions::{Candidate, Gold, TargetSet};
 use qd_prep::exact_short::{ShortTargets, word_count};
 use qd_prep::heldout::refuse_training_input;
@@ -777,6 +778,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
         manifest_target.as_deref(),
         exception.as_ref(),
     ));
+    tiers.push(tier_secret_pii_screen(examples.as_deref(), &text_why));
 
     let exact_ran = tiers[3].state.did_run();
     let mut coverage = Coverage {
@@ -817,6 +819,53 @@ pub fn check(inputs: &Inputs) -> Verdict {
         overall,
         target_sha256,
     }
+}
+
+/// Sixth tier: screen every example row for credentials (`SECRET_PREFIXES`) and unredacted PII
+/// (emails and phone numbers), with a planted-positive self-check so a broken scanner reports
+/// `NOT_RUN` instead of a false pass.
+fn tier_secret_pii_screen(examples: Option<&[pool::ExampleText]>, why: &str) -> Tier {
+    let name = "secret_pii_screen";
+    let Some(examples) = examples else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let secret_planted = code_sanitize::screen_text("token = sk-ant-planted000000000000");
+    let email_planted = code_sanitize::screen_text("contact planted@example.com");
+    let phone_planted = code_sanitize::screen_text("call +1 (415) 555-1234");
+    let clean_control = code_sanitize::screen_text("@MainActor\n@dataclass\nfn clean() {}\n");
+    if secret_planted != Some("secret")
+        || email_planted != Some("email")
+        || phone_planted != Some("phone")
+        || clean_control.is_some()
+    {
+        return Tier::not_run(
+            name,
+            format!(
+                "positive control failed: secret={secret_planted:?} email={email_planted:?} \
+                 phone={phone_planted:?} clean={clean_control:?}"
+            ),
+        );
+    }
+
+    let mut hit_ids: Vec<String> = Vec::new();
+    let mut by_kind: BTreeMap<&'static str, u64> = BTreeMap::new();
+    for e in examples {
+        if let Some(kind) = code_sanitize::screen_text(&e.text) {
+            *by_kind.entry(kind).or_default() += 1;
+            hit_ids.push(e.id.clone());
+        }
+    }
+    Tier::ran(
+        name,
+        hit_ids.len() as u64,
+        hit_ids,
+        format!(
+            "{} of {} train rows carry a secret or residual PII; by kind {}; positive control passed",
+            by_kind.values().sum::<u64>(),
+            examples.len(),
+            json!(by_kind)
+        ),
+    )
 }
 
 fn not_run_verdict(reason: String) -> Verdict {
@@ -1135,5 +1184,95 @@ mod tests {
             clinc_digest(" set a timer ").expect("digest"),
             "eb804189f137d467"
         );
+    }
+
+    #[test]
+    fn secret_pii_screen_fails_on_planted_secret() {
+        let dir = tmp("secret-hit");
+        let ex = write_examples(
+            &dir,
+            &[
+                ("r1", "x/y", "fam.a", "clean training example text"),
+                (
+                    "r2",
+                    "x/y",
+                    "fam.a",
+                    "const KEY = \"sk-ant-api03-1234567890abcdef\";",
+                ),
+            ],
+        );
+        let v = check(&inputs(ex, write_targets(&dir)));
+        assert_eq!(v.exit_code(), EXIT_FAILED);
+        let t = tier(&v, "secret_pii_screen");
+        assert_eq!(t.hits, 1);
+        assert_eq!(t.sample_ids, vec!["r2".to_owned()]);
+    }
+
+    #[test]
+    fn secret_pii_screen_fails_on_residual_email_or_phone() {
+        let dir = tmp("pii-hit");
+        let ex = write_examples(
+            &dir,
+            &[
+                (
+                    "r1",
+                    "x/y",
+                    "fam.a",
+                    "// contact alice@example.com\nfn f() {}",
+                ),
+                ("r2", "x/y", "fam.a", "// call +1 (415) 555-1234\nfn g() {}"),
+            ],
+        );
+        let v = check(&inputs(ex, write_targets(&dir)));
+        assert_eq!(v.exit_code(), EXIT_FAILED);
+        let t = tier(&v, "secret_pii_screen");
+        assert_eq!(t.hits, 2);
+        assert_eq!(t.sample_ids, vec!["r1".to_owned(), "r2".to_owned()]);
+    }
+
+    #[test]
+    fn secret_pii_screen_passes_on_sanitized_code_with_decorators() {
+        let dir = tmp("sanitized-pass");
+        let ex = write_examples(
+            &dir,
+            &[
+                (
+                    "r1",
+                    "x/y",
+                    "fam.a",
+                    "// Author: [EMAIL]\n@MainActor\nstruct Store { let count = 1000000000 }\n",
+                ),
+                (
+                    "r2",
+                    "x/y",
+                    "fam.a",
+                    "# Tel: [PHONE]\n@dataclass\nclass Item:\n    x: int = 1\n",
+                ),
+            ],
+        );
+        let v = check(&inputs(ex, write_targets(&dir)));
+        assert!(v.overall.is_pass(), "{:?}", v.overall);
+        assert_eq!(tier(&v, "secret_pii_screen").hits, 0);
+        assert!(tier(&v, "secret_pii_screen").state.is_pass());
+    }
+
+    #[test]
+    fn secret_pii_screen_is_not_run_when_text_is_absent() {
+        let dir = tmp("pii-not-run");
+        let set = dir.join("shards").join("train");
+        fs::create_dir_all(&set).expect("set");
+        fs::write(set.join("header.json"), r#"{"data_snapshot_hash": "abc"}"#).expect("header");
+        let pool_dir = dir.join("data").join("pool");
+        fs::create_dir_all(&pool_dir).expect("pool");
+        fs::write(
+            pool_dir.join("train.json"),
+            json!({"data_snapshot_hash": "abc", "n_rows": 1, "entries": [
+                {"row_id": "pool:1", "source_id": "x/y", "family_id": "fam.a"}]})
+            .to_string(),
+        )
+        .expect("manifest");
+        let v = check(&inputs(set, write_targets(&dir)));
+        assert!(!tier(&v, "secret_pii_screen").state.did_run());
+        assert_eq!(v.exit_code(), EXIT_NOT_RUN);
     }
 }

@@ -181,7 +181,7 @@ def test_tokenizer_pipeline_commitpackft_rows_keep_a_row_whole(tmp_path, sep):
 
 
 @pytest.mark.parametrize("sep", STRING_SAFE, ids=_sep_id)
-def test_build_commitpackft_pool_keeps_a_row_whole(tmp_path, sep):
+def test_build_commitpackft_pool_keeps_a_row_whole(tmp_path, sep, qd_prep):
     import build_commitpackft_pool as bcp
 
     _write_rows(tmp_path / "src/python.jsonl", [_commitpackft_row(i, sep) for i in range(3)])

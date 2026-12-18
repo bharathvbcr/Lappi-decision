@@ -845,6 +845,12 @@ dependencies = [
  "qd-lang",
  "qd-runtime",
  "serde_json",
+ "tree-sitter",
+ "tree-sitter-go",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-swift",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

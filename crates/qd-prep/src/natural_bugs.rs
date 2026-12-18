@@ -53,6 +53,7 @@ use std::path::{Path, PathBuf};
 use qd_lang::{DEFECT_CLASS_POOL_LANGUAGES, LangId, language_from_path};
 use serde_json::{Value, json};
 
+use crate::code_sanitize::{self, SanitizeCounts};
 use crate::gitcli::{self, GitError, is_full_sha};
 use crate::heldout::check_held_out_path;
 use crate::own_repos::{self, civil_from_days, days_from_civil, split_of, utc_now};
@@ -700,6 +701,7 @@ struct Counts {
     single_statement_before_cutoff: usize,
     reasons_after_cutoff: BTreeMap<&'static str, usize>,
     reasons_before_cutoff: BTreeMap<&'static str, usize>,
+    sanitization: SanitizeCounts,
 }
 
 impl Counts {
@@ -716,6 +718,7 @@ impl Counts {
             "single_statement_fixes_before_cutoff_not_emitted": self.single_statement_before_cutoff,
             "fix_like_after_cutoff_excluded_by_reason": self.reasons_after_cutoff,
             "fix_like_before_cutoff_excluded_by_reason": self.reasons_before_cutoff,
+            "sanitization": self.sanitization.to_json(),
         })
     }
 
@@ -735,6 +738,7 @@ impl Counts {
         for (k, v) in &o.reasons_before_cutoff {
             *self.reasons_before_cutoff.entry(*k).or_default() += v;
         }
+        self.sanitization.add(&o.sanitization);
     }
 }
 
@@ -808,8 +812,56 @@ fn mine_repo(
             // Read to be counted, never emitted: the date rule is what keeps it out.
             (Outcome::Selected(_), false) => c.single_statement_before_cutoff += 1,
             (Outcome::Selected(fix), true) => {
-                c.selected += 1;
                 let subject = commit.message.lines().next().unwrap_or("").to_string();
+                let pre_san = match code_sanitize::sanitize_code(
+                    &fix.pre_content,
+                    Some(fix.language),
+                    Some(&fix.path),
+                ) {
+                    Ok(s) => s,
+                    Err(reason) => {
+                        c.sanitization.record_reject(reason);
+                        *c.reasons_after_cutoff.entry(reason.key()).or_default() += 1;
+                        continue;
+                    }
+                };
+                let post_san = match code_sanitize::sanitize_code(
+                    &fix.post_content,
+                    Some(fix.language),
+                    Some(&fix.path),
+                ) {
+                    Ok(s) => s,
+                    Err(reason) => {
+                        c.sanitization.record_reject(reason);
+                        *c.reasons_after_cutoff.entry(reason.key()).or_default() += 1;
+                        continue;
+                    }
+                };
+                if let Err(reason) = code_sanitize::sanitize_prose_or_diff(&subject) {
+                    c.sanitization.record_reject(reason);
+                    *c.reasons_after_cutoff.entry(reason.key()).or_default() += 1;
+                    continue;
+                }
+                let combined_emails = pre_san.emails_redacted + post_san.emails_redacted;
+                let combined_phones = pre_san.phones_redacted + post_san.phones_redacted;
+                if combined_emails > 0 || combined_phones > 0 {
+                    c.sanitization.redacted_rows += 1;
+                    c.sanitization.emails_redacted += combined_emails as u64;
+                    c.sanitization.phones_redacted += combined_phones as u64;
+                }
+                let pre_content = pre_san.text;
+                let post_content = post_san.text;
+                let removed = usize::try_from(fix.line_pre.saturating_sub(1))
+                    .ok()
+                    .and_then(|idx| pre_content.split('\n').nth(idx))
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+                    .unwrap_or(fix.removed);
+                let added = usize::try_from(fix.line_post.saturating_sub(1))
+                    .ok()
+                    .and_then(|idx| post_content.split('\n').nth(idx))
+                    .map(|l| l.strip_suffix('\r').unwrap_or(l).to_owned())
+                    .unwrap_or(fix.added);
+                c.selected += 1;
                 let row = json!({
                     "id": format!("{}@{}", held.slug, commit.sha),
                     "repo": held.repo,
@@ -823,17 +875,17 @@ fn mine_repo(
                     "language_in_defect_class_pool": DEFECT_CLASS_POOL_LANGUAGES.contains(&fix.language),
                     "pre_blob": fix.pre_blob,
                     "post_blob": fix.post_blob,
-                    "pre_content": fix.pre_content,
-                    "post_content": fix.post_content,
+                    "pre_content": pre_content,
+                    "post_content": post_content,
                     "changed_line_pre": fix.line_pre,
                     "changed_line_post": fix.line_post,
-                    "removed_text": fix.removed,
-                    "added_text": fix.added,
+                    "removed_text": removed,
+                    "added_text": added,
                     "subject": subject,
                     "fix_words": fix_words(&commit.message),
                     "agent_coauthor_trailer": !agents.is_empty(),
                     "agent_trailer_names": agents,
-                    "pre_last_line_whitespace_only": last_line_is_whitespace_only(&fix.pre_content),
+                    "pre_last_line_whitespace_only": last_line_is_whitespace_only(&pre_content),
                     "label": {"kind": "span", "pre_line": fix.line_pre, "post_line": fix.line_post},
                     "mutation_class": Value::Null,
                     "mutation_class_note": "[U] a natural bug has no mutation class; the span is the label",

@@ -52,7 +52,7 @@ def test_build_commitpackft_pool_refuses_a_record_file_beside_clean_ones(tmp_pat
         build_commitpackft_pool.build(src, tmp_path / "out/pool.jsonl", max_records=None)
 
 
-def test_build_commitpackft_pool_still_reads_a_clean_source(tmp_path):
+def test_build_commitpackft_pool_still_reads_a_clean_source(tmp_path, qd_prep):
     src = tmp_path / "data/pool/commitpackft"
     src.mkdir(parents=True)
     (src / "python.jsonl").write_text('{"not":"a commit"}\n', encoding="utf-8")
