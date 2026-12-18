@@ -1727,3 +1727,286 @@ fn v2_pairs_run_admits_five_slot_teacher_and_retriage_rows_and_emits_domain_fit_
     );
     fx.remove();
 }
+
+#[test]
+fn val_refused_by_first_description_door_exports_as_excluded_door_kind() {
+    let dir = scratch("val-first-door-export");
+    std::fs::create_dir_all(dir.join("heldout")).unwrap();
+    let salt = job_split::load_freeze(&real_freeze()).unwrap().salt;
+    let company_in = |bucket: u8| {
+        (0..5000)
+            .map(|i| format!("valdoorco-{i}"))
+            .find(|c| job_split::employer_bucket(&salt, c) == bucket)
+            .unwrap()
+    };
+    let (train_co, val_co) = (company_in(2), company_in(1));
+    let ev = |key: &str, co: &str, day: &str, body: &str| {
+        let mut e: Value = serde_json::from_str(&event(
+            key,
+            &format!("{day}T12:00:00Z"),
+            Some(body),
+            json!({}),
+        ))
+        .unwrap();
+        e["posting"]["company"] = json!(co);
+        e.to_string()
+    };
+    let val_owner_text = words("valpostsnapowner", 20);
+    let mut snapshot_lines = vec![
+        ev("tr", &train_co, "2026-10-25", &words("trclean", 20)),
+        ev("va-clean", &val_co, "2026-10-25", &words("vaclean", 20)),
+        ev("va-late-owner", &val_co, "2026-10-25", &val_owner_text),
+        ev(
+            "va-near-owner",
+            &val_co,
+            "2026-10-25",
+            &format!("{val_owner_text} extra words"),
+        ),
+    ];
+    for i in 0..28 {
+        snapshot_lines.push(ev(
+            &format!("owner{i}"),
+            &train_co,
+            "2026-10-25",
+            &words(&format!("vown{i}"), 20),
+        ));
+    }
+    snapshot_lines.push(String::new());
+    let snapshot_text = snapshot_lines.join("\n");
+    let snapshot = dir.join("snapshot.jsonl");
+    std::fs::write(&snapshot, &snapshot_text).unwrap();
+    let freeze = freeze_with(snapshot_text.as_bytes(), 32, &dir);
+
+    let mut label_rows: Vec<String> = (0..28)
+        .map(|i| {
+            json!({"key": format!("owner{i}"), "labeled_at": "2026-11-01T00:00:00Z",
+                   "text_sha256": sha256_hex(words(&format!("vown{i}"), 20).as_bytes())})
+            .to_string()
+        })
+        .collect();
+    label_rows.push(
+        json!({"key": "va-late-owner", "labeled_at": "2026-11-11T00:00:00Z",
+               "text_sha256": sha256_hex(val_owner_text.as_bytes())})
+        .to_string(),
+    );
+    let labels = dir.join("labels.jsonl");
+    std::fs::write(&labels, label_rows.join("\n")).unwrap();
+
+    let split_dir = dir.join("heldout").join("split");
+    run_split(&SplitInputs {
+        snapshot: &snapshot,
+        freeze: &freeze,
+        labels: &labels,
+        out_dir: &split_dir,
+        dedupe_mode: job_split::DedupeMode::ExactBoilerplateAware,
+    })
+    .unwrap();
+    let e = exports(&split_dir);
+    assert_eq!(e["va-clean"], "val");
+    assert_eq!(e["va-late-owner"], "excluded:door_held_out_key");
+    assert_eq!(
+        e["va-near-owner"],
+        "excluded:door_near_duplicate_of_held_out"
+    );
+    let report: Value = serde_json::from_str(&read(&split_dir.join("report.json"))).unwrap();
+    assert_eq!(report["first_description_door"]["val_admitted"], 1);
+    assert_eq!(
+        report["first_description_door"]["val_refused"]["held_out_key"],
+        1
+    );
+    assert_eq!(
+        report["first_description_door"]["val_refused"]["near_duplicate_of_held_out"],
+        1
+    );
+    assert_eq!(report["version_door"]["val:door_held_out_key"], 1);
+    assert_eq!(report["version_door"]["val:door_near_duplicate"], 1);
+    make_writable(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn job_pairs_run_normalizes_employer_variants_and_uses_freeze_time_cutoff() {
+    let dir = scratch("known-employer-cutoff");
+    std::fs::create_dir_all(dir.join("heldout")).unwrap();
+    let salt = job_split::load_freeze(&real_freeze()).unwrap().salt;
+    // Find a base employer name in a train bucket (neither 0 nor 1) so both variants stay out of
+    // test_employer and land in train (before cutoff) / test_time (on or after cutoff).
+    let base_co = (0..5000)
+        .map(|i| format!("AcmeBase{i}"))
+        .find(|c| {
+            let b = job_split::employer_bucket(&salt, c);
+            b != 0 && b != 1
+        })
+        .unwrap();
+    let variant_early = format!("{base_co}, Inc.");
+    let variant_late = format!("  {}  LLC ", base_co.to_uppercase());
+    assert_eq!(
+        job_split::employer_bucket(&salt, &variant_early),
+        job_split::employer_bucket(&salt, &variant_late)
+    );
+    let new_co = (0..5000)
+        .map(|i| format!("BrandNewCo{i}"))
+        .find(|c| {
+            let b = job_split::employer_bucket(&salt, c);
+            b != 0 && b != 1
+        })
+        .unwrap();
+
+    let ev = |key: &str, co: &str, day: &str, body: &str| {
+        let mut e: Value = serde_json::from_str(&event(
+            key,
+            &format!("{day}T12:00:00Z"),
+            Some(body),
+            d1_ann(json!({})),
+        ))
+        .unwrap();
+        e["posting"]["company"] = json!(co);
+        e.to_string()
+    };
+
+    // Custom cutoff 2026-11-06 (NOT the hardcoded 2026-11-03):
+    // - early-variant is first seen on 2026-11-04 (after 2026-11-03, before 2026-11-06), so it
+    //   only enters `known` when job_pairs::run reads freeze.time_cutoff rather than "2026-11-03".
+    // - late-variant is first seen on 2026-11-07 (test_time) with a legal-suffix variant of the
+    //   same employer -> must be stratified as `known_employer`.
+    // - late-new is first seen on 2026-11-07 with an unseen employer -> `new_employer`.
+    let early_text = words("earlyvariant", 20);
+    let late_text = words("latevariant", 20);
+    let new_text = words("latenewco", 20);
+    let mut snapshot_lines = vec![
+        ev("early-variant", &variant_early, "2026-11-04", &early_text),
+        ev("late-variant", &variant_late, "2026-11-07", &late_text),
+        ev("late-new", &new_co, "2026-11-07", &new_text),
+    ];
+    let owner_co = (0..5000)
+        .map(|i| format!("OwnerOnlyCo{i}"))
+        .find(|c| {
+            let b = job_split::employer_bucket(&salt, c);
+            b != 0 && b != 1
+        })
+        .unwrap();
+    for i in 0..28 {
+        snapshot_lines.push(ev(
+            &format!("owner{i}"),
+            &owner_co,
+            "2026-10-25",
+            &words(&format!("kown{i}"), 20),
+        ));
+    }
+    snapshot_lines.push(String::new());
+    let snapshot_text = snapshot_lines.join("\n");
+    let snapshot = dir.join("snapshot.jsonl");
+    std::fs::write(&snapshot, &snapshot_text).unwrap();
+
+    // Build freeze file with custom test_time cutoff 2026-11-06.
+    let mut freeze_doc: Value =
+        serde_json::from_str(&std::fs::read_to_string(real_freeze()).unwrap()).unwrap();
+    freeze_doc["snapshot"]["sha256"] = json!(sha256_hex(snapshot_text.as_bytes()));
+    freeze_doc["snapshot"]["lines"] = json!(snapshot_text.bytes().filter(|&b| b == b'\n').count());
+    freeze_doc["unit"]["counts_at_freeze"]["postings"] = json!(31);
+    for rule in freeze_doc["splits"]["rules_in_precedence_order"]
+        .as_array_mut()
+        .unwrap()
+    {
+        if rule["split"].as_str() == Some("test_time") {
+            rule["rule"] = json!("first_seen >= 2026-11-06 (custom cutoff for test)");
+        }
+    }
+    let freeze = dir.join("freeze.json");
+    std::fs::write(&freeze, freeze_doc.to_string()).unwrap();
+
+    let label_rows: Vec<String> = (0..28)
+        .map(|i| {
+            json!({"key": format!("owner{i}"), "labeled_at": "2026-11-01T00:00:00Z",
+                   "text_sha256": sha256_hex(words(&format!("kown{i}"), 20).as_bytes())})
+            .to_string()
+        })
+        .collect();
+    let labels = dir.join("labels.jsonl");
+    std::fs::write(&labels, label_rows.join("\n")).unwrap();
+
+    let fixture_doc = json!({"families": SLOTS.iter().map(|s| json!({"slot": {"name": s,
+        "options": options()[*s].iter().map(|o| json!({"value": o})).collect::<Vec<_>>()}}))
+        .collect::<Vec<_>>()});
+    let jd_fixture = dir.join("fixture.json");
+    std::fs::write(&jd_fixture, fixture_doc.to_string()).unwrap();
+    let mut b = bindings();
+    b.jd_fixture_sha256 = sha256_hex(fixture_doc.to_string().as_bytes());
+    let prereg = dir.join("j1.json");
+    std::fs::write(
+        &prereg,
+        json!({"format": "lappi-job-preregistration.v1",
+               "amendment_2026_11_11_j2_admission": {},
+               "bindings": {"jd_fixture_sha256": b.jd_fixture_sha256,
+                            "jd_prompt_hash": b.jd_prompt_hash,
+                            "kbmatch_fixture_sha256": b.kb_fixture_sha256,
+                            "kbmatch_prompt_hash": b.kb_prompt_hash,
+                            "kb_digest_sha256": b.kb_digest_sha256}})
+        .to_string(),
+    )
+    .unwrap();
+    let answered = |v: &str| json!({"reading": "answered", "value": v});
+    let teacher_rows = [
+        store_row(
+            &b,
+            "late-variant",
+            SONNET,
+            "2026-11-09T21:20:00Z",
+            &sha256_hex(late_text.as_bytes()),
+            json!({"role_fit": answered("strong_fit")}),
+        ),
+        store_row(
+            &b,
+            "late-new",
+            SONNET,
+            "2026-11-09T21:20:00Z",
+            &sha256_hex(new_text.as_bytes()),
+            json!({"role_fit": answered("strong_fit")}),
+        ),
+    ];
+    let teacher = dir.join("teacher.jsonl");
+    std::fs::write(&teacher, teacher_rows.join("\n")).unwrap();
+    let retriage = dir.join("retriage.jsonl");
+    std::fs::write(&retriage, "").unwrap();
+    let (batches, _) = batches_for_test(&dir);
+    let b1 = dir.join("b1-keys.txt");
+    std::fs::write(&b1, "late-variant\nlate-new\n").unwrap();
+
+    let split_dir = dir.join("heldout").join("split");
+    run_split(&SplitInputs {
+        snapshot: &snapshot,
+        freeze: &freeze,
+        labels: &labels,
+        out_dir: &split_dir,
+        dedupe_mode: job_split::DedupeMode::ExactBoilerplateAware,
+    })
+    .unwrap();
+    let out = dir.join("pairs");
+    let held = dir.join("heldout").join("pairs");
+    run(&Inputs {
+        snapshot: &snapshot,
+        freeze: &freeze,
+        prereg: &prereg,
+        jd_fixture: &jd_fixture,
+        teacher_store: &teacher,
+        retriage_store: &retriage,
+        split_dir: &split_dir,
+        batches: &batches,
+        b1_keys: &b1,
+        out_dir: &out,
+        heldout_out_dir: &held,
+    })
+    .unwrap();
+
+    let test_rows: HashMap<String, Value> = read(&held.join("test_time.jsonl"))
+        .lines()
+        .map(|l| {
+            let v: Value = serde_json::from_str(l).unwrap();
+            (v["posting_key"].as_str().unwrap().to_owned(), v)
+        })
+        .collect();
+    assert_eq!(test_rows["late-variant"]["stratum"], "known_employer");
+    assert_eq!(test_rows["late-new"]["stratum"], "new_employer");
+    make_writable(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
