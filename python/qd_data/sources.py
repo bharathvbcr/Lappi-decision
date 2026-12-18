@@ -71,9 +71,26 @@ PINNED_SPLIT_KEY: Final[str] = "pinned_split"
 BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
     "cais/mmlu": ("dev", "test"),
     "clinc/clinc_oos": ("test",),
+    "openai/openai_humaneval": ("test",),
+    "google-research-datasets/mbpp": ("test",),
+    "bigcode/bigcodebench": ("test",),
+    "livecodebench/code_generation_lite": ("test",),
+    "meta-llama/CyberSecEval": ("test",),
+    "Virtue-AI-HUB/SecCodePLT": ("test",),
+    "uiuc-kang-lab/cve-bench": ("test",),
 }
 #: The target-set name prefix of each source in :data:`BENCHMARK_TARGET_SPLITS`.
-BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {"cais/mmlu": "mmlu", "clinc/clinc_oos": "clinc"}
+BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {
+    "cais/mmlu": "mmlu",
+    "clinc/clinc_oos": "clinc",
+    "openai/openai_humaneval": "humaneval",
+    "google-research-datasets/mbpp": "mbpp",
+    "bigcode/bigcodebench": "bigcodebench",
+    "livecodebench/code_generation_lite": "livecodebench",
+    "meta-llama/CyberSecEval": "cyberseceval",
+    "Virtue-AI-HUB/SecCodePLT": "seccodeplt",
+    "uiuc-kang-lab/cve-bench": "cvebench",
+}
 
 #: The human's own repositories under ``/Users/bharath/Code`` (a remote naming github owner
 #: ``bharathvbcr``), the source of v5's own-prose noul rows. Rows from it are

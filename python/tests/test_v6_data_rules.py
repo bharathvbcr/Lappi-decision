@@ -232,6 +232,11 @@ def _stubbed_run(
     between the census and the first write."""
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     monkeypatch.setattr(
+        pipeline,
+        "exclusions_then_contrast",
+        lambda split_report, **_: pipeline.PostSplit(split_report, None, (), None, None),
+    )
+    monkeypatch.setattr(
         pipeline, "census", lambda rows, **_: _census({CSQA_FAMILY: 7}) if rows else _census({})
     )
 

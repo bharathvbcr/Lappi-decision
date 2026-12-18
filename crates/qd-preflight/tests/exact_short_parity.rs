@@ -15,16 +15,19 @@ const TARGETS: [&str; 3] = [
     "the quick brown fox jumps over the lazy dog and then runs far away into the forest",
 ];
 
-/// (row id, source text, a short target is the whole text of it).
-const CASES: [(&str, &str, bool); 8] = [
+/// (row id, source text, expected exact_short hit: whole-text or qualifying embedded line).
+const CASES: [(&str, &str, bool); 9] = [
     ("c1", "THANK  you", true),
     ("c2", "thank you.", true),
     ("c3", "please thank you", false),
+    // "thank you" is only 2 tokens (< EMBEDDED_MIN_TOKENS), so not promoted as embedded.
     ("c4", "a longer row\nthank you\nmore text", false),
     ("c5", "set a timer", true),
     ("c6", "set a timer now", false),
     ("c7", "thanks", false),
     ("c8", "unrelated words only", false),
+    // "set a timer" is 3 tokens and 11 chars (>= threshold), so enforced as an embedded hit.
+    ("c9", "prefix line\nSet a Timer!\nsuffix line", true),
 ];
 
 fn s(out: &mut Vec<u8>, v: &str) {

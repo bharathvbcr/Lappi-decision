@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::containment;
 use crate::decisions::{self, Candidate, Gold, TargetSet};
+use crate::exact_short::ShortTargets;
 use crate::sha256::sha256_hex;
 
 /// Every `--target NAME=FILE` set, read as `{"id", "text"}` JSONL and checked against the
@@ -200,9 +201,9 @@ pub fn scan<'c>(
         targets,
     );
     let mut request = containment::parse(&request_bytes)?;
-    // The pool builders keep the n-gram rule (their manifests and candidates are pinned to it);
-    // the exact-short tier is the LoRA-2B train set's (owner ruling 2026-10-19).
-    request.exact_short = false;
+    // Enforce exact-short matching alongside n-gram containment in pool builders so short
+    // benchmark targets cannot leak into training pools.
+    request.exact_short = true;
     let found = request.scan(threads)?;
     let mut hit: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for p in &found.pairs {
@@ -281,7 +282,7 @@ fn positive_control(
             std::slice::from_ref(set),
         );
         let mut request = containment::parse(&bytes)?;
-        request.exact_short = false;
+        request.exact_short = true;
         let found = request.scan(threads)?;
         let mut hit: BTreeSet<&str> = BTreeSet::new();
         for p in &found.pairs {
@@ -294,6 +295,40 @@ fn positive_control(
         // Set 0 is the planted copies, set 1 the target set.
         let checkable = found.sets[1].indexed;
         let too_short = found.sets[1].too_short;
+        let shorts = ShortTargets::build(
+            request.sets[1]
+                .iter()
+                .enumerate()
+                .map(|(i, r)| (i, r.text)),
+            ngram_n as usize,
+        );
+        let all_short_keys: BTreeSet<&str> = shorts
+            .iter()
+            .flat_map(|(_, row_indices)| row_indices.iter().copied())
+            .map(|i| request.sets[1][i].key)
+            .collect();
+        let short_checkable_keys: BTreeSet<&str> = shorts
+            .qualifying_embedded_iter()
+            .flat_map(|(_, row_indices)| row_indices.iter().copied())
+            .map(|i| request.sets[1][i].key)
+            .collect();
+        let short_checkable = short_checkable_keys.len();
+        let short_excluded = short_checkable_keys
+            .iter()
+            .filter(|k| hit.contains(*k))
+            .count();
+        let ngram_checkable_keys: BTreeSet<&str> = request.sets[1]
+            .iter()
+            .filter(|r| {
+                !all_short_keys.contains(r.key)
+                    && crate::exact_short::word_count(r.text) >= ngram_n as usize
+            })
+            .map(|r| r.key)
+            .collect();
+        let ngram_excluded = ngram_checkable_keys
+            .iter()
+            .filter(|k| hit.contains(*k))
+            .count();
         if checkable == 0 {
             return Err(format!(
                 "target set {name}: none of its {} rows has {ngram_n} words, so no candidate can \
@@ -302,25 +337,41 @@ fn positive_control(
                 rows.len()
             ));
         }
-        // A too-short row's copy cannot hit; any other miss is a scan that cannot match.
-        if hit.len() != checkable {
-            let not_hit: Vec<&str> = request.sets[1]
+        if short_excluded != short_checkable {
+            let missed_short: Vec<&str> = short_checkable_keys
                 .iter()
-                .map(|r| r.key)
+                .copied()
                 .filter(|k| !hit.contains(k))
                 .take(CONTROL_MISSES_NAMED)
                 .collect();
             return Err(format!(
-                "target set {name}: {} of {checkable} checkable rows' planted copy was not \
-                 excluded by its own row (n {ngram_n}, threshold {threshold}); rows not hit \
-                 (too-short ones included), first {CONTROL_MISSES_NAMED}: {not_hit:?}",
-                checkable.saturating_sub(hit.len())
+                "target set {name}: {} of {short_checkable} planted short target(s) were not \
+                 excluded by their own row (exact-short positive control); first \
+                 {CONTROL_MISSES_NAMED}: {missed_short:?}",
+                short_checkable - short_excluded
+            ));
+        }
+        // Every n-gram checkable row must be excluded by its own planted copy.
+        if ngram_excluded != ngram_checkable_keys.len() {
+            let not_hit: Vec<&str> = ngram_checkable_keys
+                .iter()
+                .copied()
+                .filter(|k| !hit.contains(k))
+                .take(CONTROL_MISSES_NAMED)
+                .collect();
+            return Err(format!(
+                "target set {name}: {} of {} checkable rows' planted copy was not \
+                 excluded by its own row (n {ngram_n}, threshold {threshold}); rows not hit, \
+                 first {CONTROL_MISSES_NAMED}: {not_hit:?}",
+                ngram_checkable_keys.len() - ngram_excluded,
+                ngram_checkable_keys.len(),
             ));
         }
         out.insert(
             name.clone(),
             json!({"state": "passed", "planted": rows.len(), "checkable": checkable,
-                   "too_short": too_short, "excluded": hit.len()}),
+                   "too_short": too_short, "short_checkable": short_checkable,
+                   "short_excluded": short_excluded, "excluded": hit.len()}),
         );
     }
     Ok(Value::Object(out))
@@ -572,8 +623,43 @@ mod tests {
         assert_eq!(
             s.report["positive_control"]["t"],
             json!({"state": "passed", "planted": 2, "checkable": 1, "too_short": 1,
-                   "excluded": 1})
+                   "short_checkable": 1, "short_excluded": 1, "excluded": 2})
         );
+    }
+
+    #[test]
+    fn pool_decontaminate_excludes_candidate_matching_short_target() {
+        let rows = vec![
+            cand(
+                "short-leak",
+                "Set a timer for TEN minutes!",
+                Gold::Option(0),
+                "train",
+            ),
+            cand(
+                "clean",
+                "an entirely unrelated sentence about compilers and parsers and grammars here",
+                Gold::Option(1),
+                "val",
+            ),
+        ];
+        let targets: Vec<TargetSet> = vec![(
+            "t".to_owned(),
+            vec![
+                (
+                    "t-long".to_owned(),
+                    "the quick brown fox jumps over the lazy dog near the river bank today"
+                        .to_owned(),
+                ),
+                ("t-short".to_owned(), "Set a timer for ten minutes".to_owned()),
+            ],
+        )];
+        let s = decontaminate(8, 0.5, &json!({}), "rows", &rows, &targets, 1).unwrap();
+        let ids: Vec<&str> = s.clean.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["clean"]);
+        assert_eq!(s.report["excluded_total"], 1);
+        assert_eq!(s.report["positive_control"]["t"]["short_checkable"], 1);
+        assert_eq!(s.report["positive_control"]["t"]["short_excluded"], 1);
     }
 
     #[test]

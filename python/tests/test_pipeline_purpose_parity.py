@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "python"))
 
 import real_tokenizer_pipeline as pipeline  # noqa: E402
+
 from qd_train.artifacts import SHARD_PURPOSES  # noqa: E402
 from qd_train.tristate import NotRun, Ran  # noqa: E402
 
@@ -100,3 +101,46 @@ def test_a_parity_build_records_r1_not_run_and_never_passed() -> None:
         assert isinstance(got, NotRun), got
         assert "purpose parity (Fable's ruling 3)" in got.reason
         assert json.dumps(share.to_json()) in got.reason, "what was measured stays recorded"
+
+
+def test_exclusions_then_contrast_fails_closed_for_train_and_allows_parity() -> None:
+    from qd_data.config import DataConfig
+    from qd_data.dedupe import dedupe
+    from qd_data.manifest import build_manifests
+    from qd_data.mixture import build_mixture
+    from qd_data.split import split
+    from qd_train.exclusions import ExclusionRefusal
+
+    cfg = DataConfig()
+    mixture = build_mixture({}, config=cfg)
+    dedupe_report = dedupe([], config=cfg)
+    empty = split(dedupe_report, config=cfg)
+    with pytest.raises(ExclusionRefusal, match="--exclude-identity-keys"):
+        pipeline.exclusions_then_contrast(
+            empty,
+            exclude_identity_keys=None,
+            corpus={},
+            defect_noul=None,
+            config=cfg,
+        )
+    post = pipeline.exclusions_then_contrast(
+        empty,
+        exclude_identity_keys=None,
+        corpus={},
+        defect_noul=None,
+        config=cfg,
+        purpose="parity",
+    )
+    assert post.report is empty and post.exclusions is None and post.excluded_rows == ()
+    # Bypassing exclusions for parity stamps the output manifest provenance as uncertified.
+    manifests = build_manifests(
+        config=cfg,
+        mixture=mixture,
+        dedupe_report=dedupe_report,
+        split_report=post.report,
+        provenance={
+            "certification": "uncertified",
+            "uncertified_reason": "exclusions bypassed for non-training purpose 'parity'",
+        },
+    )
+    assert manifests["train"].provenance["certification"] == "uncertified"

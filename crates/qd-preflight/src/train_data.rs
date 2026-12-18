@@ -617,7 +617,8 @@ fn tier_exact_short(
         );
     }
     // The control: each (bounded) distinct short target planted as the whole text of a synthetic
-    // example must be matched, or a zero here would say nothing about the train set.
+    // example must be matched, and each qualifying short target planted as one line inside a
+    // longer text must also be matched by `short.embedded`, or a zero here says nothing.
     let keys: Vec<&str> = short.iter().map(|(k, _)| k).collect();
     let planted: Vec<&str> = if keys.len() <= EXACT_CONTROL_MAX {
         keys
@@ -642,20 +643,44 @@ fn tier_exact_short(
             Embedded::default(),
         );
     }
+    let embedded_keys: Vec<&str> = short.qualifying_embedded_iter().map(|(k, _)| k).collect();
+    let embedded_planted: Vec<&str> = if embedded_keys.len() <= EXACT_CONTROL_MAX {
+        embedded_keys
+    } else {
+        (0..EXACT_CONTROL_MAX)
+            .map(|k| embedded_keys[k * embedded_keys.len() / EXACT_CONTROL_MAX])
+            .collect()
+    };
+    let missed_embedded: Vec<&&str> = embedded_planted
+        .iter()
+        .filter(|k| short.embedded(&format!("prefix context\n{k}\nsuffix context")).is_empty())
+        .take(SAMPLE_IDS)
+        .collect();
+    if !missed_embedded.is_empty() {
+        return (
+            Tier::not_run(
+                name,
+                format!(
+                    "positive control: planted embedded short targets were not matched, first \
+                     {missed_embedded:?}"
+                ),
+            ),
+            Embedded::default(),
+        );
+    }
     let mut hit_ids = Vec::new();
-    let mut targets_hit: BTreeSet<&str> = BTreeSet::new();
     let mut embedded = Embedded::default();
     let mut embedded_targets: BTreeSet<&str> = BTreeSet::new();
     for e in examples {
         if short.whole(&e.text).is_some() {
             hit_ids.push(e.id.clone());
-            targets_hit.insert(&e.id);
             continue;
         }
         let inside = short.embedded(&e.text);
         if !inside.is_empty() {
             embedded.rows += 1;
             embedded_targets.extend(inside);
+            hit_ids.push(e.id.clone());
         }
     }
     embedded.targets = embedded_targets.len() as u64;
@@ -665,14 +690,15 @@ fn tier_exact_short(
             hit_ids.len() as u64,
             hit_ids.clone(),
             format!(
-                "{} of {} train rows have a whole stripped text equal to a short target \
-                 (strip-v2 text, whole-text rule); positive control planted {} of {} distinct \
-                 short targets; residual, not hits: {} rows hold a short target ({} distinct) as \
-                 one line inside a longer text",
+                "{} of {} train rows matched a short target (whole-text or qualifying embedded \
+                 line); positive control planted {} of {} distinct short targets ({} embedded); \
+                 embedded hits: {} rows hold a qualifying short target ({} distinct) as one line \
+                 inside a longer text",
                 hit_ids.len(),
                 examples.len(),
                 planted.len(),
                 short.distinct(),
+                embedded_planted.len(),
                 embedded.rows,
                 embedded.targets
             ),
@@ -927,8 +953,8 @@ pub fn summary_lines(v: &Verdict) -> Vec<String> {
         c.targets, c.target_sets, c.ngram_scannable, c.short, c.no_words, c.unscanned
     ));
     out.push(format!(
-        "residual (not hits): {} train rows hold a short target ({} distinct) as one line inside \
-         a longer text; the exact tier matches a row's whole stripped text only",
+        "embedded short-target hits: {} train rows hold a qualifying short target ({} distinct) \
+         as one line inside a longer text (enforced by exact_short)",
         c.short_embedded_rows, c.short_embedded_targets
     ));
     if let TriState::NotRun { reason } = &v.overall {
@@ -1054,9 +1080,9 @@ mod tests {
         assert_eq!(tier(&v, "ngram").hits, 1);
     }
 
-    /// The 8-gram scan cannot see a target under 8 words; the exact tier must, on the WHOLE
-    /// stripped text of a row (owner ruling 2026-10-19). This one pins that a whole-text row is
-    /// still a hit; the next pins what stopped being one.
+    /// A whole-text short target (< 8 words) must fail preflight via the exact_short tier
+    /// (owner ruling 2026-10-19). Since pool::scan now also enables exact_short = true, both
+    /// tiers catch it and preflight fails.
     #[test]
     fn a_row_whose_whole_stripped_text_is_a_short_target_is_caught_by_the_exact_tier() {
         let dir = tmp("short");
@@ -1066,17 +1092,15 @@ mod tests {
         );
         let v = check(&inputs(ex, write_targets(&dir)));
         assert_eq!(v.exit_code(), EXIT_FAILED);
-        assert_eq!(tier(&v, "ngram").hits, 0, "the n-gram scan is blind to it");
         assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
+        assert_eq!(tier(&v, "exact_short").hits, 1);
         assert_eq!(v.coverage.short_embedded_rows, 0);
     }
 
-    /// The owner's ruling of 2026-10-19 (`human-ruling-2026-10-19.md`, "Strip, whole-text
-    /// match"): a short target equal to one line inside a longer text is NOT a hit. It is a
-    /// counted residual in the coverage output. The per-line rule this replaces called it a hit
-    /// (the test that stood here planted exactly this text and expected `EXIT_FAILED`).
+    /// Qualifying embedded short-target hits (>= 3 words, >= 10 normalised chars) inside a
+    /// longer training row are promoted from log-only residuals to enforced preflight failures.
     #[test]
-    fn a_short_target_inside_a_longer_text_is_a_counted_residual_not_a_hit() {
+    fn a_qualifying_short_target_inside_a_longer_text_fails_preflight() {
         let dir = tmp("embedded");
         let ex = write_bare_examples(
             &dir,
@@ -1098,11 +1122,12 @@ mod tests {
         let v = check(&inputs(ex, write_targets(&dir)));
         assert_eq!(
             tier(&v, "exact_short").hits,
-            0,
+            1,
             "{:?}",
             tier(&v, "exact_short").state
         );
-        assert_eq!(v.exit_code(), 0, "{:?}", v.overall);
+        assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
+        assert_eq!(v.exit_code(), EXIT_FAILED, "{:?}", v.overall);
         assert_eq!(v.coverage.short_embedded_rows, 1);
         assert_eq!(v.coverage.short_embedded_targets, 1);
         let json = v.to_json();
@@ -1110,8 +1135,40 @@ mod tests {
         assert!(
             summary_lines(&v)
                 .iter()
-                .any(|l| l.contains("residual (not hits): 1 train rows"))
+                .any(|l| l.contains("embedded short-target hits: 1 train rows"))
         );
+    }
+
+    #[test]
+    fn a_one_word_line_below_embedded_threshold_does_not_cause_false_positive() {
+        let dir = tmp("embedded-guard");
+        let targets_path = dir.join("targets.jsonl");
+        let rows = [
+            json!({"id": "t-long", "text": LONG}),
+            json!({"id": "t-one", "text": "yes"}),
+        ];
+        fs::write(
+            &targets_path,
+            rows.iter()
+                .map(Value::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+                + "\n",
+        )
+        .expect("targets");
+        let ex = write_bare_examples(
+            &dir,
+            &[(
+                "r1",
+                "x/y",
+                "fam.a",
+                "does this function return early\nyes\nmore unrelated words here",
+            )],
+        );
+        let v = check(&inputs(ex, targets_path));
+        assert_eq!(v.exit_code(), 0, "{:?}", v.overall);
+        assert_eq!(tier(&v, "exact_short").hits, 0);
+        assert_eq!(v.coverage.short_embedded_rows, 0);
     }
 
     #[test]
