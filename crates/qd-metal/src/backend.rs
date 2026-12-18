@@ -1087,7 +1087,7 @@ impl Worker {
         };
         let seq = u32::try_from(cont.len()).map_err(decode_failed)?;
         let keep = mode == DecodeMode::WriteBack;
-        let result = (|| -> Result<(Vec<f32>, Vec<f32>, Option<PrefixState>, [u8; 32])> {
+        let result = (|| -> Result<ContinuationOutput> {
             let mut out = self
                 .tower
                 .as_mut()
@@ -1249,7 +1249,7 @@ impl Worker {
                 "batched continuation of {seq} tokens has no in-range score row"
             )));
         };
-        let result = (|| -> Result<(Vec<f32>, Vec<f32>, usize, [u8; 32])> {
+        let result = (|| -> Result<BatchedContinuationOutput> {
             // Read-only: keep_state is batch 1, and `batchable` has already refused write-back.
             let model = &mut self
                 .tower
@@ -1447,6 +1447,12 @@ pub(crate) fn continuation_ids(
 /// Spawn the real [`Worker::serve`] loop with no GPU tower. Prefill stores `posting` in the field
 /// a GPU prefill fills from `final_hidden`. `pooled_features` and `score_job_slots` are the
 /// production methods: the worker handles `Job::Pooled` and `Job::ScoreChoices`.
+/// One continuation's letter logits, final hidden row, kept prefix state (write-back only) and
+/// state digest.
+type ContinuationOutput = (Vec<f32>, Vec<f32>, Option<PrefixState>, [u8; 32]);
+/// One batched continuation's letter logits, final hidden row, score row and state digest.
+type BatchedContinuationOutput = (Vec<f32>, Vec<f32>, usize, [u8; 32]);
+
 #[cfg(test)]
 pub(crate) fn start_choice_host(served: ServedChoices, posting: Vec<f32>) -> Result<MetalBackend> {
     if posting.is_empty() {

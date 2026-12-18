@@ -171,15 +171,15 @@ impl ModelConfig {
         }
 
         let rope = tc.get("rope_parameters");
-        if let Some(rope) = rope {
-            if let Some(rt) = rope.get("rope_type") {
-                require_eq(
-                    "rope_parameters.rope_type",
-                    rt.as_str(),
-                    Some("default"),
-                    "plain (text-only mRoPE) rotary",
-                )?;
-            }
+        if let Some(rope) = rope
+            && let Some(rt) = rope.get("rope_type")
+        {
+            require_eq(
+                "rope_parameters.rope_type",
+                rt.as_str(),
+                Some("default"),
+                "plain (text-only mRoPE) rotary",
+            )?;
         }
         if let Some(rt) = tc.get("rope_type") {
             require_eq("rope_type", rt.as_str(), Some("default"), "plain rotary")?;
