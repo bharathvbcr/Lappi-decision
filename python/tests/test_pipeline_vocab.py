@@ -40,9 +40,6 @@ def _run_kwargs(monkeypatch: pytest.MonkeyPatch, argv: list[str]) -> dict[str, A
         raise _Reached
 
     monkeypatch.setattr(pipeline, "run", run)
-    # These tests read how main() forwards its flags to run(). The exclusion-bundle refusal
-    # (PR #35) that main() applies first is tested in test_pipeline_decontam_sidecar.py.
-    monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
     with pytest.raises(_Reached):
         pipeline.main(argv)
     return got

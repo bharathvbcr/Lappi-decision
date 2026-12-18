@@ -3833,7 +3833,7 @@ def _example_text_for_sidecar(row: DataRow) -> str:
         parts: list[str] = []
         for slot in row.request.slots:
             prompt = rendered.prompt_for(slot.name)
-            parts.append(strip_template(slot_parts(prompt, family_id=row.family_id)))
+            parts.append(strip_template(slot_parts(prompt)))
         joined = "\n".join(p for p in parts if p)
         if joined:
             return joined
@@ -4007,16 +4007,8 @@ def run(
             "--replay-exclude needs --replay-shards: it removes rows from the replay slice, "
             "and without one there is nothing to remove them from"
         )
-    # A malformed argument is refused before the bundle check reads anything (PR #35 placed the
-    # bundle check first, which let a missing bundle mask an unknown vocab policy).
     if vocab not in VOCAB_POLICIES:
         raise SystemExit(f"vocab must be one of {VOCAB_POLICIES}, got {vocab!r}")
-    require_exclusion_bundle(
-        exclude_identity_keys=exclude_identity_keys,
-        purpose=purpose,
-        report_only_slice=report_only_slice,
-        v6_data_rules=v6_data_rules,
-    )
     exclude_keys = (
         read_replay_exclude(replay_exclude) if replay_exclude is not None else frozenset()
     )
@@ -4131,6 +4123,14 @@ def run(
             )
         config = dataclasses.replace(config, max_candidate_pairs=max_candidate_pairs)
     extra_metrics: dict[str, TriState] = {}
+    # The containment bundle (PR #35) is required after every argument check and before any
+    # work: placed first, its refusal masked the more specific refusal of a malformed call.
+    require_exclusion_bundle(
+        exclude_identity_keys=exclude_identity_keys,
+        purpose=purpose,
+        report_only_slice=report_only_slice,
+        v6_data_rules=v6_data_rules,
+    )
     resolved = resolve_rev(REPO, rev)
     containment = name_corpus(corpus_identity(
         rev=resolved, max_pairs=max_pairs, commitpackft=commitpackft, defect_class=defect_class,
@@ -5360,12 +5360,6 @@ def main(argv: list[str] | None = None) -> int:
             "--replay-exclude needs --replay-shards: it removes rows from the replay slice, "
             "and without one there is nothing to remove them from"
         )
-    require_exclusion_bundle(
-        exclude_identity_keys=args.exclude_identity_keys,
-        purpose=args.purpose,
-        report_only_slice=args.report_only_slice,
-        v6_data_rules=not args.legacy_v5_data_rules,
-    )
     # `--max-pairs` bounds what `base_sources` reads from history or samples from the
     # download. With neither in play it would determine nothing and still land in the
     # recipe, which feeds recipe_hash.
