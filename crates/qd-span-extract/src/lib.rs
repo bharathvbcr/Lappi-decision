@@ -40,8 +40,7 @@ pub mod tower;
 /// Refuse any checkpoint config outside the dense Qwen3.5 family before touching `ojas-qwen35`
 /// or Metal. Native Rust Metal span extraction supports only Qwen3.5 checkpoints.
 pub fn require_qwen35_config_file(config: &std::path::Path) -> Result<(), String> {
-    let text = std::fs::read_to_string(config)
-        .map_err(|e| format!("{}: {e}", config.display()))?;
+    let text = std::fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
     qd_export::layout::require_qwen35_config_json(&text)
         .map_err(|e| format!("{}: {}", config.display(), e.detail))
 }
