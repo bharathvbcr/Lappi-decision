@@ -635,7 +635,20 @@ pub struct Bindings {
     pub jd_prompt_hash: String,
     pub kb_fixture_sha256: String,
     pub kb_prompt_hash: String,
+    /// Optional compact-plus-focus `career.kb_match` prompt hash. When set in J1,
+    /// `read_store` admits only compact-plus-focus rows matching this hash and
+    /// never mixes them with full-digest rows.
+    pub kb_focused_prompt_hash: Option<String>,
     pub kb_digest_sha256: String,
+}
+
+impl Bindings {
+    /// The single active `career.kb_match` prompt hash admitted by this binding.
+    pub fn active_kb_prompt_hash(&self) -> &str {
+        self.kb_focused_prompt_hash
+            .as_deref()
+            .unwrap_or(&self.kb_prompt_hash)
+    }
 }
 
 /// The owner's ruling on a split's stop, as the pre-registration records it: the one split
@@ -712,13 +725,24 @@ pub fn load_bindings(path: &Path) -> Result<(Bindings, String, Option<StopRuling
             .map(str::to_owned)
             .ok_or_else(|| format!("--prereg has no 64-hex bindings.{k}"))
     };
+    let kb_focused_prompt_hash = match v["bindings"].get("kbmatch_focused_prompt_hash") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(get("kbmatch_focused_prompt_hash")?),
+    };
     let b = Bindings {
         jd_fixture_sha256: get("jd_fixture_sha256")?,
         jd_prompt_hash: get("jd_prompt_hash")?,
         kb_fixture_sha256: get("kbmatch_fixture_sha256")?,
         kb_prompt_hash: get("kbmatch_prompt_hash")?,
+        kb_focused_prompt_hash,
         kb_digest_sha256: get("kb_digest_sha256")?,
     };
+    if b.kb_focused_prompt_hash.as_deref() == Some(b.kb_prompt_hash.as_str()) {
+        return Err(
+            "--prereg bindings.kbmatch_focused_prompt_hash must differ from bindings.kbmatch_prompt_hash"
+                .into(),
+        );
+    }
     if b.kb_fixture_sha256 != KB_FIXTURE_SHA256 {
         return Err(format!(
             "--prereg binds kbmatch fixture {}; this exporter's options belong to {KB_FIXTURE_SHA256}",
@@ -815,15 +839,21 @@ pub fn read_store(
         }
         let at_micros = utc_micros(at).map_err(|e| format!("{name} line {}: {e}", i + 1))?;
         let (prompt, fixture) = if task == JD_TASK {
-            (&bindings.jd_prompt_hash, &bindings.jd_fixture_sha256)
+            (
+                bindings.jd_prompt_hash.as_str(),
+                bindings.jd_fixture_sha256.as_str(),
+            )
         } else {
-            (&bindings.kb_prompt_hash, &bindings.kb_fixture_sha256)
+            (
+                bindings.active_kb_prompt_hash(),
+                bindings.kb_fixture_sha256.as_str(),
+            )
         };
-        if field("prompt_hash") != prompt.as_str() {
+        if field("prompt_hash") != prompt {
             tally.add(&group, "prompt_hash_not_bound");
             continue;
         }
-        if field("fixture_sha") != fixture.as_str() {
+        if field("fixture_sha") != fixture {
             tally.add(&group, "fixture_sha_not_bound");
             continue;
         }
