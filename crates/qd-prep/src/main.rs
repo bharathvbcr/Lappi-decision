@@ -157,6 +157,9 @@ enum Command {
     /// Single-statement bug-fix commits from an own-repos manifest's held-out repositories:
     /// a held-out evaluation set, never training data.
     NaturalBugs(NaturalBugsIo),
+    /// Pre-registered Zenodo TSSB-3M natural-bug held-out builder (`qd_prep::tssb_heldout`);
+    /// output directory must carry a `heldout` path segment.
+    TssbHeldout(TssbHeldoutIo),
     /// Span sequences' line starts and gold projected onto token positions, as
     /// qd_train.shards._span_token_positions does before its decode check.
     Spancheck(Io),
@@ -690,6 +693,31 @@ struct VaniPoolIo {
 
 /// `qd-prep natural-bugs`' inputs. Every one is required; none has a default.
 #[derive(clap::Args, Debug)]
+struct TssbHeldoutIo {
+    /// Path to `tssb_data_3M.zip` (streamed `.jsonl.gz` members) or a plain `.jsonl` file.
+    #[arg(long)]
+    source: PathBuf,
+    /// `csn_licences.py`-style JSON map of project licences.
+    #[arg(long)]
+    licence_cache: PathBuf,
+    /// Optional newline-separated or JSON-array file of v6 train repo names/URLs to drop.
+    #[arg(long)]
+    train_repos: Option<PathBuf>,
+    /// Optional JSONL or plain-text file of v6 train texts for word 8-gram decontamination.
+    #[arg(long)]
+    train_texts: Option<PathBuf>,
+    /// Output directory; must carry a `heldout` path segment and must not already exist.
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// Pre-registered selection seed.
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_SEED)]
+    seed: u64,
+    /// Maximum surviving projects to keep.
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_LIMIT)]
+    limit: usize,
+}
+
+#[derive(clap::Args, Debug)]
 struct NaturalBugsIo {
     /// A `qd-prep own-repos` manifest.
     #[arg(long)]
@@ -927,6 +955,15 @@ fn main() -> ExitCode {
         Command::OwnRepos(io) => own_repos::run(&io.code_root, &io.out),
         Command::OwnSwift(io) => own_swift::run(&io.manifest, &io.out_dir),
         Command::NaturalBugs(io) => run_natural_bugs(io),
+        Command::TssbHeldout(io) => qd_prep::tssb_heldout::run(&qd_prep::tssb_heldout::Inputs {
+            source: &io.source,
+            licence_cache: &io.licence_cache,
+            train_repos: io.train_repos.as_deref(),
+            train_texts: io.train_texts.as_deref(),
+            out_dir: &io.out_dir,
+            seed: io.seed,
+            limit: io.limit,
+        }),
         Command::Spancheck(io) => run(io, spancheck::MAX_INPUT_BYTES, spancheck::run_spancheck),
         Command::Synth(io) => run_synth(io),
         Command::Convert(io) => run_convert(io),

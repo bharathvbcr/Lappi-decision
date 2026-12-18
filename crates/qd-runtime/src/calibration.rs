@@ -27,8 +27,19 @@ use serde::{Deserialize, Serialize};
 use crate::refusal::{BackendError, Refusal};
 use crate::schema::{MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind};
 
+/// Confidence band under optional dual thresholds (`t_low`, `t_high`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfidenceBand {
+    /// Calibrated winning probability is below `t_low`.
+    Low,
+    /// Calibrated winning probability falls in `[t_low, t_high)` — uncertain mid-band.
+    Uncertain,
+    /// Calibrated winning probability meets or exceeds `t_high` (or no dual thresholds are set).
+    High,
+}
+
 /// One fitted entry.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalibrationEntry {
     /// Temperature for the scaling step. `1.0` means the logits were already calibrated.
     pub temperature: f64,
@@ -37,9 +48,121 @@ pub struct CalibrationEntry {
     /// Below this margin the answer abstains. This is the runtime half of the abstain rule; the
     /// other half is the permuted second pass.
     pub noul_margin: f64,
+    /// Optional lower bound of a dual-threshold abstention band on calibrated winning probability
+    /// `p_cal`. Omitted from JSON when `None` so existing tables preserve their SHA-256 hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_low: Option<f64>,
+    /// Optional upper bound of a dual-threshold abstention band on calibrated winning probability
+    /// `p_cal`. Scores below `t_high` (including the uncertain band `[t_low, t_high)`) abstain.
+    /// Omitted from JSON when `None` so existing tables preserve their SHA-256 hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_high: Option<f64>,
+    /// Optional per-class calibrated probability (`p_cal`) operating thresholds, keyed by option
+    /// name (e.g. `"no_sponsorship"`) or stringified row index (e.g. `"1"`). Omitted from JSON
+    /// when empty so existing tables preserve their SHA-256 hash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub class_thresholds: BTreeMap<String, f64>,
 }
 
 impl CalibrationEntry {
+    /// Construct an entry with scalar temperature, conformal quantile, and margin only.
+    pub fn new(temperature: f64, conformal_quantile: f64, noul_margin: f64) -> Self {
+        Self {
+            temperature,
+            conformal_quantile,
+            noul_margin,
+            t_low: None,
+            t_high: None,
+            class_thresholds: BTreeMap::new(),
+        }
+    }
+
+    /// Attach dual-threshold abstention band cutoffs `(t_low, t_high)` on calibrated `p_cal`.
+    pub fn with_dual_thresholds(mut self, t_low: Option<f64>, t_high: Option<f64>) -> Self {
+        self.t_low = t_low;
+        self.t_high = t_high;
+        self
+    }
+
+    /// Attach a per-class `p_cal` operating threshold for a class name or row index string.
+    pub fn with_class_threshold(mut self, class: impl Into<String>, threshold: f64) -> Self {
+        self.class_thresholds.insert(class.into(), threshold);
+        self
+    }
+
+    /// Replace the per-class `p_cal` threshold map.
+    pub fn with_class_thresholds(mut self, thresholds: BTreeMap<String, f64>) -> Self {
+        self.class_thresholds = thresholds;
+        self
+    }
+
+    /// Look up the fitted per-class `p_cal` threshold for the winning class, checking the option
+    /// name first and falling back to the stringified row index.
+    pub fn class_threshold(&self, option_name: Option<&str>, row_index: usize) -> Option<f64> {
+        option_name
+            .and_then(|name| self.class_thresholds.get(name).copied())
+            .or_else(|| self.class_thresholds.get(&row_index.to_string()).copied())
+    }
+
+    /// Classify `p_cal` against the optional dual thresholds `(t_low, t_high)`.
+    pub fn classify_band(&self, p_cal: f64) -> ConfidenceBand {
+        match (self.t_low, self.t_high) {
+            (Some(lo), Some(hi)) => {
+                if p_cal < lo {
+                    ConfidenceBand::Low
+                } else if p_cal < hi {
+                    ConfidenceBand::Uncertain
+                } else {
+                    ConfidenceBand::High
+                }
+            }
+            (None, Some(hi)) => {
+                if p_cal < hi {
+                    ConfidenceBand::Uncertain
+                } else {
+                    ConfidenceBand::High
+                }
+            }
+            (Some(lo), None) => {
+                if p_cal < lo {
+                    ConfidenceBand::Low
+                } else {
+                    ConfidenceBand::High
+                }
+            }
+            (None, None) => ConfidenceBand::High,
+        }
+    }
+
+    /// Whether the runtime should abstain for a winning class with calibrated probability `p_cal`
+    /// and margin `margin`.
+    ///
+    /// Abstains when:
+    /// 1. `margin < self.noul_margin`, OR
+    /// 2. `p_cal` falls below the dual-threshold confidence band (`classify_band(p_cal) != High`), OR
+    /// 3. a per-class operating threshold exists for `(option_name, row_index)` and `p_cal < thr`
+    ///    (matching `qd-heads/src/metrics.rs::point`: answered iff `top1 == option && p_cal >= thr`).
+    pub fn should_abstain(
+        &self,
+        p_cal: f64,
+        margin: f64,
+        option_name: Option<&str>,
+        row_index: usize,
+    ) -> bool {
+        if margin < self.noul_margin {
+            return true;
+        }
+        if self.classify_band(p_cal) != ConfidenceBand::High {
+            return true;
+        }
+        if let Some(thr) = self.class_threshold(option_name, row_index)
+            && p_cal < thr
+        {
+            return true;
+        }
+        false
+    }
+
     fn validate(&self, key: &str) -> Result<(), String> {
         if !(self.temperature.is_finite() && self.temperature > 0.0) {
             return Err(format!("{key}: temperature must be finite and > 0"));
@@ -50,6 +173,31 @@ impl CalibrationEntry {
         }
         if !(self.noul_margin.is_finite() && (0.0..=1.0).contains(&self.noul_margin)) {
             return Err(format!("{key}: noul_margin must be in [0, 1]"));
+        }
+        if let Some(lo) = self.t_low
+            && !(lo.is_finite() && (0.0..=1.0).contains(&lo))
+        {
+            return Err(format!("{key}: t_low must be finite and in [0, 1]"));
+        }
+        if let Some(hi) = self.t_high
+            && !(hi.is_finite() && (0.0..=1.0).contains(&hi))
+        {
+            return Err(format!("{key}: t_high must be finite and in [0, 1]"));
+        }
+        if let (Some(lo), Some(hi)) = (self.t_low, self.t_high)
+            && lo > hi
+        {
+            return Err(format!("{key}: t_low ({lo}) must be <= t_high ({hi})"));
+        }
+        for (class_key, &thr) in &self.class_thresholds {
+            if class_key.is_empty() {
+                return Err(format!("{key}: class_thresholds contains an empty class key"));
+            }
+            if !(thr.is_finite() && (0.0..=1.0).contains(&thr)) {
+                return Err(format!(
+                    "{key}: class_thresholds[{class_key:?}] must be finite and in [0, 1]"
+                ));
+            }
         }
         Ok(())
     }
@@ -177,22 +325,12 @@ impl CalibrationTable {
         let hi = MAX_OPTIONS.max(MAX_BINS as usize);
         for named in lo..=hi {
             let rows = named + RESERVED_NOUL_ROWS;
-            let entry = CalibrationEntry {
-                temperature: 1.0,
-                // A set that would otherwise admit every row on a flat distribution is not a set;
-                // scaling the quantile with the row count keeps it informative at every k.
-                conformal_quantile: 0.5 / rows as f64,
-                noul_margin: 0.02,
-            };
+            let entry = CalibrationEntry::new(1.0, 0.5 / rows as f64, 0.02);
             table = table
-                .with_letters(SlotKind::Choice, rows, entry)
+                .with_letters(SlotKind::Choice, rows, entry.clone())
                 .with_letters(SlotKind::Score, rows, entry);
         }
-        table.with_span(CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.0,
-            noul_margin: 0.0,
-        })
+        table.with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
     }
 }
 
@@ -277,18 +415,14 @@ mod tests {
     use super::*;
 
     fn entry(temperature: f64) -> CalibrationEntry {
-        CalibrationEntry {
-            temperature,
-            conformal_quantile: 0.2,
-            noul_margin: 0.1,
-        }
+        CalibrationEntry::new(temperature, 0.2, 0.1)
     }
 
     #[test]
     fn role_fit_and_seniority_do_not_share_an_entry() {
         let shared = entry(9.0);
         let table = CalibrationTable::new("job")
-            .with_letters(SlotKind::Choice, 6, shared)
+            .with_letters(SlotKind::Choice, 6, shared.clone())
             .with_slot("role_fit", entry(1.5))
             .with_slot("seniority", entry(0.7));
         let role = table.lookup_named_slot("role_fit", 6).unwrap();

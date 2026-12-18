@@ -55,9 +55,11 @@ EVAL_ROW_KEYS: Final[frozenset[str]] = frozenset({"i", "slot", "ids", "k", "lett
 DEVICE: Final[str] = "mps"
 DTYPE: Final[str] = "bf16"
 #: Bounds: a rows file cannot exhaust memory before a refusal, and a forward cannot run unbounded.
+#: Raised from 2h/4h (7,200s/14,400s) to 16h/24h (57,600s/86,400s) so `test_time` runs to
+#: completion without hitting the 7,200s cap (HANDOFF/job-model-lora-quick2-2026-11-19.md).
 MAX_EVAL_ROWS: Final[int] = 100_000
-MAX_CAP_S: Final[float] = 4 * 3600.0
-DEFAULT_CAP_S: Final[float] = 2 * 3600.0
+MAX_CAP_S: Final[float] = 24 * 3600.0
+DEFAULT_CAP_S: Final[float] = 16 * 3600.0
 OUT_FILES: Final[tuple[str, ...]] = ("logits.f32", "index.json", "env.json")
 
 

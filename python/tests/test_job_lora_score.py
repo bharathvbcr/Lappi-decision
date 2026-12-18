@@ -297,3 +297,9 @@ def test_a_clean_path_is_refused_and_a_marked_one_passes():
     for clean in ("/tmp/x/quick2/val/rows", "/tmp/x/data/val"):
         with pytest.raises(sc.ScoreRefusal, match="not under a held-out path segment"):
             sc.require_held_out_path(Path(clean))
+
+
+def test_wall_clock_cap_raised_above_7200s_for_test_time():
+    assert sc.DEFAULT_CAP_S >= 57_600.0
+    assert sc.MAX_CAP_S >= sc.DEFAULT_CAP_S
+

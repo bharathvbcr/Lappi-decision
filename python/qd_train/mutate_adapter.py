@@ -87,6 +87,7 @@ __all__ = [
     "CLEAN",
     "CONTEXT_AFTER",
     "CONTEXT_DIFF",
+    "CONTEXT_DIFF_UNMARKED",
     "CONTEXT_SOURCES",
     "MUTATION_CLASSES",
     "ByteDecision",
@@ -109,6 +110,7 @@ __all__ = [
     "span_end_offset",
     "span_start_offset",
     "to_decision",
+    "unmarked_diff_context",
 ]
 
 #: ``MutationClass`` in ``crates/qd-mutate/src/ops.rs``, which carries
@@ -125,7 +127,15 @@ CLEAN: Final[str] = "clean"
 #: protocol measured twice and must not hash alike.
 CONTEXT_AFTER: Final[str] = "after"
 CONTEXT_DIFF: Final[str] = "diff"
-CONTEXT_SOURCES: Final[tuple[str, ...]] = (CONTEXT_AFTER, CONTEXT_DIFF)
+#: Unmarked hunk context: strips unified-diff ``@@`` headers, drops ``-`` lines, and removes
+#: leading ``+`` / `` `` markers from new-side lines so the span head cannot read ``+``
+#: diff-marker leakage (AUDIT/span-in-diff.md).
+CONTEXT_DIFF_UNMARKED: Final[str] = "diff_unmarked"
+CONTEXT_SOURCES: Final[tuple[str, ...]] = (
+    CONTEXT_AFTER,
+    CONTEXT_DIFF,
+    CONTEXT_DIFF_UNMARKED,
+)
 
 #: The question put to the choice slot. Bytes, because the model reads bytes.
 DEFAULT_QUESTION: Final[bytes] = b"What kind of change is this?"
@@ -189,6 +199,67 @@ class SpanOutsideDiff(ValueError):
 _HUNK_HEADER: Final[re.Pattern[bytes]] = re.compile(
     rb"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@"
 )
+
+
+def unmarked_diff_context(diff: bytes) -> tuple[bytes, dict[int, int]]:
+    """Render a unified diff as unmarked post-image hunk lines and map ``after_line -> offset``.
+
+    Removes the ``+`` diff-marker leakage documented in ``AUDIT/span-in-diff.md``:
+    - ``@@`` hunk headers set the new-side line counter and are omitted from the context.
+    - ``-`` lines (pre-image only) are omitted.
+    - ``+`` and `` `` lines have their 1-byte diff marker stripped and are emitted verbatim,
+      recording ``line_offsets[new_line] = offset`` in the unmarked output.
+
+    Raises :class:`EmptyDiffContext` on void diffs and :class:`MalformedExample` on malformed
+    hunk headers or lines outside a hunk.
+    """
+    if not diff.strip():
+        raise EmptyDiffContext("an empty diff represents no line of the post-image")
+
+    out_parts: list[bytes] = []
+    line_offsets: dict[int, int] = {}
+    out_offset = 0
+    raw_offset = 0
+    new_line: int | None = None
+    for line in diff.split(b"\n"):
+        width = len(line) + 1
+        lead = line[:1]
+        if lead == b"@":
+            header = _HUNK_HEADER.match(line)
+            if header is None:
+                raise MalformedExample(
+                    f"unparseable hunk header {line[:60]!r}"
+                )
+            new_line = int(header.group(1))
+        elif lead in (b"+", b" "):
+            if new_line is None:
+                raise MalformedExample(
+                    f"diff line {line[:60]!r} precedes any hunk header"
+                )
+            unmarked = line[1:] + b"\n"
+            line_offsets[new_line] = out_offset
+            out_parts.append(unmarked)
+            out_offset += len(unmarked)
+            new_line += 1
+        elif lead == b"-":
+            if new_line is None:
+                raise MalformedExample(
+                    f"diff line {line[:60]!r} precedes any hunk header"
+                )
+        elif not line:
+            if raw_offset < len(diff):
+                raise MalformedExample(
+                    "a blank line inside a unified diff is ambiguous; refusing"
+                )
+        else:
+            raise MalformedExample(
+                f"unexpected diff line prefix {lead!r} in {line[:60]!r}"
+            )
+        raw_offset += width
+
+    if not out_parts:
+        raise EmptyDiffContext("diff carried no post-image lines after stripping markers")
+    return b"".join(out_parts), line_offsets
 
 
 def diff_offset_of_after_line(diff: bytes, after_line: int) -> int:
@@ -694,7 +765,7 @@ def to_decision(
     # example: it hands the choice head the label, which it can read off the LENGTH of
     # its input without looking at a byte. Letting it through would make every diff-mode
     # number a measurement of the leak.
-    if context_source == CONTEXT_DIFF and is_void_diff(example.diff):
+    if context_source in (CONTEXT_DIFF, CONTEXT_DIFF_UNMARKED) and is_void_diff(example.diff):
         raise EmptyDiffContext(
             f"{example.example_id}: asked to encode the diff, but the row carries "
             f"{'none' if example.diff is None else 'an empty one'}. On this corpus an "
@@ -704,7 +775,14 @@ def to_decision(
             "needs the pool to carry the before-image -- rather than encoding a void."
         )
 
-    source = example.after if context_source == CONTEXT_AFTER else example.diff
+    unmarked_offsets: dict[int, int] | None = None
+    if context_source == CONTEXT_AFTER:
+        source = example.after
+    elif context_source == CONTEXT_DIFF_UNMARKED:
+        assert example.diff is not None
+        source, unmarked_offsets = unmarked_diff_context(example.diff)
+    else:
+        source = example.diff
     assert source is not None  # refused above when the diff is missing
     context = encode_context(source, max_bytes=max_context_bytes)
     dropped = len(source) - context.n_bytes_kept
@@ -714,16 +792,24 @@ def to_decision(
     # Span offsets are into `after`. Encoding the diff moves every byte, so without
     # `span_in_diff` the span head is given NOTHING rather than a pointer into the wrong
     # text -- a mislabelled span is worse than an absent one, and `clean` rows already
-    # travel this path with no span at all. With it, the two ends are resolved into the
-    # diff's own byte space first and everything downstream is unchanged: the same
-    # truncation check, the same `check_span`, the same two pointers.
+    # travel this path with no span at all. With it (or in `diff_unmarked` mode), the two
+    # ends are resolved into the context's own byte space first and everything downstream is
+    # unchanged: the same truncation check, the same `check_span`, the same two pointers.
     resolving_span = example.span is not None and (
-        context_source == CONTEXT_AFTER or span_in_diff
+        context_source in (CONTEXT_AFTER, CONTEXT_DIFF_UNMARKED) or span_in_diff
     )
     if resolving_span:
         assert example.span is not None  # the condition above
         if context_source == CONTEXT_DIFF:
             full_offset = diff_offset_of_after_line(source, example.span.start_line)
+        elif context_source == CONTEXT_DIFF_UNMARKED:
+            assert unmarked_offsets is not None
+            if example.span.start_line not in unmarked_offsets:
+                raise SpanOutsideDiff(
+                    f"{example.example_id}: start_line {example.span.start_line} is not "
+                    "represented in the unmarked diff context"
+                )
+            full_offset = unmarked_offsets[example.span.start_line]
         else:
             full_offset = span_start_offset(source, example.span)
         if full_offset < dropped:
@@ -740,6 +826,14 @@ def to_decision(
         # separately is what would catch that rather than hide it.
         if context_source == CONTEXT_DIFF:
             end_offset = diff_offset_of_after_line(source, example.span.end_line)
+        elif context_source == CONTEXT_DIFF_UNMARKED:
+            assert unmarked_offsets is not None
+            if example.span.end_line not in unmarked_offsets:
+                raise SpanOutsideDiff(
+                    f"{example.example_id}: end_line {example.span.end_line} is not "
+                    "represented in the unmarked diff context"
+                )
+            end_offset = unmarked_offsets[example.span.end_line]
         else:
             end_offset = span_end_offset(source, example.span)
         if end_offset < dropped:

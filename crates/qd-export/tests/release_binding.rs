@@ -32,17 +32,9 @@ fn fitted_table() -> CalibrationTable {
         .with_letters(
             SlotKind::Choice,
             5,
-            CalibrationEntry {
-                temperature: 1.37,
-                conformal_quantile: 0.11,
-                noul_margin: 0.03,
-            },
+            CalibrationEntry::new(1.37, 0.11, 0.03),
         )
-        .with_span(CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.0,
-            noul_margin: 0.0,
-        })
+        .with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
 }
 
 /// The prompt format a v5 checkpoint's source manifest states (`<avg>.manifest.json`

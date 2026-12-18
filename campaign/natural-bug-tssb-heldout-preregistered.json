@@ -33,6 +33,17 @@
     "path": "~/qd-campaign/v6-data-2026-10-06/heldout/natural-bugs/tssb-v1/",
     "rule": "rule 3: never read by a training process. The path carries a `heldout` segment; no train pool, shard or fit may name it."
   },
-  "builder": "a qd-prep subcommand (Rust, per the language policy), reading the zip's gzip members as a stream; the licence lookup reuses csn_licences.py's method as fetch tooling beside the data. It is not written yet.",
-  "scoring_protocol": "not fixed by this record. It is fixed by an amendment to this file, recorded before any model reads any selected row, naming: the rendering of a row into Lappi's defect task (context window, whether the diff or only the post-fix-reverted file is shown, so the answer is not marked by the diff itself: AUDIT/span-in-diff.md), the metric, the char-n-gram baseline it is compared with (teacher-plan.md:126), and the seeds."
+  "builder": "qd-prep tssb-heldout (crates/qd-prep/src/tssb_heldout.rs): streams the zip's .jsonl.gz members line by line, applies steps 1-6 in order, enforces a `heldout` output path segment via crates/qd-prep/src/heldout.rs (matching crates/qd-train/src/held_out.rs), and reads a csn_licences.py-format licence cache.",
+  "scoring_protocol": {
+    "amended": "2026-12-18, recorded before any model reads any selected TSSB-3M row.",
+    "rendering": "Render each row into Lappi's `code.defect_class` task using the post-fix-reverted (`before`) Python function/file context with NO `+`/`-` diff markers (AUDIT/span-in-diff.md; enforced by python/qd_train/mutate_adapter.py::CONTEXT_DIFF_UNMARKED and python/qd_train/span_null.py::assert_no_diff_marker_leakage).",
+    "metrics": [
+      "code.defect_class macro-F1 over sstub_pattern / defect classes",
+      "span exact-line F1 and containment recall on the buggy line(s) in `before`",
+      "calibrated ECE (15 bins) and selective-prediction precision/recall at operating thresholds"
+    ],
+    "baseline": "Char-n-gram linear baseline (`qd_train.baseline.CharNGramHasher` / `qd-prep linfit`, docs/teacher-plan.md:126) trained on the same mutation training split and evaluated on the identical unmarked `before` rendering.",
+    "seeds": [20261006, 20261007, 20261008],
+    "reporting_caveat": "Report alongside the pretraining-exposure caveat (commits predate 2022) and today's detected-licence caveat; report-only unless a separate promotion decision binds it."
+  }
 }

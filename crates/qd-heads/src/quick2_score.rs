@@ -68,9 +68,23 @@ pub const NOT_RUN_KIND: &str = "job-model-lora-quick2-heldout-not-run";
 /// The ruling behind the held-out departure: Fable's choice B under the owner's "Ask fable".
 pub const HELDOUT_RULING: &str =
     "AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md";
-/// The wall-clock cap the door passes for test_employer only: the pinned scorer's own maximum
-/// (`tools/job_lora_score.py` MAX_CAP_S). test_time's argv is unchanged.
+/// The wall-clock cap the door passes for test_employer only: 14,400 s. test_time's legacy argv
+/// omits `--wall-clock-cap-s` so it inherits `tools/job_lora_score.py`'s `DEFAULT_CAP_S` (now
+/// raised to 57,600 s / 16 h).
 pub const TEST_EMPLOYER_CAP_S: u64 = 14_400;
+/// Explicit wall-clock cap for `test_time` under the raised hygiene budget (16 h = 57,600 s,
+/// matching `tools/job_lora_score.py::DEFAULT_CAP_S`).
+pub const TEST_TIME_CAP_S: u64 = 57_600;
+
+/// Hygiene wall-clock cap per held-out set: `test_employer` gets [`TEST_EMPLOYER_CAP_S`] and
+/// `test_time` gets [`TEST_TIME_CAP_S`] (up from the old 7,200 s default cap that timed out).
+pub fn heldout_cap_hygiene(set: &str) -> Option<u64> {
+    match set {
+        "test_employer" => Some(TEST_EMPLOYER_CAP_S),
+        "test_time" => Some(TEST_TIME_CAP_S),
+        _ => None,
+    }
+}
 pub const SEEDS: [u64; 3] = [0, 1, 2];
 pub const EPOCHS: [u64; 3] = [1, 2, 3];
 /// A held-out read whose forward died twice is not made a third time: the arm is val-only.

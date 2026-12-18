@@ -42,17 +42,9 @@ fn ensemble_table() -> CalibrationTable {
         .with_letters(
             SlotKind::Choice,
             5,
-            CalibrationEntry {
-                temperature: 1.21,
-                conformal_quantile: 0.09,
-                noul_margin: 0.02,
-            },
+            CalibrationEntry::new(1.21, 0.09, 0.02),
         )
-        .with_span(CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.0,
-            noul_margin: 0.0,
-        })
+        .with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
 }
 
 /// One seed's release: the standard fixture with one tower tensor regenerated from `seed`, so

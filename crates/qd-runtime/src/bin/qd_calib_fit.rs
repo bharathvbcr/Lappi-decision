@@ -40,8 +40,8 @@ use qd_runtime::calibration::{CalibrationEntry, CalibrationTable};
 use qd_runtime::calibration_fit::{
     DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION, ECE_BINS, ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit,
     LetterRows, RowScore, SpanRows, SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO,
-    ece_state, fit_entry, fit_span_entry, score_rows, score_span_rows, summarise_spans,
-    temperature_only,
+    ece_state, fit_class_thresholds, fit_dual_thresholds, fit_entry, fit_span_entry, score_rows,
+    score_span_rows, summarise_spans, temperature_only,
 };
 use qd_runtime::schema::{
     MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind,
@@ -109,6 +109,29 @@ struct Args {
     /// Retained-set precision the fitted `noul_margin` must reach.
     #[arg(long, default_value_t = DEFAULT_TARGET_PRECISION)]
     target_precision: f64,
+    /// Optional target precision for fitting per-class `p_cal` operating points into
+    /// `class_thresholds` (omitted by default to preserve legacy table hashes).
+    #[arg(long)]
+    class_thresholds_target: Option<f64>,
+    /// Minimum gold positives per class required by `--class-thresholds-target`.
+    #[arg(long, default_value_t = 100)]
+    class_thresholds_min_positives: usize,
+    /// Optional lower precision target for fitting dual threshold `t_low` (requires
+    /// `--t-high-target`).
+    #[arg(long)]
+    t_low_target: Option<f64>,
+    /// Optional upper precision target for fitting dual threshold `t_high` (requires
+    /// `--t-low-target`).
+    #[arg(long)]
+    t_high_target: Option<f64>,
+    /// Optional JSON file of exported per-class operating thresholds from `qd-heads` /
+    /// `qd-train` posting_head (`{"<entry_key>": {"<class>": <f64>}}` or `{"classes": [...]}`).
+    #[arg(long)]
+    head_thresholds: Option<PathBuf>,
+    /// Target precision to select when `--head-thresholds` is a `qd-heads` `{"classes": [...]}`
+    /// report (defaults to 0.90).
+    #[arg(long, default_value_t = 0.90)]
+    head_thresholds_target: f64,
     /// Output directory, created by this run; refused if it exists. Written whole or not at all.
     #[arg(long)]
     out_dir: PathBuf,
@@ -498,8 +521,8 @@ fn group(letters: Vec<LetterLine>) -> Result<Vec<Group>> {
     Ok(groups.into_values().collect())
 }
 
-fn fit_json(fit: &EntryFit) -> Value {
-    json!({
+fn fit_json(fit: &EntryFit, entry: &CalibrationEntry) -> Value {
+    let mut v = json!({
         "n": fit.n,
         "temperature": fit.temperature.temperature,
         "temperature_at_lower_bound": fit.temperature.at_lower_bound,
@@ -507,7 +530,127 @@ fn fit_json(fit: &EntryFit) -> Value {
         "nonconformity_quantile": fit.nonconformity_quantile,
         "conformal_quantile": fit.conformal_quantile,
         "noul_margin": fit.noul_margin,
-    })
+    });
+    if let Some(t_low) = entry.t_low {
+        v["t_low"] = json!(t_low);
+    }
+    if let Some(t_high) = entry.t_high {
+        v["t_high"] = json!(t_high);
+    }
+    if !entry.class_thresholds.is_empty() {
+        v["class_thresholds"] = json!(entry.class_thresholds);
+    }
+    v
+}
+
+/// Imported per-class operating thresholds loaded via `--head-thresholds`.
+enum HeadThresholds {
+    /// Entry-keyed map: `{"choice:4": {"no_sponsorship": 0.91}}`.
+    ByKey(BTreeMap<String, BTreeMap<String, f64>>),
+    /// Flat map applied to every choice entry (from a `qd-heads` `classes` report).
+    FlatChoice(BTreeMap<String, f64>),
+}
+
+impl HeadThresholds {
+    fn for_group(&self, key: &str, kind: SlotKind) -> Option<&BTreeMap<String, f64>> {
+        match self {
+            HeadThresholds::ByKey(map) => map.get(key),
+            HeadThresholds::FlatChoice(map) if kind == SlotKind::Choice => Some(map),
+            HeadThresholds::FlatChoice(_) => None,
+        }
+    }
+}
+
+fn load_head_thresholds(path: &Path, target: f64) -> Result<HeadThresholds> {
+    let raw = std::fs::read_to_string(path)
+        .map_err(|e| format!("reading --head-thresholds {}: {e}", path.display()))?;
+    let val: Value = serde_json::from_str(&raw)
+        .map_err(|e| format!("parsing --head-thresholds {}: {e}", path.display()))?;
+
+    // Case 1: qd-heads / posting_head `{"classes": [...]}` or bare `[...]`
+    if let Some(classes) = val
+        .as_array()
+        .or_else(|| val.get("classes").and_then(Value::as_array))
+    {
+        let mut out = BTreeMap::new();
+        for c in classes {
+            if c["target"].as_f64() != Some(target) {
+                continue;
+            }
+            if c["precision_unattainable_on_val"].as_bool() == Some(true) {
+                continue;
+            }
+            let Some(t) = c["at_target"]["threshold"].as_f64() else {
+                continue;
+            };
+            ensure!(
+                t.is_finite() && (0.0..=1.0).contains(&t),
+                "--head-thresholds: threshold {t} is outside [0, 1]"
+            );
+            let key = c["value"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| c["option"].as_u64().map(|o| o.to_string()))
+                .ok_or_else(|| "--head-thresholds: class entry missing `value` and `option`".to_string())?;
+            out.insert(key, t);
+        }
+        return Ok(HeadThresholds::FlatChoice(out));
+    }
+
+    // Case 2: entry-keyed object `{"choice:4": {"no_sponsorship": 0.91}}`
+    let obj = val
+        .as_object()
+        .ok_or_else(|| "--head-thresholds must be a JSON object or classes array".to_string())?;
+    let mut by_key = BTreeMap::new();
+    for (entry_key, map_val) in obj {
+        let map_obj = map_val.as_object().ok_or_else(|| {
+            format!("--head-thresholds[{entry_key}] must be a JSON object of class -> threshold")
+        })?;
+        let mut inner = BTreeMap::new();
+        for (class_name, thresh_val) in map_obj {
+            let t = thresh_val.as_f64().ok_or_else(|| {
+                format!("--head-thresholds[{entry_key}][{class_name}] must be a number")
+            })?;
+            ensure!(
+                !class_name.trim().is_empty() && t.is_finite() && (0.0..=1.0).contains(&t),
+                "--head-thresholds[{entry_key}][{class_name}]={t} is invalid"
+            );
+            inner.insert(class_name.clone(), t);
+        }
+        by_key.insert(entry_key.clone(), inner);
+    }
+    Ok(HeadThresholds::ByKey(by_key))
+}
+
+fn enrich_entry(
+    mut entry: CalibrationEntry,
+    rows: &LetterRows,
+    key: &str,
+    kind: SlotKind,
+    args: &Args,
+    head_thresholds: Option<&HeadThresholds>,
+) -> Result<CalibrationEntry> {
+    if let (Some(t_low_target), Some(t_high_target)) = (args.t_low_target, args.t_high_target) {
+        let (t_low, t_high) =
+            fit_dual_thresholds(rows, entry.temperature, t_low_target, t_high_target)?;
+        entry = entry.with_dual_thresholds(Some(t_low), Some(t_high));
+    }
+    if let Some(target) = args.class_thresholds_target {
+        let fitted = fit_class_thresholds(
+            rows,
+            entry.temperature,
+            target,
+            args.class_thresholds_min_positives,
+        )?;
+        entry.class_thresholds.extend(fitted);
+    }
+    if let Some(imported) = head_thresholds.and_then(|ht| ht.for_group(key, kind)) {
+        for (k, &v) in imported {
+            entry.class_thresholds.insert(k.clone(), v);
+        }
+    }
+    Ok(entry)
 }
 
 /// What scoring rows with fitted parameters measured: the abstain rule's margin half and noul-row
@@ -677,9 +820,9 @@ fn fit_spans(
                 fit_span_entry(&rows, alpha, target_precision).map_err(|e| format!("span: {e}"))?;
             let e = fit.entry();
             for (i, s) in score_span_rows(&rows, &e)?.into_iter().enumerate() {
-                scored[i] = Some((s, e));
+                scored[i] = Some((s, e.clone()));
             }
-            report["fit"] = fit_json(&fit);
+            report["fit"] = fit_json(&fit, &e);
             report["scored"] = summarise_spans(&scored, "in_sample")?;
             for (line, s) in spans.iter().zip(&scored) {
                 out.rows
@@ -702,10 +845,11 @@ fn fit_spans(
                 } else {
                     let fit = fit_span_entry(&rows.subset(&idx)?, alpha, target_precision)
                         .map_err(|e| format!("span fold {}: {e}", fold.as_str()))?;
-                    let mut body = fit_json(&fit);
+                    let e = fit.entry();
+                    let mut body = fit_json(&fit, &e);
                     body["fitted"] = json!(true);
                     folds_json.insert(fold.as_str().to_string(), body);
-                    Some(fit.entry())
+                    Some(e)
                 };
                 match fold {
                     Fold::A => out.fold_a = entry,
@@ -715,16 +859,16 @@ fn fit_spans(
             // Every row scored with the parameters of the fold it was not fitted on.
             for fold in [Fold::A, Fold::B] {
                 let other = match fold.other() {
-                    Fold::A => out.fold_a,
-                    Fold::B => out.fold_b,
+                    Fold::A => out.fold_a.as_ref(),
+                    Fold::B => out.fold_b.as_ref(),
                 };
                 let Some(e) = other else { continue };
                 let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
-                for (k, s) in score_span_rows(&rows.subset(&idx)?, &e)?
+                for (k, s) in score_span_rows(&rows.subset(&idx)?, e)?
                     .into_iter()
                     .enumerate()
                 {
-                    scored[idx[k]] = Some((s, e));
+                    scored[idx[k]] = Some((s, e.clone()));
                 }
             }
             report["folds"] = Value::Object(folds_json);
@@ -784,7 +928,13 @@ fn first_difference(written: &CalibrationTable, read: &CalibrationTable) -> Stri
         return "the letters maps differ in shape".to_string();
     };
     for (key, ea) in la {
-        for field in ["temperature", "conformal_quantile", "noul_margin"] {
+        for field in [
+            "temperature",
+            "conformal_quantile",
+            "noul_margin",
+            "t_low",
+            "t_high",
+        ] {
             let (x, y) = (
                 ea[field].as_f64(),
                 lb.get(key).and_then(|e| e[field].as_f64()),
@@ -831,6 +981,14 @@ fn run(args: &Args) -> Result<Outputs> {
         "--target-precision must be in (0, 1], got {}",
         args.target_precision
     );
+    ensure!(
+        args.t_low_target.is_some() == args.t_high_target.is_some(),
+        "--t-low-target and --t-high-target must be provided together"
+    );
+    let head_thresholds = match &args.head_thresholds {
+        Some(path) => Some(load_head_thresholds(path, args.head_thresholds_target)?),
+        None => None,
+    };
     let split_key = match (args.population, &args.split_key) {
         (Population::TwoFold, Some(k)) if !k.is_empty() => Some(k.as_str()),
         (Population::TwoFold, _) => {
@@ -895,13 +1053,20 @@ fn run(args: &Args) -> Result<Outputs> {
             None => {
                 let fit = fit_entry(&g.rows, args.alpha, args.target_precision)
                     .map_err(|e| format!("{key}: {e}"))?;
-                let e = fit.entry();
-                table_all = table_all.with_letters(g.kind, width, e);
+                let e = enrich_entry(
+                    fit.entry(),
+                    &g.rows,
+                    &key,
+                    g.kind,
+                    args,
+                    head_thresholds.as_ref(),
+                )?;
+                table_all = table_all.with_letters(g.kind, width, e.clone());
                 fitted_keys.entry("all").or_default().push(key.clone());
                 for (i, s) in score_rows(&g.rows, &e)?.into_iter().enumerate() {
-                    scored[i] = Some((s, e));
+                    scored[i] = Some((s, e.clone()));
                 }
-                entry["fit"] = fit_json(&fit);
+                entry["fit"] = fit_json(&fit, &e);
                 entry["scored"] = summarise(&scored, noul_row, "in_sample")?;
                 for (i, line) in g.lines.iter().enumerate() {
                     let v = row_line(line, &key, None, Some("all"), scored[i].as_ref());
@@ -911,7 +1076,7 @@ fn run(args: &Args) -> Result<Outputs> {
             }
             Some(split) => {
                 let folds: Vec<Fold> = g.lines.iter().map(|l| fold_of(split, &l.row_id)).collect();
-                let mut fits: BTreeMap<&str, Option<EntryFit>> = BTreeMap::new();
+                let mut fits: BTreeMap<&str, Option<CalibrationEntry>> = BTreeMap::new();
                 let mut folds_json = serde_json::Map::new();
                 for fold in [Fold::A, Fold::B] {
                     let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
@@ -927,10 +1092,18 @@ fn run(args: &Args) -> Result<Outputs> {
                         );
                         None
                     } else {
-                        let fit =
-                            fit_entry(&g.rows.subset(&idx)?, args.alpha, args.target_precision)
-                                .map_err(|e| format!("{key} fold {}: {e}", fold.as_str()))?;
-                        let mut body = fit_json(&fit);
+                        let sub = g.rows.subset(&idx)?;
+                        let fit = fit_entry(&sub, args.alpha, args.target_precision)
+                            .map_err(|e| format!("{key} fold {}: {e}", fold.as_str()))?;
+                        let e = enrich_entry(
+                            fit.entry(),
+                            &sub,
+                            &key,
+                            g.kind,
+                            args,
+                            head_thresholds.as_ref(),
+                        )?;
+                        let mut body = fit_json(&fit, &e);
                         body["fitted"] = json!(true);
                         folds_json.insert(fold.as_str().to_string(), body);
                         let (table, name) = match fold {
@@ -940,25 +1113,24 @@ fn run(args: &Args) -> Result<Outputs> {
                         *table = std::mem::replace(table, CalibrationTable::new("")).with_letters(
                             g.kind,
                             width,
-                            fit.entry(),
+                            e.clone(),
                         );
                         fitted_keys.entry(name).or_default().push(key.clone());
-                        Some(fit)
+                        Some(e)
                     };
                     fits.insert(fold.as_str(), fit);
                 }
                 // Every row scored with the parameters of the fold it was not fitted on.
                 for fold in [Fold::A, Fold::B] {
-                    let Some(Some(other)) = fits.get(fold.other().as_str()) else {
+                    let Some(Some(e)) = fits.get(fold.other().as_str()) else {
                         continue;
                     };
-                    let e = other.entry();
                     let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
-                    for (k, s) in score_rows(&g.rows.subset(&idx)?, &e)?
+                    for (k, s) in score_rows(&g.rows.subset(&idx)?, e)?
                         .into_iter()
                         .enumerate()
                     {
-                        scored[idx[k]] = Some((s, e));
+                        scored[idx[k]] = Some((s, e.clone()));
                     }
                 }
                 entry["folds"] = Value::Object(folds_json);
@@ -993,20 +1165,20 @@ fn run(args: &Args) -> Result<Outputs> {
     if let Some(fit) = &span_fit {
         row_lines.extend_from_slice(&fit.rows);
         for (table, entry) in [
-            (&mut table_all, fit.all),
-            (&mut table_a, fit.fold_a),
-            (&mut table_b, fit.fold_b),
+            (&mut table_all, fit.all.as_ref()),
+            (&mut table_a, fit.fold_a.as_ref()),
+            (&mut table_b, fit.fold_b.as_ref()),
         ] {
             if let Some(entry) = entry {
-                *table = std::mem::replace(table, CalibrationTable::new("")).with_span(entry);
+                *table = std::mem::replace(table, CalibrationTable::new("")).with_span(entry.clone());
             }
         }
     }
     let span_in = |fitted_on: &str| -> &'static str {
         let entry = span_fit.as_ref().and_then(|f| match fitted_on {
-            "all" => f.all,
-            "fold-a" => f.fold_a,
-            _ => f.fold_b,
+            "all" => f.all.as_ref(),
+            "fold-a" => f.fold_a.as_ref(),
+            _ => f.fold_b.as_ref(),
         });
         if entry.is_some() {
             "fitted"

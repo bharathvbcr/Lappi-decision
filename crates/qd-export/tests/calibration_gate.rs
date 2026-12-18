@@ -19,11 +19,7 @@ use serde_json::{Value, json};
 const BIN: &str = env!("CARGO_BIN_EXE_qd-export");
 
 fn entry() -> CalibrationEntry {
-    CalibrationEntry {
-        temperature: 1.1,
-        conformal_quantile: 0.3,
-        noul_margin: 0.1,
-    }
+    CalibrationEntry::new(1.1, 0.3, 0.1)
 }
 
 /// choice:5 and choice:16, plus a span entry when `with_span`.
