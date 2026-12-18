@@ -326,12 +326,17 @@ impl Interner {
 /// differently, is refused rather than altered on the way through.
 fn candidate(v: &Value, what: &str, interner: &Interner) -> Result<Candidate, String> {
     let s = |key: &str| decisions::get_str(v, key, what);
+    let family_id = s("family_id")?.to_owned();
     let rendered = s("context")?;
-    // `example_json` writes `question + "\n\n" + context`; splitting at the first blank line
-    // gives back a pair that renders the same string, whatever the question held.
-    let (question, context) = rendered
-        .split_once("\n\n")
-        .ok_or_else(|| format!("{what}: context has no question paragraph"))?;
+    let (question, context) = if decisions::BARE_CONTEXT_FAMILIES.contains(&family_id.as_str()) {
+        ("", rendered)
+    } else {
+        // `example_json` writes `question + "\n\n" + context`; splitting at the first blank line
+        // gives back a pair that renders the same string, whatever the question held.
+        rendered
+            .split_once("\n\n")
+            .ok_or_else(|| format!("{what}: context has no question paragraph"))?
+    };
     let options = decisions::get(v, "options", what)?
         .as_array()
         .ok_or_else(|| format!("{what}: \"options\" is not a list"))?
@@ -367,7 +372,7 @@ fn candidate(v: &Value, what: &str, interner: &Interner) -> Result<Candidate, St
     let c = Candidate {
         id: s("id")?.to_owned(),
         source_id: interner.get(s("source_id")?)?,
-        family_id: s("family_id")?.to_owned(),
+        family_id,
         stratum: s("stratum")?.to_owned(),
         group_key: s("group_key")?.to_owned(),
         licence: s("licence")?.to_owned(),

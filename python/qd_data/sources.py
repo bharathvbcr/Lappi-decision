@@ -520,7 +520,7 @@ _V6_DECISION_SOURCES: Final[tuple[Source, ...]] = (
             "GitPulse is the held-out eval of the family and is refused as a producer. No "
             "caller record is read"
         ),
-        pinned_splits=_DECISION_POOL_SPLITS,
+        pinned_splits=(),
     ),
 )
 

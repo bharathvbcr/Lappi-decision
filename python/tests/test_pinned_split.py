@@ -62,3 +62,76 @@ def test_a_pinned_value_outside_splits_is_refused() -> None:
     assert "validation" not in SPLITS
     with pytest.raises(ValueError, match="is not one"):
         split(dedupe(bad, config=config), config=config)
+
+
+def test_commit_type_and_defect_class_share_own_repos_split_and_pass_repo_disjoint() -> None:
+    from qd_data.decisions import rewrite_typed_decision
+    from qd_data.defect_class import DEFECT_FAMILY_ID, DefectRow
+    from qd_data.loaders import TypedDecisionRow
+    from qd_data.mixture import rewrite_defect_class
+
+    config = DataConfig()
+    slug = "bharathvbcr/shared-own-repo"
+    commit_row = rewrite_typed_decision(
+        TypedDecisionRow(
+            example_id=f"commit-type:{slug}:111111111111",
+            source_id="lappi/own-commits",
+            family_id="gitpulse.commit_type",
+            stratum="gitpulse.commit_type/feat",
+            split="train",
+            group_key=slug,
+            licence="owner-granted",
+            context="diff --git a/src/lib.rs b/src/lib.rs\n+pub fn alpha() -> i32 { 1 }\n",
+            slot_name="commit_type",
+            options=(
+                "feat", "fix", "refactor", "docs", "test", "chore",
+                "perf", "build", "ci", "style", "revert",
+            ),
+            gold_option="feat",
+            gold_noul=False,
+            label_basis="by_construction",
+        ),
+        family_id="gitpulse.commit_type",
+        index=0,
+        config=config,
+    )
+    defect_row = rewrite_defect_class(
+        DefectRow(
+            example_id="own-repo-defect-0",
+            pool_id="own-swift",
+            repo=slug,
+            path="src/calc.rs",
+            symbol="calc",
+            arity=2,
+            language="rust",
+            mutation_class="logic",
+            operator="swap_binop",
+            diff=(
+                "@@ -1,3 +1,3 @@\n"
+                "-fn calc(a: i32, b: i32) -> i32 { a + b }\n"
+                "+fn calc(a: i32, b: i32) -> i32 { a - b }\n"
+            ),
+            diff_span=(3, 3),
+            span_refusal=None,
+            licence="owner-granted",
+        ),
+        family_id=DEFECT_FAMILY_ID,
+        index=0,
+        config=config,
+    )
+    assert commit_row.repo_key == defect_row.repo_key == slug
+    assert PINNED_SPLIT_KEY not in commit_row.metadata
+    assert PINNED_SPLIT_KEY not in defect_row.metadata
+
+    report = split(dedupe([commit_row, defect_row], config=config), config=config)
+    where = {a.row_id: a for a in report.assignments}
+    expected = assign_repo(
+        slug,
+        seed=config.seed,
+        train_fraction=config.train_fraction,
+        val_fraction=config.val_fraction,
+    )
+    assert where[commit_row.row_id].repo_split == expected
+    assert where[defect_row.row_id].repo_split == expected
+    assert where[commit_row.row_id].repo_split == where[defect_row.row_id].repo_split
+    assert report.repo_disjoint.passed is True

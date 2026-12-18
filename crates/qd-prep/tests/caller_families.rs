@@ -882,6 +882,58 @@ fn gitpulse_is_refused_by_case_by_directory_by_origin_and_a_substituted_slug() {
 }
 
 #[test]
+fn commit_type_sets_slug_group_key_unsplit_and_drops_conflicting_duplicate_diffs() {
+    let root = scratch("ct-slug-conflict");
+    let a = mk_repo(&root, "a");
+    let b = mk_repo(&root, "b");
+    // Identical root diff in both repos with the same label -> kept once, second is exact_duplicate.
+    commit_file(&a, "shared.txt", b"same diff\n", "feat: add shared");
+    commit_file(&b, "shared.txt", b"same diff\n", "feat: add shared again");
+    // Identical diff across repos with conflicting labels -> both dropped as conflicting_duplicate_label.
+    commit_file(&a, "conflict.txt", b"ambiguous\n", "feat: add conflict");
+    commit_file(&b, "conflict.txt", b"ambiguous\n", "fix: add conflict");
+    // Unique commits in each repo so both repos survive and we verify group_key + split.
+    commit_file(&a, "only_a.txt", b"alpha\n", "docs: readme a");
+    commit_file(&b, "only_b.txt", b"beta\n", "test: spec b");
+    let view = view_of(&root, &[("a", "bharathvbcr/a"), ("b", "bharathvbcr/b")]);
+    let (rows, report) = commit_type::candidates(&view, 7, &no_blobs()).unwrap();
+    // 1 shared + 1 only_a + 1 only_b = 3 rows; 0 rows for conflict.txt.
+    assert_eq!(rows.len(), 3, "{report}");
+    assert!(
+        rows.iter().all(|c| !c.context.contains("conflict.txt")),
+        "conflicting duplicate diff must not survive"
+    );
+    assert!(
+        rows.iter().all(|c| c.split == "train"),
+        "commit_type must not split repos across train and val"
+    );
+    for c in &rows {
+        let expected_slug = if c.id.starts_with("commit-type:bharathvbcr/a:") {
+            "bharathvbcr/a"
+        } else {
+            "bharathvbcr/b"
+        };
+        assert_eq!(c.group_key, expected_slug, "group_key must equal t.slug");
+    }
+    assert_eq!(
+        report["per_repo"]["a"]["dropped"]["conflicting_duplicate_label"], 1,
+        "{report}"
+    );
+    assert_eq!(
+        report["per_repo"]["b"]["dropped"]["conflicting_duplicate_label"], 1,
+        "{report}"
+    );
+    assert_eq!(
+        report["per_repo"]["b"]["dropped"]["exact_duplicate"], 1,
+        "{report}"
+    );
+    assert!(
+        report.get("val_share").is_none(),
+        "val_share should be removed from report"
+    );
+}
+
+#[test]
 fn queries_under_the_apps_routing_floor_are_refused_and_counted() {
     let d = scratch("floor");
     let path = route_config(

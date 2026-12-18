@@ -679,3 +679,55 @@ fn a_duplicate_key_in_the_config_is_refused() {
         assert!(err.contains("duplicate key"), "{tag}: {err}");
     }
 }
+
+/// Unpinned repository-hashed bare-context pools (`gitpulse.commit_type`, `split: "train"`,
+/// `group_key` = repository slug) allocate alongside pinned decision pools.
+#[test]
+fn unpinned_bare_context_commit_type_pool_allocates_alongside_pinned_pool() {
+    let d = scratch("unpinned-bare-context");
+    let pinned = many("p", "fam.one", "fam.one/x", "train", 3)
+        .into_iter()
+        .chain(many("pv", "fam.one", "fam.one/x", "val", 2))
+        .collect::<Vec<_>>();
+    let unpinned: Vec<Value> = (0..4)
+        .map(|i| {
+            json!({
+                "id": format!("commit-type:bharathvbcr/demo:{i:012x}"),
+                "source_id": "lappi/own-commits",
+                "family_id": "gitpulse.commit_type",
+                "stratum": "gitpulse.commit_type/feat",
+                "split": "train",
+                "group_key": "bharathvbcr/demo",
+                "licence": "owner-granted",
+                "context": format!("diff --git a/f{i}.rs b/f{i}.rs\n+fn f{i}() {{}}\n"),
+                "slot_name": "commit_type",
+                "options": ["feat", "fix", "refactor", "docs", "test", "chore", "perf", "build", "ci", "style", "revert"],
+                "gold_option": "feat",
+                "gold_noul": false,
+                "label_basis": "by_construction",
+            })
+        })
+        .collect();
+    let (pp, sp) = pool(&d, "pinned", &pinned);
+    let (pu, su) = pool(&d, "commits", &unpinned);
+    let cfg = config(
+        &d,
+        &[("pinned", &sp, "capped"), ("commits", &su, "capped")],
+        json!({"fam.one": 2, "gitpulse.commit_type": 3}),
+        json!({}),
+    );
+    let out = d.join("out");
+    ok(&run(&cfg, &[("pinned", &pp), ("commits", &pu)], &out, 1));
+    let rows = rows_of(&out);
+    let ct: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r["family_id"] == "gitpulse.commit_type")
+        .collect();
+    assert_eq!(ct.len(), 3);
+    assert!(ct.iter().all(|r| r["split"] == "train" && r["group_key"] == "bharathvbcr/demo"));
+    let p_val = rows
+        .iter()
+        .filter(|r| r["family_id"] == "fam.one" && r["split"] == "val")
+        .count();
+    assert_eq!(p_val, 2);
+}

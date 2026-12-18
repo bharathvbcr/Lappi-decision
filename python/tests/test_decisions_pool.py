@@ -65,6 +65,11 @@ def _row(**over: object) -> TypedDecisionRow:
     return TypedDecisionRow(**base)  # type: ignore[arg-type]
 
 
+#: Decision sources whose split is decided by repository hashing in ``qd_data.split`` rather than
+#: upstream split pinning.
+_UNPINNED_DECISION_SOURCES = {"lappi/own-commits"}
+
+
 def test_every_decision_family_is_a_choice_family_of_a_registered_pinned_source() -> None:
     # v5's 15, then v6's 10 (registered 2026-10-08 with the human's licence rulings of that day),
     # then the two caller families (2026-10-12, docs/caller-contract.md section 4), then the four
@@ -76,7 +81,10 @@ def test_every_decision_family_is_a_choice_family_of_a_registered_pinned_source(
         assert family.slot_kind is SlotKind.CHOICE
         assert family.description == description and description.strip()
         source = source_by_id(source_id)
-        assert dict(source.pinned_splits) == {"train": "train", "val": "val"}
+        if source_id in _UNPINNED_DECISION_SOURCES:
+            assert source.pinned_splits == ()
+        else:
+            assert dict(source.pinned_splits) == {"train": "train", "val": "val"}
         assert source.licence_policy.licence_id in {
             "cc-by-4.0", "apache-2.0", "mit", "cc-by-sa-3.0", "cc-by-sa-4.0",
             "oanc", "odc-by-1.0", "synthetic-by-rule", "owner-granted",
@@ -199,6 +207,33 @@ def test_a_pool_row_becomes_a_pinned_choice_row_with_its_question_in_the_context
     assert row.repo_key == "openjev.policy-val:g"
     assert row.identity_key.startswith("openjev.policy-val:g::")
     assert row.licence_id == "cc0-1.0"
+
+
+def test_unpinned_own_commits_row_omits_pinned_split_and_uses_bare_repo_slug() -> None:
+    raw = _row(
+        example_id="commit-type:bharathvbcr/demo:abcdef012345",
+        source_id="lappi/own-commits",
+        family_id="gitpulse.commit_type",
+        stratum="gitpulse.commit_type/feat",
+        split="train",
+        group_key="bharathvbcr/demo",
+        licence="owner-granted",
+        context="diff --git a/x.rs b/x.rs\n+fn x() {}\n",
+        slot_name="commit_type",
+        options=(
+            "feat", "fix", "refactor", "docs", "test", "chore",
+            "perf", "build", "ci", "style", "revert",
+        ),
+        gold_option="feat",
+        gold_noul=False,
+        label_basis="by_construction",
+    )
+    row = rewrite_typed_decision(
+        raw, family_id="gitpulse.commit_type", index=0, config=DataConfig()
+    )
+    assert PINNED_SPLIT_KEY not in row.metadata
+    assert row.repo_key == "bharathvbcr/demo"
+    assert row.identity_key.startswith("bharathvbcr/demo::")
 
 
 def test_open_jev_abstain_gold_is_noul() -> None:
