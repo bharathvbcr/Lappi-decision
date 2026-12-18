@@ -343,3 +343,165 @@ fn the_secret_screen_is_shared_and_considers_every_occurrence() {
     );
     assert_eq!(secret_like_prefix("a plain sentence"), None);
 }
+
+#[test]
+fn secret_screen_catches_expanded_provider_prefixes() {
+    use qd_runtime::caller_record::secret_like_prefix;
+
+    // Split fake credentials with `concat!` so push protection does not flag test literals.
+    let cases = [
+        (concat!("ASIA", "IOSFODNN7EXAMPLE"), "ASIA"),
+        (concat!("ghu_", "0123456789abcdef0123"), "ghu_"),
+        (concat!("ghr_", "0123456789abcdef0123"), "ghr_"),
+        (concat!("sk_live_", "0123456789abcdef0123"), "sk_live_"),
+        (concat!("rk_live_", "0123456789abcdef0123"), "rk_live_"),
+        (concat!("whsec_", "0123456789abcdef0123"), "whsec_"),
+        (concat!("hf_", "AbCdEfGhIjKlMnOpQrSt"), "hf_"),
+        (concat!("npm_", "0123456789abcdef0123"), "npm_"),
+        (concat!("pypi-", "AgEIcHlwaS5vcmcCJD1234"), "pypi-"),
+        (concat!("SG.", "abc12345.def678901234"), "SG."),
+        (concat!("xapp-", "1-A0123456789-abcdef01"), "xapp-"),
+        (
+            concat!("sk-svcacct-", "0123456789abcdef0123"),
+            "sk-svcacct-",
+        ),
+    ];
+    for (sample, expected) in cases {
+        assert_eq!(
+            secret_like_prefix(&format!("cred={sample}")),
+            Some(expected),
+            "{sample}"
+        );
+    }
+
+    // Word-internal prefixes and short bodies must not match.
+    for benign in [
+        concat!("MYASIA", "IOSFODNN7EXAMPLE"),
+        concat!("myhf_", "AbCdEfGhIjKlMnOpQrSt"),
+        concat!("prefixnpm_", "0123456789abcdef0123"),
+        concat!("SG.", "short.12"),
+        concat!("hf_", "short12345"),
+    ] {
+        assert_eq!(secret_like_prefix(benign), None, "{benign}");
+    }
+}
+
+#[test]
+fn secret_screen_catches_structured_patterns_and_skips_placeholders() {
+    use qd_runtime::caller_record::secret_like_prefix;
+
+    // JWT: three base64url segments starting with `eyJ`.
+    let jwt = concat!(
+        "eyJ",
+        "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
+        "eyJzdWIiOiIxMjM0NTY3ODkwIn0.",
+        "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+    );
+    assert_eq!(secret_like_prefix(jwt), Some("jwt"));
+    assert_eq!(
+        secret_like_prefix(&format!("Authorization: Bearer {jwt}")),
+        Some("jwt")
+    );
+    // Benign first `eyJ` must not hide a real JWT later in the string.
+    assert_eq!(
+        secret_like_prefix(&format!("eyJshort.a.b then {jwt}")),
+        Some("jwt")
+    );
+    // Word-internal or incomplete JWTs do not match.
+    assert_eq!(secret_like_prefix(&format!("prefix{jwt}")), None);
+    assert_eq!(
+        secret_like_prefix("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0."),
+        None
+    );
+
+    // Case-insensitive Authorization: Bearer headers.
+    assert_eq!(
+        secret_like_prefix("Authorization: Bearer a1b2c3d4e5f6g7h8i9j0"),
+        Some("bearer")
+    );
+    assert_eq!(
+        secret_like_prefix("authorization: bearer a1b2c3d4e5f6g7h8i9j0"),
+        Some("bearer")
+    );
+    assert_eq!(
+        secret_like_prefix(r#"{"Authorization": "Bearer a1b2c3d4e5f6g7h8i9j0"}"#),
+        Some("bearer")
+    );
+    assert_eq!(
+        secret_like_prefix(
+            "Authorization: Bearer <token>, Authorization: Bearer a1b2c3d4e5f6g7h8i9j0"
+        ),
+        Some("bearer")
+    );
+
+    // Database URLs with embedded passwords.
+    for url in [
+        "postgres://admin:s3cr3tP4ss!@db.prod.internal:5432/app",
+        "POSTGRESQL://app:my_prod_pass_99@db.example.com/main",
+        "mysql://root:r00tP4ssw0rd!@10.0.0.5:3306/orders",
+        "mongodb+srv://svc:m0ng0S3cr3t@cluster0.example.net/db",
+        "redis://:r3d1sAuthPass!@redis.internal:6379/0",
+        "postgres://user:pass@localhost/db then postgres://app:realPass9876@db.prod/app",
+    ] {
+        assert_eq!(secret_like_prefix(url), Some("db-url-cred"), "{url}");
+    }
+
+    // Sensitive key-value assignments.
+    for kv in [
+        "API_KEY=a1b2c3d4e5f6g7h8i9j0",
+        r#"{"clientSecret": "s3cr3t_cl13nt_v4lu3_99"}"#,
+        r#"db_password := "p4ssw0rd_v4lu3_123456""#,
+        "auth_token: t0k3n_v4lu3_abcdefgh1234",
+        "PRIVATE_KEY=priv_key_material_123456",
+        "API_KEY=${API_KEY}\nAPI_KEY=real_api_key_value_123456",
+    ] {
+        assert_eq!(secret_like_prefix(kv), Some("kv-secret"), "{kv}");
+    }
+
+    // Placeholders, passwordless URLs, short values, non-sensitive keys, and normal prose.
+    for benign in [
+        "postgres://localhost:5432/mydb",
+        "postgres://user@localhost:5432/mydb",
+        "postgres://user:@localhost:5432/mydb",
+        "postgres://user:pass@localhost/db",
+        "postgres://user:password@localhost/db",
+        "postgres://user:<password>@localhost/db",
+        "postgres://user:${DB_PASSWORD}@localhost/db",
+        "postgres://user:$DB_PASSWORD@localhost/db",
+        "postgres://user:REDACTED@localhost/db",
+        "postgres://user:changeme@localhost/db",
+        "redis://127.0.0.1:6379/0",
+        "Bearer <token>",
+        "Authorization: Bearer <your-bearer-token-here>",
+        "Authorization: Bearer REDACTED_BEARER_TOKEN",
+        "Authorization: Bearer changeme_bearer_token",
+        "Authorization: Bearer ${AUTH_TOKEN_VALUE}",
+        "Authorization: Bearer $AUTH_TOKEN_VALUE",
+        "Authorization: Bearer short1234567890",
+        "API_KEY=${API_KEY}",
+        "API_KEY=$MY_SECRET_API_KEY",
+        "API_KEY=<your-api-key-here>",
+        "API_KEY=REDACTED_SECRET_VALUE",
+        "API_KEY=changeme_api_key_value",
+        "API_KEY=short_key_12345",
+        "API_KEY=os.getenv(\"API_KEY_LONG_NAME\")",
+        "api_key = process.env.MY_LONG_API_KEY",
+        r#"password: "must be at least sixteen characters long""#,
+        "group_key = \"repo@0123456789abcdef0123456789\"",
+        "public_key = \"0123456789abcdef0123456789abcdef\"",
+        "The standard bearer for distributed systems engineering.",
+    ] {
+        assert_eq!(secret_like_prefix(benign), None, "{benign}");
+    }
+
+    // End-to-end caller record validation refuses structured secrets with their static label.
+    let mut v = decision();
+    v["facts"]["note"] = json!("postgres://admin:s3cr3tP4ss!@db.prod.internal:5432/app");
+    assert_eq!(
+        refused(&v),
+        RecordError::SecretLike {
+            path: "$.facts.note".into(),
+            prefix: "db-url-cred".into(),
+        }
+    );
+}
