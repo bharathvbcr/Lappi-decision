@@ -169,6 +169,14 @@ class Manifest:
     #: the release binds the file by its sha256 instead. A manifest written before the field
     #: existed reads as ``"public"``.
     adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT
+    #: Named training policy profile from ``docs/training-policy.json`` (e.g. ``pr-audit-public``).
+    #: Recorded outside :meth:`hashed_body`, like ``adapter_visibility`` and ``provenance``, so
+    #: recording it moves no ``data_snapshot_hash``.
+    training_profile: str | None = None
+    #: Lowercase 64-char hex SHA-256 of the ``docs/training-policy.json`` file evaluated when this
+    #: manifest was built. Recorded outside :meth:`hashed_body` so it moves no
+    #: ``data_snapshot_hash``.
+    training_policy_sha256: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.adapter_visibility, str):
@@ -177,6 +185,22 @@ class Manifest:
                 f"{self.adapter_visibility!r}"
             )
         parse_visibility(self.adapter_visibility)  # refuses anything but the two spellings
+        if self.training_profile is not None and (
+            not isinstance(self.training_profile, str) or not self.training_profile.strip()
+        ):
+            raise ValueError(
+                "training_profile must be a non-empty string or None, got "
+                f"{self.training_profile!r}"
+            )
+        if self.training_policy_sha256 is not None and (
+            not isinstance(self.training_policy_sha256, str)
+            or len(self.training_policy_sha256) != 64
+            or any(ch not in "0123456789abcdef" for ch in self.training_policy_sha256)
+        ):
+            raise ValueError(
+                "training_policy_sha256 must be a 64-character lowercase hex string or None, "
+                f"got {self.training_policy_sha256!r}"
+            )
         if self.split not in SPLITS:
             raise ValueError(f"unknown split {self.split!r}; known: {list(SPLITS)}")
         wrong = [e.row_id for e in self.entries if e.split != self.split]
@@ -239,6 +263,8 @@ class Manifest:
             "manifest_format_version": MANIFEST_FORMAT_VERSION,
             "split": self.split,
             "adapter_visibility": self.adapter_visibility,
+            "training_profile": self.training_profile,
+            "training_policy_sha256": self.training_policy_sha256,
             "data_snapshot_hash": self.snapshot_hash(),
             "n_rows": len(self.entries),
             "config_fingerprint": self.config_fingerprint,
@@ -312,6 +338,8 @@ class Manifest:
                 if raw.get("adapter_visibility") is None
                 else raw["adapter_visibility"]
             ),
+            training_profile=raw.get("training_profile"),
+            training_policy_sha256=raw.get("training_policy_sha256"),
         )
         recorded = raw.get("data_snapshot_hash")
         derived = manifest.snapshot_hash()
@@ -368,6 +396,8 @@ def build_manifests(
     split_report: SplitReport,
     provenance: dict[str, str] | None = None,
     adapter_visibility: str = ADAPTER_VISIBILITY_DEFAULT,
+    training_profile: str | None = None,
+    training_policy_sha256: str | None = None,
 ) -> dict[str, Manifest]:
     """One manifest per split, sharing one status aggregate.
 
@@ -412,6 +442,15 @@ def build_manifests(
     }
     without_train = val_without_train(by_family["train"], by_family["val"])
 
+    resolved_profile = (
+        mixture.training_profile if training_profile is None else training_profile
+    )
+    resolved_policy_sha = (
+        mixture.training_policy_sha256
+        if training_policy_sha256 is None
+        else training_policy_sha256
+    )
+
     out: dict[str, Manifest] = {}
     for split_name in SPLITS:
         rows = split_report.rows_by_split.get(split_name, ())
@@ -432,6 +471,8 @@ def build_manifests(
             provenance=prov,
             val_without_train=without_train,
             adapter_visibility=adapter_visibility,
+            training_profile=resolved_profile,
+            training_policy_sha256=resolved_policy_sha,
         )
     return out
 

@@ -56,6 +56,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from qd_train.tristate import NotRun, Ran, TriState
@@ -74,7 +75,7 @@ from .defect_class import (
     DefectRow,
 )
 from .errors import LicenceRefused, QdRefusal
-from .licences import admit_licence, classify
+from .licences import AdapterVisibility, admit_licence_for, classify
 from .loaders import (
     ClincRow,
     CommitPackFtRow,
@@ -84,6 +85,12 @@ from .loaders import (
     SourceUnavailableRefusal,
     SquadRow,
     TypedDecisionRow,
+)
+from .policy import (
+    DEFAULT_POLICY_PATH,
+    DEFAULT_TRAINING_PROFILE,
+    evaluate_rows_with_rust,
+    profile_visibility_hint,
 )
 from .render import (
     DEFAULT_CAPS,
@@ -350,6 +357,7 @@ def rewrite_commitpackft(
     index: int,
     config: DataConfig,
     decoy_message: str | None = None,
+    visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     """One commitpackft row into one of its three families.
 
@@ -358,7 +366,13 @@ def rewrite_commitpackft(
     invented a negative (say, by perturbing the real message) would teach the model
     to detect the perturbation rather than to read the diff.
     """
-    admit_licence(raw.licence, config=config.licence, source=f"bigcode/commitpackft row {index}")
+    vis = config.adapter_visibility if visibility is None else visibility
+    admit_licence_for(
+        raw.licence,
+        config=config.licence,
+        visibility=vis,
+        source=f"bigcode/commitpackft row {index}",
+    )
 
     repo = raw.primary_repo
     if not repo.strip():
@@ -542,10 +556,17 @@ def rewrite_clinc(
     index: int,
     config: DataConfig,
     intent_vocabulary: Sequence[str],
+    visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     """One CLINC150 utterance. Out-of-scope becomes an abstention, not a class."""
     source = source_by_id("clinc/clinc_oos")
-    admit_licence(source.declared_licence, config=config.licence, source=source.source_id)
+    vis = config.adapter_visibility if visibility is None else visibility
+    admit_licence_for(
+        source.declared_licence,
+        config=config.licence,
+        visibility=vis,
+        source=source.source_id,
+    )
     refuse_benchmark_target_row(source.source_id, raw.upstream_split, config=config)
 
     utterance = raw.utterance.strip()
@@ -617,11 +638,22 @@ def rewrite_clinc(
 
 
 def rewrite_squad(
-    raw: SquadRow, *, family_id: str, index: int, config: DataConfig
+    raw: SquadRow,
+    *,
+    family_id: str,
+    index: int,
+    config: DataConfig,
+    visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     """One SQuAD 2.0 question. Unanswerable becomes an abstention on the span slot."""
     source = source_by_id("rajpurkar/squad_v2")
-    admit_licence(source.declared_licence, config=config.licence, source=source.source_id)
+    vis = config.adapter_visibility if visibility is None else visibility
+    admit_licence_for(
+        source.declared_licence,
+        config=config.licence,
+        visibility=vis,
+        source=source.source_id,
+    )
 
     passage = raw.context
     if not passage.strip():
@@ -704,7 +736,12 @@ def rewrite_squad(
 
 
 def rewrite_defect_class(
-    raw: DefectRow, *, family_id: str, index: int, config: DataConfig
+    raw: DefectRow,
+    *,
+    family_id: str,
+    index: int,
+    config: DataConfig,
+    visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     """One qd-mutate example: which class of change, and which lines it touched.
 
@@ -729,7 +766,13 @@ def rewrite_defect_class(
     # The per-row licence check. The join in `qd_data.defect_class` resolved which
     # licence governs the row; whether that licence is admitted is asked here, where a
     # refusal is counted like every other source's.
-    admit_licence(raw.licence, config=config.licence, source=f"{DEFECT_SOURCE_ID} {raw.example_id}")
+    vis = config.adapter_visibility if visibility is None else visibility
+    admit_licence_for(
+        raw.licence,
+        config=config.licence,
+        visibility=vis,
+        source=f"{DEFECT_SOURCE_ID} {raw.example_id}",
+    )
     if not raw.repo.strip():
         raise RowRefused(
             reason_code="missing_repo", expected="a repository", actual=raw.repo,
@@ -1355,6 +1398,10 @@ class MixtureResult:
     #: :func:`abstention_supply` for why that boundary sits where it does.
     abstention: dict[str, TriState]
     status: TriState
+    #: Training policy profile evaluated by Rust ``qd-policy-check``, if run.
+    training_profile: str | None = None
+    #: SHA-256 hex digest of the JSON policy contract evaluated by Rust ``qd-policy-check``.
+    training_policy_sha256: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -1371,6 +1418,8 @@ class MixtureResult:
             "prompt_consistency": self.prompt_consistency.to_json(),
             "contradictions": [c.to_json() for c in self.contradictions],
             "abstention": {k: v.to_json() for k, v in sorted(self.abstention.items())},
+            "training_profile": self.training_profile,
+            "training_policy_sha256": self.training_policy_sha256,
             "status": self.status.to_json(),
         }
 
@@ -1383,6 +1432,10 @@ def build_mixture(
     capped_sources: Sequence[str] = (),
     max_consistency_rows: int = DEFAULT_MAX_CONSISTENCY_ROWS,
     clinc_domain_map: ClincDomainMap | None = None,
+    profile: str | None = None,
+    policy_path: Path | None = None,
+    adapter_visibility: AdapterVisibility | None = None,
+    policy_check_bin: Path | None = None,
 ) -> MixtureResult:
     """Rewrite every admitted source into the one prompt format.
 
@@ -1401,6 +1454,15 @@ def build_mixture(
     """
     from . import general  # local: general imports this module
     from .sources import TASK_FAMILIES  # local: avoids a cycle at import time
+
+    resolved_policy = DEFAULT_POLICY_PATH if policy_path is None else policy_path
+    resolved_profile = DEFAULT_TRAINING_PROFILE if profile is None else profile
+    if adapter_visibility is not None:
+        effective_visibility = adapter_visibility
+    elif profile is not None:
+        effective_visibility = profile_visibility_hint(resolved_policy, resolved_profile)
+    else:
+        effective_visibility = config.adapter_visibility
 
     general_two_stage = {f.family_id for f in general.CLINC_TWO_STAGE_FAMILIES}
 
@@ -1491,6 +1553,7 @@ def build_mixture(
                             intent_vocabulary=intent_vocab,
                             messages=messages,
                             clinc_domain_map=clinc_domain_map,
+                            visibility=effective_visibility,
                         )
                     )
                 except RowRefused as exc:
@@ -1543,6 +1606,8 @@ def build_mixture(
 
     capped = tuple(sorted(set(capped_sources)))
     uncovered = sorted(f for f, s in family_coverage.items() if isinstance(s, NotRun))
+    training_profile: str | None = resolved_profile
+    training_policy_sha256: str | None = None
     if capped:
         status: TriState = NotRun(
             reason=(
@@ -1586,29 +1651,43 @@ def build_mixture(
         # one, and `open_training_data` refuses a NotRun snapshot by default.
         status = NotRun(reason=consistency.reason)
     else:
-        total_refused = sum(sum(c.values()) for c in refusals.values())
-        status = Ran(
-            passed=True,
-            value=len(rows),
-            n=len(rows),
-            n_total=len(rows) + total_refused,
-            detail=(
-                f"{len(rows)} examples built, {total_refused} rows refused across "
-                f"{len(refusals)} sources; per-family coverage: "
-                + ", ".join(
-                    f"{f}={s.coverage_str()}"  # type: ignore[union-attr]
-                    for f, s in sorted(family_coverage.items())
-                )
-                + f"; self-consistency: {consistency.coverage_str()} rows grouped, "
-                + "no contradictory prompt in the emitted rows"
-                + (
-                    f" ({len(drop.dropped)} row(s) of {consistency.value} contradictory "
-                    f"prompt(s) dropped as {CONTRADICTORY_PROMPT!r})"
-                    if drop.dropped
-                    else ""
-                )
-            ),
+        policy_outcome = evaluate_rows_with_rust(
+            rows=rows,
+            licence_histogram=licence_hist,
+            profile=resolved_profile,
+            policy_path=resolved_policy,
+            visibility=effective_visibility,
+            binary=policy_check_bin,
         )
+        training_profile = policy_outcome.profile
+        training_policy_sha256 = policy_outcome.policy_sha256
+        if isinstance(policy_outcome.status, NotRun) or not policy_outcome.status.passed:
+            status = policy_outcome.status
+        else:
+            total_refused = sum(sum(c.values()) for c in refusals.values())
+            status = Ran(
+                passed=True,
+                value=len(rows),
+                n=len(rows),
+                n_total=len(rows) + total_refused,
+                detail=(
+                    f"{len(rows)} examples built, {total_refused} rows refused across "
+                    f"{len(refusals)} sources; per-family coverage: "
+                    + ", ".join(
+                        f"{f}={s.coverage_str()}"  # type: ignore[union-attr]
+                        for f, s in sorted(family_coverage.items())
+                    )
+                    + f"; self-consistency: {consistency.coverage_str()} rows grouped, "
+                    + "no contradictory prompt in the emitted rows"
+                    + (
+                        f" ({len(drop.dropped)} row(s) of {consistency.value} contradictory "
+                        f"prompt(s) dropped as {CONTRADICTORY_PROMPT!r})"
+                        if drop.dropped
+                        else ""
+                    )
+                    + f"; training_profile={resolved_profile}"
+                ),
+            )
 
     return MixtureResult(
         rows=tuple(rows),
@@ -1623,6 +1702,8 @@ def build_mixture(
         contradictions=contradictions,
         abstention=abstention,
         status=status,
+        training_profile=training_profile,
+        training_policy_sha256=training_policy_sha256,
     )
 
 
@@ -1683,6 +1764,7 @@ def _dispatch(
     intent_vocabulary: Sequence[str],
     messages: Sequence[str],
     clinc_domain_map: ClincDomainMap | None = None,
+    visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     if isinstance(raw, CommitPackFtRow):
         decoy: str | None = None
@@ -1698,7 +1780,12 @@ def _dispatch(
                 ).below(len(others))
                 decoy = others[pick]
         return rewrite_commitpackft(
-            raw, family_id=family_id, index=index, config=config, decoy_message=decoy
+            raw,
+            family_id=family_id,
+            index=index,
+            config=config,
+            decoy_message=decoy,
+            visibility=visibility,
         )
     if isinstance(raw, ClincRow):
         from . import general  # local: general imports this module
@@ -1711,30 +1798,46 @@ def _dispatch(
                     detail="the two-stage intent families cannot be asked without one",
                 )
             return general.rewrite_clinc_two_stage(
-                raw, family_id=family_id, index=index, config=config,
+                raw,
+                family_id=family_id,
+                index=index,
+                config=config,
                 domain_map=clinc_domain_map,
+                visibility=visibility,
             )
         return rewrite_clinc(
-            raw, family_id=family_id, index=index, config=config,
+            raw,
+            family_id=family_id,
+            index=index,
+            config=config,
             intent_vocabulary=intent_vocabulary,
+            visibility=visibility,
         )
     if isinstance(raw, SquadRow):
-        return rewrite_squad(raw, family_id=family_id, index=index, config=config)
+        return rewrite_squad(
+            raw, family_id=family_id, index=index, config=config, visibility=visibility
+        )
     if isinstance(raw, DefectRow):
-        return rewrite_defect_class(raw, family_id=family_id, index=index, config=config)
+        return rewrite_defect_class(
+            raw, family_id=family_id, index=index, config=config, visibility=visibility
+        )
     if isinstance(raw, (MmluRow, CsqaRow)):
         # Local import: qd_data.general imports this module's `_request`/`_row` funnel.
         from . import general
 
         if isinstance(raw, MmluRow):
-            return general.rewrite_mmlu(raw, family_id=family_id, index=index, config=config)
-        return general.rewrite_csqa(raw, family_id=family_id, index=index, config=config)
+            return general.rewrite_mmlu(
+                raw, family_id=family_id, index=index, config=config, visibility=visibility
+            )
+        return general.rewrite_csqa(
+            raw, family_id=family_id, index=index, config=config, visibility=visibility
+        )
     if isinstance(raw, TypedDecisionRow):
         # Local import: qd_data.decisions imports this module's `_request`/`_row` funnel.
         from . import decisions
 
         return decisions.rewrite_typed_decision(
-            raw, family_id=family_id, index=index, config=config
+            raw, family_id=family_id, index=index, config=config, visibility=visibility
         )
     raise RowRefused(
         reason_code="unknown_raw_row_type",

@@ -108,6 +108,8 @@ fn builder_and_gate_give_the_same_verdict_on_a_shared_case_table() {
         threshold: DEFAULT_THRESHOLD,
         threads: 2,
         run_target: None,
+        profile: None,
+        policy_path: None,
     });
     let gate: BTreeSet<String> = verdict
         .tiers
