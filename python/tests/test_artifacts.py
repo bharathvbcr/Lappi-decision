@@ -886,3 +886,37 @@ def test_the_rev_survives_the_json_round_trip_and_cannot_be_edited_out() -> None
     swapped = dict(raw, corpus_rev="deadbee")
     with pytest.raises(ShardContractViolation):
         ShardHeader.from_json(swapped)
+
+
+def test_model_architecture_controls_packed_safety_and_is_hashed() -> None:
+    from qd_train.artifacts import ShardContractViolation, ShardHeader
+
+    base = _rev_header()
+    dense = _rev_header(model_architecture="dense")
+    dense_packed = _rev_header(model_architecture="dense", packed=True)
+    hybrid = _rev_header(model_architecture="hybrid_gdn")
+
+    assert dense.shard_hash() != base.shard_hash()
+    assert hybrid.shard_hash() != base.shard_hash()
+    assert dense.shard_hash() != hybrid.shard_hash()
+    assert dense_packed.packed is True
+
+    raw = dense_packed.to_json()
+    assert raw["model_architecture"] == "dense"
+    assert ShardHeader.from_json(raw).model_architecture == "dense"
+
+    # Tampering with model_architecture breaks shard_hash.
+    tampered = dict(raw, model_architecture="hybrid_gdn")
+    with pytest.raises(ShardContractViolation):
+        ShardHeader.from_json(tampered)
+
+    # SAFETY-2: packed=True is still refused for hybrid_gdn and legacy (empty) headers.
+    with pytest.raises(ShardContractViolation, match="SAFETY-2"):
+        _rev_header(model_architecture="", packed=True)
+    with pytest.raises(ShardContractViolation, match="SAFETY-2"):
+        _rev_header(model_architecture="hybrid_gdn", packed=True)
+
+    # Unknown model_architecture is refused.
+    with pytest.raises(ShardContractViolation, match="model_architecture"):
+        _rev_header(model_architecture="qwen3_moe")
+

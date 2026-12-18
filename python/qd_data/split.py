@@ -263,11 +263,18 @@ def repo_split_of(row: DataRow, *, config: DataConfig) -> str:
     """``row``'s content-boundary split: its pinned split, else its repo's hash.
 
     A source that pins splits (``Source.pinned_splits``, e.g. cais/mmlu: test and dev train,
-    validation val) decides the content boundary by its upstream split, not by the repo hash --
-    hashing MMLU validation subjects into train is the bug this closes. The pinned split is part
-    of such a row's repo_key, so repo-disjointness still holds by construction; a value outside
-    SPLITS is refused loudly, never defaulted.
+    validation val; or repository-backed decision pools like ``lappi/own-commits``) decides the
+    content boundary by its upstream split, not by the repo hash -- hashing MMLU validation
+    subjects into train is the bug this closes. For repository-backed sources ``repo_key`` is
+    the canonical repository slug without a split suffix, so :func:`split`'s ``repo_disjoint``
+    check validates that every row sharing a ``repo_key`` resolves to one split and fails when
+    a pinned pool puts one repository into multiple splits. A value outside SPLITS is refused
+    loudly, never defaulted.
     """
+    if not row.repo_key.strip():
+        raise ValueError(
+            f"{row.row_id}: empty repo_key: a row with no split unit cannot be assigned"
+        )
     pinned = row.metadata.get(PINNED_SPLIT_KEY)
     if pinned is not None:
         if pinned not in SPLITS:
@@ -341,7 +348,7 @@ class SplitReport:
     task_holdout_content_disjoint: TriState | None = None
     #: ``DataConfig.refuse_task_holdout_content_overlap``: whether the check above feeds
     #: :attr:`status`. It is reported either way.
-    refuse_task_holdout_content_overlap: bool = False
+    refuse_task_holdout_content_overlap: bool = True
     #: No file block of a composed (multi-file) row near-duplicates a file block of a row on
     #: the other side of the repo split (:func:`_composed_file_near_duplicates`). ``None`` when
     #: no row is composed, and then absent from every report, so a corpus without composed rows

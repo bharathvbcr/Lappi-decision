@@ -57,7 +57,10 @@ const SUFFIXES: [&str; 10] = [
 
 fn old_draw_position(module: &str, suffixes: &[&str]) -> Option<(u64, usize)> {
     for (position, suffix) in suffixes.iter().enumerate() {
-        let Some(head) = module.strip_suffix(suffix).and_then(|h| h.strip_suffix('.')) else {
+        let Some(head) = module
+            .strip_suffix(suffix)
+            .and_then(|h| h.strip_suffix('.'))
+        else {
             continue;
         };
         let Some((before, index)) = head.rsplit_once('.') else {
@@ -80,10 +83,33 @@ fn ojas_draw_position_equals_mains_on_hostile_names() {
     use ojas_train::lappi::recipe::{LORA_TARGET_SUFFIXES, draw_position};
     let suffixes: Vec<&str> = LORA_TARGET_SUFFIXES.to_vec();
     let mut names: Vec<String> = Vec::new();
-    let prefixes = ["", "model.", "base_model.model.model.", "x.layers.", ".", "xlayers.", "layers..", "layers.layers."];
+    let prefixes = [
+        "",
+        "model.",
+        "base_model.model.model.",
+        "x.layers.",
+        ".",
+        "xlayers.",
+        "layers..",
+        "layers.layers.",
+    ];
     let layers = [
-        "0", "1", "00", "007", "+1", "-1", "", "x", "18446744073709551615", "18446744073709551616",
-        "99999999999999999999999", "١٢", "1_0", " 1", "1 ", "0x1",
+        "0",
+        "1",
+        "00",
+        "007",
+        "+1",
+        "-1",
+        "",
+        "x",
+        "18446744073709551615",
+        "18446744073709551616",
+        "99999999999999999999999",
+        "١٢",
+        "1_0",
+        " 1",
+        "1 ",
+        "0x1",
     ];
     for p in prefixes {
         for l in layers {
@@ -113,7 +139,9 @@ fn serde_accepts(text: &str) -> bool {
 }
 
 fn as_u64_serde(text: &str) -> Option<u64> {
-    serde_json::from_str::<serde_json::Value>(text).ok()?.as_u64()
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()?
+        .as_u64()
 }
 
 /// The switched reader (ojas `parse_json`) refuses exactly two inputs the old `serde_json` reader
@@ -123,13 +151,13 @@ fn as_u64_serde(text: &str) -> Option<u64> {
 #[test]
 fn the_checkpoint_reader_differs_from_the_old_one_only_where_it_is_stricter() {
     let cases = [
-        r#"{"a":1,"a":2}"#,                // duplicate key
+        r#"{"a":1,"a":2}"#, // duplicate key
         r#"{"a":1.0}"#,
         r#"{"a":1e2}"#,
         r#"{"a":-0}"#,
         r#"{"a":18446744073709551615}"#,
         r#"{"a":18446744073709551616}"#,
-        r#"{"a":"\ud800"}"#,               // lone surrogate escape
+        r#"{"a":"\ud800"}"#, // lone surrogate escape
         r#"{"a":"\u0000"}"#,
         r#"{"a":01}"#,
         r#"{"a":NaN}"#,
@@ -137,7 +165,7 @@ fn the_checkpoint_reader_differs_from_the_old_one_only_where_it_is_stricter() {
         "\u{feff}{\"a\":1}",
         r#"{"a":1e400}"#,
         r#"{"a":[]}  "#,
-        r#"{"a":"tab	inside"}"#,        // raw control char in a string
+        r#"{"a":"tab	inside"}"#, // raw control char in a string
         r#"{"a":1,}"#,
         r#"[1,2,3]"#,
         r#""just a string""#,
@@ -150,18 +178,36 @@ fn the_checkpoint_reader_differs_from_the_old_one_only_where_it_is_stricter() {
             diffs.push(format!("{c:?}: serde accepts={s}, ojas accepts={o}"));
         }
     }
-    for c in [r#"{"a":1.0}"#, r#"{"a":1e2}"#, r#"{"a":-0}"#, r#"{"a":18446744073709551615}"#] {
-        let o = parse_json(c).ok().and_then(|v| v.field_opt("a").ok().flatten().and_then(|x| x.as_u64().ok()));
+    for c in [
+        r#"{"a":1.0}"#,
+        r#"{"a":1e2}"#,
+        r#"{"a":-0}"#,
+        r#"{"a":18446744073709551615}"#,
+    ] {
+        let o = parse_json(c).ok().and_then(|v| {
+            v.field_opt("a")
+                .ok()
+                .flatten()
+                .and_then(|x| x.as_u64().ok())
+        });
         if as_u64_serde(c).is_some() || o.is_some() {
-            let s = serde_json::from_str::<serde_json::Value>(c).ok().and_then(|v| v["a"].as_u64());
+            let s = serde_json::from_str::<serde_json::Value>(c)
+                .ok()
+                .and_then(|v| v["a"].as_u64());
             if s != o {
                 diffs.push(format!("{c:?}: as_u64 serde={s:?}, ojas={o:?}"));
             }
         }
     }
     let intended = vec![
-        format!("{:?}: serde accepts=true, ojas accepts=false", r#"{"a":1,"a":2}"#),
-        format!("{:?}: serde accepts=true, ojas accepts=false", r#"{"a":18446744073709551616}"#),
+        format!(
+            "{:?}: serde accepts=true, ojas accepts=false",
+            r#"{"a":1,"a":2}"#
+        ),
+        format!(
+            "{:?}: serde accepts=true, ojas accepts=false",
+            r#"{"a":18446744073709551616}"#
+        ),
     ];
     assert_eq!(diffs, intended, "reader differences:\n{}", diffs.join("\n"));
 }
@@ -179,11 +225,17 @@ fn a_checkpoint_loss_log_at_the_documented_step_ceiling_is_still_parseable() {
         if i > 0 {
             text.push(',');
         }
-        text.push_str(&format!("{{\"step\":{},\"loss_hex\":\"0x1.0000000000000p-1\"}}", i + 1));
+        text.push_str(&format!(
+            "{{\"step\":{},\"loss_hex\":\"0x1.0000000000000p-1\"}}",
+            i + 1
+        ));
     }
     text.push_str("]}");
     assert!(text.len() > 100_000_000, "body is {} bytes", text.len());
-    assert!(serde_json::from_str::<serde_json::Value>(&text).is_ok(), "serde reads it");
+    assert!(
+        serde_json::from_str::<serde_json::Value>(&text).is_ok(),
+        "serde reads it"
+    );
     let parsed = parse_json(&text);
     assert!(
         matches!(parsed, Ok(JsonValue::Object(_))),
@@ -200,5 +252,8 @@ fn a_checkpoint_loss_log_at_the_documented_step_ceiling_is_still_parseable() {
 fn nesting_depth_100_is_refused_by_ojas_and_was_accepted_by_serde() {
     let text = format!("{}1{}", "[".repeat(100), "]".repeat(100));
     assert!(serde_accepts(&text), "serde_json accepts depth 100");
-    assert!(parse_json(&text).is_err(), "ojas parse_json refuses depth 100");
+    assert!(
+        parse_json(&text).is_err(),
+        "ojas parse_json refuses depth 100"
+    );
 }

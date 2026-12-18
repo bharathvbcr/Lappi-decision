@@ -1,0 +1,127 @@
+{
+  "schema": "qd-benchmark-targets/v1",
+  "version": 1,
+  "description": "Versioned decontamination target manifest covering general NLP, code, PR review, defect detection, and security benchmark suites. Offline hash-pinned local JSONL exports are required; missing or hash-mismatched target files fail closed (NotRun).",
+  "targets": [
+    {
+      "name": "mmlu-dev",
+      "suite": "MMLU",
+      "category": "general",
+      "source_id": "cais/mmlu",
+      "split": "dev",
+      "acquisition_origin": "huggingface:cais/mmlu",
+      "extraction_profile": "mmlu_prompt_choices",
+      "file": "mmlu-dev.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "mmlu-test",
+      "suite": "MMLU",
+      "category": "general",
+      "source_id": "cais/mmlu",
+      "split": "test",
+      "acquisition_origin": "huggingface:cais/mmlu",
+      "extraction_profile": "mmlu_prompt_choices",
+      "file": "mmlu-test.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "clinc-test",
+      "suite": "CLINC",
+      "category": "general",
+      "source_id": "clinc/clinc_oos",
+      "split": "test",
+      "acquisition_origin": "huggingface:clinc/clinc_oos",
+      "extraction_profile": "clinc_utterance",
+      "file": "clinc-test.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "swe-bench",
+      "suite": "SWE-bench",
+      "category": "code",
+      "source_id": "princeton-nlp/SWE-bench",
+      "split": "dev,test,train",
+      "acquisition_origin": "huggingface:princeton-nlp/SWE-bench",
+      "extraction_profile": "swe_problem_and_patch",
+      "file": "swe-bench.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "swe-bench-lite",
+      "suite": "SWE-bench_Lite",
+      "category": "code",
+      "source_id": "princeton-nlp/SWE-bench_Lite",
+      "split": "dev,test",
+      "acquisition_origin": "huggingface:princeton-nlp/SWE-bench_Lite",
+      "extraction_profile": "swe_problem_and_patch",
+      "file": "swe-bench-lite.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "loc-bench-v1",
+      "suite": "Loc-Bench_V1",
+      "category": "code",
+      "source_id": "czlll/Loc-Bench_V1",
+      "split": "test",
+      "acquisition_origin": "huggingface:czlll/Loc-Bench_V1",
+      "extraction_profile": "swe_problem_and_patch",
+      "file": "loc-bench-v1.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "humaneval",
+      "suite": "HumanEval",
+      "category": "code",
+      "source_id": "openai/openai_humaneval",
+      "split": "test",
+      "acquisition_origin": "huggingface:openai/openai_humaneval",
+      "extraction_profile": "humaneval_prompt_solution",
+      "file": "humaneval.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "cyberseceval",
+      "suite": "CyberSecEval",
+      "category": "security",
+      "source_id": "meta-llama/PurpleLlama-CyberSecEval",
+      "split": "eval",
+      "acquisition_origin": "github:meta-llama/PurpleLlama",
+      "extraction_profile": "security_prompt_code",
+      "file": "cyberseceval.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "codereviewer",
+      "suite": "CodeReviewer",
+      "category": "pr_review",
+      "source_id": "microsoft/CodeReviewer",
+      "split": "test",
+      "acquisition_origin": "zenodo:10.5281/zenodo.6900648",
+      "extraction_profile": "pr_review_diff_comment",
+      "file": "codereviewer.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    },
+    {
+      "name": "tssb-3m",
+      "suite": "TSSB-3M",
+      "category": "defect",
+      "source_id": "zenodo/TSSB-3M",
+      "split": "held-out-only",
+      "acquisition_origin": "zenodo:10.5281/zenodo.5845439",
+      "extraction_profile": "defect_diff_snippet",
+      "file": "tssb-3m.jsonl",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "required": true
+    }
+  ]
+}

@@ -44,7 +44,10 @@ fn rust_gives_every_fixture_line_its_expected_verdict() {
             other => panic!("{name}: expect {other:?}"),
         }
     }
-    assert!(accepted >= 3 && refused >= 8, "{accepted} accept, {refused} refuse");
+    assert!(
+        accepted >= 3 && refused >= 8,
+        "{accepted} accept, {refused} refuse"
+    );
 }
 
 #[test]

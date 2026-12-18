@@ -47,6 +47,7 @@ impl Tower {
         device_bytes: u64,
         host_bytes: u64,
     ) -> Result<Self, String> {
+        crate::require_qwen35_config_file(config)?;
         let spec = Qwen35TextConfig::from_file(config)
             .map_err(e(&config.display().to_string()))?
             .tape_spec();

@@ -662,6 +662,10 @@ pub struct Bindings {
     pub domain_fit_options: Option<BTreeSet<String>>,
     pub kb_fixture_sha256: String,
     pub kb_prompt_hash: String,
+    /// Optional compact-plus-focus `career.kb_match` prompt hash. When set in J1,
+    /// `read_store` admits only compact-plus-focus rows matching this hash and
+    /// never mixes them with full-digest rows.
+    pub kb_focused_prompt_hash: Option<String>,
     pub kb_digest_sha256: String,
 }
 
@@ -678,6 +682,13 @@ impl Bindings {
         } else {
             SLOTS.to_vec()
         }
+    }
+
+    /// The single active `career.kb_match` prompt hash admitted by this binding.
+    pub fn active_kb_prompt_hash(&self) -> &str {
+        self.kb_focused_prompt_hash
+            .as_deref()
+            .unwrap_or(&self.kb_prompt_hash)
     }
 }
 
@@ -802,6 +813,10 @@ pub fn load_bindings(path: &Path) -> Result<(Bindings, String, Option<StopRuling
         }
         (None, None)
     };
+    let kb_focused_prompt_hash = match v["bindings"].get("kbmatch_focused_prompt_hash") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(get("kbmatch_focused_prompt_hash")?),
+    };
     let b = Bindings {
         format,
         jd_fixture_sha256: get("jd_fixture_sha256")?,
@@ -810,8 +825,15 @@ pub fn load_bindings(path: &Path) -> Result<(Bindings, String, Option<StopRuling
         domain_fit_options,
         kb_fixture_sha256: get("kbmatch_fixture_sha256")?,
         kb_prompt_hash: get("kbmatch_prompt_hash")?,
+        kb_focused_prompt_hash,
         kb_digest_sha256: get("kb_digest_sha256")?,
     };
+    if b.kb_focused_prompt_hash.as_deref() == Some(b.kb_prompt_hash.as_str()) {
+        return Err(
+            "--prereg bindings.kbmatch_focused_prompt_hash must differ from bindings.kbmatch_prompt_hash"
+                .into(),
+        );
+    }
     if b.kb_fixture_sha256 != KB_FIXTURE_SHA256 {
         return Err(format!(
             "--prereg binds kbmatch fixture {}; this exporter's options belong to {KB_FIXTURE_SHA256}",
@@ -931,7 +953,7 @@ pub fn read_store(
                 continue;
             }
         } else {
-            if row_prompt != bindings.kb_prompt_hash.as_str() {
+            if row_prompt != bindings.active_kb_prompt_hash() {
                 tally.add(&group, "prompt_hash_not_bound");
                 continue;
             }
