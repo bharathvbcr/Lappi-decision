@@ -72,9 +72,9 @@ LEDGER    := $(REPO)/ledger/runs.jsonl
 # `uv run --no-project` borrows the ml venv and layers pytest on top for the duration of
 # the run: nothing is installed into either venv and no project dependency is added.
 # Overridable so this is not pinned to one machine.
-ML_VENV   ?= /Users/bharath/.venvs/ml
+ML_VENV   ?= $(or $(QD_ML_VENV),$(HOME)/.venvs/ml)
 ML_PY     := $(ML_VENV)/bin/python
-UV        ?= /Users/bharath/.local/bin/uv
+UV        ?= $(or $(shell command -v uv 2>/dev/null),uv)
 
 # The version uv.lock already resolved `ruff>=0.6` to. The standalone ruff on this host
 # is a different release (0.15.20) and is NOT the gate: the gate is the locked version
@@ -132,7 +132,7 @@ CLIPPY_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: clippy
 # One `cargo fmt --check -p` per workspace member, never `--all`: --all follows path
 # dependencies into the ojas and tessl checkouts, which this repo does not format (rule 6).
 # test_fmt_gate.py asserts this list equals Cargo.toml's members, so it cannot drift.
-FMT_MEMBERS = qd-export qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-train qd-train-metal
+FMT_MEMBERS = qd-export qd-heads qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-span-extract qd-train qd-train-metal
 FMT_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is not on PATH, so no Rust was examined.\n'; exit $(NOT_RUN); fi; if ! cargo fmt --version > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is present but the rustfmt component is not installed.\n  Install it:  rustup component add rustfmt\n'; exit $(NOT_RUN); fi; rc=0; $(foreach m,$(FMT_MEMBERS),cargo fmt --manifest-path "$(REPO)/Cargo.toml" --check -p $(m) || rc=1;) exit $$rc
 
 # The sibling pin: does the ojas checkout sit at the commit `upstream.lock.json` names? The
@@ -188,7 +188,7 @@ PYTEST_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: pytest - no interpreter a
 # become another silent "1 skipped" -- and it is what caught the drift described above,
 # by failing in the recorder's un-provisioned run while passing in the target's.
 TORCH_PYTEST_RUN = $(UV) run --no-project --python $(ML_PY) --with pytest --with hypothesis --with datasketch python -m pytest $(REPO)/python/tests -o addopts=
-TORCH_PYTEST_CMD = if [ ! -x "$(UV)" ]; then printf 'NotRun: torch-pytest - no uv at %s, so the torch suite could not be launched.\n  Override with: make UV=/path/to/uv\n  This is NOT a pass: the model-path modules were not run.\n' "$(UV)"; exit $(NOT_RUN); fi; if [ ! -x "$(ML_PY)" ]; then printf 'NotRun: torch-pytest - no interpreter at %s; the torch environment is missing.\n  Override with: make ML_VENV=/path/to/venv\n  This is NOT a pass: the model-path modules were not run.\n' "$(ML_PY)"; exit $(NOT_RUN); fi; PYTHONDONTWRITEBYTECODE=1 $(TORCH_PYTEST_RUN)
+TORCH_PYTEST_CMD = if ! command -v "$(UV)" > /dev/null 2>&1; then printf 'NotRun: torch-pytest - no uv at %s, so the torch suite could not be launched.\n  Override with: make UV=/path/to/uv\n  This is NOT a pass: the model-path modules were not run.\n' "$(UV)"; exit $(NOT_RUN); fi; if [ ! -x "$(ML_PY)" ]; then printf 'NotRun: torch-pytest - no interpreter at %s; the torch environment is missing.\n  Override with: make ML_VENV=/path/to/venv\n  This is NOT a pass: the model-path modules were not run.\n' "$(ML_PY)"; exit $(NOT_RUN); fi; PYTHONDONTWRITEBYTECODE=1 $(TORCH_PYTEST_RUN)
 
 # The documented one-command path from docs/ledger-schema.md: runs each suite, writes
 # one `build` row, prints the row id alone on stdout. Its own exit codes are already
@@ -203,7 +203,13 @@ TORCH_PYTEST_CMD = if [ ! -x "$(UV)" ]; then printf 'NotRun: torch-pytest - no u
 # other test.
 LEDGER_RECORD_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-record - no interpreter at %s; no row was written.\n' "$(PY)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger record --ledger "$(LEDGER)" --repo "$(REPO)" --toolchain "$(TOOLCHAIN)" --suite "cargo_test_workspace=$(CARGO_TEST_RUN)" --suite "pytest_python_tests=$(PYTEST_RUN)" --suite "pytest_torch_python_tests=$(TORCH_PYTEST_RUN)"
 
-LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -f "$(LEDGER)" ]; then printf 'NotRun: ledger-verify - no ledger at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER)"; exit $(NOT_RUN); fi; PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify --ledger "$(LEDGER)"
+LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no interpreter at %s; the chain was not checked.\n' "$(PY)"; exit $(NOT_RUN); fi; if [ ! -f "$(LEDGER)" ]; then printf 'NotRun: ledger-verify - no ledger at %s; there is no chain to check.\n  An absent ledger is not a verified one.\n' "$(LEDGER)"; exit $(NOT_RUN); fi; if [ "$(LEDGER)" = "$(REPO)/ledger/runs.jsonl" ]; then PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify --all --ledger-dir "$(REPO)/ledger"; else PYTHONPATH="$(REPO)/python" "$(PY)" -m qd_train.ledger verify --ledger "$(LEDGER)"; fi
+
+# Unified gate runner (`qd-gate-run`) returning native tri-state exit codes (0/1/3) and
+# structured JSON when `--json` is passed. `ci` runs portable checks only; `local` adds
+# host-dependent checks (`pin`, `check-specs`, `torch-pytest`).
+GATES_CI_CMD    = $(call qdrun,qd-gate-run) --profile ci --repo "$(REPO)" --venv "$(VENV)" --ledger "$(LEDGER)"
+GATES_LOCAL_CMD = $(call qdrun,qd-gate-run) --profile local --repo "$(REPO)" --venv "$(VENV)" --ledger "$(LEDGER)" --ml-venv "$(ML_VENV)" --uv "$(UV)" --ojas-dir "$(OJAS_DIR)" --pin-lock "$(PIN_LOCK)" --pin-audit "$(PIN_AUDIT)"
 
 # --------------------------------------------------------------------------------
 # Preflight entry points: `make preflight-train` and `make preflight-release`.
@@ -235,6 +241,15 @@ SHARD_DIR        ?=
 # binary refuses. Defaulting it to mac here would make this Makefile claim where a run trains.
 # Any other value is passed through and is a usage error in the binary.
 RUN_TARGET       ?=
+
+# preflight-train hardware and artifact probe (`qd-preflight --require-all`).
+# PREFLIGHT_ARTIFACTS and PREFLIGHT_MIN_MEMORY_GIB have no defaults: an unstated artifact
+# manifest or memory budget is NotRun, never PASS. `qd-preflight` exits 2 for NotRun; we
+# map 2 -> 3 (`NOT_RUN`) so the preflight tally preserves the tri-state distinction.
+PREFLIGHT_ARTIFACTS      ?=
+PREFLIGHT_ROOT           ?= $(REPO)
+PREFLIGHT_MIN_DEVICES    ?= 1
+PREFLIGHT_MIN_MEMORY_GIB ?=
 
 # preflight-release arguments. All three are required; none has a default. The release-check step
 # runs `qd-release-check check`, whose `ledger_binding` line FAILS a release whose manifest has no
@@ -275,6 +290,7 @@ qdrun = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: $(1) - carg
 need  = if [ -z "$(strip $(2))" ]; then printf 'NotRun: $(1) - $(3) is not set; this check has no default and did not run.\n'; exit $(NOT_RUN); fi;
 
 BASE_FRESH_CMD     = $(call qdrun,qd-base-fresh) --repo "$(REPO)" --into "$(BASE_INTO)"
+PREFLIGHT_HW_CMD   = $(call need,qd-preflight,$(PREFLIGHT_ARTIFACTS),PREFLIGHT_ARTIFACTS) $(call need,qd-preflight,$(PREFLIGHT_MIN_MEMORY_GIB),PREFLIGHT_MIN_MEMORY_GIB) $(call qdrun,qd-preflight) --require-all --artifacts "$(PREFLIGHT_ARTIFACTS)" --root "$(PREFLIGHT_ROOT)" --min-devices "$(PREFLIGHT_MIN_DEVICES)" --min-memory-gib "$(PREFLIGHT_MIN_MEMORY_GIB)"; rc=$$?; if [ $$rc -eq 2 ]; then exit $(NOT_RUN); fi; exit $$rc
 TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
 PREREG_BIND_CMD    = $(call need,qd-prereg-bind,$(PREREG),PREREG) $(call need,qd-prereg-bind,$(SHARD_DIR),SHARD_DIR) $(call qdrun,qd-prereg-bind) --prereg "$(PREREG)" --shard-dir "$(SHARD_DIR)" --repo "$(REPO)"
 RELEASE_CHECK_CMD  = $(call need,qd-release-check,$(RELEASE_DIR),RELEASE_DIR) $(call need,qd-release-check,$(REPLAY_RESULTS),REPLAY_RESULTS) $(call need,qd-release-check,$(MIN_ANSWERED),MIN_ANSWERED) $(call need,qd-release-check,$(FT_LEDGER),FT_LEDGER) $(call qdrun,qd-release-check) check --release "$(RELEASE_DIR)" --results "$(REPLAY_RESULTS)" --min-answered "$(MIN_ANSWERED)" --repo "$(REPO)" --ft-ledger "$(FT_LEDGER)" $(if $(strip $(TRAIN_MANIFEST)),--train-manifest "$(TRAIN_MANIFEST)")
@@ -305,15 +321,19 @@ preflight_summary = printf '\n======== $(1) summary ========\n'; cat "$$tally"; 
 gpu-pins:
 	@$(GPU_PINS_CMD)
 
+preflight-hw:
+	@$(PREFLIGHT_HW_CMD)
+
 preflight-train:
 	@tally=`mktemp`; fail=0; notrun=0; $(PREFLIGHT_REC) \
-	for t in gates base-fresh train-data prereg-bind; do \
+	for t in gates base-fresh preflight-hw train-data prereg-bind; do \
 	  printf '\n======== %s ========\n' "$$t"; \
 	  case "$$t" in \
-	    gates)       ( $(GATES_VIA_MAKE_CMD) ); rc=$$? ;; \
-	    base-fresh)  ( $(BASE_FRESH_CMD) );     rc=$$? ;; \
-	    train-data)  ( $(TRAIN_DATA_CMD) );     rc=$$? ;; \
-	    prereg-bind) ( $(PREREG_BIND_CMD) );    rc=$$? ;; \
+	    gates)        ( $(GATES_VIA_MAKE_CMD) ); rc=$$? ;; \
+	    base-fresh)   ( $(BASE_FRESH_CMD) );     rc=$$? ;; \
+	    preflight-hw) ( $(PREFLIGHT_HW_CMD) );   rc=$$? ;; \
+	    train-data)   ( $(TRAIN_DATA_CMD) );     rc=$$? ;; \
+	    prereg-bind)  ( $(PREREG_BIND_CMD) );    rc=$$? ;; \
 	  esac; \
 	  rec "$$t" "$$rc"; \
 	done; \
@@ -338,16 +358,19 @@ preflight-release:
 	done; \
 	$(call preflight_summary,preflight-release)
 
-.PHONY: all gates help lint clippy fmt pin check-specs cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-train preflight-release release-replay
+.PHONY: all gates gates-ci gates-local help lint clippy fmt pin check-specs cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-hw preflight-train preflight-release release-replay
 
 all: gates
 
 help:
 	@echo 'Gate exit codes: 0 PASS, 1 FAILED, 3 NotRun.'
 	@echo 'GNU make collapses any failure to 2, so `make X` gives 0 or 2; read the'
-	@echo 'printed NotRun:/FAILED lines, or the RESULT: line from `make gates`.'
+	@echo 'printed NotRun:/FAILED lines, or the RESULT: line from `make gates`, or'
+	@echo 'invoke `qd-gate-run` directly for native 0/1/3 exit codes and JSON output.'
 	@echo ''
 	@echo '  gates          every gate below, with a summary; the default'
+	@echo '  gates-ci       portable CI profile via qd-gate-run --profile ci'
+	@echo '  gates-local    full local profile via qd-gate-run --profile local (adds pin, check-specs, torch-pytest)'
 	@echo '  lint           ruff over the whole repo, full configured rule set'
 	@echo '  clippy         cargo clippy --all-targets, warnings denied'
 	@echo '  fmt            cargo fmt --check, each workspace member (never --all)'
@@ -359,8 +382,10 @@ help:
 	@echo '  ledger-record  run the counted suites, append one `build` row, print its id'
 	@echo '  ledger-verify  recompute the ledger hash chain'
 	@echo '  gpu-pins       the #[ignore]d GPU digest-pin tests; NotRun without GPU_WINDOW=1, Metal and the snapshot'
-	@echo '  preflight-train    before a training run: gates, qd-base-fresh, qd-train-data, qd-prereg-bind'
-	@echo '                     needs TRAIN_SHARDS BENCHMARK_TARGETS="NAME=FILE ..." PREREG SHARD_DIR (TRAIN_EXAMPLES, BASE_INTO optional); RUN_TARGET=mac|cloud has no default and vani-agreed rows need mac'
+	@echo '  preflight-hw       hardware and artifact probe via qd-preflight --require-all'
+	@echo '                     needs PREFLIGHT_ARTIFACTS PREFLIGHT_MIN_MEMORY_GIB (PREFLIGHT_ROOT, PREFLIGHT_MIN_DEVICES optional)'
+	@echo '  preflight-train    before a training run: gates, qd-base-fresh, qd-preflight, qd-train-data, qd-prereg-bind'
+	@echo '                     needs PREFLIGHT_ARTIFACTS PREFLIGHT_MIN_MEMORY_GIB TRAIN_SHARDS BENCHMARK_TARGETS="NAME=FILE ..." PREREG SHARD_DIR (TRAIN_EXAMPLES, BASE_INTO optional); RUN_TARGET=mac|cloud has no default and vani-agreed rows need mac'
 	@echo '  preflight-release  before a release: gates, qd-base-fresh, qd-release-check, qd-cite, gpu-pins'
 	@echo '                     needs RELEASE_DIR REPLAY_RESULTS MIN_ANSWERED (no defaults; BASE_INTO optional)'
 	@echo '  release-replay     build requests from the release + val rows, replay through the socket, check; writes REPLAY_RESULTS'
@@ -396,6 +421,12 @@ ledger-record:
 
 ledger-verify:
 	@$(LEDGER_VERIFY_CMD)
+
+gates-ci:
+	@$(GATES_CI_CMD)
+
+gates-local:
+	@$(GATES_LOCAL_CMD)
 
 # --------------------------------------------------------------------------------
 # The aggregate.

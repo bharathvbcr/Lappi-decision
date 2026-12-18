@@ -82,8 +82,14 @@ pub const QUICK2_EXCEPTION_ID: &str = "EXC-2026-11-19-LORA-QUICK2-COLAB-TRAIN-RO
 /// serves. Every entry admits the same projection format, pool pin and four families; a manifest
 /// must name its entry's registration. A third entry is a new ruling, never a flag.
 pub const BOUND_EXCEPTIONS: &[(&str, &str)] = &[
-    (J5_EXCEPTION_ID, "campaign/job-model-j5-lora-quick-preregistered.json"),
-    (QUICK2_EXCEPTION_ID, "campaign/job-model-lora-quick2-preregistered.json"),
+    (
+        J5_EXCEPTION_ID,
+        "campaign/job-model-j5-lora-quick-preregistered.json",
+    ),
+    (
+        QUICK2_EXCEPTION_ID,
+        "campaign/job-model-lora-quick2-preregistered.json",
+    ),
 ];
 /// Exceptions whose arm has stopped, with where the stop is recorded. [`check_cloud_train_rows`]
 /// refuses them after every other check, so a manifest that fails for another reason still names
@@ -116,7 +122,9 @@ pub enum RunTarget {
     Cloud,
     /// `cloud-train-rows:<exception id>`. The id is carried as stated and judged by
     /// [`check_cloud_train_rows`], so a wrong id is a refusal with a reason, not a usage error.
-    CloudTrainRows { exception: String },
+    CloudTrainRows {
+        exception: String,
+    },
 }
 
 impl RunTarget {
@@ -143,7 +151,9 @@ impl RunTarget {
         match self {
             RunTarget::Mac => "mac".to_owned(),
             RunTarget::Cloud => "cloud".to_owned(),
-            RunTarget::CloudTrainRows { exception } => format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"),
+            RunTarget::CloudTrainRows { exception } => {
+                format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}")
+            }
         }
     }
 }
@@ -197,7 +207,13 @@ fn licence_key(raw: &str) -> String {
     raw.trim()
         .to_lowercase()
         .chars()
-        .map(|c| if c == '_' || c.is_whitespace() { '-' } else { c })
+        .map(|c| {
+            if c == '_' || c.is_whitespace() {
+                '-'
+            } else {
+                c
+            }
+        })
         .collect()
 }
 
@@ -298,13 +314,15 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
         ));
     }
     let mut found = Findings {
-        rows: u64::try_from(entries.len()).map_err(|_| PolicyError("entry count overflows".into()))?,
+        rows: u64::try_from(entries.len())
+            .map_err(|_| PolicyError("entry count overflows".into()))?,
         ..Findings::default()
     };
     for (i, entry) in entries.iter().enumerate() {
-        let (Some(source), Some(licence)) =
-            (str_field(entry, "source_id"), str_field(entry, "licence_id"))
-        else {
+        let (Some(source), Some(licence)) = (
+            str_field(entry, "source_id"),
+            str_field(entry, "licence_id"),
+        ) else {
             return Err(PolicyError(format!(
                 "entry {i} has no string source_id and licence_id; a row that cannot be read is not a row that was cleared"
             )));
@@ -317,7 +335,10 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
             found.research_only.add(&id);
         }
         let named_source = str_field(entry, "source");
-        if is_vani_agreed(source) || is_vani_agreed(licence) || named_source.is_some_and(is_vani_agreed) {
+        if is_vani_agreed(source)
+            || is_vani_agreed(licence)
+            || named_source.is_some_and(is_vani_agreed)
+        {
             found.vani_agreed.add(&id);
         }
     }
@@ -330,10 +351,14 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
                 continue;
             }
             if is_share_alike(licence) && found.share_alike.count == 0 {
-                found.share_alike.add(&format!("licence_histogram[{licence}]"));
+                found
+                    .share_alike
+                    .add(&format!("licence_histogram[{licence}]"));
             }
             if is_research_only(licence) && found.research_only.count == 0 {
-                found.research_only.add(&format!("licence_histogram[{licence}]"));
+                found
+                    .research_only
+                    .add(&format!("licence_histogram[{licence}]"));
             }
         }
     }
@@ -389,28 +414,42 @@ pub fn check_cloud_train_rows(
         ));
     };
     let Some(manifest) = manifest else {
-        return Err("a cloud-train-rows run needs its export manifest (--manifest); none was given".into());
+        return Err(
+            "a cloud-train-rows run needs its export manifest (--manifest); none was given".into(),
+        );
     };
     let text = |v: &Value, key: &str| v.get(key).and_then(Value::as_str).map(str::to_owned);
     let expect = |key: &str, want: &str| match text(manifest, key) {
         Some(got) if got == want => Ok(()),
-        Some(got) => Err(format!("the export manifest's {key} is {got:?}, not {want:?}")),
+        Some(got) => Err(format!(
+            "the export manifest's {key} is {got:?}, not {want:?}"
+        )),
         None => Err(format!("the export manifest states no string {key}")),
     };
     expect("format", J5_EXPORT_FORMAT)?;
     expect("exception", exception)?;
     expect("registration", registration)?;
-    let hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    let hex64 = |s: &str| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
     if !text(manifest, "registration_sha256").is_some_and(|s| hex64(&s)) {
         return Err("the export manifest states no lowercase sha256 registration_sha256".into());
     }
     expect("rows_scope", "train")?;
     expect("split", "train")?;
-    expect("run_target", &format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"))?;
+    expect(
+        "run_target",
+        &format!("{CLOUD_TRAIN_ROWS_PREFIX}{exception}"),
+    )?;
     if manifest.get("redacted") != Some(&Value::Bool(true)) {
         return Err("the export manifest does not state redacted: true".into());
     }
-    match manifest.pointer("/pins/agreed_rows_sha256").and_then(Value::as_str) {
+    match manifest
+        .pointer("/pins/agreed_rows_sha256")
+        .and_then(Value::as_str)
+    {
         Some(got) if got == pool_pin => {}
         Some(got) => {
             return Err(format!(
@@ -419,7 +458,11 @@ pub fn check_cloud_train_rows(
         }
         None => return Err("the export manifest states no pins.agreed_rows_sha256".into()),
     }
-    let sub: Vec<&str> = rows.iter().filter(|r| !r.exact_source).map(|r| r.id.as_str()).collect();
+    let sub: Vec<&str> = rows
+        .iter()
+        .filter(|r| !r.exact_source)
+        .map(|r| r.id.as_str())
+        .collect();
     if !sub.is_empty() {
         return Err(format!(
             "{} vani rows whose source is not exactly {VANI_AGREED_SOURCE} (a sub-source is a single-reader pool), first {:?}",
@@ -457,7 +500,10 @@ pub fn check_cloud_train_rows(
 /// This is the count-only form: it knows nothing of the rows' sources or the export manifest, so
 /// it refuses [`RunTarget::CloudTrainRows`] outright. A run on the exception goes through
 /// [`check_cloud_train_rows`], which is given the evidence the exception needs.
-pub fn check_run_target(vani_agreed_rows: u64, target: Option<RunTarget>) -> Result<String, String> {
+pub fn check_run_target(
+    vani_agreed_rows: u64,
+    target: Option<RunTarget>,
+) -> Result<String, String> {
     match (vani_agreed_rows, target) {
         (0, _) => Ok("no vani-agreed row is in the pool".to_owned()),
         (n, Some(RunTarget::Mac)) => Ok(format!(

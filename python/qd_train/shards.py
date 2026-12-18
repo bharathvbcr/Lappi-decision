@@ -113,9 +113,9 @@ from qd_data.schema import NOUL_LETTER, ChoiceSlot, ScoreSlot, Slot, SpanSlot
 
 from .artifacts import (
     NO_SPAN,
+    SHARD_PURPOSES,
     SLOT_CHOICE,
     SLOT_SCORE,
-    SHARD_PURPOSES,
     SLOT_SPAN,
     SPAN_ABSTAIN,
     TOKEN_DTYPE,

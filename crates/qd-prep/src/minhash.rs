@@ -92,7 +92,9 @@ impl Family {
             hi.copy_from_slice(&blob[..16]);
             lo.copy_from_slice(&blob[16..]);
             // `% (p - 1) + 1` and `% p` are below 2**61, so the narrowing is exact.
-            a.push(u64::try_from(u128::from_be_bytes(hi) % (p - 1) + 1).map_err(|e| e.to_string())?);
+            a.push(
+                u64::try_from(u128::from_be_bytes(hi) % (p - 1) + 1).map_err(|e| e.to_string())?,
+            );
             b.push(u64::try_from(u128::from_be_bytes(lo) % p).map_err(|e| e.to_string())?);
         }
         Self::new(&key, a, b)

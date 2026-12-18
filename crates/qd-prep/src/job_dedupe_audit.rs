@@ -295,8 +295,7 @@ fn pair_loop(c: &Corpus, threads: usize) -> Vec<Local> {
                                 if k == 0 {
                                     continue;
                                 }
-                                let Some(kind) =
-                                    posting_door::hit_kind(m, left, k, c.sig(j))
+                                let Some(kind) = posting_door::hit_kind(m, left, k, c.sig(j))
                                 else {
                                     continue;
                                 };
@@ -373,10 +372,10 @@ fn closure_report(
 ) -> (Value, Vec<&'static str>) {
     let n = parent.len();
     let mut best: Vec<&str> = initial.to_vec();
-    for i in 0..n {
+    for (i, &split) in initial.iter().enumerate().take(n) {
         let root = job_split::find(parent, i);
-        if job_split::rank(initial[i]) > job_split::rank(best[root]) {
-            best[root] = initial[i];
+        if job_split::rank(split) > job_split::rank(best[root]) {
+            best[root] = split;
         }
     }
     let mut cluster_split: BTreeMap<&str, u64> = BTreeMap::new();
@@ -430,7 +429,11 @@ fn split_name(s: &str) -> &'static str {
 }
 
 /// Marks train postings that share a non-empty value with a non-train posting.
-fn mark_link_direct<'a>(direct: &mut [bool], train: &[bool], values: impl Iterator<Item = &'a str>) {
+fn mark_link_direct<'a>(
+    direct: &mut [bool],
+    train: &[bool],
+    values: impl Iterator<Item = &'a str>,
+) {
     let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
     for (i, v) in values.enumerate() {
         if !v.is_empty() {
@@ -694,11 +697,16 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     }
     let mut links = [0u64; 2];
     for parent in &mut parents {
-        links[0] = job_split::union_equal(parent, units.iter().map(|p| p.description_sha256.as_str()));
+        links[0] =
+            job_split::union_equal(parent, units.iter().map(|p| p.description_sha256.as_str()));
         links[1] = job_split::union_equal(parent, units.iter().map(|p| p.url.trim()));
     }
     for d in &mut direct {
-        mark_link_direct(d, &train, units.iter().map(|p| p.description_sha256.as_str()));
+        mark_link_direct(
+            d,
+            &train,
+            units.iter().map(|p| p.description_sha256.as_str()),
+        );
         mark_link_direct(d, &train, units.iter().map(|p| p.url.trim()));
     }
 
@@ -741,7 +749,9 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         ));
     }
     if variants["V0"]["cluster_split"] != frozen["closure"]["cluster_split"] {
-        return Err("V0's cluster_split differs from the frozen report's; the audit is void".into());
+        return Err(
+            "V0's cluster_split differs from the frozen report's; the audit is void".into(),
+        );
     }
 
     let mut edge_table: Vec<Value> = hist
@@ -806,7 +816,12 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                 );
                 blind.push('\n');
                 // Only the exact figures go in the key; `kind` and `same_employer` are not read.
-                let f = pair_facts(&corpus.grams[*i], &corpus.grams[*j], Hit::ContainmentOnly, false);
+                let f = pair_facts(
+                    &corpus.grams[*i],
+                    &corpus.grams[*j],
+                    Hit::ContainmentOnly,
+                    false,
+                );
                 key.push_str(
                     &json!({"pair": pid, "set": set, "a": units[*i].key, "b": units[*j].key,
                             "a_initial": initial[*i], "b_initial": initial[*j],
@@ -818,7 +833,10 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                 );
                 key.push('\n');
             }
-            write_ro(&dir.join(format!("audit_{file}_pairs.jsonl")), blind.as_bytes())?;
+            write_ro(
+                &dir.join(format!("audit_{file}_pairs.jsonl")),
+                blind.as_bytes(),
+            )?;
             write_ro(&dir.join(format!("audit_{file}_key.jsonl")), key.as_bytes())?;
         }
         let report = json!({
@@ -916,7 +934,10 @@ mod tests {
         let on = variant_edges(&f);
         assert!(on[V0] && on[V1]);
         assert!(!on[V2_PRIMARY]);
-        assert!(!on[5], "cross-employer, so the same-employer fallback adds nothing");
+        assert!(
+            !on[5],
+            "cross-employer, so the same-employer fallback adds nothing"
+        );
         assert!(!on[6], "not a Jaccard hit");
     }
 
@@ -947,7 +968,13 @@ mod tests {
     fn real_containment_survives_boilerplate_removal() {
         let boiler: Vec<(u64, u32)> = (100..160).map(|x| (x, 40)).collect();
         let short = g(&(1..=80).chain(100..160).collect::<Vec<_>>(), &boiler);
-        let long = g(&(1..=80).chain(100..160).chain(5000..9000).collect::<Vec<_>>(), &boiler);
+        let long = g(
+            &(1..=80)
+                .chain(100..160)
+                .chain(5000..9000)
+                .collect::<Vec<_>>(),
+            &boiler,
+        );
         let f = pair_facts(&short, &long, Hit::ContainmentOnly, false);
         assert_eq!(f.free_containment[PRIMARY_T], 1.0);
         assert!(variant_edges(&f)[V2_PRIMARY]);

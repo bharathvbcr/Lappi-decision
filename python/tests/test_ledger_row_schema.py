@@ -20,10 +20,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from qd_train.ledger import (
     Environment,
+    JTrackRow,
     Ledger,
+    LedgerChainError,
     LedgerRow,
     Protocol,
     _population_paired_margin,
+    classify_ledger,
+    validate_jtrack_ledger,
 )
 from qd_train.tristate import NotRun, Ran
 
@@ -158,14 +162,56 @@ def test_the_rust_oracle_fixture_is_what_python_reads_from_it() -> None:
 def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> None:
     files = sorted((REPO / "ledger").glob("*.jsonl"))
     assert files, "no committed ledgers found"
-    lines = 0
+    ledger_row_files = 0
+    jtrack_files = 0
+    ledger_row_lines = 0
+    jtrack_lines = 0
     for path in files:
-        led = Ledger(path)
-        led.verify_chain()
-        for line in led.raw_lines():
-            row = LedgerRow.from_json(json.loads(line))
-            assert row.val_without_train is None and row.train_manifest_sha256 is None, path
-            out = row.to_json()
-            assert "val_without_train" not in out and "train_manifest_sha256" not in out
-            lines += 1
-    assert lines > 100
+        schema = classify_ledger(path)
+        if schema == "ledger_row":
+            led = Ledger(path)
+            led.verify_chain()
+            for line in led.raw_lines():
+                raw = json.loads(line)
+                row = LedgerRow.from_json(raw)
+                out = row.to_json()
+                for opt_key in ("val_without_train", "train_manifest_sha256"):
+                    if raw.get(opt_key) is None:
+                        assert getattr(row, opt_key) is None, path
+                        assert opt_key not in out, path
+                    else:
+                        assert out[opt_key] == raw[opt_key], path
+                ledger_row_lines += 1
+            ledger_row_files += 1
+        else:
+            rows = validate_jtrack_ledger(path)
+            assert rows, f"J-track ledger {path} had no rows"
+            jtrack_lines += len(rows)
+            jtrack_files += 1
+    assert ledger_row_files + jtrack_files == len(files)
+    assert ledger_row_files >= 103
+    assert jtrack_files >= 6
+    assert ledger_row_lines > 100
+    assert jtrack_lines > 300
+
+
+def test_jtrack_row_rejects_malformed_inputs(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="kind"):
+        JTrackRow.from_json({"ts_utc": "2026-11-19T12:00:00Z"})
+    with pytest.raises(ValueError, match="ISO-8601"):
+        JTrackRow.from_json({"kind": "job-model-j2-split", "ts_utc": "not-a-timestamp"})
+    with pytest.raises(ValueError, match="64 lowercase hex"):
+        JTrackRow.from_json({"kind": "job-model-j2-split", "report_sha256": "deadbeef"})
+    with pytest.raises(ValueError, match="quick"):
+        JTrackRow.from_json({"kind": "job-model-j2-split", "quick": "yes"})
+    with pytest.raises(ValueError, match="protocol"):
+        JTrackRow.from_json({"kind": "job-model-j2-split", "protocol": {}})
+
+    mixed = tmp_path / "mixed.jsonl"
+    mixed.write_text(
+        json.dumps({"kind": "job-model-j2-split"}) + "\n"
+        + json.dumps(_row().to_json()) + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(LedgerChainError, match="mixed"):
+        classify_ledger(mixed)

@@ -65,6 +65,7 @@ __all__ = [
     "ForkBranch",
     "ForkPoint",
     "HumanDecision",
+    "JTrackRow",
     "Ledger",
     "LedgerChainError",
     "LedgerForkError",
@@ -78,6 +79,7 @@ __all__ = [
     "SuiteCounts",
     "SuiteFailure",
     "SuiteOutcome",
+    "classify_ledger",
     "find_forks",
     "find_orphan_started_rows",
     "load_promotion_decisions",
@@ -89,6 +91,8 @@ __all__ = [
     "record_build_run",
     "run_suite",
     "shard_coverage_state",
+    "validate_jtrack_ledger",
+    "verify_all_ledgers",
     "verify_no_fork",
 ]
 
@@ -4062,8 +4066,207 @@ def _cmd_record(args: argparse.Namespace) -> int:
     return exit_code
 
 
-def _cmd_verify(args: argparse.Namespace) -> int:
-    ledger = Ledger(args.ledger)
+def _validate_sha256_field(key: str, value: Any) -> None:
+    if value is None:
+        return
+    if isinstance(value, str):
+        if not _HEX64.fullmatch(value):
+            raise ValueError(f"{key} must be 64 lowercase hex digits, got {value!r}")
+        return
+    if isinstance(value, Mapping):
+        for sub_key, sub_val in value.items():
+            if not isinstance(sub_key, str):
+                raise ValueError(f"{key} map keys must be strings, got {sub_key!r}")
+            if not isinstance(sub_val, str) or not _HEX64.fullmatch(sub_val):
+                raise ValueError(
+                    f"{key}[{sub_key!r}] must be 64 lowercase hex digits, got {sub_val!r}"
+                )
+        return
+    raise ValueError(f"{key} must be a 64-hex string or mapping of strings, got {type(value)}")
+
+
+@dataclass(frozen=True)
+class JTrackRow:
+    """Typed schema for J-track Rust/Colab ``append_row`` ledger rows (no ``protocol`` block).
+
+    J-track ledgers record structured per-event rows keyed by ``kind`` (rather than the
+    hash-chained ``LedgerRow`` format). This validator enforces the structural invariants
+    shared by all committed J-track rows: non-empty ``kind``, absence of ``protocol``,
+    valid ISO-8601 ``ts_utc``/``written_at`` when present, boolean ``quick`` when present,
+    valid ``registration`` pin when present, and lowercase 64-hex digests on every
+    ``*_sha256`` field.
+    """
+
+    kind: str
+    ts_utc: str | None = None
+    family: str | None = None
+    run_id: str | None = None
+    status: str | None = None
+    quick: bool | None = None
+    raw: Mapping[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_json(cls, raw: Mapping[str, Any]) -> Self:
+        if not isinstance(raw, Mapping):
+            raise ValueError(f"J-track row must be a JSON object, got {type(raw).__name__}")
+        if "protocol" in raw:
+            raise ValueError("row carries 'protocol' and belongs to LedgerRow, not JTrackRow")
+        kind = raw.get("kind")
+        if not isinstance(kind, str) or not kind.strip():
+            raise ValueError(f"J-track row requires non-empty string 'kind', got {kind!r}")
+
+        ts_utc = raw.get("ts_utc")
+        if ts_utc is not None:
+            if not isinstance(ts_utc, str) or not ts_utc.strip():
+                raise ValueError(f"J-track row 'ts_utc' must be a non-empty string, got {ts_utc!r}")
+            try:
+                datetime.fromisoformat(ts_utc.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(
+                    f"J-track row 'ts_utc' is not valid ISO-8601: {ts_utc!r}"
+                ) from exc
+
+        written_at = raw.get("written_at")
+        if written_at is not None:
+            if not isinstance(written_at, str) or not written_at.strip():
+                raise ValueError(f"J-track row 'written_at' must be a string, got {written_at!r}")
+            try:
+                datetime.fromisoformat(written_at.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(
+                    f"J-track row 'written_at' is not valid ISO-8601: {written_at!r}"
+                ) from exc
+
+        quick = raw.get("quick")
+        if quick is not None and not isinstance(quick, bool):
+            raise ValueError(f"J-track row 'quick' must be a bool, got {quick!r}")
+
+        for opt_str_key in ("family", "run_id", "status"):
+            val = raw.get(opt_str_key)
+            if val is not None and (not isinstance(val, str) or not val.strip()):
+                raise ValueError(
+                    f"J-track row {opt_str_key!r} must be a non-empty string, got {val!r}"
+                )
+
+        reg = raw.get("registration")
+        if reg is not None:
+            if not isinstance(reg, Mapping):
+                raise ValueError(f"J-track row 'registration' must be a mapping, got {reg!r}")
+            reg_path = reg.get("path")
+            reg_sha = reg.get("sha256")
+            if not isinstance(reg_path, str) or not reg_path.strip():
+                raise ValueError(
+                    f"J-track row 'registration.path' must be a non-empty string, got {reg_path!r}"
+                )
+            if not isinstance(reg_sha, str) or not _HEX64.fullmatch(reg_sha):
+                raise ValueError(
+                    f"J-track row 'registration.sha256' must be 64 lowercase hex digits, "
+                    f"got {reg_sha!r}"
+                )
+
+        for key, val in raw.items():
+            if not isinstance(key, str):
+                raise ValueError(f"J-track row keys must be strings, got {key!r}")
+            if key.endswith("_sha256"):
+                _validate_sha256_field(key, val)
+
+        return cls(
+            kind=kind,
+            ts_utc=ts_utc,
+            family=raw.get("family"),
+            run_id=raw.get("run_id"),
+            status=raw.get("status"),
+            quick=quick,
+            raw=dict(raw),
+        )
+
+
+def classify_ledger(path: Path) -> Literal["ledger_row", "jtrack"]:
+    """Classify a JSONL ledger file as ``ledger_row`` or ``jtrack``.
+
+    Refuses empty files, invalid JSON lines, and mixed-schema files where some rows
+    carry ``protocol`` and others do not.
+    """
+    raw_lines = [ln for ln in path.read_bytes().splitlines() if ln.strip()]
+    if not raw_lines:
+        raise LedgerChainError(f"{path}: ledger file is empty")
+    seen_protocol: bool | None = None
+    for idx, raw_line in enumerate(raw_lines, start=1):
+        try:
+            obj = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise LedgerChainError(f"{path}: line {idx}: not valid JSON: {exc}") from exc
+        if not isinstance(obj, dict):
+            raise LedgerChainError(f"{path}: line {idx}: expected JSON object")
+        has_protocol = "protocol" in obj
+        if seen_protocol is None:
+            seen_protocol = has_protocol
+        elif seen_protocol != has_protocol:
+            raise LedgerChainError(
+                f"{path}: line {idx}: mixed LedgerRow and J-track schemas in one file"
+            )
+    return "ledger_row" if seen_protocol else "jtrack"
+
+
+def validate_jtrack_ledger(path: Path) -> list[JTrackRow]:
+    """Parse and validate every row of a J-track JSONL ledger file."""
+    raw_lines = [ln for ln in path.read_bytes().splitlines() if ln.strip()]
+    if not raw_lines:
+        raise LedgerChainError(f"{path}: J-track ledger file is empty")
+    rows: list[JTrackRow] = []
+    for idx, raw_line in enumerate(raw_lines, start=1):
+        try:
+            obj = json.loads(raw_line.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise LedgerChainError(f"{path}: line {idx}: not valid JSON: {exc}") from exc
+        try:
+            rows.append(JTrackRow.from_json(obj))
+        except ValueError as exc:
+            raise LedgerChainError(f"{path}: line {idx}: invalid J-track row: {exc}") from exc
+    return rows
+
+
+def verify_all_ledgers(ledger_dir: Path) -> tuple[int, int, int]:
+    """Verify every ``*.jsonl`` ledger file under ``ledger_dir``.
+
+    Returns ``(ledger_row_files, jtrack_files, total_rows)``.
+    Raises ``LedgerChainError`` on the first broken chain or invalid row.
+    """
+    files = sorted(ledger_dir.glob("*.jsonl"))
+    if not files:
+        raise LedgerChainError(f"{ledger_dir}: no *.jsonl ledger files found")
+    ledger_row_files = 0
+    jtrack_files = 0
+    total_rows = 0
+    for path in files:
+        schema = classify_ledger(path)
+        if schema == "ledger_row":
+            led = Ledger(path)
+            led.verify_chain()
+            ledger_row_files += 1
+            total_rows += len(led.raw_lines())
+        else:
+            rows = validate_jtrack_ledger(path)
+            jtrack_files += 1
+            total_rows += len(rows)
+    return ledger_row_files, jtrack_files, total_rows
+
+
+def _verify_single_ledger(path: Path) -> int:
+    try:
+        schema = classify_ledger(path)
+    except LedgerChainError as exc:
+        print(f"SCHEMA ERROR in {path}: {exc}", file=sys.stderr)
+        return 1
+    if schema == "jtrack":
+        try:
+            rows = validate_jtrack_ledger(path)
+        except LedgerChainError as exc:
+            print(f"J-TRACK SCHEMA BROKEN in {path}: {exc}", file=sys.stderr)
+            return 1
+        print(f"j-track schema verifies: {len(rows)} row(s) in {path}")
+        return 0
+    ledger = Ledger(path)
     count = len(ledger.raw_lines())
     try:
         ledger.verify_chain()
@@ -4091,6 +4294,42 @@ def _cmd_verify(args: argparse.Namespace) -> int:
               "that is not a pass.", file=sys.stderr)
         return EXIT_SUITE_NOT_RUN
     return 0
+
+
+def _cmd_verify(args: argparse.Namespace) -> int:
+    if getattr(args, "all", False):
+        ledger_dir: Path = args.ledger_dir
+        if not ledger_dir.is_dir():
+            print(
+                f"NotRun: ledger-verify - directory {ledger_dir} does not exist.",
+                file=sys.stderr,
+            )
+            return EXIT_SUITE_NOT_RUN
+        files = sorted(ledger_dir.glob("*.jsonl"))
+        if not files:
+            print(f"NotRun: ledger-verify - no *.jsonl files under {ledger_dir}.", file=sys.stderr)
+            return EXIT_SUITE_NOT_RUN
+        worst = 0
+        lr_count = 0
+        jt_count = 0
+        for path in files:
+            rc = _verify_single_ledger(path)
+            if rc == 1:
+                worst = 1
+            elif rc == EXIT_SUITE_NOT_RUN and worst == 0:
+                worst = EXIT_SUITE_NOT_RUN
+            if rc == 0:
+                if classify_ledger(path) == "ledger_row":
+                    lr_count += 1
+                else:
+                    jt_count += 1
+        if worst == 0:
+            print(
+                f"all ledgers verify: {lr_count} LedgerRow + {jt_count} J-track "
+                f"= {lr_count + jt_count} file(s) under {ledger_dir}"
+            )
+        return worst
+    return _verify_single_ledger(args.ledger)
 
 
 def _cmd_reconcile(args: argparse.Namespace) -> int:
@@ -4189,6 +4428,17 @@ def _build_arg_parser() -> argparse.ArgumentParser:
 
     ver = sub.add_parser(
         "verify", parents=[common], help="recompute the hash chain and report the first break"
+    )
+    ver.add_argument(
+        "--all",
+        action="store_true",
+        help="verify every *.jsonl ledger file under --ledger-dir (both LedgerRow and J-track)",
+    )
+    ver.add_argument(
+        "--ledger-dir",
+        type=Path,
+        default=REPO_ROOT / "ledger",
+        help="directory to scan with --all (default: %(default)s)",
     )
     ver.set_defaults(func=_cmd_verify)
 

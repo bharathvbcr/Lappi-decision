@@ -209,11 +209,7 @@ fn screen_identifier(field: &'static str, value: &str) -> Result<(), Refusal> {
     screen_kinds(field, value, residual_identifier(value))
 }
 
-fn screen_kinds(
-    field: &'static str,
-    value: &str,
-    kinds: Vec<&'static str>,
-) -> Result<(), Refusal> {
+fn screen_kinds(field: &'static str, value: &str, kinds: Vec<&'static str>) -> Result<(), Refusal> {
     if !kinds.is_empty() {
         return Err(Refusal::Residual { field, kinds });
     }
