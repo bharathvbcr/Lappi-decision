@@ -582,12 +582,24 @@ impl<'c> Acc<'c> {
             t.refuse(reason);
             return Ok(());
         }
-        let assigned = crate::pyunicode::check_assigned(&c.rendered_context()).is_ok()
+        let rendered = c.rendered_context();
+        let assigned = crate::pyunicode::check_assigned(&rendered).is_ok()
             && c.options
                 .iter()
                 .all(|o| crate::pyunicode::check_assigned(o).is_ok());
         if !assigned {
             t.refuse("unassigned_code_point");
+            return Ok(());
+        }
+        if let Some(refusal) = crate::code_screen::screen_code(&rendered)
+            .or_else(|| crate::code_screen::screen_code(&c.question))
+            .or_else(|| {
+                c.options
+                    .iter()
+                    .find_map(|o| crate::code_screen::screen_code(o))
+            })
+        {
+            t.refuse(refusal.reason());
             return Ok(());
         }
         t.kept += 1;
