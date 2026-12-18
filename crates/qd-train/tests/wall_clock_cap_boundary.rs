@@ -61,7 +61,9 @@ fn quick_gets_the_quick_cap_and_a_named_cap_needs_no_quick() {
         QUICK_CAP_S
     );
     assert_eq!(
-        WallClockCap::resolve(Some(32_400.0), false).unwrap().cap_s(),
+        WallClockCap::resolve(Some(32_400.0), false)
+            .unwrap()
+            .cap_s(),
         32_400.0
     );
     for bad in [0.0, -1.0, f64::NAN] {

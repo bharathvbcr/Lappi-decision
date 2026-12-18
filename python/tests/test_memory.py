@@ -722,7 +722,7 @@ def test_value_heads_that_are_not_a_whole_multiple_of_key_heads_are_refused():
         _with(M, linear_value_heads=24)
 
 
-def test_an_untied_head_is_counted_and_its_remap_is_refused(tmp_path):
+def test_an_untied_head_is_counted_and_its_remap_budgets_both_matrices(tmp_path):
     from qd_train.memory import spec_from_checkpoint
 
     snap = _snapshot(tmp_path, top_tie=False, extra={"lm_head.weight": [248_320, 2560]})
@@ -730,8 +730,12 @@ def test_an_untied_head_is_counted_and_its_remap_is_refused(tmp_path):
     assert spec.tied_embedding is False
     assert spec.params_total == 2 * 248_320 * 2560 + 8192 * 2560
     assert spec.trainable_params() == spec.params_total
-    with pytest.raises(ValueError, match="untied"):
-        spec.trainable_params(vocab_size=REMAP_VOCAB)
+    expected_remapped = (
+        spec.params_total
+        - 2 * spec.params_embedding
+        + 2 * REMAP_VOCAB * spec.hidden_size
+    )
+    assert spec.trainable_params(vocab_size=REMAP_VOCAB) == expected_remapped
 
 
 @pytest.mark.parametrize(
@@ -929,6 +933,40 @@ def _qwen3_8b_snapshot(
     return snap
 
 
+def _dense_qwen3_snapshot(
+    tmp_path: Path,
+    *,
+    config_override: dict[str, object] | None = None,
+    tie: bool = False,
+) -> Path:
+    snap = tmp_path / "qwen3-8b-synth"
+    snap.mkdir()
+    cfg: dict[str, object] = {
+        "architectures": ["Qwen3ForCausalLM"],
+        "model_type": "qwen3",
+        "hidden_size": 4096,
+        "intermediate_size": 12288,
+        "num_hidden_layers": 36,
+        "num_attention_heads": 32,
+        "num_key_value_heads": 8,
+        "head_dim": 128,
+        "vocab_size": 151936,
+        "tie_word_embeddings": tie,
+    }
+    if config_override:
+        cfg.update(config_override)
+    (snap / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+    tensors: dict[str, list[int]] = {
+        "model.embed_tokens.weight": [151936, 4096],
+        "model.layers.0.self_attn.q_proj.weight": [4096, 4096],
+        "model.layers.0.mlp.gate_proj.weight": [12288, 4096],
+    }
+    if not tie:
+        tensors["lm_head.weight"] = [151936, 4096]
+    _write_header_only(snap / "model.safetensors", tensors)
+    return snap
+
+
 def test_qwen3_8b_dense_checkpoint_is_budgeted_without_gdn_or_output_gate(tmp_path):
     from qd_train.memory import spec_from_checkpoint
 
@@ -995,4 +1033,56 @@ def test_memory_refuses_moe_and_unknown_keys_fail_closed(tmp_path, key, value):
     cfg_path.write_text(json.dumps(cfg), encoding="utf-8")
     with pytest.raises(CheckpointRefused, match=key):
         spec_from_checkpoint(hybrid_top_snap)
+
+
+def test_dense_qwen3_flat_config_spec_and_zero_recurrent_state(tmp_path):
+    from qd_train.memory import estimate_scoring, estimate_step, spec_from_checkpoint
+
+    snap = _dense_qwen3_snapshot(tmp_path, tie=False)
+    spec = spec_from_checkpoint(snap)
+    assert spec.n_linear_attention_layers == 0
+    assert spec.n_full_attention_layers == 36
+    assert spec.linear_heads == 0
+    assert spec.linear_head_dim == 0
+    assert spec.linear_value_heads == 0
+    assert spec.linear_value_head_dim == 0
+    assert spec.tied_embedding is False
+    assert spec.attn_output_gate is False
+    assert spec.recurrent_state_bytes == 0
+
+    step = estimate_step(
+        spec,
+        rows=2,
+        width=2048,
+        optimizer=ADAMW_BF16,
+        activations=ActivationModel(recompute="full"),
+    )
+    assert step.total_bytes > 0
+    scoring = estimate_scoring(
+        spec, rows=2, width=2048, param_dtype="bf16", activation_dtype="bf16"
+    )
+    assert scoring.total_bytes > 0
+
+    # Untied remap budgets both embed_tokens and lm_head.
+    remapped = spec.trainable_params(vocab_size=16_384)
+    assert remapped == spec.params_total - 2 * 151_936 * 4096 + 2 * 16_384 * 4096
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"model_type": "qwen3_moe"},
+        {"architectures": ["Qwen3MoeForCausalLM"]},
+        {"num_experts": 128},
+        {"num_experts_per_tok": 8},
+        {"moe_intermediate_size": 768},
+        {"decoder_sparse_step": 1},
+    ],
+)
+def test_moe_config_is_refused_by_spec_from_checkpoint(tmp_path, override):
+    from qd_train.memory import CheckpointRefused, spec_from_checkpoint
+
+    snap = _dense_qwen3_snapshot(tmp_path, config_override=override)
+    with pytest.raises(CheckpointRefused, match="dense-only"):
+        spec_from_checkpoint(snap)
 

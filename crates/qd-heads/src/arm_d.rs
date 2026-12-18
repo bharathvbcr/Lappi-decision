@@ -300,7 +300,8 @@ pub fn caveats(adm: &Admitted, branch: &Branch, slot: &str, counts: &Counts) -> 
             "{} rows carry an added-token id in the context; serving would split it",
             counts.context_added_token
         ),
-        "text": "raw-eval, no training",
+        "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
+        "text": "redacted-eval (vani_pool::TEXT_SCREEN_MODE), no training",
         "pass": "single pass, no noul, no permutation",
         "compute": "host f64 dot over exact bf16-to-f32 tied embedding rows; the final-norm state is the f32 forward's",
     });

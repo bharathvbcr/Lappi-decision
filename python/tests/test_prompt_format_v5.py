@@ -287,7 +287,7 @@ def test_a_written_set_records_the_renderers_format_and_the_reader_refuses_anoth
     assert header.prompt_format == render.PROMPT_FORMAT
     on_disk = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
     assert on_disk["prompt_format"] == render.PROMPT_FORMAT
-    reader = ShardReader(out, config=snap.config, repo_root=snap.root)
+    reader = ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert reader.header.prompt_format == render.PROMPT_FORMAT
 
     # The same set relabelled as format 1 -- a v4 set, re-hashed so the header itself
@@ -295,7 +295,7 @@ def test_a_written_set_records_the_renderers_format_and_the_reader_refuses_anoth
     v4 = dataclasses.replace(header, prompt_format=1)
     (out / HEADER_NAME).write_text(json.dumps(v4.to_json()), encoding="utf-8")
     with pytest.raises(ShardContractViolation, match="prompt_format") as excinfo:
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert "1" in str(excinfo.value) and str(render.PROMPT_FORMAT) in str(excinfo.value)
     with pytest.raises(ShardContractViolation, match="prompt_format"):
         v4.require_prompt_format(where="test")

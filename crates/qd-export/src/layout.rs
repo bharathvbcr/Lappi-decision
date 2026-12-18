@@ -216,6 +216,93 @@ fn refuse_unknown_keys(
     Ok(())
 }
 
+const MOE_NUMERIC_KEYS: [&str; 5] = [
+    "num_experts",
+    "num_experts_per_tok",
+    "moe_intermediate_size",
+    "decoder_sparse_step",
+    "num_local_experts",
+];
+
+fn has_moe_marker(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.contains("moe") || lower.contains("sparse")
+}
+
+fn check_qwen35_scope(obj: &serde_json::Map<String, Value>, scope: &str) -> Result<()> {
+    for key in MOE_NUMERIC_KEYS {
+        if let Some(val) = obj.get(key) {
+            let is_absent_or_zero = matches!(val, Value::Null)
+                || matches!(val, Value::Number(n) if n.as_u64() == Some(0));
+            if !is_absent_or_zero {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}{key}={val}): native Rust \
+                     Metal export and serving support only dense Qwen3.5 checkpoints, not MoE \
+                     or sparse models"
+                )));
+            }
+        }
+    }
+    if let Some(mt) = obj.get("model_type") {
+        match mt.as_str() {
+            Some("qwen3_5" | "qwen3_5_text") => {}
+            Some(other) => {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}model_type={other:?}): native \
+                     Rust Metal export and serving support only Qwen3.5 checkpoints \
+                     (qwen3_5 / qwen3_5_text)"
+                )));
+            }
+            None => {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}model_type={mt}): expected \
+                     qwen3_5 or qwen3_5_text"
+                )));
+            }
+        }
+    }
+    if let Some(archs) = obj.get("architectures") {
+        let items = archs.as_array().ok_or_else(|| {
+            config_err(format!(
+                "unsupported model architecture family ({scope}architectures={archs} is not an array)"
+            ))
+        })?;
+        for (i, item) in items.iter().enumerate() {
+            let name = item.as_str().ok_or_else(|| {
+                config_err(format!(
+                    "unsupported model architecture family ({scope}architectures[{i}]={item} is not a string)"
+                ))
+            })?;
+            if has_moe_marker(name) || !name.starts_with("Qwen3_5") {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}architectures[{i}]={name:?}): \
+                     native Rust Metal export and serving support only Qwen3.5 checkpoints"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify that `config.json` describes a dense Qwen3.5 checkpoint (refusing dense Qwen 3, MoE,
+/// and other unsupported model families with an explicit message).
+pub fn require_qwen35_config_json(text: &str) -> Result<()> {
+    let root: Value = serde_json::from_str(text)
+        .map_err(|e| config_err(format!("config.json is not JSON: {e}")))?;
+    let tc = root.get("text_config").unwrap_or(&root);
+    let Some(root_obj) = root.as_object() else {
+        return Err(config_err("text_config is not an object"));
+    };
+    let Some(tc_obj) = tc.as_object() else {
+        return Err(config_err("text_config is not an object"));
+    };
+    check_qwen35_scope(root_obj, "")?;
+    if !std::ptr::eq(root_obj, tc_obj) {
+        check_qwen35_scope(tc_obj, "text_config.")?;
+    }
+    Ok(())
+}
+
 fn positive(tc: &Value, key: &str) -> Result<usize> {
     let v = tc
         .get(key)
@@ -261,7 +348,7 @@ impl Layout {
         if is_qwen3_dense {
             return Self::from_qwen3_dense_obj(root_obj);
         }
-
+        require_qwen35_config_json(text)?;
         let tc = if let Some(tc_val) = root_obj.get("text_config") {
             refuse_unknown_keys(root_obj, QWEN35_ROOT_ALLOWED, "config")?;
             let tc_obj = tc_val
@@ -279,7 +366,6 @@ impl Layout {
             }
             &root
         };
-
         let hidden = positive(tc, "hidden_size")?;
         let intermediate = positive(tc, "intermediate_size")?;
         let vocab = positive(tc, "vocab_size")?;
@@ -677,6 +763,22 @@ pub(crate) mod tests {
             ),
             ("[]".to_string(), "not an object"),
             ("{".to_string(), "not JSON"),
+            (
+                serde_json::json!({
+                    "architectures": ["Qwen3MoeForCausalLM"],
+                    "model_type": "qwen3_moe",
+                    "num_experts": 128,
+                    "num_experts_per_tok": 8
+                })
+                .to_string(),
+                "MoE",
+            ),
+            (
+                with(|v| {
+                    v["text_config"]["num_experts"] = 64.into();
+                }),
+                "MoE",
+            ),
         ];
         for (json, needle) in cases {
             let err = Layout::from_config_json(&json).unwrap_err();
@@ -686,6 +788,13 @@ pub(crate) mod tests {
                 "expected {needle:?} in {err:?}"
             );
         }
+        // require_qwen35_config_json remains Qwen 3.5-only (used by qd-span-extract).
+        let qwen3_err = require_qwen35_config_json(QWEN3_8B_DENSE).unwrap_err();
+        assert_eq!(qwen3_err.kind, RefusalKind::Config);
+        assert!(
+            qwen3_err.detail.contains("only Qwen3.5"),
+            "expected Qwen3.5-only refusal in {qwen3_err:?}"
+        );
     }
 
     const QWEN3_8B_DENSE: &str = r#"{
