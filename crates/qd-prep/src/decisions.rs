@@ -1647,23 +1647,58 @@ pub fn read_sources(
         record_input(&mut digests, format!("{DECIDER}/{file}"), got);
     }
     let Ctx {
-        mut out,
+        out,
         mut tallies,
         pair_lengths,
         ..
     } = ctx;
+    let (unique, _plan) = dedupe_candidates_with_tallies(out, &mut tallies);
+    Ok((unique, tallies, digests, pair_lengths))
+}
+
+/// Drop duplicate ids (counted as `duplicate_id`), then run shared conflict-aware exact dedupe
+/// over canonical prompt keys (`(family_id, rendered_context, sorted options)`, excluding `gold`
+/// and `group_key`): groups with disagreeing gold labels are dropped whole
+/// (`conflicting_gold_duplicate`), while agreeing groups keep the highest split-priority row
+/// (`exact_duplicate` for the rest).
+pub fn dedupe_candidates_with_tallies(
+    mut out: Vec<Candidate>,
+    tallies: &mut Tallies,
+) -> (Vec<Candidate>, crate::pool::DedupePlan) {
     out.sort_by(|a, b| a.id.cmp(&b.id));
     let mut unique: Vec<Candidate> = Vec::with_capacity(out.len());
     for c in out {
         if unique.last().is_some_and(|p| p.id == c.id) {
             let t = tallies.entry(c.source_id).or_default();
             t.refuse("duplicate_id");
-            t.candidates -= 1;
+            t.candidates = t.candidates.saturating_sub(1);
             continue;
         }
         unique.push(c);
     }
-    Ok((unique, tallies, digests, pair_lengths))
+    let plan = crate::pool::plan_exact_dedupe(
+        &unique,
+        crate::pool::candidate_prompt_key,
+        crate::pool::gold_class,
+        |c| c.split,
+    );
+    let mut kept: Vec<Candidate> = Vec::with_capacity(plan.kept);
+    for (c, outcome) in unique.into_iter().zip(plan.outcomes.iter().copied()) {
+        match outcome {
+            crate::pool::DedupeOutcome::Keep => kept.push(c),
+            crate::pool::DedupeOutcome::ExactDuplicate { .. } => {
+                let t = tallies.entry(c.source_id).or_default();
+                t.refuse("exact_duplicate");
+                t.candidates = t.candidates.saturating_sub(1);
+            }
+            crate::pool::DedupeOutcome::ConflictingGold => {
+                let t = tallies.entry(c.source_id).or_default();
+                t.refuse("conflicting_gold_duplicate");
+                t.candidates = t.candidates.saturating_sub(1);
+            }
+        }
+    }
+    (kept, plan)
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
@@ -2337,12 +2372,25 @@ pub fn run(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         }
     }
     let mut source_json = serde_json::Map::new();
+    let (mut duplicate_ids, mut exact_duplicates, mut conflicting_gold) = (0usize, 0usize, 0usize);
     for (s, t) in &tallies {
+        duplicate_ids += t.refused.get("duplicate_id").copied().unwrap_or(0);
+        exact_duplicates += t.refused.get("exact_duplicate").copied().unwrap_or(0);
+        conflicting_gold += t
+            .refused
+            .get("conflicting_gold_duplicate")
+            .copied()
+            .unwrap_or(0);
         source_json.insert(
             (*s).to_owned(),
             json!({"questions": t.questions, "candidates": t.candidates, "refused": t.refused}),
         );
     }
+    let dedupe_json = json!({
+        "duplicate_ids": duplicate_ids,
+        "exact_duplicates": exact_duplicates,
+        "conflicting_gold_duplicates_dropped": conflicting_gold,
+    });
     // The seam's record (n, threshold, exclusions by target, positive control, rows too short to
     // match: an unscanned row is named, never read as clean) plus what this producer leaves to
     // later tools.
@@ -2365,6 +2413,7 @@ pub fn run(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         }
         let mut manifest = json!({
             "schema": MANIFEST_SCHEMA, "mode": "survey", "inputs": digests, "sources": source_json,
+            "dedupe": dedupe_json,
             "decontamination": decontam, "available": avail_json,
             "noul_gold_available": noul_gold_available,
             "upstream_files_not_opened": UPSTREAM_NOT_OPENED,
@@ -2438,7 +2487,8 @@ pub fn run(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         .collect();
     let mut manifest = json!({
         "schema": MANIFEST_SCHEMA, "mode": "build", "tool_version": env!("CARGO_PKG_VERSION"),
-        "inputs": digests, "sources": source_json, "decontamination": decontam,
+        "inputs": digests, "sources": source_json, "dedupe": dedupe_json,
+        "decontamination": decontam,
         "available": avail_json, "noul_gold_available": noul_gold_available,
         "selected": selected_json, "val_by_family": val_by_family,
         "noul_gold_selected": noul_gold, "text_bytes_by_family": chars_by_family,
@@ -3898,6 +3948,98 @@ mod tests {
         assert_eq!(
             val_without_train_json(&trained),
             json!({"strata": {}, "families": {}})
+        );
+    }
+
+    #[test]
+    fn canonical_prompt_conflict_dedupe_drops_disagreeing_gold_and_keeps_val_on_agreement() {
+        let mk =
+            |id: &str, group: &str, ctx: &str, opts: [&str; 2], gold: Gold, split: &'static str| {
+                Candidate {
+                    id: id.to_owned(),
+                    source_id: "test/src",
+                    family_id: "fam.one".to_owned(),
+                    stratum: "fam.one/x".to_owned(),
+                    group_key: group.to_owned(),
+                    licence: "mit".to_owned(),
+                    context: ctx.to_owned(),
+                    question: "Which?".to_owned(),
+                    slot_name: "answer".to_owned(),
+                    options: opts.into_iter().map(str::to_owned).collect(),
+                    gold,
+                    label_basis: "hard",
+                    split,
+                }
+            };
+        let rows = vec![
+            // Duplicate ID dropped first.
+            mk(
+                "dup-id",
+                "g0",
+                "unique prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "train",
+            ),
+            mk(
+                "dup-id",
+                "g0",
+                "unique prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "train",
+            ),
+            // Disagreeing gold across distinct IDs, group_keys, and option orderings: both drop.
+            mk(
+                "c1",
+                "g1",
+                "conflict prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "val",
+            ),
+            mk(
+                "c2",
+                "g2",
+                "conflict prompt",
+                ["b", "a"],
+                Gold::Option(0),
+                "train",
+            ),
+            // Agreeing gold across distinct IDs and option orderings: val survives.
+            mk(
+                "a1",
+                "g3",
+                "agree prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "train",
+            ),
+            mk(
+                "a2",
+                "g4",
+                "agree prompt",
+                ["b", "a"],
+                Gold::Option(1),
+                "val",
+            ),
+        ];
+        let mut tallies: Tallies = BTreeMap::new();
+        tallies.entry("test/src").or_default().candidates = rows.len();
+
+        let (kept, plan) = dedupe_candidates_with_tallies(rows, &mut tallies);
+        let ids: Vec<&str> = kept.iter().map(|c| c.id.as_str()).collect();
+        assert_eq!(ids, ["a2", "dup-id"]);
+        assert_eq!(plan.kept, 2);
+        assert_eq!(plan.exact_duplicates, 1);
+        assert_eq!(plan.conflicting_gold_duplicates_dropped, 2);
+        let t = &tallies["test/src"];
+        assert_eq!(t.candidates, 2);
+        assert_eq!(t.refused.get("duplicate_id").copied(), Some(1));
+        assert_eq!(t.refused.get("exact_duplicate").copied(), Some(1));
+        assert_eq!(
+            t.refused.get("conflicting_gold_duplicate").copied(),
+            Some(2)
         );
     }
 }
