@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 
 use crate::files;
 use crate::heldout::check_held_out_path;
+use crate::job_dedupe;
 use crate::job_split::{self, JobPosting, Placement, SPLIT_UNSIGNABLE, Version};
 use crate::own_repos::days_from_civil;
 use crate::posting_door::PostingDoor;
@@ -1308,10 +1309,16 @@ pub fn split_in_dir_with_mode(
             .map(|(k, kind)| (k.as_str(), *kind))
             .collect();
         let admitted: HashSet<&str> = admission.train.iter().map(String::as_str).collect();
+        let val_refused: HashMap<&str, &str> = admission
+            .val_door_refused
+            .iter()
+            .map(|(k, kind)| (k.as_str(), *kind))
+            .collect();
+        let val_admitted: HashSet<&str> = admission.val.iter().map(String::as_str).collect();
         let mut lines = Vec::with_capacity(admission.placements.len());
         let mut exports: BTreeMap<String, u64> = BTreeMap::new();
         for p in &admission.placements {
-            let export = export_of(p, &admitted, &refused, &vdoor);
+            let export = export_of(p, &admitted, &refused, &val_admitted, &val_refused, &vdoor);
             *exports.entry(export.clone()).or_default() += 1;
             lines.push(
                 json!({"posting_key": p.key, "initial": p.initial, "split": p.split,
@@ -1325,6 +1332,20 @@ pub fn split_in_dir_with_mode(
         for (_, kind) in &admission.door_refused {
             *first_door.entry(kind).or_default() += 1;
         }
+        let mut val_first_door: BTreeMap<&str, u64> = BTreeMap::new();
+        for (_, kind) in &admission.val_door_refused {
+            *val_first_door.entry(kind).or_default() += 1;
+        }
+        let first_description_door = if io.dedupe_mode == job_split::DedupeMode::LegacyV0 {
+            json!({"admitted": admission.train.len(), "refused": first_door})
+        } else {
+            json!({
+                "admitted": admission.train.len(),
+                "refused": first_door,
+                "val_admitted": admission.val.len(),
+                "val_refused": val_first_door,
+            })
+        };
         let stops = admission.closure.stops();
         let report = json!({
             "format": "qd-job-split.v1",
@@ -1342,7 +1363,7 @@ pub fn split_in_dir_with_mode(
             "description_versions": versions.len(),
             "keys_without_description": postings.keys_without_description,
             "closure": admission.closure.to_json(),
-            "first_description_door": {"admitted": admission.train.len(), "refused": first_door},
+            "first_description_door": first_description_door,
             "version_door": vdoor.counts,
             "export": exports,
             "placements_sha256": placements_sha,
@@ -1503,6 +1524,8 @@ fn export_of(
     p: &Placement,
     admitted: &HashSet<&str>,
     refused: &HashMap<&str, &str>,
+    val_admitted: &HashSet<&str>,
+    val_refused: &HashMap<&str, &str>,
     vdoor: &job_split::VersionDoor,
 ) -> String {
     match p.split.as_str() {
@@ -1517,8 +1540,17 @@ fn export_of(
                 "excluded:version_door".to_owned()
             }
         }
-        "val" if vdoor.val.contains(&p.key) => "val".to_owned(),
-        "val" => "excluded:version_door".to_owned(),
+        "val" => {
+            if let Some(kind) = val_refused.get(p.key.as_str()) {
+                format!("excluded:door_{kind}")
+            } else if !val_admitted.contains(p.key.as_str()) {
+                "excluded:door_unknown".to_owned()
+            } else if vdoor.val.contains(&p.key) {
+                "val".to_owned()
+            } else {
+                "excluded:version_door".to_owned()
+            }
+        }
         s if s == SPLIT_UNSIGNABLE => "excluded:unsignable".to_owned(),
         s => s.to_owned(),
     }
@@ -1834,8 +1866,9 @@ impl Counts {
 }
 
 fn stratum(split: &str, company: &str, known: &HashSet<String>) -> &'static str {
+    let key = job_dedupe::normalize_employer(company);
     match split {
-        "test_time" if known.contains(company) => "known_employer",
+        "test_time" if !key.is_empty() && known.contains(&key) => "known_employer",
         "test_time" => "new_employer",
         _ => "",
     }
@@ -1851,6 +1884,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         ));
     }
     let facts = freeze_facts(io.freeze)?;
+    let freeze = job_split::load_freeze(io.freeze)?;
     let (snapshot, snapshot_sha) = frozen_snapshot(io.snapshot, &facts)?;
     let (bindings, prereg_sha, ruling) = load_bindings(io.prereg)?;
     let split = read_split_dir(io.split_dir, &snapshot_sha, ruling.as_ref())?;
@@ -1900,8 +1934,9 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     let known: HashSet<String> = postings
         .units
         .iter()
-        .filter(|p| p.first_seen.as_str() < "2026-11-03")
-        .map(|p| p.company.clone())
+        .filter(|p| p.first_seen.as_str() < freeze.time_cutoff.as_str())
+        .map(|p| job_dedupe::normalize_employer(&p.company))
+        .filter(|c| !c.is_empty())
         .collect();
     let mut by_key: BTreeMap<(&'static str, &str), Vec<Record>> = BTreeMap::new();
     for r in &records {

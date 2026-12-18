@@ -466,7 +466,7 @@ fn the_version_door_stops_a_later_version_that_leaks_and_never_touches_a_held_ou
         let mut val: Vec<&str> = got.val.iter().map(String::as_str).collect();
         val.sort();
         assert_eq!(train, ["t-clean"], "{threads} threads: {:?}", got.counts);
-        assert_eq!(val, ["v-clean", "v-short"], "{:?}", got.counts);
+        assert_eq!(val, ["v-clean"], "{:?}", got.counts);
         let c = &got.counts;
         assert_eq!(
             c.get("train:near_duplicate_outside_train"),
@@ -477,7 +477,8 @@ fn the_version_door_stops_a_later_version_that_leaks_and_never_touches_a_held_ou
         assert_eq!(c.get("train:sha_match_outside_train"), Some(&1), "{c:?}");
         assert_eq!(c.get("train:door_unscannable"), Some(&1), "{c:?}");
         assert_eq!(c.get("val:near_duplicate_held_out"), Some(&1), "{c:?}");
-        assert_eq!(c.get("val:passed"), Some(&2), "{c:?}");
+        assert_eq!(c.get("val:door_unscannable"), Some(&1), "{c:?}");
+        assert_eq!(c.get("val:passed"), Some(&1), "{c:?}");
         assert!(
             !c.keys()
                 .any(|k| k.starts_with("test") || k.starts_with("heldout"))
@@ -799,4 +800,140 @@ fn version_door_ignores_boilerplate_only_containment_and_still_rejects_true_leak
         );
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn val_postings_matching_posting_door_on_first_or_later_version_are_excluded_and_counted() {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let val_company = employer_with_bucket(&loaded.salt, 1);
+    assert_eq!(employer_bucket(&loaded.salt, &val_company), 1);
+
+    let dir = scratch("val-door");
+    let signatures = write_door(&dir, &[("post-snap-owner", HELD)]);
+    let owners = HashSet::new();
+
+    // First-description door checks on val: clean val passes, held-out key and near-duplicate are
+    // refused and recorded separately from train refusals.
+    let v_clean = posting("v-clean", &val_company, "2026-10-01", FAR);
+    let v_key = posting(
+        "post-snap-owner",
+        &val_company,
+        "2026-10-01",
+        &words("postsnapdistinct", 14),
+    );
+    let v_near = posting("v-near-held", &val_company, "2026-10-01", HELD);
+    let v_short = posting("v-short-first", &val_company, "2026-10-01", "too short");
+    let admitted = admit_train(
+        &freeze,
+        &signatures,
+        &owners,
+        &[v_clean, v_key, v_near, v_short],
+    )
+    .unwrap();
+    assert!(admitted.train.is_empty());
+    assert!(admitted.door_refused.is_empty());
+    assert_eq!(admitted.val, vec!["v-clean".to_string()]);
+    let val_refused: HashMap<&str, &str> = admitted
+        .val_door_refused
+        .iter()
+        .map(|(k, kind)| (k.as_str(), *kind))
+        .collect();
+    assert_eq!(val_refused.get("post-snap-owner"), Some(&"held_out_key"));
+    assert_eq!(
+        val_refused.get("v-near-held"),
+        Some(&"near_duplicate_of_held_out")
+    );
+    assert_eq!(val_refused.get("v-short-first"), Some(&"unscannable"));
+
+    // Version-door checks on val: a later version matching the PostingDoor is excluded from val
+    // and counted under val:door_* deterministically across thread counts.
+    let door = PostingDoor::load(&signatures).unwrap();
+    let placements = vec![
+        place("v-ok", "val"),
+        place("v-later-near", "val"),
+        place("post-snap-owner", "val"),
+        place("v-later-short", "val"),
+    ];
+    let versions = vec![
+        version("v-ok", &words("valokone", 12)),
+        version("v-ok", &words("valoktwo", 12)),
+        version("v-later-near", &words("vallaterclean", 12)),
+        version("v-later-near", HELD),
+        version("post-snap-owner", &words("valownerkey", 12)),
+        version("v-later-short", &words("vallatershort", 12)),
+        version("v-later-short", "only four words here"),
+    ];
+    for threads in [1, 2, 8] {
+        let got = version_door(&door, &placements, &versions, threads).unwrap();
+        let mut val: Vec<&str> = got.val.iter().map(String::as_str).collect();
+        val.sort();
+        assert_eq!(val, ["v-ok"], "{threads} threads: {:?}", got.counts);
+        assert_eq!(
+            got.counts.get("val:door_near_duplicate"),
+            Some(&1),
+            "{:?}",
+            got.counts
+        );
+        assert_eq!(
+            got.counts.get("val:door_held_out_key"),
+            Some(&1),
+            "{:?}",
+            got.counts
+        );
+        assert_eq!(
+            got.counts.get("val:door_unscannable"),
+            Some(&1),
+            "{:?}",
+            got.counts
+        );
+        assert_eq!(got.counts.get("val:passed"), Some(&1), "{:?}", got.counts);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn canonical_url_clusters_reposted_variants_in_exact_mode_and_preserves_legacy_v0() {
+    assert_eq!(
+        canonicalize_url(
+            "  HTTPS://Boards.Greenhouse.IO/Acme/jobs/42/?utm_source=linkedin&b=2&a=1&gh_src=abc&lever-source=li&fbclid=1&gclid=2&ref=3&source=4#apply "
+        ),
+        "https://boards.greenhouse.io/Acme/jobs/42?a=1&b=2"
+    );
+    assert_eq!(
+        canonicalize_url("https://EXAMPLE.COM/"),
+        "https://example.com/"
+    );
+    assert_eq!(canonicalize_url("   "), "");
+
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let company = employer_with_bucket(&loaded.salt, 2);
+    let owners = HashSet::new();
+
+    let mut early = posting("early-url", &company, "2026-10-01", &words("urlfirst", 14));
+    early.url = "https://jobs.example.com/roles/123?dept=eng&loc=sf".into();
+    let mut late = posting("late-url", &company, "2026-11-05", &words("urlsecond", 14));
+    late.url =
+        "HTTPS://JOBS.EXAMPLE.COM/roles/123/?loc=sf&utm_source=board&dept=eng#section".into();
+
+    let v2 = assign(&freeze, 20260919, &owners, &[early.clone(), late.clone()]).unwrap();
+    assert_eq!(v2.cluster[0], v2.cluster[1]);
+    assert_eq!(v2.placements[0].split, "test_time");
+    assert_eq!(v2.placements[1].split, "test_time");
+    assert_eq!(v2.report.url_links, 1);
+
+    // Under LegacyV0, raw URL comparison keeps them separate.
+    let v0 = assign_with_mode(
+        &freeze,
+        20260919,
+        &owners,
+        &[early, late],
+        DedupeMode::LegacyV0,
+    )
+    .unwrap();
+    assert_ne!(v0.cluster[0], v0.cluster[1]);
+    assert_eq!(v0.placements[0].split, "train");
+    assert_eq!(v0.placements[1].split, "test_time");
+    assert_eq!(v0.report.url_links, 0);
 }
