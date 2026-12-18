@@ -53,6 +53,26 @@ pub const KNOWN_AVERAGED_PREREGISTRATIONS: [(&str, &str); 1] = [(
 
 /// The D17 row order recorded in the manifest and required by the loader: the 16 option letters,
 /// then noul (`qd_runtime::render::OPTION_LETTERS` + `NOUL_LETTER`).
+/// The manifest's `d17` block for a D17 file whose sha256 is `sha256`: what
+/// `qd_metal::weights::open_answer_delta` binds the file by (`sha256`, `hidden_size`,
+/// `row_letters`). One builder for the export and the LoRA merge's release, so the two cannot
+/// drift.
+pub fn d17_block(sha256: &str, hidden: usize, shape: &[usize]) -> Value {
+    json!({
+        "file": D17_FILE,
+        "sha256": sha256,
+        "rows": D17_ROWS,
+        "hidden_size": hidden,
+        "tensor": D17_TENSOR,
+        "dtype": "F32",
+        "row_letters": d17_row_letters(),
+        "serving": "embed[answer ids] + D17: answer row i is the embedding row of answer id i plus \
+                    D17's row for that letter, summed in f32; D17 = 0 reproduces the \
+                    tied-embedding readout bit for bit",
+        "shape": shape,
+    })
+}
+
 pub fn d17_row_letters() -> String {
     qd_runtime::render::OPTION_LETTERS
         .iter()
@@ -218,7 +238,7 @@ pub(crate) fn read_small(path: &Path, kind: RefusalKind) -> Result<Vec<u8>> {
 }
 
 /// Read a file whole, refused from its length alone, before a byte is read, when past `limit`.
-fn read_bounded(path: &Path, kind: RefusalKind, limit: u64) -> Result<Vec<u8>> {
+pub(crate) fn read_bounded(path: &Path, kind: RefusalKind, limit: u64) -> Result<Vec<u8>> {
     let meta =
         std::fs::metadata(path).map_err(|e| refuse(kind, format!("{}: {e}", path.display())))?;
     if !meta.is_file() {
@@ -489,6 +509,48 @@ fn read_averaged_preregistration(path: &Path) -> Result<AveragedPreregistration>
 ///
 /// Depends on the ft LedgerRow carrying that optional field (W2-1); until a producer writes it,
 /// a ledger passed here refuses every row as not recorded.
+/// Verify that every non-empty line in `text` is a JSON object forming an unbroken `prev_row_hash`
+/// chain: line 1 carries `"prev_row_hash": null`, and every subsequent line carries
+/// `"prev_row_hash": sha256(previous_raw_line_bytes)` (matching `python/qd_train/ledger.py`).
+/// Chainless ledgers (missing `prev_row_hash`) and broken chains are refused.
+fn verify_ledger_chain(text: &str, ledger: &Path) -> Result<Vec<Value>> {
+    let k = RefusalKind::TrainManifest;
+    let bad = |detail: String| refuse(k, format!("{}: {detail}", ledger.display()));
+    let mut rows = Vec::new();
+    let mut expected_prev: Option<String> = None;
+    for (idx, raw_line) in text.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+        let line_no = idx + 1;
+        let row: Value =
+            serde_json::from_str(raw_line).map_err(|e| bad(format!("not JSON lines: {e}")))?;
+        let Some(obj) = row.as_object() else {
+            return Err(bad(format!("line {line_no}: expected JSON object")));
+        };
+        let Some(prev_val) = obj.get("prev_row_hash") else {
+            return Err(bad(format!(
+                "line {line_no}: missing prev_row_hash (chainless ledger is refused)"
+            )));
+        };
+        match (&expected_prev, prev_val) {
+            (None, Value::Null) => {}
+            (Some(want), Value::String(got)) if got.eq_ignore_ascii_case(want) => {}
+            (None, other) => {
+                return Err(bad(format!(
+                    "line {line_no}: prev_row_hash is {other}, expected null on first row"
+                )));
+            }
+            (Some(want), other) => {
+                return Err(bad(format!(
+                    "line {line_no}: prev_row_hash is {other}, but previous line hashes to {want:?} (broken ledger chain)"
+                )));
+            }
+        }
+        let line_bytes = raw_line.strip_suffix('\r').unwrap_or(raw_line).as_bytes();
+        expected_prev = Some(qd_runtime::hex(&qd_runtime::sha256(line_bytes)));
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 fn verify_ledger_binding(
     ledger: &Path,
     ft_row_ids: &[String],
@@ -498,12 +560,7 @@ fn verify_ledger_binding(
     let bad = |detail: String| refuse(k, format!("{}: {detail}", ledger.display()));
     let text = String::from_utf8(read_bounded(ledger, k, MAX_TRAIN_MANIFEST_BYTES)?)
         .map_err(|e| bad(format!("not UTF-8: {e}")))?;
-    let rows: Vec<Value> = text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str)
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|e| bad(format!("not JSON lines: {e}")))?;
+    let rows = verify_ledger_chain(&text, ledger)?;
     for id in ft_row_ids {
         let found: Vec<&Value> = rows
             .iter()
@@ -648,15 +705,20 @@ pub fn verify_release_train_manifest(
             ),
         ));
     }
-    let ids: Vec<String> = binding
-        .get("ft_row_ids")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let Some(raw_ids) = binding.get("ft_row_ids").and_then(Value::as_array) else {
+        return Err(bad(
+            "ledger_binding.ft_row_ids is absent or not an array".to_string()
+        ));
+    };
+    let mut ids: Vec<String> = Vec::with_capacity(raw_ids.len());
+    for (idx, item) in raw_ids.iter().enumerate() {
+        let Some(s) = item.as_str() else {
+            return Err(bad(format!(
+                "ledger_binding.ft_row_ids[{idx}] is not a string ({item})"
+            )));
+        };
+        ids.push(s.to_string());
+    }
     if ids.is_empty() {
         return Err(bad(
             "ledger_binding names no ft_row_ids to check the ledger for".to_string(),
@@ -1887,19 +1949,7 @@ fn write_release(
             "num_hidden_layers": plan.layout.layer_kinds.len(),
         },
         "span_head": span_head_block(plan, &head_sha),
-        "d17": plan.d17.first().map(|(_, info)| json!({
-            "file": D17_FILE,
-            "sha256": shas[D17_FILE],
-            "rows": D17_ROWS,
-            "hidden_size": plan.layout.hidden,
-            "tensor": D17_TENSOR,
-            "dtype": "F32",
-            "row_letters": d17_row_letters(),
-            "serving": "embed[answer ids] + D17: answer row i is the embedding row of answer id i plus \
-                        D17's row for that letter, summed in f32; D17 = 0 reproduces the \
-                        tied-embedding readout bit for bit",
-            "shape": info.shape,
-        })),
+        "d17": plan.d17.first().map(|(_, info)| d17_block(&shas[D17_FILE], plan.layout.hidden, &info.shape)),
         "dropped_extras": plan.dropped.iter().map(|d| json!({"name": d.name, "reason": d.reason})).collect::<Vec<_>>(),
         "calibration": calibration,
         // What goes together: this tower, served under this config.json, with this tokenizer, in

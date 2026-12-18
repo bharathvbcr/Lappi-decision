@@ -118,7 +118,10 @@ fn the_module_list_is_read_from_the_package_it_describes() {
     let err = shard_code_fingerprint(&dir, 2).expect_err("a listed module is missing");
     assert!(err.to_string().contains("b.py"), "{err}");
     std::fs::write(dir.join("fingerprint.py"), b"x = 1\n").unwrap();
-    assert!(shard_content_modules(&dir, 2).is_err(), "no tuple, no guess");
+    assert!(
+        shard_content_modules(&dir, 2).is_err(),
+        "no tuple, no guess"
+    );
 }
 
 #[test]
@@ -131,12 +134,23 @@ fn the_current_rule_lists_what_rule_2_did_not_and_that_difference_is_not_covered
     // A set difference over what a header recorded, not a function of its version.
     let recorded = |header: &str| recorded_of(&fp_of(header));
     assert_eq!(uncovered_modules(&recorded(PY_V2), &dir).unwrap(), ["c.py"]);
-    assert!(uncovered_modules(&recorded(PY_V3), &dir).unwrap().is_empty());
-    assert!(uncovered_modules(&recorded(PY_V1), &dir).unwrap().is_empty());
+    assert!(
+        uncovered_modules(&recorded(PY_V3), &dir)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        uncovered_modules(&recorded(PY_V1), &dir)
+            .unwrap()
+            .is_empty()
+    );
     let mut drifted = recorded(PY_V3);
     drifted.insert("a.py".to_owned(), "0".repeat(64));
     assert_eq!(uncovered_modules(&drifted, &dir).unwrap(), ["a.py"]);
-    assert!(shard_content_modules(&dir, 1).is_err(), "rule 1 has no list");
+    assert!(
+        shard_content_modules(&dir, 1).is_err(),
+        "rule 1 has no list"
+    );
     assert!(shard_code_fingerprint(&dir, 9).is_err());
 }
 

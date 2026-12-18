@@ -2,7 +2,8 @@
 
 Builds two choice-only shard sets **through the real Python writer** (`write_shards`), from the
 synthetic corpus `tools/qd_train_oracle_shards.py --weighted` uses (`small_corpus` under
-`DataConfig.legacy_v5()`), restricted to rows with exactly one choice slot and a non-noul gold, and writes beside
+`DataConfig.legacy_v5()`), restricted to rows with exactly one choice slot and a non-noul gold,
+and writes beside
 each set the same rows as a `qd-window-rows` output directory (`rows.jsonl`, `window.jsonl`,
 `summary.json`) whose ids are Python's own: a sequence's ids without its last token are the
 prompt ids, and the last token is the gold letter. `crates/qd-prep/tests/window_shards_parity.rs`
@@ -11,7 +12,8 @@ hands those directories to the Rust writer and compares every member with Python
 * `weighted/`: the train rows given a cycle of loss weights, so `loss_weight.npy` is written.
 * `unit/`: every weight 1.0, so it is omitted (registration 1's case).
 * `jd/`: the `unit` rows with their family renamed (`JD_FAMILY_OF`) to registration 1's four
-  `career.jd_*` families, each family keeping one slot name (`crates/qd-prep/src/synth_career.rs`), bound to
+  `career.jd_*` families, each family keeping one slot name
+  (`crates/qd-prep/src/synth_career.rs`), bound to
   `data/pool/train-jd.json`, the same manifest with the same renaming. It shows the Python
   writer and both readers take those families; nothing in the format names a family.
   `jd/shards-plain/` is the same set written without the `window` record, so a reader that

@@ -384,8 +384,16 @@ fn a_numeric_job_id_in_the_key_is_not_a_phone_number_and_gives_rows_in_all_three
         "{summary}"
     );
     assert_eq!(report(&out)["format"], "qd-job-pool.v2");
+    assert_eq!(report(&out)["text_mode"], vani_pool::TEXT_SCREEN_MODE);
     let door = PostingDoor::build(20260919, &[("held".to_owned(), text("held"))]).unwrap();
-    let got = vani_pool::gate("gh:acme:4012345678", "role_fit", &text("n"), &["a"], "x", &door);
+    let got = vani_pool::gate(
+        "gh:acme:4012345678",
+        "role_fit",
+        &text("n"),
+        &["a"],
+        "x",
+        &door,
+    );
     assert!(got.is_ok(), "{got:?}");
 }
 
@@ -422,11 +430,17 @@ fn a_key_with_an_email_a_formatted_phone_or_a_secret_is_still_refused_by_field_a
     assert_eq!(residual_fields.len(), 6, "{refused:?}");
     assert!(residual_fields.iter().all(|(f, _)| *f == "posting_key"));
     assert_eq!(
-        residual_fields.iter().filter(|(_, k)| *k == ["email"]).count(),
+        residual_fields
+            .iter()
+            .filter(|(_, k)| *k == ["email"])
+            .count(),
         2
     );
     assert_eq!(
-        residual_fields.iter().filter(|(_, k)| *k == ["phone"]).count(),
+        residual_fields
+            .iter()
+            .filter(|(_, k)| *k == ["phone"])
+            .count(),
         4
     );
     let secrets = refused.iter().filter(|r| r["kind"] == "secret").count();
@@ -452,11 +466,17 @@ fn a_residual_refusal_record_names_its_field_and_kinds_and_nothing_else() {
         .iter()
         .find(|r| r["kind"] == "residual_pii")
         .expect("a residual refusal");
-    let keys: std::collections::BTreeSet<&str> =
-        rec.as_object().unwrap().keys().map(String::as_str).collect();
+    let keys: std::collections::BTreeSet<&str> = rec
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
     assert_eq!(
         keys,
-        ["field", "id", "kind", "residual_kinds"].into_iter().collect()
+        ["field", "id", "kind", "residual_kinds"]
+            .into_iter()
+            .collect()
     );
     assert_eq!(rec["field"], "context");
     assert_eq!(rec["residual_kinds"], json!(["email"]));

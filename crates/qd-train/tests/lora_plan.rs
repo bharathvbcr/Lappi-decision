@@ -7,8 +7,8 @@ mod common;
 
 use qd_train::recipe::{
     self, EntryHyper, HEAD_LR_SCALE, LORA_TARGET_SUFFIXES, LORA_UNADAPTED_LINEAR_SUFFIXES,
-    LORA_WEIGHT_DECAY, LowerLayers, OptimizerRecipe, LoraHostNames,
-    lora_optimizer_table, lora_param_groups, optimizer_table,
+    LORA_WEIGHT_DECAY, LoraHostNames, LowerLayers, OptimizerRecipe, lora_optimizer_table,
+    lora_param_groups, optimizer_table,
 };
 use qd_train::step::ParamSpec;
 use serde_json::Value;
@@ -295,7 +295,11 @@ fn the_adapter_layout_is_canonical_whatever_order_the_provider_lists_entries_in(
             .parse()
             .unwrap()
     };
-    assert!(straight.windows(2).all(|w| layer(&w[0].0) <= layer(&w[1].0)));
+    assert!(
+        straight
+            .windows(2)
+            .all(|w| layer(&w[0].0) <= layer(&w[1].0))
+    );
     // A leaf with no layer index is refused, not given a fallback position.
     let flat = [
         ParamSpec::new("self_attn.q_proj.lora_A.weight", &[16, 4]),

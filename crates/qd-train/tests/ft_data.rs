@@ -23,7 +23,7 @@ use qd_train::schedule::LrSchedule;
 use qd_train::shards::Batch;
 use qd_train::span_head::{PARAMETER_NAMES, SpanHead, SpanRowInput};
 use qd_train::trainer::{
-    ConsumedBatch, Hooks, HostParams, Termination, TrainConfig, TrainError, train,
+    ConsumedBatch, Hooks, HostParams, LappiTrainConfig, Termination, TrainError, train,
 };
 
 fn i64s(v: &serde_json::Value) -> Vec<i64> {
@@ -370,7 +370,7 @@ fn the_loop_trains_on_real_fixture_batches_and_folds_exactly_those() {
     let taken: Vec<Batch> = all[..=first_span].to_vec();
     let n = taken.len() as u64;
     let lr = 1e-3;
-    let cfg = TrainConfig {
+    let cfg = LappiTrainConfig {
         schedule: LrSchedule::real_ft(lr, n).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,

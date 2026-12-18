@@ -281,7 +281,12 @@ def run_profile(args: argparse.Namespace) -> int:
     config = DataConfig()
     if args.allow_stale_shards:
         base.update(enable_stale_code())
-    reader = ShardReader(args.out / "shards" / "train", config=config, repo_root=args.out)
+    reader = ShardReader(
+        args.out / "shards" / "train",
+        manifest=args.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=args.out,
+    )
     batches, sel = _select_batches(
         reader, batch_tokens=args.batch_tokens, seed=config.seed, width_min=args.width_min,
         width_max=args.width_max, n=args.n_batches, scan_limit=args.scan_limit,
