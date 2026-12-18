@@ -712,8 +712,13 @@ def tiny_master_checkpoints(
         ).write(path)
         paths.append(path)
 
-    reader = ShardReader(out / "shards" / "train", config=DataConfig(), repo_root=out,
-                         expect_rev=REV)
+    reader = ShardReader(
+        out / "shards" / "train",
+        manifest=out / "data" / "pool" / "train.json",
+        config=DataConfig(),
+        repo_root=out,
+        expect_rev=REV,
+    )
     ids = [f"e2e0000{s}-0000-4000-8000-00000000000{s}" for s in (0, 1, 2)]
     ft_ledger = _ledger(tmp_path, *(
         {

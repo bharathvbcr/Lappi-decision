@@ -26,6 +26,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 
+use qd_preflight::pool_policy::DEFAULT_POLICY_REL_PATH;
 use qd_preflight::release_check::{
     Inputs, ReleaseView, ReplayConfig, Verdict, build_requests, documented_refusals, exit_code,
     load_examples, load_results, metrics, overall, replay, result_line, run_checks,
@@ -114,6 +115,12 @@ enum Command {
         /// recorded sha256.
         #[arg(long)]
         train_manifest: Option<PathBuf>,
+        /// Training policy profile name to enforce against the train manifest.
+        #[arg(long)]
+        profile: Option<String>,
+        /// Path to the shared training policy JSON contract (defaults to `<repo>/docs/training-policy.json`).
+        #[arg(long)]
+        policy: Option<PathBuf>,
         /// Also write the full report as JSON.
         #[arg(long)]
         json_out: Option<PathBuf>,
@@ -205,18 +212,24 @@ fn run() -> Result<ExitCode> {
             eval_row_id,
             ft_ledger,
             train_manifest,
+            profile,
+            policy,
             json_out,
         } => {
             let view = ReleaseView::load(&release)?;
             let res = load_results(&results)?;
             let examples = load_examples(&repo)?;
             let refusals = documented_refusals(&repo)?;
+            let default_policy = repo.join(DEFAULT_POLICY_REL_PATH);
             let inp = Inputs {
                 release: &view,
                 results: &res,
                 examples: &examples,
                 refusals: &refusals,
                 min_answered,
+                profile: profile.as_deref(),
+                policy_path: policy.as_deref(),
+                default_policy_path: Some(&default_policy),
             };
             let (mut checks, cov) = run_checks(&inp);
             checks.push(train_manifest_check(
