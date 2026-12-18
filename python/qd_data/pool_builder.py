@@ -37,6 +37,7 @@ from typing import Any, Final
 
 from qd_train.tristate import NotRun, Ran, TriState
 
+from .code_screen import screen_code
 from .licences import DEFAULT_LICENCE_CONFIG, LicenceConfig, admit_licence
 
 __all__ = [
@@ -221,6 +222,10 @@ def build_pool(
             continue
         if not source.strip():
             skipped["empty"] += 1
+            continue
+        refusal = screen_code(source)
+        if refusal is not None:
+            skipped[refusal] += 1
             continue
 
         records.append(PoolRecord(id=f"{repo}:{rel}", repo=repo, path=rel, source=source))

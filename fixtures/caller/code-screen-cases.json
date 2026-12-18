@@ -1,0 +1,220 @@
+{
+ "about": "One oracle for the code-safe secret and PII screen. Rust (crates/qd-prep/src/code_screen.rs) and Python (python/qd_data/code_screen.py) each run every case here and must agree on the verdict: clean, secret_like, pii_email, or pii_phone. Cases carry either `text` (plain UTF-8 string) or `parts` (array of strings joined at runtime, so fake credential literals do not trigger push-protection scanners).",
+ "cases": [
+  {
+   "name": "empty string",
+   "text": "",
+   "expect": "clean"
+  },
+  {
+   "name": "plain rust function",
+   "text": "pub fn add(a: i64, b: i64) -> i64 {\n    a + b\n}\n",
+   "expect": "clean"
+  },
+  {
+   "name": "swift MainActor and attribute decorators",
+   "text": "@MainActor\n@Observable\nfinal class ViewModel {\n    @Published var count: Int = 0\n    @available(iOS 15.0, *)\n    func tick() { count += 1 }\n}\n",
+   "expect": "clean"
+  },
+  {
+   "name": "python dataclass and pytest decorators",
+   "text": "@dataclass(frozen=True)\nclass Point:\n    x: int\n    y: int\n\n@pytest.mark.parametrize('n', [1, 2])\ndef test_point(n):\n    assert Point(n, n).x == n\n",
+   "expect": "clean"
+  },
+  {
+   "name": "typescript decorators and scoped imports",
+   "text": "import { Component } from '@angular/core';\nimport type { Config } from '@types/node';\n\n@Component({ selector: 'app-root' })\nexport class AppComponent {}\n",
+   "expect": "clean"
+  },
+  {
+   "name": "rust at-pattern binding and python matmul",
+   "text": "match val {\n    x @ Some(y) => use_val(x, y),\n    None => {}\n}\n# python: result = lhs @ rhs.transpose\n",
+   "expect": "clean"
+  },
+  {
+   "name": "semver package versions with at-sign",
+   "text": "// depends on tokio@1.35.0 and react@18.2.0 and serde@1.0.197\n",
+   "expect": "clean"
+  },
+  {
+   "name": "stray at-sign and single-label host",
+   "text": "// @param x the input\n// user@localhost is local only\n",
+   "expect": "clean"
+  },
+  {
+   "name": "malformed dot-prefixed or double-dot email",
+   "text": "// .leading@example.com and double..dot@example.com and trailing.@example.com\n",
+   "expect": "clean"
+  },
+  {
+   "name": "timestamps large integers and parenthesized literals",
+   "text": "const EPOCH: u64 = 1700000000;\nconst MOD: u64 = 1000000007;\nlet x = (12345678);\nlet y = +10000000000;\n",
+   "expect": "clean"
+  },
+  {
+   "name": "ipv4 dates salary ranges semver and uuids",
+   "text": "let ip = \"192.168.100.200\";\nlet date = \"2026-10-21\";\nlet us_date = \"10/21/2026\";\nlet range = \"100000-150000\";\nlet years = \"2019-2023\";\nlet ver = \"3.10.12\";\nlet uuid = \"550e8400-e29b-41d4-a716-446655440000\";\n",
+   "expect": "clean"
+  },
+  {
+   "name": "call and text function calls with digits",
+   "text": "call(1234567)\ntext(9876543)\nphone_id = 12345678\n",
+   "expect": "clean"
+  },
+  {
+   "name": "secret prefix sk-ant",
+   "parts": ["const KEY = \"sk-ant-", "abcdefghijkl1234\";\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix sk-proj",
+   "parts": ["api_key = 'sk-proj-", "0123456789abcdef'\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix ghp",
+   "parts": ["token = \"ghp_", "0123456789abcdef\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix gho",
+   "parts": ["token = \"gho_", "0123456789abcdef\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix ghs",
+   "parts": ["token = \"ghs_", "0123456789abcdef\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix github_pat",
+   "parts": ["token = \"github_pat_", "0123456789abcdef\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix glpat",
+   "parts": ["token = \"glpat-", "0123456789abcdef\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix xoxb",
+   "parts": ["slack = \"xoxb-", "0123456789abcdef\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix xoxp",
+   "parts": ["slack = \"xoxp-", "0123456789abcdef\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix AKIA",
+   "parts": ["aws = \"AK", "IA0123456789ab\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix AIza",
+   "parts": ["gcp = \"AIza", "SyA0123456789ab\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix PEM header",
+   "parts": ["key = \"-----BEG", "IN PRIVATE KEY-----\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "secret prefix mid-word is clean",
+   "parts": ["let id = \"TASKAK", "IA0123456789abcdef\";\n"],
+   "expect": "clean"
+  },
+  {
+   "name": "secret prefix too short is clean",
+   "parts": ["let short = \"ghp_", "0123456789a\";\n"],
+   "expect": "clean"
+  },
+  {
+   "name": "secret prefix after benign short occurrence still hits",
+   "parts": ["let a = \"ghp_", "short\";\nlet b = \"ghp_", "0123456789abcdef\";\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "standard email in comment",
+   "text": "// Contact alice@example.com for access\nfn f() {}\n",
+   "expect": "pii_email"
+  },
+  {
+   "name": "plus-tagged email with multi-part tld",
+   "text": "AUTHOR = \"jane.doe+work@sub.company.co.uk\"\n",
+   "expect": "pii_email"
+  },
+  {
+   "name": "email followed by sentence period",
+   "text": "// Reach out to bob_99@acme-corp.io.\n",
+   "expect": "pii_email"
+  },
+  {
+   "name": "fullwidth at-sign email",
+   "text": "// mail jane\uff20example.com\n",
+   "expect": "pii_email"
+  },
+  {
+   "name": "phone parenthesized us format",
+   "text": "// Support: (415) 555-1234\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone international plus-1 parenthesized",
+   "text": "const SUPPORT = \"+1 (415) 555-1234\";\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone hyphenated us format",
+   "text": "let phone = \"415-555-1234\";\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone dotted us format",
+   "text": "let phone = \"415.555.1234\";\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone leading-1 hyphenated us format",
+   "text": "let phone = \"1-415-555-1234\";\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone international uk spaced format",
+   "text": "// office +44 20 7946 0958\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone international india spaced format",
+   "text": "// office +91 98765 43210\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone international unseparated e164",
+   "text": "const TEL = \"+14155551234\";\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone keyword prefixed short formatted",
+   "text": "// phone: 555-1234\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "phone keyword tel uk national",
+   "text": "// tel: 07911 123456\n",
+   "expect": "pii_phone"
+  },
+  {
+   "name": "priority secret over email and phone",
+   "parts": ["// alice@example.com (415) 555-1234\nlet t = \"ghp_", "0123456789abcdef\";\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "priority email over phone",
+   "text": "// (415) 555-1234 alice@example.com\n",
+   "expect": "pii_email"
+  }
+ ]
+}

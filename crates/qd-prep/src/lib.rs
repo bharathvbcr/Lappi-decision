@@ -57,6 +57,7 @@
 
 pub mod allocate;
 pub mod blake2b;
+pub mod code_screen;
 pub mod commit_type;
 pub mod containment;
 pub mod convert;

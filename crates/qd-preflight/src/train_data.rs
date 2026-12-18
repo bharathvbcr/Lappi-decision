@@ -37,6 +37,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use qd_prep::blake2b::Keyed;
+use qd_prep::code_screen::{CodeRefusal, screen_code};
 use qd_prep::decisions::{Candidate, Gold, TargetSet};
 use qd_prep::exact_short::{ShortTargets, word_count};
 use qd_prep::heldout::refuse_training_input;
@@ -680,6 +681,65 @@ fn tier_exact_short(
     )
 }
 
+/// The secret and PII screening tier over `examples.jsonl` (`--examples`). Runs a planted-positive
+/// self-check before scanning every train row with [`qd_prep::code_screen::screen_code`]; fails
+/// closed (`NOT_RUN`) if text is absent or the planted-positive control fails.
+fn tier_secret_pii_screen(examples: Option<&[pool::ExampleText]>, why: &str) -> Tier {
+    tier_secret_pii_screen_with(examples, why, screen_code)
+}
+
+fn tier_secret_pii_screen_with<F>(
+    examples: Option<&[pool::ExampleText]>,
+    why: &str,
+    screen: F,
+) -> Tier
+where
+    F: Fn(&str) -> Option<CodeRefusal>,
+{
+    let name = "secret_pii_screen";
+    let Some(examples) = examples else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let secret_probe = format!("token = \"{}{}\"", "ghp_", "0123456789abcdef");
+    let email_probe = "contact alice@example.com";
+    let phone_probe = "support (415) 555-1234";
+    if !matches!(screen(&secret_probe), Some(CodeRefusal::SecretLike(_)))
+        || !matches!(screen(email_probe), Some(CodeRefusal::PiiEmail))
+        || !matches!(screen(phone_probe), Some(CodeRefusal::PiiPhone))
+    {
+        return Tier::not_run(
+            name,
+            "positive control: planted secret/PII probe was not matched by code_screen",
+        );
+    }
+    let mut hit_ids = Vec::new();
+    let (mut secret_hits, mut email_hits, mut phone_hits) = (0u64, 0u64, 0u64);
+    for e in examples {
+        if let Some(refusal) = screen(&e.text) {
+            match refusal {
+                CodeRefusal::SecretLike(_) => secret_hits += 1,
+                CodeRefusal::PiiEmail => email_hits += 1,
+                CodeRefusal::PiiPhone => phone_hits += 1,
+            }
+            hit_ids.push(e.id.clone());
+        }
+    }
+    Tier::ran(
+        name,
+        hit_ids.len() as u64,
+        hit_ids.clone(),
+        format!(
+            "{} of {} train rows matched the secret/PII screen (secret_like={}, pii_email={}, \
+             pii_phone={}); positive control passed",
+            hit_ids.len(),
+            examples.len(),
+            secret_hits,
+            email_hits,
+            phone_hits
+        ),
+    )
+}
+
 /// Run every tier and combine them. Inputs that cannot be read make every tier that needs them
 /// `NOT_RUN` with the reason; a target set that cannot be read makes the whole verdict `NOT_RUN`.
 pub fn check(inputs: &Inputs) -> Verdict {
@@ -777,6 +837,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
         manifest_target.as_deref(),
         exception.as_ref(),
     ));
+    tiers.push(tier_secret_pii_screen(examples.as_deref(), &text_why));
 
     let exact_ran = tiers[3].state.did_run();
     let mut coverage = Coverage {
@@ -1135,5 +1196,77 @@ mod tests {
             clinc_digest(" set a timer ").expect("digest"),
             "eb804189f137d467"
         );
+    }
+
+    #[test]
+    fn secret_pii_screen_fails_with_sample_ids_on_secret_email_or_phone() {
+        let dir = tmp("secret-pii");
+        let secret_ctx = format!("let key = \"{}{}\"", "sk-ant-", "0123456789abcdef");
+        let ex = write_examples(
+            &dir,
+            &[
+                (
+                    "clean-1",
+                    "x/y",
+                    "fam.a",
+                    "@MainActor\n@dataclass\nfunc f() {}",
+                ),
+                ("bad-secret", "x/y", "fam.a", &secret_ctx),
+                (
+                    "bad-email",
+                    "x/y",
+                    "fam.a",
+                    "contact alice@example.com for help",
+                ),
+                ("bad-phone", "x/y", "fam.a", "support line (415) 555-1234"),
+            ],
+        );
+        let v = check(&inputs(ex, write_targets(&dir)));
+        assert_eq!(v.exit_code(), EXIT_FAILED);
+        let t = tier(&v, "secret_pii_screen");
+        assert!(
+            matches!(t.state, TriState::Ran { passed: false, .. }),
+            "{:?}",
+            t.state
+        );
+        assert_eq!(t.hits, 3);
+        assert_eq!(
+            t.sample_ids,
+            vec![
+                "bad-secret".to_owned(),
+                "bad-email".to_owned(),
+                "bad-phone".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn secret_pii_screen_is_not_run_when_text_is_absent_or_positive_control_fails() {
+        let dir = tmp("secret-pii-not-run");
+        let set = dir.join("shards").join("train");
+        fs::create_dir_all(&set).expect("set");
+        fs::write(set.join("header.json"), r#"{"data_snapshot_hash": "abc"}"#).expect("header");
+        let pool_dir = dir.join("data").join("pool");
+        fs::create_dir_all(&pool_dir).expect("pool");
+        fs::write(
+            pool_dir.join("train.json"),
+            json!({"data_snapshot_hash": "abc", "n_rows": 1, "entries": [
+                {"row_id": "pool:1", "source_id": "x/y", "family_id": "fam.a"}]})
+            .to_string(),
+        )
+        .expect("manifest");
+        let v = check(&inputs(set, write_targets(&dir)));
+        assert!(!tier(&v, "secret_pii_screen").state.did_run());
+        assert_eq!(v.exit_code(), EXIT_NOT_RUN);
+
+        // Fail closed if the planted-positive control fails to match.
+        let sample = vec![pool::ExampleText {
+            id: "r1".into(),
+            source_id: "x/y".into(),
+            family_id: "fam.a".into(),
+            text: "clean code".into(),
+        }];
+        let broken = tier_secret_pii_screen_with(Some(&sample), "", |_| None);
+        assert!(!broken.state.did_run(), "{:?}", broken.state);
     }
 }
