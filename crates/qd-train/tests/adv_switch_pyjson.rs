@@ -27,12 +27,34 @@ impl Rng {
 }
 
 const CHARS: [char; 22] = [
-    'a', 'Z', ' ', '"', '\\', '\n', '\t', '\r', '\u{0}', '\u{1f}', '\u{7f}', 'é', '\u{2028}',
-    '\u{2029}', '\u{ffff}', '\u{fffe}', '😀', '\u{10ffff}', '\u{d7ff}', '\u{e000}', '/', '\u{8}',
+    'a',
+    'Z',
+    ' ',
+    '"',
+    '\\',
+    '\n',
+    '\t',
+    '\r',
+    '\u{0}',
+    '\u{1f}',
+    '\u{7f}',
+    'é',
+    '\u{2028}',
+    '\u{2029}',
+    '\u{ffff}',
+    '\u{fffe}',
+    '😀',
+    '\u{10ffff}',
+    '\u{d7ff}',
+    '\u{e000}',
+    '/',
+    '\u{8}',
 ];
 
 fn rand_string(r: &mut Rng) -> String {
-    (0..r.below(6)).map(|_| CHARS[r.below(CHARS.len() as u64) as usize]).collect()
+    (0..r.below(6))
+        .map(|_| CHARS[r.below(CHARS.len() as u64) as usize])
+        .collect()
 }
 
 fn rand_float(r: &mut Rng) -> f64 {
@@ -73,7 +95,11 @@ fn the_adapter_matches_the_pre_switch_writer_on_100k_random_values_in_all_three_
     let mut r = Rng(0x9e37_79b9_7f4a_7c15);
     let opts = [
         (old::CANONICAL, new::CANONICAL, "CANONICAL"),
-        (old::CANONICAL_ASCII, new::CANONICAL_ASCII, "CANONICAL_ASCII"),
+        (
+            old::CANONICAL_ASCII,
+            new::CANONICAL_ASCII,
+            "CANONICAL_ASCII",
+        ),
         (old::SORTED_DEFAULT, new::SORTED_DEFAULT, "SORTED_DEFAULT"),
     ];
     for case in 0..100_000 {
@@ -98,7 +124,10 @@ fn float_repr_hex_and_fromhex_match_the_pre_switch_functions_on_1m_floats() {
             "hex {case} {f:e}"
         );
         let h = old::float_hex(f).unwrap();
-        let (a, b) = (old::float_fromhex(&h).unwrap(), new::float_fromhex(&h).unwrap());
+        let (a, b) = (
+            old::float_fromhex(&h).unwrap(),
+            new::float_fromhex(&h).unwrap(),
+        );
         assert_eq!(a.to_bits(), b.to_bits(), "fromhex {case} {h}");
         assert_eq!(b.to_bits(), f.to_bits(), "roundtrip {case} {h}");
     }
@@ -107,16 +136,40 @@ fn float_repr_hex_and_fromhex_match_the_pre_switch_functions_on_1m_floats() {
 #[test]
 fn the_refusals_carry_the_same_variants_and_texts() {
     for x in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert_eq!(old::float(x).unwrap_err().to_string(), new::float(x).unwrap_err().to_string());
-        assert_eq!(old::float_hex(x).map_err(|e| e.to_string()), new::float_hex(x).map_err(|e| e.to_string()));
-    }
-    let a = old::obj([("k", Value::Null), ("k", Value::Null)]).unwrap_err().to_string();
-    let b = new::obj([("k", Value::Null), ("k", Value::Null)]).unwrap_err().to_string();
-    assert_eq!(a, b);
-    for bad in ["", "0x", "1.0", "0x1.8p", "0x1.8", "nan", "0X1.8P+0", "0x1.8p+0 ", "0x1.fffffffffffffp+1024"] {
         assert_eq!(
-            old::float_fromhex(bad).map(f64::to_bits).map_err(|e| e.to_string()),
-            new::float_fromhex(bad).map(f64::to_bits).map_err(|e| e.to_string()),
+            old::float(x).unwrap_err().to_string(),
+            new::float(x).unwrap_err().to_string()
+        );
+        assert_eq!(
+            old::float_hex(x).map_err(|e| e.to_string()),
+            new::float_hex(x).map_err(|e| e.to_string())
+        );
+    }
+    let a = old::obj([("k", Value::Null), ("k", Value::Null)])
+        .unwrap_err()
+        .to_string();
+    let b = new::obj([("k", Value::Null), ("k", Value::Null)])
+        .unwrap_err()
+        .to_string();
+    assert_eq!(a, b);
+    for bad in [
+        "",
+        "0x",
+        "1.0",
+        "0x1.8p",
+        "0x1.8",
+        "nan",
+        "0X1.8P+0",
+        "0x1.8p+0 ",
+        "0x1.fffffffffffffp+1024",
+    ] {
+        assert_eq!(
+            old::float_fromhex(bad)
+                .map(f64::to_bits)
+                .map_err(|e| e.to_string()),
+            new::float_fromhex(bad)
+                .map(f64::to_bits)
+                .map_err(|e| e.to_string()),
             "{bad:?}"
         );
     }
@@ -124,16 +177,39 @@ fn the_refusals_carry_the_same_variants_and_texts() {
 
 fn hostile() -> Value {
     let fl = [
-        1e16, 1e-7, 0.1 + 0.2, -0.0, f64::MAX, 5e-324, 2.2250738585072014e-308, 1e22, 1e21,
-        123456789012345680.0, 0.5, 100.0, 1e-5, 1.5e300, 9007199254740993.0, 0.0001, 1e-4 * 0.1,
-        0.9999999999999999, 4.35, 2.5e-5, 1e15, 123_456_789.123_456_79, -1e-300,
+        1e16,
+        1e-7,
+        0.1 + 0.2,
+        -0.0,
+        f64::MAX,
+        5e-324,
+        2.2250738585072014e-308,
+        1e22,
+        1e21,
+        123456789012345680.0,
+        0.5,
+        100.0,
+        1e-5,
+        1.5e300,
+        9007199254740993.0,
+        0.0001,
+        1e-4 * 0.1,
+        0.9999999999999999,
+        4.35,
+        2.5e-5,
+        1e15,
+        123_456_789.123_456_79,
+        -1e-300,
     ];
     let flo: Vec<Value> = fl.iter().map(|f| new::float(*f).unwrap()).collect();
     new::obj([
         ("flo", Value::Array(flo)),
         ("u", json!(u64::MAX)),
         ("i", json!(i64::MIN)),
-        ("s", json!(" \u{2028}\u{0}\u{7f}\u{e9}\u{1F600}\u{fffe}\u{10ffff}\"\\\n")),
+        (
+            "s",
+            json!(" \u{2028}\u{0}\u{7f}\u{e9}\u{1F600}\u{fffe}\u{10ffff}\"\\\n"),
+        ),
         ("é", json!([[[]]])),
         ("b", json!({"z": null, "a": true})),
     ])
@@ -151,13 +227,22 @@ fn hostile_values_equal_what_cpython_printed() {
     let want_ascii = format!(
         r#"{{"b":{{"a":true,"z":null}},"flo":{flo},"i":-9223372036854775808,"s":{s},"u":18446744073709551615,"\u00e9":[[[]]]}}"#
     );
-    assert_eq!(new::dumps(&hostile(), new::CANONICAL_ASCII).unwrap(), want_ascii);
-    assert_eq!(old::dumps(&hostile(), old::CANONICAL_ASCII).unwrap(), want_ascii);
+    assert_eq!(
+        new::dumps(&hostile(), new::CANONICAL_ASCII).unwrap(),
+        want_ascii
+    );
+    assert_eq!(
+        old::dumps(&hostile(), old::CANONICAL_ASCII).unwrap(),
+        want_ascii
+    );
     let want_default = format!(
         r#"{{"b": {{"a": true, "z": null}}, "flo": {}, "i": -9223372036854775808, "s": {s}, "u": 18446744073709551615, "\u00e9": [[[]]]}}"#,
         flo.replace(',', ", ")
     );
-    assert_eq!(new::dumps(&hostile(), new::SORTED_DEFAULT).unwrap(), want_default);
+    assert_eq!(
+        new::dumps(&hostile(), new::SORTED_DEFAULT).unwrap(),
+        want_default
+    );
 }
 
 #[test]

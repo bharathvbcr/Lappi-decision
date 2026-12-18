@@ -126,13 +126,100 @@ def test_the_complete_pair_list_is_the_oracles_bit_for_bit(qd_prep_bin: Path,
     assert len(body) >= 30
 
 
+def test_replay_and_qd_prep_match_on_short_and_long_code_rows(
+    qd_prep_bin: Path, tmp_path: Path,
+) -> None:
+    """``qd_train.replay.decontaminate`` produces identical hit pairs to ``qd-prep containment``
+    on a shared fixture of short operator-only code patches and long code hunks."""
+    sets = [
+        ScanSet(
+            name="train",
+            unrenderable={},
+            rows=(
+                (
+                    "tr-short-hit",
+                    "id-short-hit",
+                    "code.bugfix",
+                    "def validate(a, b, x, y):\n"
+                    "    # check bounds\n"
+                    "    if a != b:\n"
+                    "        return x <= y\n"
+                    "    return False",
+                ),
+                (
+                    "tr-short-diff",
+                    "id-short-diff",
+                    "code.bugfix",
+                    "@@ -10,3 +10,3 @@\n+a != b  # inline comment\n+return x <= y",
+                ),
+                (
+                    "tr-operator-flip",
+                    "id-operator-flip",
+                    "code.bugfix",
+                    "def validate(a, b, x, y):\n"
+                    "    if a == b:\n"
+                    "        return x < y\n"
+                    "    return False",
+                ),
+                (
+                    "tr-long-hit",
+                    "id-long-hit",
+                    "code.bugfix",
+                    "@@ -1,4 +1,4 @@\n"
+                    "+def clamp_range(value, low, high):\n"
+                    "+    if value < low:\n"
+                    "+        return low\n"
+                    "+    if value > high:\n"
+                    "+        return high\n"
+                    "+    return value\n",
+                ),
+                (
+                    "tr-clean",
+                    "id-clean",
+                    "code.bugfix",
+                    "def unrelated_helper(items):\n"
+                    "    return [item.strip() for item in items if item]",
+                ),
+            ),
+        ),
+        ScanSet(
+            name="heldout",
+            unrenderable={},
+            rows=(
+                ("he-short-op", "hid-short-op", "code.bugfix", "a != b"),
+                ("he-short-cmp", "hid-short-cmp", "code.bugfix", "return x <= y"),
+                (
+                    "he-long-hunk",
+                    "hid-long-hunk",
+                    "code.bugfix",
+                    "def clamp_range(value, low, high):\n"
+                    "    if value < low:\n"
+                    "        return low\n"
+                    "    if value > high:\n"
+                    "        return high\n"
+                    "    return value\n",
+                ),
+            ),
+        ),
+    ]
+    scans = [ScanSpec("train", "heldout", True)]
+    want, _ = _oracle(sets, scans)
+    out = _scan(qd_prep_bin, tmp_path, sets, scans, name="code-parity")
+    got = (out / PAIRS_NAME).read_text(encoding="utf-8")
+    assert got == want
+    hit_sources = {line.split("\t")[1] for line in got.splitlines()[1:]}
+    assert hit_sources == {"tr-short-hit", "tr-short-diff", "tr-long-hit"}
+    assert "tr-operator-flip" not in hit_sources
+    assert "tr-clean" not in hit_sources
+
+
 def test_the_attestation_counts_what_the_oracle_counts(qd_prep_bin: Path,
                                                        tmp_path: Path) -> None:
     sets, scans = _fixture()
     pairs, counted = _oracle(sets, scans)
     out = _scan(qd_prep_bin, tmp_path, sets, scans)
     att = json.loads((out / ATTESTATION_NAME).read_text(encoding="utf-8"))
-    assert att["version"] == 2 and att["tool"] == "qd-prep containment"
+    assert att["version"] == 3 and att["tool"] == "qd-prep containment"
     assert (att["n"], att["threshold"]) == (8, 0.5)
     assert att["unicode_version"] == TABLES_UNICODE
     for name, oracle in counted.items():

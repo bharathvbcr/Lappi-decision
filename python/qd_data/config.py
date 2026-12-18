@@ -19,10 +19,18 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
-from .licences import DEFAULT_LICENCE_CONFIG, LicenceConfig
-from .sources import TASK_FAMILIES, admitted_task_families
+from .licences import DEFAULT_LICENCE_CONFIG, AdapterVisibility, LicenceConfig
+from .sources import (
+    AUDIT_PROFILE,
+    AUDIT_TASK_FAMILIES,
+    DEFAULT_PROFILE,
+    PROFILES,
+    TASK_FAMILIES,
+    admitted_task_families,
+)
 
 __all__ = [
+    "AUDIT_DEFAULT_HELD_OUT_FAMILIES",
     "DEDUPE_KEEP_LEXICAL",
     "DEDUPE_KEEP_RULES",
     "DEDUPE_KEEP_SPLIT_PRIORITY",
@@ -94,6 +102,9 @@ N_HELD_OUT_FAMILIES: Final[int] = 2
 #: instead would mean the model never saw that slot type at all, and its abstention
 #: would prove nothing about the question.
 DEFAULT_HELD_OUT_FAMILIES: Final[tuple[str, ...]] = ("code.language_id", "qa.answerability")
+#: Default held-out families for ``profile="audit"``: both are ``choice`` families whose sources
+#: (``bigcode/commitpackft`` and ``zenodo/CodeReviewer``) still contribute other trained families.
+AUDIT_DEFAULT_HELD_OUT_FAMILIES: Final[tuple[str, ...]] = ("code.language_id", "pr.diff_quality")
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,7 +113,10 @@ class DataConfig:
 
     seed: int = 20260919
     licence: LicenceConfig = DEFAULT_LICENCE_CONFIG
-    held_out_families: tuple[str, ...] = DEFAULT_HELD_OUT_FAMILIES
+    held_out_families: tuple[str, ...] | None = None
+    #: Source admission profile (``"default"`` or ``"audit"``). In :meth:`fingerprint` only when
+    #: not ``"default"``, so existing v5/v6/Vani configs hash byte for byte as before.
+    profile: str = DEFAULT_PROFILE
     #: Filesystem roots that a training process must never read.
     held_out_roots: tuple[Path, ...] = (Path("data/heldout"),)
     #: Any path segment equal to one of these marks a path held out, wherever it
@@ -170,11 +184,27 @@ class DataConfig:
     #: (``SplitReport.task_holdout_content_disjoint``). Not in :meth:`fingerprint`: it changes
     #: whether a build is accepted, not the rows built.
     refuse_task_holdout_content_overlap: bool = True
+    #: Adapter visibility enforced by per-row ``admit_licence_for`` checks in rewriters.
+    #: Outside :meth:`fingerprint`: recording or checking visibility moves no existing
+    #: ``data_snapshot_hash``.
+    adapter_visibility: AdapterVisibility = AdapterVisibility.PRIVATE
 
     def __post_init__(self) -> None:
         if not isinstance(self.seed, int) or isinstance(self.seed, bool):
             raise TypeError(f"seed must be int, got {type(self.seed).__name__}")
 
+        if self.profile not in PROFILES:
+            raise ValueError(f"unknown source profile {self.profile!r}; known: {PROFILES}")
+
+        if self.held_out_families is None:
+            default_fams = (
+                AUDIT_DEFAULT_HELD_OUT_FAMILIES
+                if self.profile == AUDIT_PROFILE
+                else DEFAULT_HELD_OUT_FAMILIES
+            )
+            object.__setattr__(self, "held_out_families", default_fams)
+
+        assert self.held_out_families is not None
         fams = tuple(self.held_out_families)
         if len(fams) != N_HELD_OUT_FAMILIES:
             raise ValueError(
@@ -184,15 +214,16 @@ class DataConfig:
         if len(set(fams)) != len(fams):
             raise ValueError(f"held_out_families contains a duplicate: {fams}")
 
-        unknown = [f for f in fams if f not in TASK_FAMILIES]
+        known_families = set(TASK_FAMILIES) | set(AUDIT_TASK_FAMILIES)
+        unknown = [f for f in fams if f not in known_families]
         if unknown:
             raise ValueError(
                 f"held-out families {unknown} are not registered task families. "
-                f"Known: {sorted(TASK_FAMILIES)}"
+                f"Known: {sorted(known_families)}"
             )
 
         # The check this module exists for.
-        admitted = {f.family_id for f in admitted_task_families(self.licence)}
+        admitted = {f.family_id for f in admitted_task_families(self.licence, profile=self.profile)}
         never_admitted = [f for f in fams if f not in admitted]
         if never_admitted:
             raise ValueError(
@@ -271,14 +302,21 @@ class DataConfig:
                 "refuse_task_holdout_content_overlap must be bool, got "
                 f"{type(self.refuse_task_holdout_content_overlap).__name__}"
             )
+        if not isinstance(self.adapter_visibility, AdapterVisibility):
+            raise TypeError(
+                "adapter_visibility must be AdapterVisibility, got "
+                f"{type(self.adapter_visibility).__name__}"
+            )
 
     @property
     def training_families(self) -> tuple[str, ...]:
         """Admitted families minus the holdout: exactly what may enter a shard."""
-        admitted = {f.family_id for f in admitted_task_families(self.licence)}
+        admitted = {f.family_id for f in admitted_task_families(self.licence, profile=self.profile)}
+        assert self.held_out_families is not None
         return tuple(sorted(admitted - set(self.held_out_families)))
 
     def is_held_out_family(self, family_id: str) -> bool:
+        assert self.held_out_families is not None
         return family_id in set(self.held_out_families)
 
     def fingerprint(self) -> dict[str, object]:
@@ -286,6 +324,7 @@ class DataConfig:
 
         The two dedupe rules are named only when they are not v5's, so every config that
         existed before them fingerprints byte for byte as it did."""
+        assert self.held_out_families is not None
         body: dict[str, object] = {
             "seed": self.seed,
             "held_out_families": sorted(self.held_out_families),
@@ -296,6 +335,8 @@ class DataConfig:
             "val_fraction": self.val_fraction,
             "admitted_by_human": dict(sorted(self.licence.admitted_by_human.items())),
         }
+        if self.profile != DEFAULT_PROFILE:
+            body["profile"] = self.profile
         if self.dedupe_keep_rule != DEDUPE_KEEP_LEXICAL:
             body["dedupe_keep_rule"] = self.dedupe_keep_rule
         if self.dedupe_within_repo:
@@ -337,6 +378,11 @@ class DataConfig:
             commitpackft_repo_partition=False,
             refuse_task_holdout_content_overlap=False,
         )
+
+    @classmethod
+    def audit(cls, *, seed: int = 20260919) -> DataConfig:
+        """Code, PR review, bug-fix, and security audit profile (excludes non-audit sources)."""
+        return cls(seed=seed, profile=AUDIT_PROFILE)
 
     @classmethod
     def legacy_v5(cls) -> DataConfig:

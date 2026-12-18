@@ -806,7 +806,10 @@ fn set_trained_families(release: &Path, families: Value) -> String {
         .map(|family| {
             let name = family.as_str().expect("a family id is a string");
             let kept = recorded.get(name).cloned();
-            (name.to_string(), kept.unwrap_or_else(|| fixture_shapes.clone()))
+            (
+                name.to_string(),
+                kept.unwrap_or_else(|| fixture_shapes.clone()),
+            )
         })
         .collect();
     doc["trained_families"] = families;

@@ -229,8 +229,13 @@ def _val_and_steps(tiny):
     from qd_train.shards import ShardReader
 
     config = DataConfig()
-    reader = ShardReader(tiny.out / "shards" / "train", config=config, repo_root=tiny.out,
-                         expect_rev=REV)
+    reader = ShardReader(
+        tiny.out / "shards" / "train",
+        manifest=tiny.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=tiny.out,
+        expect_rev=REV,
+    )
     labels, _ = rft._labels(tiny.train, config=config)
     labels = rft.pair_labels(reader, labels, require_index=False)
     letter_id = rft.vocab_letter_ids(

@@ -84,6 +84,7 @@ def test_the_flag_applies_both_v6_rules_and_both_reach_the_fingerprint() -> None
         "benchmark_eval_splits_are_targets": True,
         "commitpackft_repo_partition": True,
         "dedupe_keep_rule": DEDUPE_KEEP_SPLIT_PRIORITY,
+        "dedupe_within_repo": True,
         "lsh_min_agreement_permille": V6_LSH_MIN_AGREEMENT_PERMILLE,
         # M24 (2026-10-17): v6's pairwise length band is a data rule too.
         "pairwise_length_band": [0.45, 0.55],
@@ -230,6 +231,9 @@ def _stubbed_run(
     """``run`` over 3 pairs of this repository's history at a pinned revision, with the
     tokenizer, census and writer stood in: what is under test is the order of the checks
     between the census and the first write."""
+    # The exclusion bundle (PR #35) is a precondition tested in test_pipeline_decontam_sidecar.py;
+    # this test reads a later refusal, so the bundle check is stood in.
+    monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     monkeypatch.setattr(
         pipeline, "census", lambda rows, **_: _census({CSQA_FAMILY: 7}) if rows else _census({})
@@ -308,6 +312,9 @@ def test_a_v6_train_split_holding_an_mmlu_row_is_refused(
     monkeypatch.setattr(pipeline, "exclusions_then_contrast", lambda *a, **k: pipeline.PostSplit(
         report, None, (), None, None
     ))
+    # The exclusion bundle (PR #35) is a precondition tested in test_pipeline_decontam_sidecar.py;
+    # this test reads a later refusal, so the bundle check is stood in.
+    monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
     monkeypatch.setattr(pipeline, "write_shards", lambda *a, **k: pytest.fail("wrote"))
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     with pytest.raises(SystemExit, match=r"knowledge\.multiple_choice row\(s\) in the train"):

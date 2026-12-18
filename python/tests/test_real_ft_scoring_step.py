@@ -216,8 +216,13 @@ def _real_step_args(tiny, *, training: bool | None):
     """What ``_scoring_step`` passes, for the tiny fixture; ``training=None`` omits it."""
     from qd_train.shards import ShardReader
 
-    reader = ShardReader(tiny.out / "shards" / "train", config=real_ft_run.DataConfig(),
-                         repo_root=tiny.out, expect_rev=REV)
+    reader = ShardReader(
+        tiny.out / "shards" / "train",
+        manifest=tiny.out / "data" / "pool" / "train.json",
+        config=real_ft_run.DataConfig(),
+        repo_root=tiny.out,
+        expect_rev=REV,
+    )
     kwargs = {} if training is None else {"training": training}
     return dict(
         backbone=tiny.snapshot, reader=reader,

@@ -581,7 +581,10 @@ def test_a_manifest_the_shards_were_not_built_from_is_refused(env, tmp_path):
     """A ran manifest of another snapshot is refused: the row's train_manifest_sha256 would
     describe a set this run did not read."""
     header = drv.ShardReader(
-        env.out / "shards" / "train", config=DataConfig(), repo_root=env.out
+        env.out / "shards" / "train",
+        manifest=env.out / "data" / "pool" / "train.json",
+        config=DataConfig(),
+        repo_root=env.out,
     ).header
     other = tmp_path / "other.json"
     other.write_text(

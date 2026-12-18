@@ -29,8 +29,8 @@
 //! struck path, a nested repository's path, or a blob of a held-out repository), `secret_like` (a
 //! credential-shaped string in the diff, by `qd_runtime::caller_record::secret_like_prefix`),
 //! `empty_diff`, `context_over_bound` (a diff past [`decisions::MAX_CONTEXT_BYTES`], the
-//! 131,072-byte bound), `context_not_utf8`, `unassigned_code_point`, `repo_cap` and
-//! `exact_duplicate`. `context_not_utf8` departs from the ruling's "invalid UTF-8 is not a drop
+//! 131,072-byte bound), `context_not_utf8`, `unassigned_code_point`, `repo_cap`,
+//! `exact_duplicate` and `conflicting_duplicate_label`. `context_not_utf8` departs from the ruling's "invalid UTF-8 is not a drop
 //! rule": a pool row is a JSON string, which cannot hold bytes that are not UTF-8, and lossy
 //! conversion would train a byte string the app never sends. It is the departure, counted, and
 //! upheld in `AUDIT/board-sweep-2026-10-13/fable-commit-type-utf8-ruling.md` (2026-10-14): a
@@ -557,9 +557,10 @@ pub fn candidates_capped(
         per_repo.insert(
             t.repo.clone(),
             json!({
-                "slug": t.slug, "head": t.head, "commits": tally.commits, "kept": tally.kept,
-                "kept_agent_authored": tally.kept_agent, "kept_human_authored": tally.kept_human,
-                "dropped": tally.drops, "dropped_agent_authored": tally.drops_agent,
+                "slug": t.slug, "head": t.head, "commits": tally.commits,
+                "kept": tally.kept, "kept_agent_authored": tally.kept_agent,
+                "kept_human_authored": tally.kept_human, "dropped": tally.drops,
+                "dropped_agent_authored": tally.drops_agent,
                 "dropped_human_authored": tally.drops_human,
                 "prefixes_outside_known_types": tally.other_types,
             }),
@@ -630,7 +631,8 @@ pub fn build_from_view(
             "state": "not_run",
             "reason": "no target set exists for this family: its held-out eval is the held-out \
                        repositories' commit history, which this command never reads (rule 3). \
-                       Exact-content duplicates are dropped (`exact_duplicate`).",
+                       Exact-content duplicates are dropped (`exact_duplicate`) and identical \
+                       diffs with conflicting labels are dropped whole (`conflicting_duplicate_label`).",
         },
         "allocation": pool::allocation(false, "candidates: no cap table has drawn from these \
                  rows; the v6 allocation over every pool decides what enters a mixture, and the \
@@ -788,5 +790,133 @@ mod tests {
         assert_eq!(dropped["pii_email"], 1);
         assert_eq!(dropped["pii_phone"], 1);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn identical_diffs_with_conflicting_labels_are_both_dropped_and_counted() {
+        use std::fs;
+        use std::process::Command;
+
+        let dir =
+            std::env::temp_dir().join(format!("qd-prep-ct-conflict-unit-{}", std::process::id()));
+        if dir.exists() {
+            fs::remove_dir_all(&dir).unwrap();
+        }
+        fs::create_dir_all(&dir).unwrap();
+
+        let run_git = |repo: &Path, args: &[&str]| -> String {
+            let out = Command::new("git")
+                .args([
+                    "-c",
+                    "user.name=Unit",
+                    "-c",
+                    "user.email=unit@example.com",
+                    "-c",
+                    "commit.gpgsign=false",
+                    "-c",
+                    "init.defaultBranch=main",
+                    "-c",
+                    "core.autocrlf=false",
+                ])
+                .args(args)
+                .current_dir(repo)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_DATE", "2026-03-01T12:00:00+00:00")
+                .env("GIT_COMMITTER_DATE", "2026-03-01T12:00:00+00:00")
+                .output()
+                .expect("run git");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+
+        let mk_repo = |name: &str, slug: &str| -> std::path::PathBuf {
+            let r = dir.join(name);
+            fs::create_dir_all(&r).unwrap();
+            run_git(&r, &["init", "-q"]);
+            run_git(
+                &r,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    &format!("https://github.com/{slug}.git"),
+                ],
+            );
+            r
+        };
+
+        // Two repos with an identical root commit diff (`same.txt` -> "hello\n") but different
+        // conventional prefixes (`feat:` vs `fix:`), plus an identical diff with the same prefix
+        // (`docs:`) and one unique commit (`chore:`) that must survive.
+        let r1 = mk_repo("r1", "bharathvbcr/r1");
+        fs::write(r1.join("same.txt"), b"hello\n").unwrap();
+        run_git(&r1, &["add", "same.txt"]);
+        run_git(&r1, &["commit", "-q", "-m", "feat: add hello"]);
+        fs::write(r1.join("dup.txt"), b"dup\n").unwrap();
+        run_git(&r1, &["add", "dup.txt"]);
+        run_git(&r1, &["commit", "-q", "-m", "docs: add dup"]);
+        fs::write(r1.join("unique.txt"), b"unique\n").unwrap();
+        run_git(&r1, &["add", "unique.txt"]);
+        run_git(&r1, &["commit", "-q", "-m", "chore: unique"]);
+        let h1 = run_git(&r1, &["rev-parse", "HEAD"]);
+
+        let r2 = mk_repo("r2", "bharathvbcr/r2");
+        fs::write(r2.join("same.txt"), b"hello\n").unwrap();
+        run_git(&r2, &["add", "same.txt"]);
+        run_git(&r2, &["commit", "-q", "-m", "fix: add hello"]);
+        fs::write(r2.join("dup.txt"), b"dup\n").unwrap();
+        run_git(&r2, &["add", "dup.txt"]);
+        run_git(&r2, &["commit", "-q", "-m", "docs: add dup again"]);
+        let h2 = run_git(&r2, &["rev-parse", "HEAD"]);
+
+        let view = View {
+            code_root: dir.clone(),
+            all_repos: vec!["r1".into(), "r2".into()],
+            train: vec![
+                TrainRepo {
+                    repo: "r1".into(),
+                    slug: "bharathvbcr/r1".into(),
+                    head: h1,
+                },
+                TrainRepo {
+                    repo: "r2".into(),
+                    slug: "bharathvbcr/r2".into(),
+                    head: h2,
+                },
+            ],
+            heldout: vec![],
+            struck: vec![],
+        };
+
+        let (rows, report) = candidates_capped(&view, 7, 10, &BTreeSet::new()).unwrap();
+        // Both conflicting `same.txt` commits dropped; one `dup.txt` kept and one dropped as
+        // `exact_duplicate`; `unique.txt` kept.
+        assert_eq!(rows.len(), 2, "{report}");
+        assert!(rows.iter().all(|c| !c.context.contains("same.txt")));
+        assert_eq!(
+            report["per_repo"]["r1"]["dropped"]["conflicting_duplicate_label"], 1,
+            "{report}"
+        );
+        assert_eq!(
+            report["per_repo"]["r2"]["dropped"]["conflicting_duplicate_label"], 1,
+            "{report}"
+        );
+        assert_eq!(
+            report["per_repo"]["r2"]["dropped"]["exact_duplicate"], 1,
+            "{report}"
+        );
+        assert_eq!(report["per_repo"]["r1"]["kept"], 2, "{report}");
+        assert_eq!(report["per_repo"]["r2"]["kept"], 0, "{report}");
+        assert!(report["kept_by_type"].get("feat").is_none(), "{report}");
+        assert!(report["kept_by_type"].get("fix").is_none(), "{report}");
+        assert_eq!(report["kept_by_type"]["docs"], 1, "{report}");
+        assert_eq!(report["kept_by_type"]["chore"], 1, "{report}");
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -29,7 +29,7 @@ from .caller_records import assert_no_caller_records
 from .config import DEFAULT_MAX_CANDIDATE_PAIRS, POOL_MAX_CANDIDATE_PAIRS, DataConfig
 from .dedupe import EXACT_CONTENT, NEAR_DUPLICATE_POLICY_KEY
 from .general import _checked_options
-from .licences import admit_licence
+from .licences import AdapterVisibility, admit_licence_for
 from .loaders import MalformedRowRefusal, TypedDecisionRow, parse_typed_decision
 from .mixture import RowRefused, _request, _row
 from .rows import LOSS_WEIGHT_KEY, DataRow, GoldAnswer
@@ -48,6 +48,7 @@ __all__ = [
     "MAX_POOL_ROWS",
     "POOL_ALLOCATE_TOOL",
     "POOL_ALLOCATION_APPLIED",
+    "REPO_BACKED_DECISION_SOURCES",
     "DecisionPool",
     "DecisionPoolError",
     "check_pairwise_length_balance",
@@ -74,6 +75,13 @@ MAX_POOL_ROWS: Final[int] = 400_000
 MAX_POOL_ROW_BYTES: Final[int] = 1 << 20
 
 _FAMILY_SOURCE: Final[dict[str, str]] = {f: s for f, s, _ in DECISION_FAMILIES}
+
+#: Decision-pool sources whose ``group_key`` is a canonical repository slug (``owner/repo``).
+#: Their ``repo_key`` omits ``{family_id}-{pinned}:`` so ``qd_data.split``'s ``repo_disjoint``
+#: check sees the real repository identity across splits and families.
+REPO_BACKED_DECISION_SOURCES: Final[frozenset[str]] = frozenset(
+    {"lappi/own-commits", "code-search-net/code_search_net"}
+)
 
 
 class DecisionPoolError(ValueError):
@@ -337,7 +345,12 @@ def pool_data_config(config: DataConfig | None = None) -> DataConfig:
 
 
 def rewrite_typed_decision(
-    raw: TypedDecisionRow, *, family_id: str, index: int, config: DataConfig
+    raw: TypedDecisionRow,
+    *,
+    family_id: str,
+    index: int,
+    config: DataConfig,
+    visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     """One pool row. ``build_mixture`` routes a row only to its own family."""
     if raw.family_id != family_id:
@@ -352,10 +365,14 @@ def rewrite_typed_decision(
             reason_code="licence_differs_from_source", expected=source.declared_licence,
             actual=raw.licence, detail=f"{where}: the source carries no per-row licence",
         )
-    admit_licence(raw.licence, config=config.licence, source=where)
+    vis = config.adapter_visibility if visibility is None else visibility
+    admit_licence_for(raw.licence, visibility=vis, config=config.licence, source=where)
     options = _checked_options(raw.options, where=where)
     pinned = source.pinned_split_of(raw.split)
-    repo_key = raw.group_key if pinned is None else f"{family_id}-{pinned}:{raw.group_key}"
+    if pinned is None or source.source_id in REPO_BACKED_DECISION_SOURCES:
+        repo_key = raw.group_key.split("@", 1)[0]
+    else:
+        repo_key = f"{family_id}-{pinned}:{raw.group_key}"
     digest = hashlib.blake2b(
         "\x1f".join((raw.context, *options)).encode("utf-8"), digest_size=8
     ).hexdigest()

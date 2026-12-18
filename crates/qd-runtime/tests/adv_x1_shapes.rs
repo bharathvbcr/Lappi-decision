@@ -99,8 +99,11 @@ fn write_release(
     if let Some(s) = shapes {
         manifest["trained_slot_shapes"] = s;
     }
-    std::fs::write(dir.join(MANIFEST_FILE), serde_json::to_vec_pretty(&manifest).unwrap())
-        .unwrap();
+    std::fs::write(
+        dir.join(MANIFEST_FILE),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
 }
 
 fn release_dir(tag: &str, families: Option<Value>, shapes: Option<Value>) -> Scratch {
@@ -286,7 +289,10 @@ fn shapes_with_the_wrong_json_types_or_spellings_are_refused_at_open() {
         ("family-null", json!({COMMIT: null})),
         ("shape-string", json!({COMMIT: ["choice:12"]})),
         ("key-null", json!({COMMIT: [[null]]})),
-        ("fullwidth-digit", json!({COMMIT: [["choice:\u{ff11}\u{ff12}"]]})),
+        (
+            "fullwidth-digit",
+            json!({COMMIT: [["choice:\u{ff11}\u{ff12}"]]}),
+        ),
         ("trailing-space", json!({COMMIT: [["choice:12 "]]})),
         ("uppercase", json!({COMMIT: [["Choice:12"]]})),
     ] {
@@ -374,7 +380,11 @@ fn ensemble_members_that_differ_only_in_trained_slot_shapes_are_refused() {
         Some(json!({COMMIT: [["choice:12"]]})),
     );
     let opened = Ensemble::open(&same.0);
-    assert!(opened.is_ok(), "control ensemble did not open: {:?}", opened.err());
+    assert!(
+        opened.is_ok(),
+        "control ensemble did not open: {:?}",
+        opened.err()
+    );
     assert!(opened.unwrap().trained_slot_shapes().is_some());
 
     for (tag, a, b) in [
@@ -383,8 +393,16 @@ fn ensemble_members_that_differ_only_in_trained_slot_shapes_are_refused() {
             Some(json!({COMMIT: [["choice:12"]]})),
             Some(json!({COMMIT: [["choice:3"]]})),
         ),
-        ("recorded-vs-legacy", Some(json!({COMMIT: [["choice:12"]]})), None),
-        ("legacy-vs-recorded", None, Some(json!({COMMIT: [["choice:12"]]}))),
+        (
+            "recorded-vs-legacy",
+            Some(json!({COMMIT: [["choice:12"]]})),
+            None,
+        ),
+        (
+            "legacy-vs-recorded",
+            None,
+            Some(json!({COMMIT: [["choice:12"]]})),
+        ),
         (
             "superset",
             Some(json!({COMMIT: [["choice:12"]]})),
@@ -395,7 +413,14 @@ fn ensemble_members_that_differ_only_in_trained_slot_shapes_are_refused() {
         let err = Ensemble::open(&split.0)
             .err()
             .unwrap_or_else(|| panic!("{tag}: members disagree on shapes only, and it opened"));
-        assert_eq!(err.kind, ReleaseRefusalKind::MembersDisagree, "{tag}: {err}");
-        assert!(err.to_string().contains("trained_slot_shapes"), "{tag}: {err}");
+        assert_eq!(
+            err.kind,
+            ReleaseRefusalKind::MembersDisagree,
+            "{tag}: {err}"
+        );
+        assert!(
+            err.to_string().contains("trained_slot_shapes"),
+            "{tag}: {err}"
+        );
     }
 }
