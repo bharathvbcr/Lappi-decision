@@ -129,7 +129,11 @@ fn byte_strings<'b>(
 }
 
 /// `n` units' label digest lists: `n` u32 counts, then per-unit `count x (task[32] | gold[32])`.
-fn label_digests(c: &mut Cursor<'_>, buf: &[u8], n: usize) -> Result<Vec<Vec<LabelDigest>>, String> {
+fn label_digests(
+    c: &mut Cursor<'_>,
+    buf: &[u8],
+    n: usize,
+) -> Result<Vec<Vec<LabelDigest>>, String> {
     let counts_range = c.take(
         n.checked_mul(4).ok_or("the label entry count overflows")?,
         "label entry counts",
@@ -568,7 +572,12 @@ mod tests {
         let task_a = [0x11u8; 32];
         let gold_feat = [0xAAu8; 32];
         let gold_fix = [0xBBu8; 32];
-        let shared = &["shingle_one", "shingle_two", "shingle_three", "shingle_four"][..];
+        let shared = &[
+            "shingle_one",
+            "shingle_two",
+            "shingle_three",
+            "shingle_four",
+        ][..];
         let req = build_v2_request(
             &["org/a::f.py|1", "org/b::f.py|1"],
             &["org/a", "org/b"],
@@ -604,7 +613,12 @@ mod tests {
         let task_b = [0x22u8; 32];
         let gold_yes = [0xAAu8; 32];
         let gold_other = [0xCCu8; 32];
-        let shared = &["shingle_one", "shingle_two", "shingle_three", "shingle_four"][..];
+        let shared = &[
+            "shingle_one",
+            "shingle_two",
+            "shingle_three",
+            "shingle_four",
+        ][..];
         // Unit 0 (train) carries task_a=yes, unit 1 (val) carries task_a=yes and task_b=other.
         // Shared task_a agrees and task_b is disjoint, so val (unit 1) survives.
         let req = build_v2_request(
@@ -647,7 +661,9 @@ mod tests {
         buf.extend_from_slice(&[0u8; 64]);
         let err = parse(&buf).unwrap_err();
         assert!(
-            err.contains("QDPDDIN1") && err.contains("QDPDDIN2") && err.contains("protocol version"),
+            err.contains("QDPDDIN1")
+                && err.contains("QDPDDIN2")
+                && err.contains("protocol version"),
             "{err}"
         );
     }

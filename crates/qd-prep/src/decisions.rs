@@ -1735,6 +1735,8 @@ pub fn containment_request_with(
 ) -> Vec<u8> {
     let mut out = containment::INPUT_MAGIC.to_vec();
     out.extend_from_slice(&ngram_n.to_le_bytes());
+    let code_k = (crate::exact_short::DEFAULT_CODE_K as u32).min(ngram_n.max(1));
+    out.extend_from_slice(&code_k.to_le_bytes());
     out.extend_from_slice(&threshold.to_le_bytes());
     put_str(&mut out, &tool.to_string());
     put_str(&mut out, "{}");
@@ -3951,33 +3953,76 @@ mod tests {
 
     #[test]
     fn canonical_prompt_conflict_dedupe_drops_disagreeing_gold_and_keeps_val_on_agreement() {
-        let mk = |id: &str, group: &str, ctx: &str, opts: [&str; 2], gold: Gold, split: &'static str| {
-            Candidate {
-                id: id.to_owned(),
-                source_id: "test/src",
-                family_id: "fam.one".to_owned(),
-                stratum: "fam.one/x".to_owned(),
-                group_key: group.to_owned(),
-                licence: "mit".to_owned(),
-                context: ctx.to_owned(),
-                question: "Which?".to_owned(),
-                slot_name: "answer".to_owned(),
-                options: opts.into_iter().map(str::to_owned).collect(),
-                gold,
-                label_basis: "hard",
-                split,
-            }
-        };
+        let mk =
+            |id: &str, group: &str, ctx: &str, opts: [&str; 2], gold: Gold, split: &'static str| {
+                Candidate {
+                    id: id.to_owned(),
+                    source_id: "test/src",
+                    family_id: "fam.one".to_owned(),
+                    stratum: "fam.one/x".to_owned(),
+                    group_key: group.to_owned(),
+                    licence: "mit".to_owned(),
+                    context: ctx.to_owned(),
+                    question: "Which?".to_owned(),
+                    slot_name: "answer".to_owned(),
+                    options: opts.into_iter().map(str::to_owned).collect(),
+                    gold,
+                    label_basis: "hard",
+                    split,
+                }
+            };
         let rows = vec![
             // Duplicate ID dropped first.
-            mk("dup-id", "g0", "unique prompt", ["a", "b"], Gold::Option(0), "train"),
-            mk("dup-id", "g0", "unique prompt", ["a", "b"], Gold::Option(0), "train"),
+            mk(
+                "dup-id",
+                "g0",
+                "unique prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "train",
+            ),
+            mk(
+                "dup-id",
+                "g0",
+                "unique prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "train",
+            ),
             // Disagreeing gold across distinct IDs, group_keys, and option orderings: both drop.
-            mk("c1", "g1", "conflict prompt", ["a", "b"], Gold::Option(0), "val"),
-            mk("c2", "g2", "conflict prompt", ["b", "a"], Gold::Option(0), "train"),
+            mk(
+                "c1",
+                "g1",
+                "conflict prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "val",
+            ),
+            mk(
+                "c2",
+                "g2",
+                "conflict prompt",
+                ["b", "a"],
+                Gold::Option(0),
+                "train",
+            ),
             // Agreeing gold across distinct IDs and option orderings: val survives.
-            mk("a1", "g3", "agree prompt", ["a", "b"], Gold::Option(0), "train"),
-            mk("a2", "g4", "agree prompt", ["b", "a"], Gold::Option(1), "val"),
+            mk(
+                "a1",
+                "g3",
+                "agree prompt",
+                ["a", "b"],
+                Gold::Option(0),
+                "train",
+            ),
+            mk(
+                "a2",
+                "g4",
+                "agree prompt",
+                ["b", "a"],
+                Gold::Option(1),
+                "val",
+            ),
         ];
         let mut tallies: Tallies = BTreeMap::new();
         tallies.entry("test/src").or_default().candidates = rows.len();
@@ -3992,6 +4037,9 @@ mod tests {
         assert_eq!(t.candidates, 2);
         assert_eq!(t.refused.get("duplicate_id").copied(), Some(1));
         assert_eq!(t.refused.get("exact_duplicate").copied(), Some(1));
-        assert_eq!(t.refused.get("conflicting_gold_duplicate").copied(), Some(2));
+        assert_eq!(
+            t.refused.get("conflicting_gold_duplicate").copied(),
+            Some(2)
+        );
     }
 }
