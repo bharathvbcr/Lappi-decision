@@ -1,0 +1,68 @@
+name: Quality Gates
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  ci-gates:
+    name: qd-gate-run (ci profile)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up uv and Python dev environment
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python dev dependencies
+        run: uv sync --extra dev
+
+      - name: Create out-of-scope sibling manifest stubs for Cargo workspace resolution
+        # Five workspace crates (qd-heads, qd-metal, qd-span-extract, qd-train, qd-train-metal)
+        # declare path dependencies on sibling checkouts (../ojas/* and ../tessl) that are out of
+        # scope for Linux CI. Minimal stub manifests in the parent directory let Cargo parse the
+        # workspace without modifying Cargo.toml or Cargo.lock; `qd-gate-run --profile ci` only
+        # compiles, lints, formats, and tests the portable crates.
+        run: |
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          for crate in ojas-core ojas-io ojas-metal ojas-model ojas-qwen35 ojas-train; do
+            mkdir -p "$parent/ojas/$crate/src"
+            cat > "$parent/ojas/$crate/Cargo.toml" <<EOF
+          [package]
+          name = "$crate"
+          version = "0.1.0"
+          edition = "2024"
+          EOF
+            : > "$parent/ojas/$crate/src/lib.rs"
+          done
+          mkdir -p "$parent/tessl/src"
+          cat > "$parent/tessl/Cargo.toml" <<'EOF'
+          [package]
+          name = "tessl"
+          version = "0.2.0"
+          edition = "2024"
+          EOF
+          : > "$parent/tessl/src/lib.rs"
+
+      - name: Run portable quality gates via qd-gate-run (--profile ci)
+        # Preserves native tri-state exit codes: 0 PASS, 1 FAILED, 3 NotRun.
+        # Any non-zero exit (both FAILED and NotRun) fails the CI job.
+        run: |
+          cargo run --manifest-path Cargo.toml -p qd-preflight --bin qd-gate-run -- --profile ci

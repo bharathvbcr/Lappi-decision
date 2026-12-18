@@ -11,11 +11,10 @@
 //!
 //! **What the shard check compares.** The registration's `shard_hash` is the `shard_hash` that
 //! `ShardHeader.shard_hash()` (Python) / `ShardHeader::shard_hash` (`qd-train/src/shards.rs`)
-//! derives and writes into the set's `header.json`; the reader re-derives it on load and refuses
-//! a header whose recorded hash differs. This gate compares the RECORDED field only: it does not
-//! re-derive, because the derivation lives in `qd-train` (a second copy here would drift) and
-//! `qd-preflight` does not depend on it. A `header.json` edited in place with its hash left
-//! unchanged therefore passes this check and is refused by the shard reader at load.
+//! derives and writes into the set's `header.json`. This gate recomputes `shard_hash` via
+//! [`crate::shard_hash::verify_shard_dir`] — re-hashing `sequence_index.json` when pinned and
+//! re-deriving `shard_hash` from all header fields — and refuses any header or payload tampering
+//! even when `header.json` retains the original `shard_hash` string.
 //!
 //! A check that could not run (no header, no git, a cited record that does not exist) is
 //! `NOT_RUN`, never a pass.
@@ -27,6 +26,7 @@ use std::process::Command;
 use serde_json::Value;
 
 use crate::model_config::check_dense_model_config;
+use crate::shard_hash::verify_shard_dir;
 use crate::tristate::{TriState, aggregate};
 
 /// Directories whose files a registration cites as decision records.
@@ -109,7 +109,8 @@ fn is_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Check 1: the shard set's recorded `shard_hash` is the one the registration pins.
+/// Check 1: the shard set's recomputed `shard_hash` (from header fields and payload files)
+/// matches both `header.json` and the registration's pinned `data.train_shard.shard_hash`.
 pub fn check_shard_hash(prereg: &Value, shard_dir: &Path) -> TriState {
     let Some(pinned) = prereg
         .pointer("/data/train_shard/shard_hash")
@@ -130,17 +131,26 @@ pub fn check_shard_hash(prereg: &Value, shard_dir: &Path) -> TriState {
             return TriState::not_run(format!("the shard set's header could not be read: {e}"));
         }
     };
-    let Some(actual) = header.get("shard_hash").and_then(Value::as_str) else {
+    if header.get("shard_hash").and_then(Value::as_str).is_none() {
         return TriState::not_run("the shard set's header.json records no shard_hash");
+    }
+    let recomputed = match verify_shard_dir(&header, shard_dir) {
+        Ok(h) => h,
+        Err(e) => {
+            return TriState::fail(format!(
+                "the shard set at {} failed shard_hash verification: {e}",
+                shard_dir.display()
+            ));
+        }
     };
-    if actual == pinned {
+    if recomputed == pinned {
         TriState::pass(format!(
-            "shard_hash {pinned} (recorded header hash; the shard reader re-derives it)"
+            "shard_hash {pinned} (recomputed from header fields and payload files)"
         ))
     } else {
         TriState::fail(format!(
-            "the shard set at {} carries shard_hash {actual}, but the registration pins {pinned}; \
-             a run on it is not a run of this registration",
+            "the shard set at {} recomputes shard_hash {recomputed}, but the registration pins \
+             {pinned}; a run on it is not a run of this registration",
             shard_dir.display()
         ))
     }
@@ -421,26 +431,57 @@ mod tests {
         sh(repo, &["rev-parse", "HEAD"])
     }
 
-    fn prereg_json() -> String {
+    fn prereg_json_for(hash: &str) -> String {
         format!(
-            r#"{{"data": {{"train_shard": {{"shard_hash": "{HASH}"}}}}, "design_by": "AUDIT/d/ruling.md and campaign/other.json; ledger/*.jsonl"}}"#
+            r#"{{"data": {{"train_shard": {{"shard_hash": "{hash}"}}}}, "design_by": "AUDIT/d/ruling.md and campaign/other.json; ledger/*.jsonl"}}"#
         )
     }
 
-    /// A repo with the registration and the one decision record it cites, committed.
+    fn write_valid_shards(dir: &Path, seq_body: &str) -> String {
+        use crate::shard_hash::{SEQUENCE_INDEX_NAME, SHARD_FORMAT, sha256_file};
+        write(dir, SEQUENCE_INDEX_NAME, seq_body);
+        let seq_hash = sha256_file(&dir.join(SEQUENCE_INDEX_NAME)).unwrap();
+        let mut header = serde_json::json!({
+            "format": SHARD_FORMAT,
+            "split": "train",
+            "data_snapshot_hash": "a".repeat(64),
+            "tokenizer_hash": "b".repeat(64),
+            "remap_hash": "c".repeat(64),
+            "vocab_size": 1024,
+            "n_sequences": 2,
+            "total_tokens": 64,
+            "max_seq_len": 32,
+            "buckets": [32],
+            "sequence_index_hash": seq_hash,
+        });
+        let shard_hash = verify_shard_dir(&header, dir).unwrap();
+        header["shard_hash"] = serde_json::json!(shard_hash);
+        write(dir, "header.json", &header.to_string());
+        shard_hash
+    }
+
+    fn prereg_json() -> String {
+        prereg_json_for(HASH)
+    }
+
+    /// A repo with the registration and the one decision record it cites, committed, plus a
+    /// valid shard set whose recomputed `shard_hash` matches the registration.
     fn fixture() -> (Scratch, Scratch, String) {
+        let shards = Scratch::new();
+        let shard_hash = write_valid_shards(
+            shards.path(),
+            r#"{"format":"qd-sequence-index/1","sequences":[{"row_id":"r1"}]}"#,
+        );
         let repo = Scratch::new();
         sh(repo.path(), &["init", "-q"]);
-        write(repo.path(), "campaign/p.json", &prereg_json());
+        write(
+            repo.path(),
+            "campaign/p.json",
+            &prereg_json_for(&shard_hash),
+        );
         write(repo.path(), "AUDIT/d/ruling.md", "ruling");
         write(repo.path(), "campaign/other.json", "{}");
         let c = commit_all(repo.path(), "register");
-        let shards = Scratch::new();
-        write(
-            shards.path(),
-            "header.json",
-            &format!(r#"{{"shard_hash": "{HASH}"}}"#),
-        );
         write(
             shards.path(),
             "config.json",
@@ -576,11 +617,8 @@ mod tests {
         let (out, code) = run(&args(&repo, &shards, &["--head", &registered]));
         assert_eq!(code, 0, "{out}");
         // The registration is then re-committed (a different commit touches the file).
-        write(
-            repo.path(),
-            "campaign/p.json",
-            &format!("{} ", prereg_json()),
-        );
+        let current = fs::read_to_string(repo.path().join("campaign/p.json")).unwrap();
+        write(repo.path(), "campaign/p.json", &format!("{current} "));
         let re = commit_all(repo.path(), "re-register");
         // A run whose head is the earlier commit predates it: not built on this registration.
         let (out, code) = run(&args(&repo, &shards, &["--head", &registered]));
@@ -595,6 +633,39 @@ mod tests {
         let (repo, shards, _) = fixture();
         let (out, code) = run(&args(&repo, &shards, &["--head", "no-such-ref"]));
         assert_eq!(code, 3, "{out}");
+    }
+
+    #[test]
+    fn a_modified_byte_in_shard_payload_fails_even_when_header_retains_shard_hash() {
+        let (repo, shards, _) = fixture();
+        let seq_path = shards.path().join(crate::shard_hash::SEQUENCE_INDEX_NAME);
+        let mut bytes = fs::read(&seq_path).unwrap();
+        bytes[0] ^= 0x01;
+        fs::write(&seq_path, &bytes).unwrap();
+
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAILED   shard_hash") && out.ends_with("RESULT: FAILED\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_tampered_header_field_with_unchanged_shard_hash_fails() {
+        let (repo, shards, _) = fixture();
+        let header_path = shards.path().join("header.json");
+        let mut header: Value =
+            serde_json::from_str(&fs::read_to_string(&header_path).unwrap()).unwrap();
+        header["n_sequences"] = serde_json::json!(999);
+        fs::write(&header_path, header.to_string()).unwrap();
+
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAILED   shard_hash") && out.ends_with("RESULT: FAILED\n"),
+            "{out}"
+        );
     }
 
     #[test]

@@ -39,8 +39,8 @@ pub const EXACT_SHORT_RULE: &str = "exact-short-v2: code-aware lexical tokenizer
 /// Multi-character operators matched greedily (3-char before 2-char).
 const MULTI_CHAR_OPS_3: &[&str] = &["===", "!==", "<<=", ">>=", "**=", "//=", "...", "..="];
 const MULTI_CHAR_OPS_2: &[&str] = &[
-    "!=", "==", "<=", ">=", "&&", "||", "->", "=>", "::", "+=", "-=", "*=", "/=", "%=", "&=",
-    "|=", "^=", "<<", ">>", "++", "--", "**", "//", ":=", "?.", "??", "..",
+    "!=", "==", "<=", ">=", "&&", "||", "->", "=>", "::", "+=", "-=", "*=", "/=", "%=", "&=", "|=",
+    "^=", "<<", ">>", "++", "--", "**", "//", ":=", "?.", "??", "..",
 ];
 
 /// Returns `true` if `tok` is a code operator or syntax delimiter that distinguishes code
@@ -118,9 +118,8 @@ pub fn strip_diff_and_comments(text: &str) -> String {
                 escaped = false;
             } else if b == b'\\' {
                 escaped = true;
-            } else if b == q {
-                in_quote = None;
-            } else if b == b'\n' {
+            } else if b == q || b == b'\n' {
+                // The closing quote, or a newline: a string literal does not span lines.
                 in_quote = None;
             }
             // Copy one full UTF-8 char starting at `i`.
@@ -361,14 +360,13 @@ impl ShortTargets {
             if is_code {
                 code_by_text.entry(key).or_default().push(i);
                 code_line_lens.insert(line_len);
-                if toks.len() >= eff_code_k {
-                    if let Ok(grams) = token_kgrams(&toks, eff_code_k, &hasher) {
-                        if !grams.is_empty() {
-                            code_k_sizes.insert(i, grams.len() as u32);
-                            for g in grams {
-                                code_k_rows_of.entry(g).or_default().push(i);
-                            }
-                        }
+                if toks.len() >= eff_code_k
+                    && let Ok(grams) = token_kgrams(&toks, eff_code_k, &hasher)
+                    && !grams.is_empty()
+                {
+                    code_k_sizes.insert(i, grams.len() as u32);
+                    for g in grams {
+                        code_k_rows_of.entry(g).or_default().push(i);
                     }
                 }
             } else {
@@ -489,11 +487,11 @@ impl ShortTargets {
         // 1 & 2b: Prose short targets (whole + line/window).
         if !self.prose_by_text.is_empty() {
             let whole_words = pyunicode::words(&lowered).join(" ");
-            if !whole_words.is_empty() {
-                if let Some(ts) = self.prose_by_text.get(&whole_words) {
-                    for &t in ts {
-                        hits.entry(t).or_insert((0, 0));
-                    }
+            if !whole_words.is_empty()
+                && let Some(ts) = self.prose_by_text.get(&whole_words)
+            {
+                for &t in ts {
+                    hits.entry(t).or_insert((0, 0));
                 }
             }
             let line_norms: Vec<String> = lowered
@@ -585,10 +583,26 @@ mod tests {
     #[test]
     fn operator_flip_does_not_match() {
         let targets = ShortTargets::build([(0, "+a != b // fix"), (1, "+x <= y")], 8);
-        assert!(!targets.match_rows("def f(a, b):\n    if a != b:\n        return 1", 0.5).is_empty());
-        assert!(targets.match_rows("def f(a, b):\n    if a == b:\n        return 1", 0.5).is_empty());
-        assert!(!targets.match_rows("if (x <= y) { do_thing(); }", 0.5).is_empty());
-        assert!(targets.match_rows("if (x < y) { do_thing(); }", 0.5).is_empty());
+        assert!(
+            !targets
+                .match_rows("def f(a, b):\n    if a != b:\n        return 1", 0.5)
+                .is_empty()
+        );
+        assert!(
+            targets
+                .match_rows("def f(a, b):\n    if a == b:\n        return 1", 0.5)
+                .is_empty()
+        );
+        assert!(
+            !targets
+                .match_rows("if (x <= y) { do_thing(); }", 0.5)
+                .is_empty()
+        );
+        assert!(
+            targets
+                .match_rows("if (x < y) { do_thing(); }", 0.5)
+                .is_empty()
+        );
     }
 
     #[test]

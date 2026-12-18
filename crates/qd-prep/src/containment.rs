@@ -773,7 +773,10 @@ impl Request<'_> {
             .map(|&t| {
                 let rows = self.sets[t].iter().enumerate().map(|(i, r)| (i, r.text));
                 if self.exact_short {
-                    (t, ShortTargets::build_with_code_k(rows, self.n, self.code_k))
+                    (
+                        t,
+                        ShortTargets::build_with_code_k(rows, self.n, self.code_k),
+                    )
                 } else {
                     (t, ShortTargets::default())
                 }

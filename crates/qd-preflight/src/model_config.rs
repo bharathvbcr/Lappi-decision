@@ -228,7 +228,10 @@ mod tests {
         assert!(s.is_pass(), "expected dense Qwen3-8B to pass, got {s:?}");
         // Also passes when given the snapshot directory containing config.json.
         let s_dir = check_dense_model_config(Some(path.parent().unwrap()));
-        assert!(s_dir.is_pass(), "expected snapshot dir to pass, got {s_dir:?}");
+        assert!(
+            s_dir.is_pass(),
+            "expected snapshot dir to pass, got {s_dir:?}"
+        );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
     }
 

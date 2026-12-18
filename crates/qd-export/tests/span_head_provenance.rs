@@ -98,19 +98,20 @@ fn ledger(fx: &Fixture, edit: impl Fn(usize, &mut Value)) -> std::path::PathBuf 
     let train_sha = qd_runtime::hex(&qd_runtime::sha256(
         &std::fs::read(&fx.train_manifest).unwrap(),
     ));
-    let lines: Vec<String> = common::FT_ROW_IDS
-        .iter()
-        .enumerate()
-        .map(|(seed, id)| {
-            let mut row = json!({
-                "row_id": id, "run_kind": "ft", "status": "completed", "protocol": {"seed": seed},
-                "train_manifest_sha256": train_sha,
-                "recipe": {"span_head_init": {"sha256": "a".repeat(64), "content_digest": "c0".repeat(32), "shared": true}},
-            });
-            edit(seed, &mut row);
-            row.to_string()
-        })
-        .collect();
+    let mut prev: Option<String> = None;
+    let mut lines: Vec<String> = Vec::new();
+    for (seed, id) in common::FT_ROW_IDS.iter().enumerate() {
+        let mut row = json!({
+            "row_id": id, "run_kind": "ft", "status": "completed", "protocol": {"seed": seed},
+            "train_manifest_sha256": train_sha,
+            "prev_row_hash": prev,
+            "recipe": {"span_head_init": {"sha256": "a".repeat(64), "content_digest": "c0".repeat(32), "shared": true}},
+        });
+        edit(seed, &mut row);
+        let line = row.to_string();
+        prev = Some(qd_runtime::hex(&qd_runtime::sha256(line.as_bytes())));
+        lines.push(line);
+    }
     let p = fx.dir.0.join("ft-ledger.jsonl");
     std::fs::write(&p, lines.join("\n") + "\n").unwrap();
     p

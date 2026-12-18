@@ -489,6 +489,48 @@ fn read_averaged_preregistration(path: &Path) -> Result<AveragedPreregistration>
 ///
 /// Depends on the ft LedgerRow carrying that optional field (W2-1); until a producer writes it,
 /// a ledger passed here refuses every row as not recorded.
+/// Verify that every non-empty line in `text` is a JSON object forming an unbroken `prev_row_hash`
+/// chain: line 1 carries `"prev_row_hash": null`, and every subsequent line carries
+/// `"prev_row_hash": sha256(previous_raw_line_bytes)` (matching `python/qd_train/ledger.py`).
+/// Chainless ledgers (missing `prev_row_hash`) and broken chains are refused.
+fn verify_ledger_chain(text: &str, ledger: &Path) -> Result<Vec<Value>> {
+    let k = RefusalKind::TrainManifest;
+    let bad = |detail: String| refuse(k, format!("{}: {detail}", ledger.display()));
+    let mut rows = Vec::new();
+    let mut expected_prev: Option<String> = None;
+    for (idx, raw_line) in text.lines().filter(|l| !l.trim().is_empty()).enumerate() {
+        let line_no = idx + 1;
+        let row: Value =
+            serde_json::from_str(raw_line).map_err(|e| bad(format!("not JSON lines: {e}")))?;
+        let Some(obj) = row.as_object() else {
+            return Err(bad(format!("line {line_no}: expected JSON object")));
+        };
+        let Some(prev_val) = obj.get("prev_row_hash") else {
+            return Err(bad(format!(
+                "line {line_no}: missing prev_row_hash (chainless ledger is refused)"
+            )));
+        };
+        match (&expected_prev, prev_val) {
+            (None, Value::Null) => {}
+            (Some(want), Value::String(got)) if got.eq_ignore_ascii_case(want) => {}
+            (None, other) => {
+                return Err(bad(format!(
+                    "line {line_no}: prev_row_hash is {other}, expected null on first row"
+                )));
+            }
+            (Some(want), other) => {
+                return Err(bad(format!(
+                    "line {line_no}: prev_row_hash is {other}, but previous line hashes to {want:?} (broken ledger chain)"
+                )));
+            }
+        }
+        let line_bytes = raw_line.strip_suffix('\r').unwrap_or(raw_line).as_bytes();
+        expected_prev = Some(qd_runtime::hex(&qd_runtime::sha256(line_bytes)));
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
 fn verify_ledger_binding(
     ledger: &Path,
     ft_row_ids: &[String],
@@ -498,12 +540,7 @@ fn verify_ledger_binding(
     let bad = |detail: String| refuse(k, format!("{}: {detail}", ledger.display()));
     let text = String::from_utf8(read_bounded(ledger, k, MAX_TRAIN_MANIFEST_BYTES)?)
         .map_err(|e| bad(format!("not UTF-8: {e}")))?;
-    let rows: Vec<Value> = text
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(serde_json::from_str)
-        .collect::<std::result::Result<_, _>>()
-        .map_err(|e| bad(format!("not JSON lines: {e}")))?;
+    let rows = verify_ledger_chain(&text, ledger)?;
     for id in ft_row_ids {
         let found: Vec<&Value> = rows
             .iter()
@@ -648,15 +685,20 @@ pub fn verify_release_train_manifest(
             ),
         ));
     }
-    let ids: Vec<String> = binding
-        .get("ft_row_ids")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default();
+    let Some(raw_ids) = binding.get("ft_row_ids").and_then(Value::as_array) else {
+        return Err(bad(
+            "ledger_binding.ft_row_ids is absent or not an array".to_string()
+        ));
+    };
+    let mut ids: Vec<String> = Vec::with_capacity(raw_ids.len());
+    for (idx, item) in raw_ids.iter().enumerate() {
+        let Some(s) = item.as_str() else {
+            return Err(bad(format!(
+                "ledger_binding.ft_row_ids[{idx}] is not a string ({item})"
+            )));
+        };
+        ids.push(s.to_string());
+    }
     if ids.is_empty() {
         return Err(bad(
             "ledger_binding names no ft_row_ids to check the ledger for".to_string(),
