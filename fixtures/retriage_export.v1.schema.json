@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vani.local/schemas/vani-retriage-export.v1.schema.json",
+  "title": "Vani Materialized Retriage Export Row (v1)",
+  "description": "One JSONL row emitted by `vani export retriage` and consumed by Lappi-decision's `qd-prep job-pairs --retriage-store`. Represents a folded, live, provenance-bound manual triage reading in teacher-compatible slot format.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "v",
+    "key",
+    "text_sha256",
+    "model",
+    "fixture_sha",
+    "prompt_hash",
+    "slots",
+    "at"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "vani-retriage-export.v1"
+    },
+    "v": {
+      "const": 1
+    },
+    "key": {
+      "type": "string",
+      "minLength": 1
+    },
+    "text_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "fixture_sha": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "prompt_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "slots": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "role_fit",
+        "seniority",
+        "sponsorship",
+        "work_mode"
+      ],
+      "properties": {
+        "role_fit": {
+          "$ref": "#/$defs/answeredSlot"
+        },
+        "seniority": {
+          "$ref": "#/$defs/answeredSlot"
+        },
+        "sponsorship": {
+          "$ref": "#/$defs/answeredSlot"
+        },
+        "work_mode": {
+          "$ref": "#/$defs/answeredSlot"
+        },
+        "domain_fit": {
+          "$ref": "#/$defs/answeredSlot"
+        }
+      }
+    },
+    "at": {
+      "type": "string",
+      "format": "date-time"
+    }
+  },
+  "$defs": {
+    "answeredSlot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reading",
+        "value"
+      ],
+      "properties": {
+        "reading": {
+          "const": "answered"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    }
+  }
+}

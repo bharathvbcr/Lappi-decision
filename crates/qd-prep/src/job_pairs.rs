@@ -55,6 +55,8 @@ use crate::sha256::sha256_hex;
 
 /// The four `career.jd_*` slots, in the fixture's order.
 pub const SLOTS: [&str; 4] = ["role_fit", "seniority", "sponsorship", "work_mode"];
+/// The versioned wire contract required for `--retriage-store` (`vani export retriage`).
+pub const RETRIAGE_EXPORT_SCHEMA_VERSION: &str = "vani-retriage-export.v1";
 /// The teacher store's task for the four slots (rows with no task are this task).
 pub const JD_TASK: &str = "career.jd_triage";
 /// The knowledge-base match task and its one slot.
@@ -801,9 +803,22 @@ pub fn read_store(
             }
         };
         let group = format!("{name}:{task}");
-        if source == Source::Retriage && row.get("op").and_then(Value::as_str) != Some("set") {
-            tally.add(&group, "not_a_set_row");
-            continue;
+        if source == Source::Retriage {
+            if row.get("op").is_some() {
+                return Err(format!(
+                    "{name} line {}: raw retriage event-log 'op' line is not supported; run `vani export retriage` to materialize {RETRIAGE_EXPORT_SCHEMA_VERSION}",
+                    i + 1
+                ));
+            }
+            match row.get("schema_version").and_then(Value::as_str) {
+                Some(RETRIAGE_EXPORT_SCHEMA_VERSION) => {}
+                other => {
+                    return Err(format!(
+                        "{name} line {}: unsupported or missing schema_version {other:?}; expected {RETRIAGE_EXPORT_SCHEMA_VERSION:?} from `vani export retriage`",
+                        i + 1
+                    ));
+                }
+            }
         }
         let field = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
         let (key, model, at) = (field("key"), field("model"), field("at"));
@@ -845,6 +860,16 @@ pub fn read_store(
             .get("slots")
             .and_then(Value::as_object)
             .ok_or_else(|| format!("{name} line {}: no slots object", i + 1))?;
+        if source == Source::Retriage {
+            for (slot_name, slot_val) in slots_obj {
+                if !slot_val.is_object() {
+                    return Err(format!(
+                        "{name} line {}: slot {slot_name:?} must be an object {{\"reading\":\"answered\",\"value\":\"...\"}} (flat-string slots are rejected; run `vani export retriage` first)",
+                        i + 1
+                    ));
+                }
+            }
+        }
         let task_slots: Vec<&str> = if task == JD_TASK {
             SLOTS.to_vec()
         } else {
@@ -882,6 +907,10 @@ pub fn read_store(
             }
             tally.add(&sg, "present");
             present.insert(slot.to_owned(), value.to_owned());
+        }
+        if source == Source::Retriage && present.is_empty() {
+            tally.add(&group, "empty_retriage_record_dropped");
+            continue;
         }
         out.push(Record {
             key: key.to_owned(),
@@ -981,7 +1010,10 @@ pub fn freeze_facts(path: &Path) -> Result<FreezeFacts, String> {
 }
 
 /// The snapshot's bytes and sha256, refused unless both match the freeze.
-pub(crate) fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn frozen_snapshot(
+    path: &Path,
+    facts: &FreezeFacts,
+) -> Result<(Vec<u8>, String), String> {
     let bytes = files::read_bounded(path, MAX_SNAPSHOT_BYTES, "--snapshot")?;
     let sha = sha256_hex(&bytes);
     if sha != facts.snapshot_sha256 {
@@ -1460,9 +1492,13 @@ pub struct Reader {
 
 /// Groups a key's records into readers: one per model id (compared ASCII-case-insensitively),
 /// keeping only the records of that model's highest-precedence source (J1).
+/// Empty-slot `Source::Retriage` records are ignored so they can never override ledger readings.
 pub fn readers_of(records: &[Record]) -> Vec<Reader> {
     let mut by_model: BTreeMap<String, Vec<&Record>> = BTreeMap::new();
     for r in records {
+        if r.source == Source::Retriage && r.slots.is_empty() {
+            continue;
+        }
         by_model
             .entry(r.model.to_ascii_lowercase())
             .or_default()
@@ -1488,13 +1524,21 @@ pub fn readers_of(records: &[Record]) -> Vec<Reader> {
 }
 
 /// The amendment's row version: the version of the current (last in file order) record of the
-/// highest-tier reader. No slot is looked at.
+/// highest-tier reader. For `Source::Teacher`, abstained (empty-slot) rows still determine the
+/// version; empty-slot `Source::Retriage` records are never allowed to preempt version selection.
 pub fn row_version(readers: &[Reader]) -> Option<String> {
     readers
         .iter()
-        .max_by(|a, b| (a.tier, a.source, &b.model).cmp(&(b.tier, b.source, &a.model)))
-        .and_then(|r| r.records.last())
-        .map(|r| r.version.clone())
+        .filter_map(|r| {
+            let last = if r.source == Source::Retriage {
+                r.records.iter().rev().find(|rec| !rec.slots.is_empty())
+            } else {
+                r.records.last()
+            }?;
+            Some((r, last))
+        })
+        .max_by(|(a, _), (b, _)| (a.tier, a.source, &b.model).cmp(&(b.tier, b.source, &a.model)))
+        .map(|(_, rec)| rec.version.clone())
 }
 
 /// One reader's reading of the row version: for a store reader its last record of that

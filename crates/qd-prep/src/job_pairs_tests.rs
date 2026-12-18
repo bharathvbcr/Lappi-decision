@@ -281,11 +281,37 @@ fn options() -> BTreeMap<String, BTreeSet<String>> {
     for (slot, vals) in [
         (
             "role_fit",
-            &["strong_fit", "partial_fit", "mismatch_domain"][..],
+            &[
+                "strong_fit",
+                "partial_fit",
+                "adjacent",
+                "mismatch_domain",
+                "mismatch_seniority",
+            ][..],
         ),
-        ("seniority", &["senior", "mid"][..]),
-        ("sponsorship", &["not_stated"][..]),
-        ("work_mode", &["remote", "onsite"][..]),
+        (
+            "seniority",
+            &[
+                "intern_or_new_grad",
+                "mid",
+                "senior",
+                "staff_plus",
+                "manager",
+            ][..],
+        ),
+        (
+            "sponsorship",
+            &[
+                "sponsors_visa",
+                "no_sponsorship",
+                "citizenship_or_clearance_required",
+                "not_stated",
+            ][..],
+        ),
+        (
+            "work_mode",
+            &["remote", "hybrid", "onsite", "not_stated"][..],
+        ),
     ] {
         o.insert(
             slot.to_owned(),
@@ -633,29 +659,291 @@ fn a_store_row_is_admitted_at_record_level_and_a_slot_is_present_only_with_an_op
         tally.get(&format!("{g}:work_mode"), "value_not_an_option"),
         1
     );
-    // A retriage row needs op=set before anything else.
-    let retriage = [
-        json!({"op": "clear", "key": "k1"}).to_string(),
-        with("op", "set"),
-    ]
-    .join("\n");
+    // Retriage store requires the versioned `vani-retriage-export.v1` contract and rejects raw
+    // `retriage/readings.jsonl` event-log lines (`op: "clear"`, `op: "set"`, flat-string slots)
+    // and unrecognized schema versions with actionable errors.
+    let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/retriage_export.v1.golden.jsonl");
+    let golden_bytes = std::fs::read(&golden_path).unwrap();
+    let golden_versions = versions_of(&[("gh:acme:0", "text zero"), ("gh:acme:1", "text one")]);
     let mut t2 = Tally::default();
     let got = read_store(
-        retriage.as_bytes(),
+        &golden_bytes,
+        Source::Retriage,
+        &b,
+        &options(),
+        &golden_versions,
+        &batches,
+        &mut t2,
+    )
+    .unwrap();
+    assert_eq!(got.len(), 2);
+    assert!(got.iter().all(|r| r.source == Source::Retriage));
+    assert!(
+        got.iter().all(|r| r.slots.len() == SLOTS.len()),
+        "every bound golden retriage row must admit all 4 slots: {got:?}"
+    );
+    assert_eq!(
+        t2.get(&format!("retriage_store:{JD_TASK}"), "admitted_row"),
+        2
+    );
+
+    // Raw op: "clear" line is rejected explicitly.
+    let raw_clear =
+        json!({"v": 1, "at": "2026-11-09T21:20:00Z", "key": "k1", "op": "clear"}).to_string();
+    let err = read_store(
+        raw_clear.as_bytes(),
         Source::Retriage,
         &b,
         &options(),
         &versions,
         &batches,
-        &mut t2,
+        &mut Tally::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("vani export retriage"),
+        "expected actionable error for raw op:clear, got: {err}"
+    );
+
+    // Raw op: "set" line (even with nested slots) is rejected explicitly.
+    let raw_set = with("op", "set");
+    let err = read_store(
+        raw_set.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut Tally::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("vani export retriage"),
+        "expected actionable error for raw op:set, got: {err}"
+    );
+
+    // Missing or unrecognized schema_version is rejected explicitly.
+    for bad_row in [
+        base.clone(),
+        with("schema_version", "vani-retriage-export.v99"),
+    ] {
+        let err = read_store(
+            bad_row.as_bytes(),
+            Source::Retriage,
+            &b,
+            &options(),
+            &versions,
+            &batches,
+            &mut Tally::default(),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("schema_version") && err.contains(RETRIAGE_EXPORT_SCHEMA_VERSION),
+            "expected schema_version error, got: {err}"
+        );
+    }
+
+    // Flat-string slots (even with valid schema_version) are rejected explicitly.
+    let flat_slots = json!({
+        "schema_version": RETRIAGE_EXPORT_SCHEMA_VERSION,
+        "v": 1,
+        "key": "k1",
+        "model": SONNET,
+        "at": "2026-11-09T21:20:00Z",
+        "prompt_hash": b.jd_prompt_hash,
+        "fixture_sha": b.jd_fixture_sha256,
+        "text_sha256": v1,
+        "slots": {"role_fit": "strong_fit", "seniority": "senior", "sponsorship": "sponsors_visa", "work_mode": "remote"}
+    })
+    .to_string();
+    let err = read_store(
+        flat_slots.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut Tally::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.contains("flat-string"),
+        "expected flat-string slot error, got: {err}"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn golden_retriage_export_fixture_matches_schema_and_admits_all_four_slots() {
+    let fixtures_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures");
+    let schema: Value = serde_json::from_str(
+        &std::fs::read_to_string(fixtures_dir.join("retriage_export.v1.schema.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(got.len(), 1);
-    assert_eq!(got[0].source, Source::Retriage);
     assert_eq!(
-        t2.get(&format!("retriage_store:{JD_TASK}"), "not_a_set_row"),
+        schema["properties"]["schema_version"]["const"],
+        RETRIAGE_EXPORT_SCHEMA_VERSION
+    );
+    assert_eq!(schema["properties"]["v"]["const"], 1);
+    let required: Vec<&str> = schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let allowed_props = schema["properties"].as_object().unwrap();
+
+    let golden =
+        std::fs::read_to_string(fixtures_dir.join("retriage_export.v1.golden.jsonl")).unwrap();
+    let mut prev_key = String::new();
+    let mut count = 0usize;
+    for (idx, line) in golden.lines().enumerate() {
+        let obj: Value = serde_json::from_str(line).unwrap();
+        let map = obj.as_object().unwrap();
+        assert!(
+            !map.contains_key("op"),
+            "line {} must not carry event-log field 'op'",
+            idx + 1
+        );
+        for req in &required {
+            assert!(
+                map.contains_key(*req),
+                "line {} missing required field {req}",
+                idx + 1
+            );
+        }
+        for key in map.keys() {
+            assert!(
+                allowed_props.contains_key(key),
+                "line {} carries unknown field {key}",
+                idx + 1
+            );
+        }
+        let k = map["key"].as_str().unwrap();
+        assert!(
+            prev_key.is_empty() || k > prev_key.as_str(),
+            "golden keys must be strictly sorted for reproducible hashing"
+        );
+        prev_key = k.to_owned();
+        count += 1;
+    }
+    assert_eq!(count, 2);
+
+    let dir = scratch("golden-retriage");
+    let (_, batches) = batches_for_test(&dir);
+    let b = bindings();
+    let versions = versions_of(&[("gh:acme:0", "text zero"), ("gh:acme:1", "text one")]);
+    let mut tally = Tally::default();
+    let records = read_store(
+        golden.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut tally,
+    )
+    .unwrap();
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0].key, "gh:acme:0");
+    assert_eq!(records[0].slots["role_fit"], "partial_fit");
+    assert_eq!(records[0].slots["seniority"], "mid");
+    assert_eq!(records[0].slots["sponsorship"], "not_stated");
+    assert_eq!(records[0].slots["work_mode"], "hybrid");
+    assert_eq!(records[1].key, "gh:acme:1");
+    assert_eq!(records[1].slots["role_fit"], "strong_fit");
+    assert_eq!(records[1].slots["seniority"], "senior");
+    assert_eq!(records[1].slots["sponsorship"], "sponsors_visa");
+    assert_eq!(records[1].slots["work_mode"], "remote");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn empty_slot_retriage_records_never_override_ledger_or_preempt_row_version() {
+    let dir = scratch("empty-retriage");
+    let (_, batches) = batches_for_test(&dir);
+    let b = bindings();
+    let v1 = sha256_hex(b"text one");
+    let versions = versions_of(&[("k1", "text one")]);
+
+    // 1. read_store drops zero-slot retriage records rather than emitting them.
+    let empty_retriage = json!({
+        "schema_version": RETRIAGE_EXPORT_SCHEMA_VERSION,
+        "v": 1,
+        "key": "k1",
+        "model": SONNET,
+        "at": "2026-11-09T21:20:00Z",
+        "prompt_hash": b.jd_prompt_hash,
+        "fixture_sha": b.jd_fixture_sha256,
+        "text_sha256": v1,
+        "slots": {}
+    })
+    .to_string();
+    let mut tally = Tally::default();
+    let got = read_store(
+        empty_retriage.as_bytes(),
+        Source::Retriage,
+        &b,
+        &options(),
+        &versions,
+        &batches,
+        &mut tally,
+    )
+    .unwrap();
+    assert!(
+        got.is_empty(),
+        "zero-slot retriage record must not be emitted"
+    );
+    assert_eq!(
+        tally.get(
+            &format!("retriage_store:{JD_TASK}"),
+            "empty_retriage_record_dropped"
+        ),
         1
     );
+
+    // 2. readers_of ignores empty-slot retriage records so same-model ledger readings survive,
+    // and row_version is not preempted by an empty-slot higher-tier retriage record on v2.
+    let rs = vec![
+        rec(
+            D1_MODEL,
+            Source::Ledger,
+            1,
+            "v1",
+            &[("role_fit", "strong_fit")],
+        ),
+        rec(D1_MODEL, Source::Retriage, 2, "v2", &[]),
+        rec(SONNET, Source::Retriage, 3, "v2", &[]),
+    ];
+    let readers = readers_of(&rs);
+    assert_eq!(readers.len(), 1);
+    assert_eq!(readers[0].model, D1_MODEL);
+    assert_eq!(readers[0].source, Source::Ledger);
+    assert_eq!(row_version(&readers).as_deref(), Some("v1"));
+
+    // 3. Even if row_version is called directly with an empty-slot retriage Reader, it ignores it.
+    let direct_readers = vec![
+        Reader {
+            model: D1_MODEL.into(),
+            tier: Tier::D1,
+            source: Source::Ledger,
+            records: vec![rec(
+                D1_MODEL,
+                Source::Ledger,
+                1,
+                "v1",
+                &[("role_fit", "strong_fit")],
+            )],
+        },
+        Reader {
+            model: SONNET.into(),
+            tier: Tier::Sonnet,
+            source: Source::Retriage,
+            records: vec![rec(SONNET, Source::Retriage, 2, "v2", &[])],
+        },
+    ];
+    assert_eq!(row_version(&direct_readers).as_deref(), Some("v1"));
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -939,13 +1227,41 @@ impl Fixture {
         let teacher = dir.join("teacher.jsonl");
         std::fs::write(&teacher, teacher_rows.join("\n")).unwrap();
         let retriage = dir.join("retriage.jsonl");
-        std::fs::write(
-            &retriage,
-            json!({"v": 1, "op": "set", "key": "tr", "model": SONNET,
-                   "at": "2026-11-01T00:00:00Z", "prompt_hash": "c".repeat(64), "slots": {}})
+        let retriage_slots = json!({
+            "role_fit": answered("strong_fit"),
+            "seniority": answered("senior"),
+            "sponsorship": answered("sponsors_visa"),
+            "work_mode": answered("remote")
+        });
+        let retriage_rows = [
+            // Unbound prompt_hash row in valid vani-retriage-export.v1 format.
+            json!({
+                "schema_version": RETRIAGE_EXPORT_SCHEMA_VERSION,
+                "v": 1,
+                "key": "tr",
+                "model": SONNET,
+                "at": "2026-11-01T00:00:00Z",
+                "prompt_hash": "c".repeat(64),
+                "fixture_sha": b.jd_fixture_sha256,
+                "text_sha256": sha(&tr_text),
+                "slots": retriage_slots
+            })
             .to_string(),
-        )
-        .unwrap();
+            // Bound retriage row on held-out key `te`: must be excluded from held-out splits.
+            json!({
+                "schema_version": RETRIAGE_EXPORT_SCHEMA_VERSION,
+                "v": 1,
+                "key": "te",
+                "model": "claude-opus-4-1",
+                "at": "2026-11-09T21:20:00Z",
+                "prompt_hash": b.jd_prompt_hash,
+                "fixture_sha": b.jd_fixture_sha256,
+                "text_sha256": sha(&words("te", 20)),
+                "slots": retriage_slots
+            })
+            .to_string(),
+        ];
+        std::fs::write(&retriage, retriage_rows.join("\n")).unwrap();
         let (batches, _) = batches_for_test(&dir);
         let b1 = dir.join("b1-keys.txt");
         std::fs::write(&b1, "tr\nte\n").unwrap();
@@ -1203,6 +1519,14 @@ fn the_pairs_run_writes_one_line_per_key_and_no_held_out_key_reaches_train() {
         held_report["sonnet_reference_class_counts"]
             [format!("{JD_TASK}:test_time:role_fit:mismatch_domain")],
         1
+    );
+    assert_eq!(
+        held_report["lines_and_exclusions"][JD_TASK]["test_time"]["retriage_reader_dropped_held_out"],
+        1
+    );
+    assert!(
+        !read(&held.join("test_time.jsonl")).contains("retriage_store"),
+        "Source::Retriage must never enter held-out lines"
     );
     let report: Value = serde_json::from_str(&main_report).unwrap();
     assert_eq!(
