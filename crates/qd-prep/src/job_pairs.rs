@@ -981,7 +981,10 @@ pub fn freeze_facts(path: &Path) -> Result<FreezeFacts, String> {
 }
 
 /// The snapshot's bytes and sha256, refused unless both match the freeze.
-pub(crate) fn frozen_snapshot(path: &Path, facts: &FreezeFacts) -> Result<(Vec<u8>, String), String> {
+pub(crate) fn frozen_snapshot(
+    path: &Path,
+    facts: &FreezeFacts,
+) -> Result<(Vec<u8>, String), String> {
     let bytes = files::read_bounded(path, MAX_SNAPSHOT_BYTES, "--snapshot")?;
     let sha = sha256_hex(&bytes);
     if sha != facts.snapshot_sha256 {
@@ -1032,6 +1035,7 @@ pub struct SplitInputs<'a> {
     pub freeze: &'a Path,
     pub labels: &'a Path,
     pub out_dir: &'a Path,
+    pub dedupe_mode: job_split::DedupeMode,
 }
 
 /// `qd-prep job-split`. Writes `signatures.json`, `placements.jsonl` and `report.json` under
@@ -1042,7 +1046,7 @@ pub fn run_split(io: &SplitInputs<'_>) -> Result<String, String> {
         .map_err(|e| format!("--out-dir holds held-out placements and the door: {e}"))?;
     let mut summary = String::new();
     files::write_new_dir(io.out_dir, |dir| {
-        let run = split_in_dir(io.snapshot, io.freeze, io.labels, dir)?;
+        let run = split_in_dir_with_mode(io.snapshot, io.freeze, io.labels, dir, io.dedupe_mode)?;
         let pl = dir.join("placements.jsonl");
         files::write_synced_new(&pl, run.placements.as_bytes())?;
         let rp = dir.join("report.json");
@@ -1056,7 +1060,7 @@ pub fn run_split(io: &SplitInputs<'_>) -> Result<String, String> {
     Ok(summary)
 }
 
-/// What one run of the frozen split computes (`job-split` writes it; `job-clusters` re-runs it).
+/// What one run of the split computes (`job-split` writes it; `job-clusters` re-runs it).
 pub struct SplitRun {
     /// `placements.jsonl`'s exact bytes.
     pub placements: String,
@@ -1066,19 +1070,37 @@ pub struct SplitRun {
     pub clusters: Vec<(String, String, usize)>,
 }
 
-/// The frozen split, computed into `dir` (which receives `signatures.json`, the door the closure
-/// reads). One code path for `job-split` and `job-clusters`.
+/// The split, computed into `dir` using the default boilerplate-aware exact 8-gram rule (`V2_T5`).
 pub fn split_in_dir(
     snapshot_path: &Path,
     freeze_path: &Path,
     labels_path: &Path,
     dir: &Path,
 ) -> Result<SplitRun, String> {
+    split_in_dir_with_mode(
+        snapshot_path,
+        freeze_path,
+        labels_path,
+        dir,
+        job_split::DedupeMode::ExactBoilerplateAware,
+    )
+}
+
+/// The split, computed into `dir` (which receives `signatures.json`, the door the closure reads)
+/// with an explicit [`job_split::DedupeMode`]. One code path for `job-split` and `job-clusters`.
+pub fn split_in_dir_with_mode(
+    snapshot_path: &Path,
+    freeze_path: &Path,
+    labels_path: &Path,
+    dir: &Path,
+    mode: job_split::DedupeMode,
+) -> Result<SplitRun, String> {
     let io = SplitInputs {
         snapshot: snapshot_path,
         freeze: freeze_path,
         labels: labels_path,
         out_dir: dir,
+        dedupe_mode: mode,
     };
     let facts = freeze_facts(io.freeze)?;
     let freeze_sha = sha256_hex(&files::read_bounded(
@@ -1104,11 +1126,21 @@ pub fn split_in_dir(
             })?;
         door_rows.push((key.clone(), text.text.clone()));
     }
+    let company_of: HashMap<&str, &str> = postings
+        .units
+        .iter()
+        .map(|u| (u.key.as_str(), u.company.as_str()))
+        .collect();
     let versions: Vec<Version> = postings
         .order
         .iter()
         .map(|(key, sha)| Version {
             key: key.clone(),
+            company: company_of
+                .get(key.as_str())
+                .copied()
+                .unwrap_or("")
+                .to_owned(),
             sha256: sha.clone(),
             text: postings.versions[key][sha].text.clone(),
         })
@@ -1117,14 +1149,20 @@ pub fn split_in_dir(
         let door = PostingDoor::build(DOOR_SEED, &door_rows)?;
         let sig_path = dir.join("signatures.json");
         door.write(&sig_path)?;
-        let admission =
-            job_split::admit_train(io.freeze, &sig_path, &owners.at_snapshot, &postings.units)?;
+        let admission = job_split::admit_train_with_mode(
+            io.freeze,
+            &sig_path,
+            &owners.at_snapshot,
+            &postings.units,
+            io.dedupe_mode,
+        )?;
         let loaded = PostingDoor::load(&sig_path)?;
-        let vdoor = job_split::version_door(
+        let vdoor = job_split::version_door_with_mode(
             &loaded,
             &admission.placements,
             &versions,
             job_split::default_threads(versions.len()),
+            io.dedupe_mode,
         )?;
         let refused: HashMap<&str, &str> = admission
             .door_refused
@@ -1234,9 +1272,13 @@ pub fn run_clusters(io: &ClustersInputs<'_>) -> Result<String, String> {
     if split_report["placements_sha256"].as_str() != Some(sha256_hex(&frozen).as_str()) {
         return Err("the frozen placements do not hash to their report's placements_sha256".into());
     }
+    let mode = match split_report["closure"]["dedupe_mode"].as_str() {
+        Some("v2_t5") => job_split::DedupeMode::ExactBoilerplateAware,
+        _ => job_split::DedupeMode::LegacyV0,
+    };
     let mut summary = String::new();
     files::write_new_dir(io.out_dir, |dir| {
-        let run = split_in_dir(io.snapshot, io.freeze, io.labels, dir)?;
+        let run = split_in_dir_with_mode(io.snapshot, io.freeze, io.labels, dir, mode)?;
         if run.placements.as_bytes() != frozen.as_slice() {
             return Err(
                 "the re-run does not reproduce placements.jsonl byte for byte: no cluster id is \

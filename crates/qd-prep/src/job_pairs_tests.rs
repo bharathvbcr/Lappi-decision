@@ -751,6 +751,7 @@ impl Fixture {
             freeze: &self.freeze,
             labels: &self.labels,
             out_dir,
+            dedupe_mode: job_split::DedupeMode::ExactBoilerplateAware,
         }
     }
 
@@ -1107,6 +1108,24 @@ fn job_clusters_reproduces_the_frozen_split_and_writes_held_out_cluster_ids_only
     );
     // Written once.
     assert!(run_clusters(&clusters_inputs(&fx, &split_dir, &out)).is_err());
+    fx.remove();
+}
+
+#[test]
+fn run_split_and_run_clusters_support_explicit_legacy_v0_mode() {
+    let fx = Fixture::new("split-legacy-v0");
+    let split_dir = fx.dir.join("heldout").join("split-v0");
+    let mut inputs = fx.split_inputs(&split_dir);
+    inputs.dedupe_mode = job_split::DedupeMode::LegacyV0;
+    run_split(&inputs).unwrap();
+    let report: Value = serde_json::from_str(&read(&split_dir.join("report.json"))).unwrap();
+    assert!(
+        report["closure"].get("dedupe_mode").is_none(),
+        "LegacyV0 must preserve the frozen report schema: {report}"
+    );
+    let out = fx.dir.join("heldout").join("clusters-v0");
+    let line = run_clusters(&clusters_inputs(&fx, &split_dir, &out)).unwrap();
+    assert!(line.contains("reproduced the frozen placements"), "{line}");
     fx.remove();
 }
 
