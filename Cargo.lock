@@ -891,6 +891,7 @@ dependencies = [
  "ojas-io",
  "ojas-train",
  "qd-export",
+ "qd-runtime",
  "serde",
  "serde_json",
  "sha2",

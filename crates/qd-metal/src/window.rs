@@ -27,8 +27,8 @@ pub fn scoring_window_file(registration: &Path) -> Result<Window, String> {
     Window::from_registration_file(registration, WindowPath::Eval).map_err(|e| e.to_string())
 }
 
-/// The pre-pass output's format name, in its `summary.json`.
-pub const ROWS_FORMAT: &str = "qd-window-rows.v1";
+/// The pre-pass output's format name, in its `summary.json` (owned by the score door, which reads it).
+pub const ROWS_FORMAT: &str = qd_train::score_door::PREPASS_FORMAT;
 
 /// Bounds on what the pre-pass reads.
 const MAX_ROWS_BYTES: u64 = 4 << 30;
