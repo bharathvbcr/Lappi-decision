@@ -664,7 +664,8 @@ fn single_reader_sub_sources_are_refused_under_the_exception() {
 
 #[test]
 fn a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused() {
-    let cases: [(&str, fn(&mut Value)); 8] = [
+    type ManifestMutation = (&'static str, fn(&mut Value));
+    let cases: [ManifestMutation; 8] = [
         ("val split", |m| m["split"] = json!("val")),
         ("no split", |m| {
             m.as_object_mut().unwrap().remove("split");

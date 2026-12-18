@@ -33,7 +33,7 @@ def train_shards(_built_shards):  # noqa: F811 - the aliased fixture is requeste
 
 
 def _read(snap, out: Path) -> None:
-    ShardReader(out, config=snap.config, repo_root=snap.root)
+    ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 def _swap_for_link(shard: Path, name: str, target: Path) -> None:

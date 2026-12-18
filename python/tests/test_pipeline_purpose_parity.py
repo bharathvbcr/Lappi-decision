@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "python"))
 
 import real_tokenizer_pipeline as pipeline  # noqa: E402
+
 from qd_train.artifacts import SHARD_PURPOSES  # noqa: E402
 from qd_train.tristate import NotRun, Ran  # noqa: E402
 

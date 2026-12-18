@@ -113,7 +113,12 @@ def run_arm(args: argparse.Namespace) -> int:
         torch.use_deterministic_algorithms(True)
     stale = enable_stale_code() if args.allow_stale_shards else {}
     config = DataConfig()
-    reader = ShardReader(args.out / "shards" / "train", config=config, repo_root=args.out)
+    reader = ShardReader(
+        args.out / "shards" / "train",
+        manifest=args.out / "data" / "pool" / "train.json",
+        config=config,
+        repo_root=args.out,
+    )
     plan, selection = _select_batches(
         reader, batch_tokens=args.batch_tokens, seed=config.seed, width_min=args.width_min,
         width_max=args.width_max, n=args.n_batches, scan_limit=100_000,
