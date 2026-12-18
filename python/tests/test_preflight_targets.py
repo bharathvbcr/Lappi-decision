@@ -126,3 +126,21 @@ def test_help_documents_both_targets():
              "MIN_ANSWERED")
     for name in names:
         assert name in out, (name, out)
+
+
+def test_preflight_train_wires_default_code_and_security_targets():
+    recipe = _make("-n", "preflight-train", "TRAIN_SHARDS=/tmp/t").stdout
+    for target in (
+        "swe-bench-dev=",
+        "swe-bench-test=",
+        "swe-bench-train=",
+        "swe-bench-lite-dev=",
+        "swe-bench-lite-test=",
+        "loc-bench-test=",
+        "humaneval-test=",
+        "cyberseceval-test=",
+        "codereviewer-test=",
+        "tssb-3m-heldout=",
+    ):
+        assert f'--target "{target}' in recipe, (target, recipe)
+

@@ -43,9 +43,10 @@ pub const VIEW_RECORD_SCHEMA: &str = "qd-view-record/v1";
 pub const MAX_POOL_ROWS: usize = 400_000;
 /// Rows offered by one pool's sources, admitted or refused.
 pub const MAX_OFFERED: usize = 8_000_000;
-/// The fetch record's two uses.
+/// The fetch record's uses, plus the addendum-amended held-out-only use (TSSB-3M).
 pub const TRAIN: &str = "train";
 pub const TARGET_ONLY: &str = "target-only";
+pub const HELD_OUT_ONLY: &str = "held-out-only";
 
 /// The policy half: `data/convert/*.json`.
 #[derive(Clone, Debug)]
@@ -223,13 +224,13 @@ impl Views {
             let source_path = decisions::get_str(e, "source_path", what)?;
             // An entry a fetch-record addendum moved away from training (TSSB-3M to
             // `held-out-only`, 2026-10-06): its use and path differ from the record by design.
-            // It must carry no view and the record's sha256; it is kept out of `entries`, so no
-            // reader of either kind can reach it.
+            // When marked `not_viewed` with no views it stays out of `entries` (unreachable by
+            // any reader). When it exposes `target-text` view(s) ONLY (never `rows`), it is
+            // loaded with `use_ = HELD_OUT_ONLY` so `target_texts` can scan against it for
+            // decontamination while `train_rows` and `target_rows` continue to refuse access.
             if let Some(reason) = e.get("not_viewed") {
-                let has_views = e
-                    .get("views")
-                    .and_then(Value::as_array)
-                    .is_some_and(|v| !v.is_empty());
+                let raw_views = e.get("views").and_then(Value::as_array);
+                let has_views = raw_views.is_some_and(|v| !v.is_empty());
                 if has_views
                     || source_sha != *sha
                     || source_use == TRAIN
@@ -241,6 +242,48 @@ impl Views {
                     ));
                 }
                 not_viewed.push(format!("{dataset} {file}: {source_use}"));
+                continue;
+            }
+            if source_use == HELD_OUT_ONLY {
+                if source_sha != *sha {
+                    return Err(format!(
+                        "view record: {dataset} {file} (held-out-only) says sha256 {source_sha}; \
+                         the fetch record says {sha}"
+                    ));
+                }
+                let mut views = Vec::new();
+                for v in decisions::get(e, "views", what)?
+                    .as_array()
+                    .ok_or("views is not a list")?
+                {
+                    let kind = decisions::get_str(v, "kind", what)?.to_owned();
+                    if kind != "target-text" {
+                        return Err(format!(
+                            "view record: {dataset} {file} (held-out-only) exposes {kind:?} view; \
+                             only \"target-text\" views are permitted for decontamination"
+                        ));
+                    }
+                    views.push(View {
+                        kind,
+                        path: PathBuf::from(decisions::get_str(v, "path", what)?),
+                        sha256: decisions::get_str(v, "sha256", what)?.to_owned(),
+                        rows: decisions::get_u64(v, "rows", what)?,
+                    });
+                }
+                if views.is_empty() {
+                    return Err(format!(
+                        "view record: {dataset} {file} (held-out-only) has no target-text view \
+                         and is not marked not_viewed"
+                    ));
+                }
+                entries.push(Entry {
+                    dataset: dataset.to_owned(),
+                    file: file.to_owned(),
+                    use_: HELD_OUT_ONLY.to_owned(),
+                    source_path: PathBuf::from(source_path),
+                    source_sha256: source_sha.to_owned(),
+                    views,
+                });
                 continue;
             }
             if source_sha != *sha || source_use != *use_ || source_path != *path {
@@ -334,6 +377,18 @@ impl Views {
         Ok(e)
     }
 
+    fn target_text_entry(&self, dataset: &str, file: &str) -> Result<&Entry, String> {
+        let e = self.entry(dataset, file)?;
+        if e.use_ != TARGET_ONLY && e.use_ != HELD_OUT_ONLY {
+            return Err(format!(
+                "{dataset} {file}: use is {:?}, not {TARGET_ONLY:?} or {HELD_OUT_ONLY:?}; a \
+                 decontamination target must be an eval or held-out file",
+                e.use_
+            ));
+        }
+        Ok(e)
+    }
+
     /// The full-row view of a target file, for an id-disjointness check.
     pub fn target_rows(&self, dataset: &str, file: &str) -> Result<TargetView<'_>, String> {
         Self::view(self.target_entry(dataset, file)?, "rows").map(TargetView)
@@ -348,7 +403,7 @@ impl Views {
         let mut pins = BTreeMap::new();
         let mut given = Vec::new();
         for (name, dataset, file) in files {
-            let v = Self::view(self.target_entry(dataset, file)?, "target-text")?;
+            let v = Self::view(self.target_text_entry(dataset, file)?, "target-text")?;
             if pins.insert((*name).to_owned(), v.sha256.clone()).is_some() {
                 return Err(format!("target set {name} named twice"));
             }
@@ -1045,6 +1100,82 @@ pub(crate) mod tests {
         let vr_path = dir.join("view-record.json");
         std::fs::write(&vr_path, serde_json::to_vec(&vr).unwrap()).unwrap();
         (vr_path, fr_sha)
+    }
+
+    #[test]
+    fn tssb_3m_exposes_target_text_for_decontamination_while_refusing_train_rows() {
+        let dir = scratch("tssb-target-text");
+        let train_src = dir.join("ds__a/rev/train.parquet");
+        std::fs::create_dir_all(train_src.parent().unwrap()).unwrap();
+        let train_view = view_of(
+            train_src.parent().unwrap(),
+            "train.jsonl",
+            &[json!({"x": 1})],
+        );
+        let tssb_dir = dir.join("heldout/tssb-3m/1");
+        std::fs::create_dir_all(&tssb_dir).unwrap();
+        let tssb_target = view_of(
+            &tssb_dir,
+            "target-text.jsonl",
+            &[json!({"id": "tssb-1", "text": "def fix_off_by_one(arr):\n    return arr[:-1]\n"})],
+        );
+        let fr = json!([
+            {"dataset": "ds/a", "file": "train.parquet", "use": "train", "sha256": "aa",
+             "file_path": train_src.display().to_string()},
+            {"dataset": "zenodo/TSSB-3M", "file": "tssb.zip", "use": "train", "sha256": "cc",
+             "file_path": dir.join("zenodo__TSSB-3M/1/tssb.zip").display().to_string()},
+        ]);
+        let fr_bytes = serde_json::to_vec(&fr).unwrap();
+        let fr_path = dir.join("fetch.json");
+        std::fs::write(&fr_path, &fr_bytes).unwrap();
+        let fr_sha = sha256_hex(&fr_bytes);
+        let vr = json!({
+            "schema": VIEW_RECORD_SCHEMA,
+            "fetch_record": fr_path.display().to_string(),
+            "fetch_record_sha256": fr_sha,
+            "entries": [
+                {"dataset": "ds/a", "file": "train.parquet", "use": "train", "source_sha256": "aa",
+                 "source_path": train_src.display().to_string(),
+                 "views": [{"kind": "rows", "path": train_view.path.display().to_string(),
+                            "sha256": train_view.sha256, "rows": 1}]},
+                {"dataset": "zenodo/TSSB-3M", "file": "tssb.zip", "use": "held-out-only",
+                 "source_sha256": "cc",
+                 "source_path": tssb_dir.join("tssb.zip").display().to_string(),
+                 "views": [{"kind": "target-text", "path": tssb_target.path.display().to_string(),
+                            "sha256": tssb_target.sha256, "rows": 1}]},
+            ]
+        });
+        let vr_path = dir.join("view-record.json");
+        std::fs::write(&vr_path, serde_json::to_vec(&vr).unwrap()).unwrap();
+        let views = Views::load(&vr_path, &fr_sha).unwrap();
+        // target_texts succeeds for TSSB-3M
+        let (targets, digests) = views
+            .target_texts(&[("tssb-3m-heldout", "zenodo/TSSB-3M", "tssb.zip")])
+            .unwrap();
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].0, "tssb-3m-heldout");
+        assert_eq!(targets[0].1.len(), 1);
+        assert_eq!(targets[0].1[0].0, "tssb-1");
+        assert!(digests.contains_key("target/tssb-3m-heldout"));
+        // train_rows and target_rows refuse TSSB-3M
+        assert!(views.train_rows("zenodo/TSSB-3M", "tssb.zip").is_err());
+        assert!(views.target_rows("zenodo/TSSB-3M", "tssb.zip").is_err());
+        // Fail-closed: a held-out-only entry exposing a `rows` view is refused at load time.
+        let bad_vr = json!({
+            "schema": VIEW_RECORD_SCHEMA,
+            "fetch_record": fr_path.display().to_string(),
+            "fetch_record_sha256": fr_sha,
+            "entries": [
+                {"dataset": "zenodo/TSSB-3M", "file": "tssb.zip", "use": "held-out-only",
+                 "source_sha256": "cc",
+                 "source_path": tssb_dir.join("tssb.zip").display().to_string(),
+                 "views": [{"kind": "rows", "path": tssb_target.path.display().to_string(),
+                            "sha256": tssb_target.sha256, "rows": 1}]},
+            ]
+        });
+        let bad_vr_path = dir.join("bad-view-record.json");
+        std::fs::write(&bad_vr_path, serde_json::to_vec(&bad_vr).unwrap()).unwrap();
+        assert!(Views::load(&bad_vr_path, &fr_sha).is_err());
     }
 
     #[test]

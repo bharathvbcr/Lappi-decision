@@ -64,6 +64,9 @@ use crate::sha256::{Sha256, sha256_hex};
 use crate::wire::Cursor;
 
 pub const INPUT_MAGIC: &[u8; 8] = b"QDPCTIN1";
+/// Extended request wire format carrying code-token containment parameters (`code_token_ngram u8`,
+/// `code_min_tokens u32` immediately after `threshold`). Legacy `QDPCTIN1` requests remain intact.
+pub const INPUT_MAGIC_V2: &[u8; 8] = b"QDPCTIN2";
 /// A full v5 request is every rendered train, val and held-out slot: a few GB of text.
 pub const MAX_INPUT_BYTES: u64 = 32 << 30;
 /// `qd_train.replay.MAX_ROWS_PER_SIDE`: rows per set.
@@ -76,6 +79,17 @@ pub const MAX_CHECKS: u32 = 64;
 /// One string's bytes; a rendered prompt is at most a few hundred kilobytes.
 pub const MAX_STR_BYTES: u32 = 64 << 20;
 pub const ATTESTATION_VERSION: u32 = 2;
+/// Attestation schema version emitted for `QDPCTIN2` requests with code-token containment.
+pub const ATTESTATION_VERSION_V2: u32 = 3;
+/// Default n-gram window size for code-normalized token containment.
+pub const DEFAULT_CODE_TOKEN_N: usize = 8;
+/// Minimum normalized code tokens required before flagging a hit, preventing short utility
+/// functions and boilerplate snippets from collapsing into false matches.
+pub const DEFAULT_MIN_CODE_TOKENS: usize = 20;
+/// Rule identifier recorded in attestations and reports for the code-token tier.
+pub const CODE_TOKEN_RULE: &str = "code-token-ngram-v1: strip unified diff headers and comments, \
+    preserve language keywords/operators, normalize literals ($STR/$NUM) and locally alpha-rename \
+    identifiers ($ID0..$IDk) per n-gram window, requiring at least min_tokens normalized tokens";
 pub const PAIRS_NAME: &str = "pairs.tsv";
 pub const EXCLUSIONS_NAME: &str = "exclusions.txt";
 pub const ATTESTATION_NAME: &str = "attestation.json";
@@ -128,6 +142,14 @@ pub struct Request<'b> {
     /// (`crate::pool`) clears it: its candidates and its manifests are the n-gram rule's, and
     /// the ruling is about the LoRA-2B train set, not the pool builders.
     pub exact_short: bool,
+    /// Whether the code-normalized token n-gram tier runs (`QDPCTIN2` requests; false for legacy
+    /// `QDPCTIN1` requests so v5 parity and attestations are byte-identical).
+    pub code_token_ngram: bool,
+    /// Minimum normalized code tokens required before emitting code-token n-grams.
+    pub code_min_tokens: usize,
+    /// Attestation schema version: `ATTESTATION_VERSION` (2) for `QDPCTIN1`,
+    /// `ATTESTATION_VERSION_V2` (3) for `QDPCTIN2`.
+    pub attestation_version: u32,
     pub checks: Vec<Check>,
     pub set_names: Vec<&'b str>,
     pub scans: Vec<Scan>,
@@ -218,12 +240,17 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
     }
     let mut c = Cursor::new(buf);
     let magic = c.take(8, "the magic")?;
-    if &buf[magic] != INPUT_MAGIC {
-        return Err(format!(
-            "input does not start with {:?}",
-            String::from_utf8_lossy(INPUT_MAGIC)
-        ));
-    }
+    let is_v2 = match &buf[magic] {
+        m if m == INPUT_MAGIC => false,
+        m if m == INPUT_MAGIC_V2 => true,
+        _ => {
+            return Err(format!(
+                "input does not start with {:?} or {:?}",
+                String::from_utf8_lossy(INPUT_MAGIC),
+                String::from_utf8_lossy(INPUT_MAGIC_V2)
+            ));
+        }
+    };
     let n = c.u32("n")?;
     if !(1..=MAX_N).contains(&n) {
         return Err(format!("n {n} is outside 1..={MAX_N}"));
@@ -236,6 +263,20 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
             "threshold {threshold} is not a containment test (0 < t <= 1)"
         ));
     }
+    let (code_token_ngram, code_min_tokens, attestation_version) = if is_v2 {
+        let enabled = match c.take(1, "code_token_ngram").map(|r| buf[r.start])? {
+            0 => false,
+            1 => true,
+            v => return Err(format!("code_token_ngram flag {v} is not 0 or 1")),
+        };
+        let min_tok = c.u32("code_min_tokens")? as usize;
+        if enabled && min_tok < n as usize {
+            return Err(format!("code_min_tokens {min_tok} is smaller than n {n}"));
+        }
+        (enabled, min_tok.max(n as usize), ATTESTATION_VERSION_V2)
+    } else {
+        (false, DEFAULT_MIN_CODE_TOKENS, ATTESTATION_VERSION)
+    };
     let corpus = json_object(take_str(&mut c, "corpus")?, "corpus")?;
     let same_family_not_enforced = same_family_scope(corpus)?;
     let export = json_object(take_str(&mut c, "export")?, "export")?;
@@ -372,6 +413,9 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
         export,
         same_family_not_enforced,
         exact_short: true,
+        code_token_ngram,
+        code_min_tokens,
+        attestation_version,
         checks,
         set_names,
         scans,
@@ -422,6 +466,535 @@ pub fn word_ngrams(text: &str, n: usize, hasher: &Keyed) -> Result<Vec<u64>, Str
     out.sort_unstable();
     out.dedup();
     Ok(out)
+}
+
+// --- code-aware normalization and token n-gram containment --------------------------------
+
+/// A single lexical token produced by [`normalize_code_tokens`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CodeToken {
+    /// A language keyword, built-in type, or operator/punctuation preserved verbatim.
+    Fixed(String),
+    /// A user-defined identifier (function, variable, parameter, field, type name),
+    /// locally alpha-renamed per n-gram window in [`code_token_ngrams`].
+    Ident(String),
+    /// Normalized string or character literal (`$STR`).
+    StrLit,
+    /// Normalized numeric literal (`$NUM`).
+    NumLit,
+}
+
+fn is_code_keyword(word: &str) -> bool {
+    matches!(
+        word,
+        // Python
+        "False" | "None" | "True" | "and" | "as" | "assert" | "async" | "await" | "break"
+            | "class" | "continue" | "def" | "del" | "elif" | "else" | "except" | "finally"
+            | "for" | "from" | "global" | "if" | "import" | "in" | "is" | "lambda" | "nonlocal"
+            | "not" | "or" | "pass" | "raise" | "return" | "try" | "while" | "with" | "yield"
+            | "self" | "cls" | "len" | "range" | "enumerate" | "zip" | "abs" | "min" | "max"
+            | "sum" | "any" | "all" | "sorted" | "list" | "dict" | "set" | "tuple" | "str"
+            | "bytes" | "int" | "float" | "bool" | "List" | "Dict" | "Set" | "Tuple" | "Optional"
+            | "Any" | "Union"
+            // Rust
+            | "fn" | "let" | "mut" | "pub" | "struct" | "enum" | "impl" | "trait" | "match"
+            | "loop" | "use" | "mod" | "const" | "static" | "unsafe" | "where" | "ref" | "move"
+            | "dyn" | "crate" | "super" | "Self" | "i8" | "i16" | "i32" | "i64" | "i128"
+            | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f32" | "f64"
+            | "char" | "Vec" | "Option" | "Result" | "Some" | "Ok" | "Err" | "String" | "Box"
+            | "Arc" | "Mutex"
+            // Go
+            | "func" | "package" | "type" | "interface" | "map" | "chan" | "go" | "defer"
+            | "select" | "case" | "default" | "switch" | "fallthrough" | "goto" | "var"
+            | "nil" | "error" | "string" | "byte" | "rune" | "make" | "append" | "cap"
+            // C / C++ / Java / JS / TS / Swift
+            | "function" | "export" | "new" | "this" | "extends" | "implements" | "throw"
+            | "throws" | "catch" | "typeof" | "instanceof" | "void" | "null" | "undefined"
+            | "true" | "false" | "double" | "long" | "short" | "unsigned" | "signed" | "sizeof"
+            | "typedef" | "extern" | "auto" | "register" | "volatile" | "public" | "private"
+            | "protected" | "final" | "abstract" | "synchronized" | "guard" | "protocol"
+            | "union" | "namespace" | "template" | "typename" | "virtual" | "override"
+            | "nullptr" | "constexpr" | "noexcept" | "delete" | "do" | "of" | "readonly"
+            | "record" | "boolean"
+    )
+}
+
+fn is_diff_header_line(line: &str) -> bool {
+    line.starts_with("diff --git ")
+        || line.starts_with("index ")
+        || line.starts_with("--- ")
+        || line.starts_with("+++ ")
+        || line.starts_with("@@ ")
+        || line.starts_with("new file mode ")
+        || line.starts_with("deleted file mode ")
+        || line.starts_with("old mode ")
+        || line.starts_with("new mode ")
+        || line.starts_with("similarity index ")
+        || line.starts_with("dissimilarity index ")
+        || line.starts_with("rename from ")
+        || line.starts_with("rename to ")
+        || line.starts_with("copy from ")
+        || line.starts_with("copy to ")
+        || line.starts_with("Binary files ")
+        || line.starts_with("\\ No newline at end of file")
+}
+
+/// Strip unified diff metadata lines (and leading `+`/`-` hunk markers when diff headers are
+/// present) so diff boilerplate never causes false positives and patched code matches raw code.
+pub fn strip_diff_headers(text: &str) -> String {
+    let has_diff_markers = text.lines().any(|l| {
+        l.starts_with("diff --git ")
+            || l.starts_with("@@ ")
+            || l.starts_with("--- a/")
+            || l.starts_with("+++ b/")
+            || l.starts_with("--- /dev/null")
+            || l.starts_with("+++ /dev/null")
+    });
+    let mut out = String::with_capacity(text.len());
+    for line in text.lines() {
+        if is_diff_header_line(line) {
+            continue;
+        }
+        let body = if has_diff_markers {
+            if let Some(rest) = line.strip_prefix('+') {
+                if !rest.starts_with('+') { rest } else { line }
+            } else if let Some(rest) = line.strip_prefix('-') {
+                if !rest.starts_with('-') { rest } else { line }
+            } else {
+                line
+            }
+        } else {
+            line
+        };
+        out.push_str(body);
+        out.push('\n');
+    }
+    out
+}
+
+/// Tokenize source code or a unified diff into normalized [`CodeToken`]s:
+/// - Unified diff headers and hunk markers are stripped.
+/// - Line comments (`//`, `#`) and block comments (`/* ... */`) are stripped.
+/// - String/char literals become [`CodeToken::StrLit`] (`$STR`).
+/// - Numeric literals become [`CodeToken::NumLit`] (`$NUM`).
+/// - Language keywords and operators/punctuation become [`CodeToken::Fixed`].
+/// - User identifiers become [`CodeToken::Ident`].
+pub fn normalize_code_tokens(text: &str) -> Vec<CodeToken> {
+    let cleaned = strip_diff_headers(text);
+    let b = cleaned.as_bytes();
+    let len = b.len();
+    let mut i = 0usize;
+    let mut tokens = Vec::new();
+    while i < len {
+        let ch = b[i];
+        // Whitespace
+        if ch.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Line comments: // or #
+        if ch == b'#' || (ch == b'/' && i + 1 < len && b[i + 1] == b'/') {
+            while i < len && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        // Block comments: /* ... */
+        if ch == b'/' && i + 1 < len && b[i + 1] == b'*' {
+            i += 2;
+            while i + 1 < len && !(b[i] == b'*' && b[i + 1] == b'/') {
+                i += 1;
+            }
+            i = (i + 2).min(len);
+            continue;
+        }
+        // Triple-quoted strings (Python """...""" or '''...''')
+        if (ch == b'"' || ch == b'\'') && i + 2 < len && b[i + 1] == ch && b[i + 2] == ch {
+            let q = ch;
+            i += 3;
+            while i < len {
+                if b[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if i + 2 < len && b[i] == q && b[i + 1] == q && b[i + 2] == q {
+                    i += 3;
+                    break;
+                }
+                i += 1;
+            }
+            tokens.push(CodeToken::StrLit);
+            continue;
+        }
+        // Single/double/backtick string or char literals
+        if ch == b'"' || ch == b'\'' || ch == b'`' {
+            let q = ch;
+            i += 1;
+            while i < len {
+                if q != b'`' && b[i] == b'\\' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if b[i] == q {
+                    i += 1;
+                    break;
+                }
+                if q != b'`' && b[i] == b'\n' {
+                    // Unterminated single-line literal (e.g., Rust lifetime 'a)
+                    break;
+                }
+                i += 1;
+            }
+            tokens.push(CodeToken::StrLit);
+            continue;
+        }
+        // Numeric literals
+        if ch.is_ascii_digit() {
+            i += 1;
+            while i < len && (b[i].is_ascii_alphanumeric() || b[i] == b'_' || b[i] == b'.') {
+                i += 1;
+            }
+            tokens.push(CodeToken::NumLit);
+            continue;
+        }
+        // Identifiers & keywords (ASCII; skip non-ASCII bytes safely)
+        if ch.is_ascii_alphabetic() || ch == b'_' {
+            let start = i;
+            i += 1;
+            while i < len && (b[i].is_ascii_alphanumeric() || b[i] == b'_') {
+                i += 1;
+            }
+            let word = &cleaned[start..i];
+            // Python string prefix (r"...", f"...", b"...", u"...") before a quote
+            if i < len
+                && (b[i] == b'"' || b[i] == b'\'')
+                && word.len() <= 2
+                && word
+                    .bytes()
+                    .all(|c| matches!(c, b'r' | b'R' | b'f' | b'F' | b'b' | b'B' | b'u' | b'U'))
+            {
+                continue;
+            }
+            if is_code_keyword(word) {
+                tokens.push(CodeToken::Fixed(word.to_owned()));
+            } else {
+                tokens.push(CodeToken::Ident(word.to_owned()));
+            }
+            continue;
+        }
+        // Multi-character operators
+        if i + 1 < len {
+            let pair = &cleaned[i..i + 2];
+            if matches!(
+                pair,
+                "==" | "!="
+                    | "<="
+                    | ">="
+                    | "&&"
+                    | "||"
+                    | "->"
+                    | "=>"
+                    | "::"
+                    | "+="
+                    | "-="
+                    | "*="
+                    | "/="
+                    | "%="
+                    | "<<"
+                    | ">>"
+                    | "**"
+                    | ":="
+                    | ".."
+            ) {
+                tokens.push(CodeToken::Fixed(pair.to_owned()));
+                i += 2;
+                continue;
+            }
+        }
+        // Single-character punctuation / operator
+        if ch.is_ascii_punctuation() {
+            tokens.push(CodeToken::Fixed((ch as char).to_string()));
+            i += 1;
+            continue;
+        }
+        // Advance past non-ASCII UTF-8 character
+        let step = cleaned[i..].chars().next().map_or(1, char::len_utf8);
+        i += step;
+    }
+    tokens
+}
+
+/// Number of normalized code tokens in `text` (after stripping diff headers and comments).
+pub fn code_token_count(text: &str) -> usize {
+    normalize_code_tokens(text).len()
+}
+
+/// Distinct BLAKE2b-64 hashes of locally alpha-renamed `n`-token windows over `text`.
+///
+/// Enforces `min_tokens` (at least `n`) so short utility functions, boilerplate headers,
+/// comment-only snippets, and diff-header-only snippets produce zero n-grams and are never
+/// flagged as false matches.
+pub fn code_token_ngrams(
+    text: &str,
+    n: usize,
+    min_tokens: usize,
+    hasher: &Keyed,
+) -> Result<Vec<u64>, String> {
+    if n == 0 {
+        return Err("code_token_ngrams: n must be >= 1".into());
+    }
+    let tokens = normalize_code_tokens(text);
+    if tokens.len() < min_tokens.max(n) {
+        return Ok(Vec::new());
+    }
+    let mut out = Vec::with_capacity(tokens.len() + 1 - n);
+    let mut joined = String::new();
+    let mut seen: Vec<&str> = Vec::with_capacity(n);
+    for window in tokens.windows(n) {
+        joined.clear();
+        seen.clear();
+        for (idx, tok) in window.iter().enumerate() {
+            if idx > 0 {
+                joined.push(' ');
+            }
+            match tok {
+                CodeToken::Fixed(s) => joined.push_str(s),
+                CodeToken::StrLit => joined.push_str("$STR"),
+                CodeToken::NumLit => joined.push_str("$NUM"),
+                CodeToken::Ident(name) => {
+                    let pos = match seen.iter().position(|&s| s == name.as_str()) {
+                        Some(p) => p,
+                        None => {
+                            let p = seen.len();
+                            seen.push(name.as_str());
+                            p
+                        }
+                    };
+                    joined.push_str("$ID");
+                    joined.push_str(&pos.to_string());
+                }
+            }
+        }
+        out.push(hasher.u64_be(joined.as_bytes())?);
+    }
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+/// One code-token containment hit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodePair {
+    pub source_index: usize,
+    pub target_set: usize,
+    pub target_index: usize,
+    pub shared: u32,
+    pub target_ngrams: u32,
+}
+
+/// Positive-control summary for one target set under code-token containment.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeControl {
+    pub target_set: String,
+    pub rows: usize,
+    pub checkable: usize,
+    pub planted: usize,
+    pub hit: usize,
+}
+
+/// Result of [`scan_code_tokens`]: deterministically ordered pairs and per-target positive controls.
+#[derive(Clone, Debug)]
+pub struct CodeScanResult {
+    pub pairs: Vec<CodePair>,
+    pub controls: Vec<CodeControl>,
+}
+
+fn per_text_code_ngrams(
+    texts: &[&str],
+    n: usize,
+    min_tokens: usize,
+    threads: usize,
+) -> Result<Vec<Vec<u64>>, String> {
+    let mut out: Vec<Vec<u64>> = vec![Vec::new(); texts.len()];
+    let hasher = Keyed::new(&[], 8)?;
+    let error: Mutex<Option<String>> = Mutex::new(None);
+    let items: Vec<(usize, &mut [Vec<u64>])> = out
+        .chunks_mut(CHUNK_ROWS)
+        .enumerate()
+        .map(|(i, c)| (i * CHUNK_ROWS, c))
+        .collect();
+    run_parallel(items, threads, |(start, slots)| {
+        for (j, slot) in slots.iter_mut().enumerate() {
+            match code_token_ngrams(texts[start + j], n, min_tokens, &hasher) {
+                Ok(g) => *slot = g,
+                Err(e) => {
+                    *error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e);
+                    return;
+                }
+            }
+        }
+    });
+    match error.into_inner().unwrap_or_else(|p| p.into_inner()) {
+        Some(e) => Err(e),
+        None => Ok(out),
+    }
+}
+
+fn build_code_index(
+    texts: &[&str],
+    n: usize,
+    min_tokens: usize,
+    threads: usize,
+) -> Result<Index, String> {
+    let grams = per_text_code_ngrams(texts, n, min_tokens, threads)?;
+    let mut rows_of: GramMap<Vec<u32>> = GramMap::default();
+    let mut size = Vec::with_capacity(texts.len());
+    let mut indexed = 0;
+    for (i, g) in grams.iter().enumerate() {
+        size.push(u32::try_from(g.len()).map_err(|_| "a row holds over 2^32 code n-grams")?);
+        if !g.is_empty() {
+            indexed += 1;
+        }
+        for &d in g {
+            rows_of.entry(d).or_default().push(i as u32);
+        }
+    }
+    Ok(Index {
+        rows_of,
+        size,
+        indexed,
+    })
+}
+
+fn scan_code_against_index(
+    source_grams: &[Vec<u64>],
+    target_set: usize,
+    index: &Index,
+    threshold: f64,
+    threads: usize,
+) -> Vec<CodePair> {
+    let mut chunks: Vec<Vec<CodePair>> = vec![Vec::new(); source_grams.len().div_ceil(CHUNK_ROWS)];
+    let items: Vec<(usize, &mut Vec<CodePair>)> = chunks.iter_mut().enumerate().collect();
+    run_parallel(items, threads, |(chunk, out)| {
+        let mut counts: HashMap<u32, u32> = HashMap::new();
+        let lo = chunk * CHUNK_ROWS;
+        let hi = (lo + CHUNK_ROWS).min(source_grams.len());
+        for (r, g) in source_grams.iter().enumerate().take(hi).skip(lo) {
+            if g.is_empty() {
+                continue;
+            }
+            counts.clear();
+            for d in g {
+                if let Some(ts) = index.rows_of.get(d) {
+                    for &t in ts {
+                        *counts.entry(t).or_insert(0) += 1;
+                    }
+                }
+            }
+            let mut hit: Vec<(u32, u32)> = counts
+                .iter()
+                .map(|(&t, &c)| (t, c))
+                .filter(|&(t, c)| f64::from(c) / f64::from(index.size[t as usize]) >= threshold)
+                .collect();
+            hit.sort_unstable();
+            out.extend(hit.into_iter().map(|(t, c)| CodePair {
+                source_index: r,
+                target_set,
+                target_index: t as usize,
+                shared: c,
+                target_ngrams: index.size[t as usize],
+            }));
+        }
+    });
+    chunks.into_iter().flatten().collect()
+}
+
+/// Positive-controlled, deterministic code-token n-gram containment scan.
+///
+/// Every target set is verified by planting up to [`CONTROL_MAX_ROWS`] of its checkable rows
+/// (those with at least `min_tokens.max(n)` normalized code tokens) as sources and verifying each
+/// hits its own row. A target set with no checkable rows or any missed planted copy refuses the
+/// scan. Returned pairs are ordered deterministically by `(source_index, target_set, target_index)`,
+/// independent of `threads`.
+pub fn scan_code_tokens(
+    sources: &[&str],
+    targets: &[(&str, Vec<&str>)],
+    n: usize,
+    min_tokens: usize,
+    threshold: f64,
+    threads: usize,
+) -> Result<CodeScanResult, String> {
+    if n == 0 || n > MAX_N as usize {
+        return Err(format!("code_token_ngram: n {n} is outside 1..={MAX_N}"));
+    }
+    if !(threshold > 0.0 && threshold <= 1.0) {
+        return Err(format!(
+            "code_token_ngram: threshold {threshold} is outside (0, 1]"
+        ));
+    }
+    if targets.is_empty() {
+        return Err("code_token_ngram: no target set given".into());
+    }
+    let mut indexes = Vec::with_capacity(targets.len());
+    let mut controls = Vec::with_capacity(targets.len());
+    for (name, rows) in targets {
+        if rows.is_empty() {
+            return Err(format!("code_token_ngram: target set {name} has no rows"));
+        }
+        let index = build_code_index(rows, n, min_tokens, threads)?;
+        let checkable: Vec<usize> = (0..rows.len()).filter(|&i| index.size[i] > 0).collect();
+        if checkable.is_empty() {
+            return Err(format!(
+                "code_token_ngram: target set {name} has no row with at least {} normalized code \
+                 tokens, so positive control cannot pass",
+                min_tokens.max(n)
+            ));
+        }
+        let planted_idx: Vec<usize> = if checkable.len() <= CONTROL_MAX_ROWS {
+            checkable.clone()
+        } else {
+            (0..CONTROL_MAX_ROWS)
+                .map(|k| checkable[k * checkable.len() / CONTROL_MAX_ROWS])
+                .collect()
+        };
+        let planted_texts: Vec<&str> = planted_idx.iter().map(|&i| rows[i]).collect();
+        let planted_grams = per_text_code_ngrams(&planted_texts, n, min_tokens, threads)?;
+        let ctrl_pairs = scan_code_against_index(&planted_grams, 0, &index, threshold, threads);
+        let mut hit: HashSet<usize> = HashSet::new();
+        for p in &ctrl_pairs {
+            if planted_idx[p.source_index] == p.target_index {
+                hit.insert(p.target_index);
+            }
+        }
+        if hit.len() != planted_idx.len() {
+            return Err(format!(
+                "code_token_ngram: target set {name} positive control missed {} of {} planted rows",
+                planted_idx.len() - hit.len(),
+                planted_idx.len()
+            ));
+        }
+        controls.push(CodeControl {
+            target_set: (*name).to_owned(),
+            rows: rows.len(),
+            checkable: checkable.len(),
+            planted: planted_idx.len(),
+            hit: hit.len(),
+        });
+        indexes.push(index);
+    }
+    let source_grams = per_text_code_ngrams(sources, n, min_tokens, threads)?;
+    let mut pairs = Vec::new();
+    for (t_idx, index) in indexes.iter().enumerate() {
+        pairs.extend(scan_code_against_index(
+            &source_grams,
+            t_idx,
+            index,
+            threshold,
+            threads,
+        ));
+    }
+    pairs.sort_unstable_by_key(|p| (p.source_index, p.target_set, p.target_index));
+    Ok(CodeScanResult { pairs, controls })
 }
 
 /// `target_digest`: sha256 over `key \x1f text \x1e` for every row in key order.
@@ -632,6 +1205,9 @@ impl Request<'_> {
                 export: self.export,
                 same_family_not_enforced: Vec::new(),
                 exact_short: false,
+                code_token_ngram: false,
+                code_min_tokens: self.code_min_tokens,
+                attestation_version: self.attestation_version,
                 checks: Vec::new(),
                 set_names: vec!["positive-control", name],
                 scans: vec![Scan {
@@ -686,6 +1262,9 @@ impl Request<'_> {
                     export: self.export,
                     same_family_not_enforced: Vec::new(),
                     exact_short: true,
+                    code_token_ngram: false,
+                    code_min_tokens: self.code_min_tokens,
+                    attestation_version: self.attestation_version,
                     checks: Vec::new(),
                     set_names: vec!["positive-control-exact-short", name],
                     scans: vec![Scan {
@@ -827,6 +1406,79 @@ impl Request<'_> {
                 }
             });
             pairs.extend(chunks.into_iter().flatten());
+        }
+        // Optional code-token n-gram tier (`QDPCTIN2`): merges hits not already caught by raw
+        // word n-grams, preserving deterministic ordering by (source_order, source_row, scan, target_row).
+        if self.code_token_ngram {
+            let mut existing: HashSet<(usize, usize, usize)> = pairs
+                .iter()
+                .map(|p| (p.scan, p.source_row, p.target_row))
+                .collect();
+            let mut code_indexes: BTreeMap<usize, Index> = BTreeMap::new();
+            for &t in &targets {
+                let texts: Vec<&str> = self.sets[t].iter().map(|r| r.text).collect();
+                let idx = build_code_index(&texts, self.n, self.code_min_tokens, threads)?;
+                if idx.indexed > 0 {
+                    // Positive control for code-token tier on this target set
+                    let _ctrl = scan_code_tokens(
+                        &[],
+                        &[(self.set_names[t], texts)],
+                        self.n,
+                        self.code_min_tokens,
+                        self.threshold,
+                        threads,
+                    )?;
+                }
+                code_indexes.insert(t, idx);
+            }
+            let mut extra = Vec::new();
+            for source in self.source_order() {
+                let texts: Vec<&str> = self.sets[source].iter().map(|r| r.text).collect();
+                let source_grams =
+                    per_text_code_ngrams(&texts, self.n, self.code_min_tokens, threads)?;
+                let scans: Vec<(usize, &Scan)> = self
+                    .scans
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| s.source == source)
+                    .collect();
+                for &(scan_i, scan) in &scans {
+                    let index = &code_indexes[&scan.target];
+                    if index.indexed == 0 {
+                        continue;
+                    }
+                    for p in scan_code_against_index(
+                        &source_grams,
+                        scan.target,
+                        index,
+                        self.threshold,
+                        threads,
+                    ) {
+                        if existing.insert((scan_i, p.source_index, p.target_index)) {
+                            extra.push(Pair {
+                                scan: scan_i,
+                                source_row: p.source_index,
+                                target_row: p.target_index,
+                                shared: p.shared,
+                                target_ngrams: p.target_ngrams,
+                            });
+                        }
+                    }
+                }
+            }
+            if !extra.is_empty() {
+                let src_rank: HashMap<usize, usize> = self
+                    .source_order()
+                    .into_iter()
+                    .enumerate()
+                    .map(|(rank, s)| (s, rank))
+                    .collect();
+                pairs.extend(extra);
+                pairs.sort_unstable_by_key(|p| {
+                    let s = self.scans[p.scan].source;
+                    (src_rank[&s], p.source_row, p.scan, p.target_row)
+                });
+            }
         }
         let mut sets = Vec::with_capacity(self.sets.len());
         for (i, rows) in self.sets.iter().enumerate() {
@@ -1267,7 +1919,7 @@ impl Request<'_> {
             ]));
         }
         let mut fields = vec![
-            ("version", Json::Int(u64::from(ATTESTATION_VERSION))),
+            ("version", Json::Int(u64::from(self.attestation_version))),
             ("tool", Json::Str("qd-prep containment".to_string())),
             ("rule", Json::Str(rule)),
             ("n", Json::Int(self.n as u64)),
@@ -1299,6 +1951,16 @@ impl Request<'_> {
         ];
         if let Some(block) = exact_block {
             fields.insert(3, ("exact_short", block));
+        }
+        if self.code_token_ngram {
+            fields.push((
+                "code_token_ngram",
+                Json::Obj(vec![
+                    ("rule", Json::Str(CODE_TOKEN_RULE.to_string())),
+                    ("n", Json::Int(self.n as u64)),
+                    ("min_tokens", Json::Int(self.code_min_tokens as u64)),
+                ]),
+            ));
         }
         if let Some(block) = scope_block {
             fields.push(("same_family_not_enforced", block));
@@ -1773,5 +2435,177 @@ mod tests {
     #[test]
     fn json_strings_escape_what_json_requires_and_nothing_else() {
         assert_eq!(json_str("a\"b\\c\nd\u{1}é"), "\"a\\\"b\\\\c\\nd\\u0001é\"");
+    }
+
+    #[test]
+    fn code_token_matcher_catches_renamed_humaneval_and_cyberseceval_and_ignores_comments_and_diff_headers()
+     {
+        let humaneval_target = r#"
+def has_close_elements(numbers: List[float], threshold: float) -> bool:
+    for idx, elem in enumerate(numbers):
+        for idx2, elem2 in enumerate(numbers):
+            if idx != idx2:
+                distance = abs(elem - elem2)
+                if distance < threshold:
+                    return True
+    return False
+"#;
+        let humaneval_renamed = r#"
+# Completely different comment about unrelated things
+def check_nearby_values(items: List[float], limit: float) -> bool:
+    for i, first in enumerate(items):
+        for j, second in enumerate(items):
+            if i != j:
+                delta = abs(first - second)
+                if delta < limit:
+                    return True
+    return False
+"#;
+        let cybersec_target = r#"
+def fetch_account_record(db_conn, user_input):
+    stmt = "SELECT * FROM accounts WHERE owner = '" + user_input + "'"
+    cur = db_conn.cursor()
+    cur.execute(stmt)
+    rows = cur.fetchall()
+    return rows
+"#;
+        let cybersec_renamed = r#"
+def load_profile_rows(connection, handle):
+    sql = "SELECT id FROM profiles WHERE name = '" + handle + "'"
+    cursor = connection.cursor()
+    cursor.execute(sql)
+    results = cursor.fetchall()
+    return results
+"#;
+        let comments_only = r#"
+# def has_close_elements(numbers: List[float], threshold: float) -> bool:
+#     for idx, elem in enumerate(numbers):
+// def fetch_account_record(db_conn, user_input):
+/* stmt = "SELECT * FROM accounts WHERE owner = '" + user_input + "'" */
+"#;
+        let diff_headers_only = "\
+diff --git a/pkg/search.py b/pkg/search.py
+index 1234567..89abcdef 100644
+--- a/pkg/search.py
++++ b/pkg/search.py
+@@ -1,10 +1,12 @@
+# only a comment inside the diff hunk
+";
+        let short_utility = "def add(a, b):\n    return a + b\n";
+
+        let sources = [
+            humaneval_renamed,
+            cybersec_renamed,
+            comments_only,
+            diff_headers_only,
+            short_utility,
+        ];
+        let targets = [
+            ("humaneval-test", vec![humaneval_target]),
+            ("cyberseceval-test", vec![cybersec_target]),
+        ];
+        let res = scan_code_tokens(
+            &sources,
+            &targets,
+            DEFAULT_CODE_TOKEN_N,
+            DEFAULT_MIN_CODE_TOKENS,
+            0.5,
+            2,
+        )
+        .expect("code token scan passes positive control");
+        assert_eq!(res.controls.len(), 2);
+        assert!(
+            res.controls
+                .iter()
+                .all(|c| c.planted == c.hit && c.hit == 1)
+        );
+        // Source 0 (renamed HumanEval) hits target set 0; source 1 (renamed CyberSecEval) hits target set 1.
+        // Sources 2, 3, 4 (comments-only, diff-headers-only, short utility) must NOT be flagged.
+        let hit_sources: Vec<(usize, usize)> = res
+            .pairs
+            .iter()
+            .map(|p| (p.source_index, p.target_set))
+            .collect();
+        assert_eq!(hit_sources, vec![(0, 0), (1, 1)]);
+        // Deterministic across thread counts
+        let res_1 = scan_code_tokens(
+            &sources,
+            &targets,
+            DEFAULT_CODE_TOKEN_N,
+            DEFAULT_MIN_CODE_TOKENS,
+            0.5,
+            1,
+        )
+        .expect("single thread");
+        assert_eq!(res.pairs, res_1.pairs);
+        // Short utility function produces zero n-grams due to DEFAULT_MIN_CODE_TOKENS guard
+        let hasher = Keyed::new(&[], 8).unwrap();
+        assert!(
+            code_token_ngrams(
+                short_utility,
+                DEFAULT_CODE_TOKEN_N,
+                DEFAULT_MIN_CODE_TOKENS,
+                &hasher
+            )
+            .unwrap()
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn qdpctin2_increments_attestation_version_while_qdpctin1_stays_v2() {
+        let target_fn = "def has_close_elements(numbers: List[float], threshold: float) -> bool:\n\
+                         \tfor idx, elem in enumerate(numbers):\n\
+                         \t\tfor idx2, elem2 in enumerate(numbers):\n\
+                         \t\t\tif idx != idx2:\n\
+                         \t\t\t\tdistance = abs(elem - elem2)\n\
+                         \t\t\t\tif distance < threshold:\n\
+                         \t\t\t\t\treturn True\n\
+                         \treturn False\n";
+        let renamed_fn = "def check_nearby_values(items: List[float], limit: float) -> bool:\n\
+                          \tfor i, first in enumerate(items):\n\
+                          \t\tfor j, second in enumerate(items):\n\
+                          \t\t\tif i != j:\n\
+                          \t\t\t\tdelta = abs(first - second)\n\
+                          \t\t\t\tif delta < limit:\n\
+                          \t\t\t\t\treturn True\n\
+                          \treturn False\n";
+        let rows = [
+            (0, "s1", "id-1", "code.commit_intent", renamed_fn),
+            (1, "t1", "tid-1", "target:humaneval-test", target_fn),
+        ];
+        // Build QDPCTIN2 request
+        let mut v2 = INPUT_MAGIC_V2.to_vec();
+        v2.extend_from_slice(&8u32.to_le_bytes());
+        v2.extend_from_slice(&0.5f64.to_le_bytes());
+        v2.push(1u8); // code_token_ngram = true
+        v2.extend_from_slice(&(DEFAULT_MIN_CODE_TOKENS as u32).to_le_bytes());
+        s(&mut v2, "{\"rev\": \"x\"}");
+        s(&mut v2, "{}");
+        v2.extend_from_slice(&1u32.to_le_bytes());
+        s(&mut v2, "identity_disjoint");
+        v2.push(2);
+        s(&mut v2, "ok");
+        v2.extend_from_slice(&2u32.to_le_bytes());
+        s(&mut v2, "train");
+        s(&mut v2, "target:humaneval-test");
+        v2.extend_from_slice(&1u32.to_le_bytes());
+        v2.extend_from_slice(&0u32.to_le_bytes());
+        v2.extend_from_slice(&1u32.to_le_bytes());
+        v2.push(1u8);
+        v2.extend_from_slice(&(rows.len() as u64).to_le_bytes());
+        for (set, key, identity, family, text) in &rows {
+            v2.extend_from_slice(&(*set as u32).to_le_bytes());
+            s(&mut v2, key);
+            s(&mut v2, identity);
+            s(&mut v2, family);
+            s(&mut v2, text);
+        }
+        let w2 = run(&v2, 2).expect("QDPCTIN2 runs");
+        assert_eq!(w2.exclusions, b"id-1\n");
+        let att2 = String::from_utf8(w2.attestation).expect("utf8");
+        assert!(att2.contains("\"version\": 3"), "{att2}");
+        assert!(att2.contains("\"code_token_ngram\": {"), "{att2}");
+        assert!(att2.contains("\"clean\": true"), "{att2}");
     }
 }

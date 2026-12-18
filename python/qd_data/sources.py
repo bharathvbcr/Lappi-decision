@@ -34,9 +34,11 @@ from .licences import (
 __all__ = [
     "BENCHMARK_TARGET_PREFIX",
     "BENCHMARK_TARGET_SPLITS",
+    "CODE_BENCHMARK_TARGET_SPLITS",
     "DECISION_EXACT_CONTENT_FAMILIES",
     "DECISION_FAMILIES",
     "DECISION_POOL_OPT_INS",
+    "GENERAL_BENCHMARK_TARGET_SPLITS",
     "OWN_REPOS_SOURCE_ID",
     "PINNED_SPLIT_KEY",
     "SOURCES",
@@ -68,12 +70,40 @@ PINNED_SPLIT_KEY: Final[str] = "pinned_split"
 #: target of the in-corpus scan instead (``tools/containment_scan.py``, v6 by default,
 #: target sets ``<prefix>-<split>`` below). A v5 build ignores this table: v5 pins MMLU test and
 #: dev to train and splits CLINC test by intent, and v5 rebuilds must re-derive v5's rows.
-BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
+#: General NLP benchmark splits whose non-eval splits can still be built as rows
+#: (MMLU validation; CLINC train/validation).
+GENERAL_BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
     "cais/mmlu": ("dev", "test"),
     "clinc/clinc_oos": ("test",),
 }
+#: Code, PR review, defect, and security benchmark target splits. These are target-only
+#: decontamination suites (never training rows). CodeReviewer is hosted on Zenodo
+#: (DOI 10.5281/zenodo.6900648) rather than Hugging Face.
+CODE_BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
+    "princeton-nlp/SWE-bench": ("dev", "test", "train"),
+    "princeton-nlp/SWE-bench_Lite": ("dev", "test"),
+    "czlll/Loc-Bench_V1": ("test",),
+    "openai/openai_humaneval": ("test",),
+    "meta-llama/CyberSecEval": ("test",),
+    "zenodo/CodeReviewer": ("test",),
+    "zenodo/TSSB-3M": ("heldout",),
+}
+BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
+    **GENERAL_BENCHMARK_TARGET_SPLITS,
+    **CODE_BENCHMARK_TARGET_SPLITS,
+}
 #: The target-set name prefix of each source in :data:`BENCHMARK_TARGET_SPLITS`.
-BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {"cais/mmlu": "mmlu", "clinc/clinc_oos": "clinc"}
+BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {
+    "cais/mmlu": "mmlu",
+    "clinc/clinc_oos": "clinc",
+    "princeton-nlp/SWE-bench": "swe-bench",
+    "princeton-nlp/SWE-bench_Lite": "swe-bench-lite",
+    "czlll/Loc-Bench_V1": "loc-bench",
+    "openai/openai_humaneval": "humaneval",
+    "meta-llama/CyberSecEval": "cyberseceval",
+    "zenodo/CodeReviewer": "codereviewer",
+    "zenodo/TSSB-3M": "tssb-3m",
+}
 
 #: The human's own repositories under ``/Users/bharath/Code`` (a remote naming github owner
 #: ``bharathvbcr``), the source of v5's own-prose noul rows. Rows from it are

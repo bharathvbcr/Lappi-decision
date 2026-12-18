@@ -223,12 +223,26 @@ LEDGER_VERIFY_CMD = if [ ! -x "$(PY)" ]; then printf 'NotRun: ledger-verify - no
 BASE_INTO        ?= main
 
 # preflight-train arguments. TRAIN_EXAMPLES is optional. BENCHMARK_TARGETS is space-separated
-# NAME=FILE items (qd-train-data --target).
-TRAIN_SHARDS     ?=
-TRAIN_EXAMPLES   ?=
-BENCHMARK_TARGETS ?=
-PREREG           ?=
-SHARD_DIR        ?=
+# NAME=FILE items (qd-train-data --target), defaulting to the expanded code and security benchmark
+# target sets under BENCHMARK_TARGETS_DIR so preflight-train enforces code/security checks without
+# manual overrides.
+TRAIN_SHARDS          ?=
+TRAIN_EXAMPLES        ?=
+BENCHMARK_TARGETS_DIR ?= $(REPO)/data/targets
+DEFAULT_CODE_BENCHMARK_TARGETS := \
+	swe-bench-dev=$(BENCHMARK_TARGETS_DIR)/swe-bench-dev.jsonl \
+	swe-bench-test=$(BENCHMARK_TARGETS_DIR)/swe-bench-test.jsonl \
+	swe-bench-train=$(BENCHMARK_TARGETS_DIR)/swe-bench-train.jsonl \
+	swe-bench-lite-dev=$(BENCHMARK_TARGETS_DIR)/swe-bench-lite-dev.jsonl \
+	swe-bench-lite-test=$(BENCHMARK_TARGETS_DIR)/swe-bench-lite-test.jsonl \
+	loc-bench-test=$(BENCHMARK_TARGETS_DIR)/loc-bench-test.jsonl \
+	humaneval-test=$(BENCHMARK_TARGETS_DIR)/humaneval-test.jsonl \
+	cyberseceval-test=$(BENCHMARK_TARGETS_DIR)/cyberseceval-test.jsonl \
+	codereviewer-test=$(BENCHMARK_TARGETS_DIR)/codereviewer-test.jsonl \
+	tssb-3m-heldout=$(BENCHMARK_TARGETS_DIR)/tssb-3m-heldout.jsonl
+BENCHMARK_TARGETS     ?= $(DEFAULT_CODE_BENCHMARK_TARGETS)
+PREREG                ?=
+SHARD_DIR             ?=
 # Where the run trains: `mac` or `cloud`. NO default, on purpose: qd-train-data refuses
 # `vani-agreed` rows (owner ruling 12, real Vani rows never leave the Mac) unless the run STATES
 # `--run-target mac`, so an unstated target is passed as unstated (the flag is left off) and the
@@ -360,7 +374,7 @@ help:
 	@echo '  ledger-verify  recompute the ledger hash chain'
 	@echo '  gpu-pins       the #[ignore]d GPU digest-pin tests; NotRun without GPU_WINDOW=1, Metal and the snapshot'
 	@echo '  preflight-train    before a training run: gates, qd-base-fresh, qd-train-data, qd-prereg-bind'
-	@echo '                     needs TRAIN_SHARDS BENCHMARK_TARGETS="NAME=FILE ..." PREREG SHARD_DIR (TRAIN_EXAMPLES, BASE_INTO optional); RUN_TARGET=mac|cloud has no default and vani-agreed rows need mac'
+	@echo '                     needs TRAIN_SHARDS PREREG SHARD_DIR (TRAIN_EXAMPLES, BASE_INTO, BENCHMARK_TARGETS_DIR optional; BENCHMARK_TARGETS defaults to the code/security target sets); RUN_TARGET=mac|cloud has no default and vani-agreed rows need mac'
 	@echo '  preflight-release  before a release: gates, qd-base-fresh, qd-release-check, qd-cite, gpu-pins'
 	@echo '                     needs RELEASE_DIR REPLAY_RESULTS MIN_ANSWERED (no defaults; BASE_INTO optional)'
 	@echo '  release-replay     build requests from the release + val rows, replay through the socket, check; writes REPLAY_RESULTS'

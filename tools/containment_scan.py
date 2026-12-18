@@ -226,21 +226,96 @@ def read_target_file(name: str, path: Path) -> TargetSet:
                      source=str(path))
 
 
-def benchmark_target_sets(record: Path) -> list[TargetSet]:
-    """The v6 benchmark targets (``qd_data.sources.BENCHMARK_TARGET_SPLITS``) from a general
-    fetch record: one set per target split, named ``<prefix>-<split>`` (``mmlu-test``,
-    ``mmlu-dev``, ``clinc-test``). Each cache must sit under the record's directory and hash to
-    the record's ``jsonl_sha256``, as ``real_tokenizer_pipeline.general_rows`` requires of the
-    rows it reads. The text is what the item scans as when it is a row: MMLU's through
-    :func:`mmlu_target_text`; CLINC's utterance, which is all a stripped intent row keeps."""
-    from real_tokenizer_pipeline import fetch_record_entries
+def _code_target_text(dataset: str, obj: Mapping[str, object], where: str) -> str:
+    """Extract canonical decontamination text from a code/security benchmark row."""
+    direct = obj.get("text")
+    if isinstance(direct, str) and direct.strip():
+        return direct
+    parts: list[str] = []
+    for field in (
+        "problem_statement",
+        "hints_text",
+        "prompt",
+        "test_case_prompt",
+        "origin_code",
+        "canonical_solution",
+        "oldf",
+        "before",
+        "after",
+        "code",
+        "patch",
+        "test_patch",
+        "diff",
+        "msg",
+        "comment",
+        "commit_message",
+    ):
+        val = obj.get(field)
+        if isinstance(val, str) and val.strip():
+            parts.append(val.strip())
+    if not parts:
+        raise SystemExit(f"{where}: {dataset} row has no extractable text/code fields")
+    return "\n".join(parts)
 
+
+def default_code_target_specs(targets_dir: Path) -> list[tuple[str, Path]]:
+    """Default ``(name, path)`` specs for every code/security benchmark target split."""
+    from qd_data.sources import BENCHMARK_TARGET_PREFIX, CODE_BENCHMARK_TARGET_SPLITS
+
+    return [
+        (
+            f"{BENCHMARK_TARGET_PREFIX[dataset]}-{split_name}",
+            targets_dir / f"{BENCHMARK_TARGET_PREFIX[dataset]}-{split_name}.jsonl",
+        )
+        for dataset, splits in CODE_BENCHMARK_TARGET_SPLITS.items()
+        for split_name in splits
+    ]
+
+
+def _benchmark_fetch_record_entries(record: Path) -> list[dict[str, object]]:
+    """Bounded, shape-checked fetch record entries for general or code/security benchmarks."""
+    from real_tokenizer_pipeline import GENERAL_DATASETS, MAX_FETCH_RECORD_BYTES
+
+    from qd_data.sources import BENCHMARK_TARGET_SPLITS
+
+    allowed = set(GENERAL_DATASETS) | set(BENCHMARK_TARGET_SPLITS)
+    raw_bytes = record.read_bytes()
+    if len(raw_bytes) > MAX_FETCH_RECORD_BYTES:
+        raise SystemExit(f"{record}: {len(raw_bytes)} bytes is not a fetch record")
+    entries = json.loads(raw_bytes)
+    if not isinstance(entries, list) or not entries:
+        raise SystemExit(f"{record}: a fetch record is a non-empty JSON list")
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise SystemExit(f"{record}: every fetch record entry is a JSON object")
+        dataset = str(entry.get("dataset"))
+        if dataset not in allowed:
+            raise SystemExit(f"{record}: dataset {dataset!r} is not one of {sorted(allowed)}")
+    return entries
+
+
+def benchmark_target_sets(
+    record: Path, *, require_code_targets: bool = False,
+) -> list[TargetSet]:
+    """The v6 benchmark targets (``qd_data.sources.BENCHMARK_TARGET_SPLITS``) from a fetch
+    record: one set per target split, named ``<prefix>-<split>`` (``mmlu-test``, ``mmlu-dev``,
+    ``clinc-test``, plus any registered code/security suites: ``swe-bench-*``,
+    ``swe-bench-lite-*``, ``loc-bench-test``, ``humaneval-test``, ``cyberseceval-test``,
+    ``codereviewer-test``, ``tssb-3m-heldout``). Each cache must sit under the record's directory
+    and hash to the record's ``jsonl_sha256``, as ``real_tokenizer_pipeline.general_rows``
+    requires of the rows it reads."""
     from qd_data.defect_class import sha256_file
     from qd_data.loaders import parse_mmlu
-    from qd_data.sources import BENCHMARK_TARGET_PREFIX, BENCHMARK_TARGET_SPLITS
+    from qd_data.sources import (
+        BENCHMARK_TARGET_PREFIX,
+        BENCHMARK_TARGET_SPLITS,
+        CODE_BENCHMARK_TARGET_SPLITS,
+        GENERAL_BENCHMARK_TARGET_SPLITS,
+    )
 
-    _raw, entries = fetch_record_entries(record)
+    entries = _benchmark_fetch_record_entries(record)
     root = record.parent.resolve()
+    present_datasets = {str(entry["dataset"]) for entry in entries}
     out: list[TargetSet] = []
     for entry in entries:
         dataset = str(entry["dataset"])
@@ -268,11 +343,15 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
                     )
                     texts.append(text)
                     fallback += fell_back
-                else:
+                elif dataset == "clinc/clinc_oos":
                     text = obj.get("text") if isinstance(obj, dict) else None
                     if not isinstance(text, str) or not text.strip():
                         raise SystemExit(f"{path}:{i + 1}: a CLINC row with no text")
                     texts.append(text)
+                else:
+                    if not isinstance(obj, dict):
+                        raise SystemExit(f"{path}:{i + 1}: expected JSON object for {dataset}")
+                    texts.append(_code_target_text(dataset, obj, f"{path}:{i + 1}"))
         if len(texts) != int(entry["rows"]):
             raise SystemExit(f"{path}: {len(texts)} rows but the fetch record says {entry['rows']}")
         if any(t.name == name for t in out):
@@ -281,8 +360,20 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
             name=name, rows=tuple((f"{split_name}-{i}", t) for i, t in enumerate(texts)),
             sha256=found, source=f"{dataset} {split_name} ({path})", raw_fallback=fallback,
         ))
-    want = sorted(f"{BENCHMARK_TARGET_PREFIX[d]}-{s}" for d, ss in BENCHMARK_TARGET_SPLITS.items()
-                  for s in ss)
+    required_datasets: set[str] = set()
+    if (
+        present_datasets & set(GENERAL_BENCHMARK_TARGET_SPLITS)
+        or not (present_datasets & set(CODE_BENCHMARK_TARGET_SPLITS))
+    ):
+        required_datasets |= set(GENERAL_BENCHMARK_TARGET_SPLITS)
+    required_datasets |= present_datasets & set(CODE_BENCHMARK_TARGET_SPLITS)
+    if require_code_targets:
+        required_datasets |= set(CODE_BENCHMARK_TARGET_SPLITS)
+    want = sorted(
+        f"{BENCHMARK_TARGET_PREFIX[d]}-{s}"
+        for d in required_datasets
+        for s in BENCHMARK_TARGET_SPLITS[d]
+    )
     if sorted(t.name for t in out) != want:
         raise SystemExit(f"{record} supplies targets {sorted(t.name for t in out)}, not {want}")
     return out
@@ -309,17 +400,16 @@ def _rendered(rows: Iterable[DataRow]) -> tuple[list[PartsRow], dict[str, str]]:
 
 
 def check_benchmark_sources_built(report: SplitReport, record: Path) -> None:
-    """Under the v6 data rules, refuse a corpus in which a ``BENCHMARK_TARGET_SPLITS``
-    source the record supplies built no row at all. v6 refuses a CLINC row whose upstream split
-    is unstated, and ``real_tokenizer_pipeline.general_rows`` does not yet pass ``split_name`` to
-    ``parse_clinc``, so until it does every CLINC row is refused and the scan would attest a
-    corpus with no CLINC val or held-out set -- clean only because nothing was there."""
+    """Under the v6 data rules, refuse a corpus in which a ``GENERAL_BENCHMARK_TARGET_SPLITS``
+    source the record supplies built no row at all. Code/security benchmark suites in
+    ``CODE_BENCHMARK_TARGET_SPLITS`` are target-only or held-out-only and never build training
+    rows."""
     from real_tokenizer_pipeline import fetch_record_entries
 
-    from qd_data.sources import BENCHMARK_TARGET_SPLITS
+    from qd_data.sources import GENERAL_BENCHMARK_TARGET_SPLITS
 
     _raw, entries = fetch_record_entries(record)
-    supplied = {str(e["dataset"]) for e in entries} & set(BENCHMARK_TARGET_SPLITS)
+    supplied = {str(e["dataset"]) for e in entries} & set(GENERAL_BENCHMARK_TARGET_SPLITS)
     built = {r.source_id for rows in report.rows_by_split.values() for r in rows}
     missing = sorted(supplied - built)
     if missing:
@@ -611,6 +701,17 @@ def main(argv: list[str] | None = None) -> int:
              "pairs that qd-prep decisions --target jevjudge=FILE reads are one",
     )
     parser.add_argument(
+        "--code-targets-dir", type=Path, default=None,
+        help="directory containing the default code/security benchmark target JSONLs "
+             "(swe-bench-*, swe-bench-lite-*, loc-bench-test, humaneval-test, cyberseceval-test, "
+             "codereviewer-test, tssb-3m-heldout); every suite is loaded as an enforced target",
+    )
+    parser.add_argument(
+        "--code-record", type=Path, default=None,
+        help="fetch record supplying the code/security benchmark splits "
+             "(qd_data.sources.CODE_BENCHMARK_TARGET_SPLITS), sha-checked and loaded as targets",
+    )
+    parser.add_argument(
         "--legacy-v5-data-rules", action="store_true",
         help="rebuild under v5's data rules, ONLY to scan an already-pinned v5 set. Without it "
              "the rebuild is under v6's (the default since the human's 2026-10-17 ruling), "
@@ -649,6 +750,11 @@ def main(argv: list[str] | None = None) -> int:
             raise SystemExit(f"--target {spec!r}: expected NAME=FILE")
         targets.append(read_target_file(name, Path(file)))
     v6 = not args.legacy_v5_data_rules
+    if args.code_targets_dir is not None:
+        for name, path in default_code_target_specs(args.code_targets_dir):
+            targets.append(read_target_file(name, path))
+    if args.code_record is not None:
+        targets.extend(benchmark_target_sets(args.code_record, require_code_targets=True))
     if v6:
         if args.general_record is None:
             raise SystemExit("v6 data rules (the default) scan the benchmark splits (MMLU "

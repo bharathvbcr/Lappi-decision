@@ -36,9 +36,13 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::blake2b::Keyed;
+use crate::containment::{
+    self, DEFAULT_MIN_CODE_TOKENS, code_token_ngrams, scan_code_tokens, word_ngrams,
+};
 use crate::convert::{self, Acc, Config, PoolFacts, Row, Tally, Views};
 use crate::convert_licence::{self, Verdict};
-use crate::decisions::{self, Gold};
+use crate::decisions::{self, Gold, TargetSet};
 use crate::sha256::sha256_hex;
 
 pub const CSN: &str = "code-search-net/code_search_net";
@@ -475,6 +479,307 @@ pub const SWE_TARGETS: [(&str, &str); 6] = [
     ),
     ("czlll/Loc-Bench_V1", "data/test-00000-of-00001.parquet"),
 ];
+
+/// Full code, PR review, defect, and security decontamination target registry:
+/// `(target_set_name, dataset_id, file)`. Shared by `commitpackft`, `own_repos`, `qd-mutate`,
+/// and `swe-rebench-filter`. CodeReviewer is hosted on Zenodo (DOI 10.5281/zenodo.6900648).
+pub const CODE_BENCHMARK_TARGETS: [(&str, &str, &str); 10] = [
+    (
+        "swe-bench-dev",
+        "princeton-nlp/SWE-bench",
+        "data/dev-00000-of-00001.parquet",
+    ),
+    (
+        "swe-bench-test",
+        "princeton-nlp/SWE-bench",
+        "data/test-00000-of-00001.parquet",
+    ),
+    (
+        "swe-bench-train",
+        "princeton-nlp/SWE-bench",
+        "data/train-00000-of-00001.parquet",
+    ),
+    (
+        "swe-bench-lite-dev",
+        "princeton-nlp/SWE-bench_Lite",
+        "data/dev-00000-of-00001.parquet",
+    ),
+    (
+        "swe-bench-lite-test",
+        "princeton-nlp/SWE-bench_Lite",
+        "data/test-00000-of-00001.parquet",
+    ),
+    (
+        "loc-bench-test",
+        "czlll/Loc-Bench_V1",
+        "data/test-00000-of-00001.parquet",
+    ),
+    (
+        "humaneval-test",
+        "openai/openai_humaneval",
+        "data/test-00000-of-00001.parquet",
+    ),
+    (
+        "cyberseceval-test",
+        "meta-llama/CyberSecEval",
+        "data/test-00000-of-00001.parquet",
+    ),
+    (
+        "codereviewer-test",
+        "zenodo/CodeReviewer",
+        "data/test.jsonl",
+    ),
+    ("tssb-3m-heldout", "zenodo/TSSB-3M", "tssb.zip"),
+];
+
+/// Code training producers that must scan against [`CodeTargetIndex`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeSourceKind {
+    CommitPackFt,
+    OwnRepos,
+    QdMutate,
+    SweRebenchFilter,
+}
+
+impl CodeSourceKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            CodeSourceKind::CommitPackFt => "commitpackft",
+            CodeSourceKind::OwnRepos => "own_repos",
+            CodeSourceKind::QdMutate => "qd-mutate",
+            CodeSourceKind::SweRebenchFilter => "swe-rebench-filter",
+        }
+    }
+}
+
+/// One containment hit against [`CodeTargetIndex`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CodeTargetHit {
+    pub target_set: String,
+    pub target_id: String,
+    pub tier: &'static str,
+    pub shared: u32,
+    pub target_ngrams: u32,
+}
+
+struct IndexedTarget {
+    name: String,
+    ids: Vec<String>,
+    word_rows_of: BTreeMap<u64, Vec<usize>>,
+    word_sizes: Vec<u32>,
+    code_rows_of: BTreeMap<u64, Vec<usize>>,
+    code_sizes: Vec<u32>,
+}
+
+/// Shared code decontamination index combining:
+/// 1. `instance_id` exclusion set (SWE-bench / SWE-bench_Lite / Loc-Bench)
+/// 2. Word n-gram containment over target text
+/// 3. Code-normalized token n-gram containment (catching identifier-renamed clones while
+///    ignoring diff headers, comments, and short boilerplate utilities)
+///
+/// Positive-controlled on build so an empty or unmatchable target set is refused.
+pub struct CodeTargetIndex {
+    excluded_instance_ids: BTreeSet<String>,
+    targets: Vec<IndexedTarget>,
+    ngram_n: usize,
+    code_min_tokens: usize,
+    threshold: f64,
+}
+
+impl CodeTargetIndex {
+    /// Build a shared index from `targets` and optional `excluded_instance_ids`, verifying
+    /// positive controls for every target set with code-scannable rows.
+    pub fn build(
+        targets: &[TargetSet],
+        excluded_instance_ids: BTreeSet<String>,
+        ngram_n: usize,
+        code_min_tokens: usize,
+        threshold: f64,
+        threads: usize,
+    ) -> Result<Self, String> {
+        if ngram_n == 0 || ngram_n > containment::MAX_N as usize {
+            return Err(format!("CodeTargetIndex: ngram_n {ngram_n} out of range"));
+        }
+        if !(threshold > 0.0 && threshold <= 1.0) {
+            return Err(format!(
+                "CodeTargetIndex: threshold {threshold} out of range"
+            ));
+        }
+        let hasher = Keyed::new(&[], 8)?;
+        let mut indexed = Vec::with_capacity(targets.len());
+        for (name, rows) in targets {
+            if rows.is_empty() {
+                return Err(format!("CodeTargetIndex: target set {name} has no rows"));
+            }
+            let mut ids = Vec::with_capacity(rows.len());
+            let mut word_rows_of: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+            let mut word_sizes = Vec::with_capacity(rows.len());
+            let mut code_rows_of: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+            let mut code_sizes = Vec::with_capacity(rows.len());
+            let mut code_checkable = 0usize;
+            let mut word_checkable = 0usize;
+            for (i, (id, text)) in rows.iter().enumerate() {
+                ids.push(id.clone());
+                let wg = word_ngrams(text, ngram_n, &hasher)?;
+                word_sizes.push(wg.len() as u32);
+                if !wg.is_empty() {
+                    word_checkable += 1;
+                    for d in wg {
+                        word_rows_of.entry(d).or_default().push(i);
+                    }
+                }
+                let cg = code_token_ngrams(text, ngram_n, code_min_tokens, &hasher)?;
+                code_sizes.push(cg.len() as u32);
+                if !cg.is_empty() {
+                    code_checkable += 1;
+                    for d in cg {
+                        code_rows_of.entry(d).or_default().push(i);
+                    }
+                }
+            }
+            if word_checkable == 0 && code_checkable == 0 {
+                return Err(format!(
+                    "CodeTargetIndex: target set {name} has no scannable rows (word or code-token)"
+                ));
+            }
+            if code_checkable > 0 {
+                let raw_texts: Vec<&str> = rows.iter().map(|(_, t)| t.as_str()).collect();
+                let _ctrl = scan_code_tokens(
+                    &[],
+                    &[(name.as_str(), raw_texts)],
+                    ngram_n,
+                    code_min_tokens,
+                    threshold,
+                    threads,
+                )?;
+            }
+            indexed.push(IndexedTarget {
+                name: name.clone(),
+                ids,
+                word_rows_of,
+                word_sizes,
+                code_rows_of,
+                code_sizes,
+            });
+        }
+        Ok(CodeTargetIndex {
+            excluded_instance_ids,
+            targets: indexed,
+            ngram_n,
+            code_min_tokens,
+            threshold,
+        })
+    }
+
+    pub fn excluded_instance_ids(&self) -> &BTreeSet<String> {
+        &self.excluded_instance_ids
+    }
+
+    pub fn target_names(&self) -> Vec<&str> {
+        self.targets.iter().map(|t| t.name.as_str()).collect()
+    }
+
+    /// Check `text` against all indexed targets (both word n-gram and code-token n-gram tiers),
+    /// returning deterministically sorted hits.
+    pub fn check_text(&self, text: &str) -> Result<Vec<CodeTargetHit>, String> {
+        let hasher = Keyed::new(&[], 8)?;
+        let wg = word_ngrams(text, self.ngram_n, &hasher)?;
+        let cg = code_token_ngrams(text, self.ngram_n, self.code_min_tokens, &hasher)?;
+        let mut hits = Vec::new();
+        for tgt in &self.targets {
+            if !wg.is_empty() {
+                let mut counts: BTreeMap<usize, u32> = BTreeMap::new();
+                for d in &wg {
+                    if let Some(rows) = tgt.word_rows_of.get(d) {
+                        for &r in rows {
+                            *counts.entry(r).or_insert(0) += 1;
+                        }
+                    }
+                }
+                for (r, c) in counts {
+                    let sz = tgt.word_sizes[r];
+                    if sz > 0 && f64::from(c) / f64::from(sz) >= self.threshold {
+                        hits.push(CodeTargetHit {
+                            target_set: tgt.name.clone(),
+                            target_id: tgt.ids[r].clone(),
+                            tier: "word_ngram",
+                            shared: c,
+                            target_ngrams: sz,
+                        });
+                    }
+                }
+            }
+            if !cg.is_empty() {
+                let mut counts: BTreeMap<usize, u32> = BTreeMap::new();
+                for d in &cg {
+                    if let Some(rows) = tgt.code_rows_of.get(d) {
+                        for &r in rows {
+                            *counts.entry(r).or_insert(0) += 1;
+                        }
+                    }
+                }
+                for (r, c) in counts {
+                    let sz = tgt.code_sizes[r];
+                    if sz > 0 && f64::from(c) / f64::from(sz) >= self.threshold {
+                        hits.push(CodeTargetHit {
+                            target_set: tgt.name.clone(),
+                            target_id: tgt.ids[r].clone(),
+                            tier: "code_token_ngram",
+                            shared: c,
+                            target_ngrams: sz,
+                        });
+                    }
+                }
+            }
+        }
+        hits.sort_by(|a, b| {
+            a.target_set
+                .cmp(&b.target_set)
+                .then(a.target_id.cmp(&b.target_id))
+                .then(a.tier.cmp(b.tier))
+        });
+        Ok(hits)
+    }
+
+    /// Shared decontamination gate for `commitpackft`, `own_repos`, `qd-mutate`, and
+    /// `swe-rebench-filter`. Refuses any row matching an excluded `instance_id` or hitting any
+    /// target set by word or code-normalized token containment.
+    pub fn check_code_row(
+        &self,
+        source: CodeSourceKind,
+        instance_id: Option<&str>,
+        text: &str,
+    ) -> Result<(), String> {
+        if let Some(id) = instance_id
+            && self.excluded_instance_ids.contains(id)
+        {
+            return Err("instance_in_swe_bench_lite_or_locbench".into());
+        }
+        let hits = self.check_text(text)?;
+        if let Some(first) = hits.first() {
+            return Err(format!(
+                "code_target_containment:{}:{}:{}",
+                source.as_str(),
+                first.tier,
+                first.target_set
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Extract scannable text from a SWE-rebench row (`problem_statement`, `patch`, `test_patch`).
+fn swe_row_text(r: &Value) -> String {
+    let mut parts = Vec::new();
+    for field in ["problem_statement", "patch", "test_patch", "text"] {
+        if let Some(s) = convert::opt_str(r, field)
+            && !s.trim().is_empty()
+        {
+            parts.push(s);
+        }
+    }
+    parts.join("\n")
+}
 /// Rows written to the filtered view.
 pub const MAX_SWE_ROWS: usize = 200_000;
 
@@ -497,9 +802,27 @@ pub fn swe_verdict(
     }
 }
 
+/// One SWE-rebench row's verdict checked against both `instance_id`s and [`CodeTargetIndex`].
+pub fn swe_verdict_with_index(
+    r: &Value,
+    index: &CodeTargetIndex,
+    seen: &mut BTreeSet<String>,
+) -> Result<String, String> {
+    let id = convert::opt_str(r, "instance_id").ok_or("malformed")?;
+    let text = swe_row_text(r);
+    index.check_code_row(CodeSourceKind::SweRebenchFilter, Some(id), &text)?;
+    if !seen.insert(id.to_owned()) {
+        return Err("duplicate_instance_id".into());
+    }
+    match convert_licence::gate(convert::opt_str(r, "license_name"))? {
+        Verdict::Admitted(l) => Ok(l),
+        Verdict::Pending(l) => Err(format!("licence_pending_not_for_code:{l}")),
+    }
+}
+
 /// SWE-rebench's row filter: `DIR/{rows.jsonl, counts.json}`.
 pub fn swe_rebench_filter(
-    _cfg: &Config,
+    cfg: &Config,
     views: &Views,
     mut digests: BTreeMap<String, String>,
     out_dir: &Path,
@@ -517,6 +840,23 @@ pub fn swe_rebench_filter(
         decisions::record_input(&mut digests, format!("target-rows/{dataset}/{file}"), got);
         per_target.insert(format!("{dataset}/{file}"), json!(excluded.len() - before));
     }
+    // Load target-text views for every code/security benchmark present in the view record
+    // (SWE-bench, SWE-bench_Lite, Loc-Bench_V1, HumanEval, CyberSecEval, CodeReviewer, TSSB-3M).
+    let mut text_targets: Vec<TargetSet> = Vec::new();
+    for (name, dataset, file) in CODE_BENCHMARK_TARGETS {
+        if let Ok((sets, td)) = views.target_texts(&[(name, dataset, file)]) {
+            digests.extend(td);
+            text_targets.extend(sets);
+        }
+    }
+    let index = CodeTargetIndex::build(
+        &text_targets,
+        excluded.clone(),
+        cfg.ngram_n as usize,
+        DEFAULT_MIN_CODE_TOKENS,
+        cfg.containment_threshold,
+        1,
+    )?;
     let mut rows = Vec::new();
     let mut tally = Tally::default();
     let mut names: BTreeMap<String, (String, usize)> = BTreeMap::new();
@@ -532,7 +872,7 @@ pub fn swe_rebench_filter(
                 None => "unstated".to_owned(),
             };
             names.entry(name).or_insert((tier, 0)).1 += 1;
-            match swe_verdict(&r, &excluded, &mut seen) {
+            match swe_verdict_with_index(&r, &index, &mut seen) {
                 Err(reason) => tally.refuse(&reason),
                 Ok(l) => {
                     if tally.kept >= MAX_SWE_ROWS {
@@ -554,6 +894,7 @@ pub fn swe_rebench_filter(
         "not_viewed": views.not_viewed,
         "rows": tally.json(), "rows_sha256": sha256_hex(&rows),
         "excluded_instance_ids_by_target": per_target, "excluded_instance_ids": excluded.len(),
+        "code_target_index_sets": index.target_names(),
         "license_name_values": names.iter().map(|(n, (t, c))| (n.clone(), json!({"tier": t, "rows": c})))
             .collect::<serde_json::Map<_, _>>(),
         "parked": "a filtered view, not a pool: the localisation family needs each repository's \
@@ -579,6 +920,7 @@ pub fn swe_rebench_filter(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::containment::DEFAULT_CODE_TOKEN_N;
 
     fn cache() -> BTreeMap<String, RepoLicence> {
         BTreeMap::from([
@@ -771,6 +1113,89 @@ mod tests {
             swe_verdict(&row("a__b-4", json!("BSD License")), &excluded, &mut seen)
                 .unwrap_err()
                 .starts_with("licence_needs_human_call")
+        );
+    }
+
+    #[test]
+    fn code_benchmark_targets_register_all_seven_suites_and_shared_index_catches_renamed_leaks() {
+        let datasets: BTreeSet<&str> = CODE_BENCHMARK_TARGETS.iter().map(|(_, d, _)| *d).collect();
+        for expected in [
+            "princeton-nlp/SWE-bench",
+            "princeton-nlp/SWE-bench_Lite",
+            "czlll/Loc-Bench_V1",
+            "openai/openai_humaneval",
+            "meta-llama/CyberSecEval",
+            "zenodo/CodeReviewer",
+            "zenodo/TSSB-3M",
+        ] {
+            assert!(datasets.contains(expected), "missing {expected}");
+        }
+        let target_snippet = r#"
+def has_close_elements(numbers: List[float], threshold: float) -> bool:
+    for idx, elem in enumerate(numbers):
+        for idx2, elem2 in enumerate(numbers):
+            if idx != idx2:
+                distance = abs(elem - elem2)
+                if distance < threshold:
+                    return True
+    return False
+"#;
+        let renamed_snippet = r#"
+def check_nearby_values(items: List[float], limit: float) -> bool:
+    for i, a in enumerate(items):
+        for j, b in enumerate(items):
+            if i != j:
+                delta = abs(a - b)
+                if delta < limit:
+                    return True
+    return False
+"#;
+        let clean_snippet = r#"
+def parse_config_entry(raw_line: str) -> tuple:
+    parts = raw_line.strip().split("=")
+    if len(parts) != 2:
+        raise ValueError("invalid config line")
+    return parts[0].strip(), parts[1].strip()
+"#;
+        let targets: Vec<TargetSet> = vec![(
+            "humaneval-test".to_owned(),
+            vec![("HumanEval/0".to_owned(), target_snippet.to_owned())],
+        )];
+        let index = CodeTargetIndex::build(
+            &targets,
+            BTreeSet::from(["django__django-12345".to_owned()]),
+            DEFAULT_CODE_TOKEN_N,
+            DEFAULT_MIN_CODE_TOKENS,
+            0.5,
+            2,
+        )
+        .expect("builds with positive control");
+
+        for producer in [
+            CodeSourceKind::CommitPackFt,
+            CodeSourceKind::OwnRepos,
+            CodeSourceKind::QdMutate,
+            CodeSourceKind::SweRebenchFilter,
+        ] {
+            let err = index
+                .check_code_row(producer, None, renamed_snippet)
+                .unwrap_err();
+            assert!(
+                err.contains(producer.as_str()) && err.contains("code_token_ngram"),
+                "{err}"
+            );
+            assert!(index.check_code_row(producer, None, clean_snippet).is_ok());
+        }
+        let mut seen = BTreeSet::new();
+        let leaked_row = json!({
+            "instance_id": "new__repo-99",
+            "license_name": "MIT License",
+            "patch": renamed_snippet,
+        });
+        assert!(
+            swe_verdict_with_index(&leaked_row, &index, &mut seen)
+                .unwrap_err()
+                .contains("code_target_containment")
         );
     }
 }

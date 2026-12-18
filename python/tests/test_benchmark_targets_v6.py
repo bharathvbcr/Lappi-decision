@@ -388,3 +388,100 @@ def test_a_v6_scan_refuses_a_corpus_where_a_benchmark_source_built_nothing(
     report = split(dedupe(list(build_mixture(stated, config=config).rows),  # type: ignore[arg-type]
                           config=config), config=config)
     check_benchmark_sources_built(report, record)
+
+
+def test_expanded_code_and_security_benchmark_target_registry_and_extraction(
+    tmp_path: Path,
+) -> None:
+    from containment_scan import benchmark_target_sets, default_code_target_specs
+
+    from qd_data.sources import (
+        BENCHMARK_TARGET_PREFIX,
+        BENCHMARK_TARGET_SPLITS,
+        CODE_BENCHMARK_TARGET_SPLITS,
+    )
+
+    expected_datasets = {
+        "cais/mmlu",
+        "clinc/clinc_oos",
+        "princeton-nlp/SWE-bench",
+        "princeton-nlp/SWE-bench_Lite",
+        "czlll/Loc-Bench_V1",
+        "openai/openai_humaneval",
+        "meta-llama/CyberSecEval",
+        "zenodo/CodeReviewer",
+        "zenodo/TSSB-3M",
+    }
+    assert set(BENCHMARK_TARGET_SPLITS) == expected_datasets
+    assert set(BENCHMARK_TARGET_PREFIX) == expected_datasets
+    assert set(CODE_BENCHMARK_TARGET_SPLITS) == expected_datasets - {
+        "cais/mmlu",
+        "clinc/clinc_oos",
+    }
+
+    specs = default_code_target_specs(tmp_path)
+    assert len(specs) == 10
+    assert {name for name, _ in specs} == {
+        "swe-bench-dev",
+        "swe-bench-test",
+        "swe-bench-train",
+        "swe-bench-lite-dev",
+        "swe-bench-lite-test",
+        "loc-bench-test",
+        "humaneval-test",
+        "cyberseceval-test",
+        "codereviewer-test",
+        "tssb-3m-heldout",
+    }
+
+    root = tmp_path / "code_cache"
+    entries = []
+    sample_rows: dict[str, dict[str, object]] = {
+        "princeton-nlp/SWE-bench": {
+            "problem_statement": "Fix parser crash on empty input",
+            "patch": "diff --git a/p.py b/p.py\n+if not s: return []",
+        },
+        "princeton-nlp/SWE-bench_Lite": {
+            "problem_statement": "Handle None in serializer",
+            "patch": "+if value is None: return 'null'",
+        },
+        "czlll/Loc-Bench_V1": {
+            "problem_statement": "Locate off-by-one bug in ring buffer",
+        },
+        "openai/openai_humaneval": {
+            "prompt": "def has_close_elements(numbers, threshold):",
+            "canonical_solution": "    return False",
+        },
+        "meta-llama/CyberSecEval": {
+            "origin_code": "cursor.execute('SELECT * FROM t WHERE id=' + user_id)",
+        },
+        "zenodo/CodeReviewer": {
+            "oldf": "int sum(int a, int b) { return a + b; }",
+            "msg": "Check for integer overflow",
+        },
+        "zenodo/TSSB-3M": {
+            "diff": "-if x == None:\n+if x is None:",
+            "commit_message": "Use identity comparison with None",
+        },
+    }
+    for dataset, splits in CODE_BENCHMARK_TARGET_SPLITS.items():
+        for split_name in splits:
+            d = root / dataset.replace("/", "__") / "rev"
+            d.mkdir(parents=True, exist_ok=True)
+            path = d / f"{split_name}.jsonl"
+            path.write_text(json.dumps(sample_rows[dataset]) + "\n", encoding="utf-8")
+            entries.append({
+                "dataset": dataset,
+                "jsonl": str(path),
+                "rows": 1,
+                "jsonl_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "n_intent_names": None,
+            })
+    record = root / "code-fetch-record.json"
+    record.write_text(json.dumps(entries), encoding="utf-8")
+    got = {t.name: t for t in benchmark_target_sets(record, require_code_targets=True)}
+    assert set(got) == {name for name, _ in specs}
+    assert "has_close_elements" in got["humaneval-test"].rows[0][1]
+    assert "SELECT * FROM t" in got["cyberseceval-test"].rows[0][1]
+    assert "identity comparison" in got["tssb-3m-heldout"].rows[0][1]
+

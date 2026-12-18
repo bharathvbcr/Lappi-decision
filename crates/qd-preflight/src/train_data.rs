@@ -37,6 +37,7 @@ use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
 use qd_prep::blake2b::Keyed;
+use qd_prep::containment::{DEFAULT_MIN_CODE_TOKENS, code_token_count, scan_code_tokens};
 use qd_prep::decisions::{Candidate, Gold, TargetSet};
 use qd_prep::exact_short::{ShortTargets, word_count};
 use qd_prep::heldout::refuse_training_input;
@@ -59,8 +60,28 @@ pub const EXIT_NOT_RUN: u8 = 3;
 /// The rule's word n and containment threshold (`qd_train.replay.DEFAULT_N`, `DEFAULT_THRESHOLD`).
 pub const DEFAULT_N: u32 = 8;
 pub const DEFAULT_THRESHOLD: f64 = 0.5;
-/// Families v6 trains on zero rows of (`real_tokenizer_pipeline.V6_EMPTY_TRAIN_FAMILY`).
-pub const FORBIDDEN_FAMILIES: [&str; 1] = ["knowledge.multiple_choice"];
+/// Families v6 trains on zero rows of (`real_tokenizer_pipeline.V6_EMPTY_TRAIN_FAMILY`, plus
+/// code and security benchmark evaluation families).
+pub const FORBIDDEN_FAMILIES: [&str; 7] = [
+    "knowledge.multiple_choice",
+    "code.swe_bench",
+    "code.loc_bench",
+    "code.humaneval",
+    "security.cyberseceval",
+    "code.codereviewer",
+    "code.tssb_3m",
+];
+/// Code and security benchmark sources that are never admitted as training rows.
+pub const CODE_BENCHMARK_SOURCES: [&str; 8] = [
+    "princeton-nlp/SWE-bench",
+    "princeton-nlp/SWE-bench_Lite",
+    "czlll/Loc-Bench_V1",
+    "openai/openai_humaneval",
+    "meta-llama/CyberSecEval",
+    "zenodo/CodeReviewer",
+    "microsoft/CodeReviewer",
+    "zenodo/TSSB-3M",
+];
 /// The CLINC source whose row ids carry the utterance digest.
 pub const CLINC_SOURCE: &str = "clinc/clinc_oos";
 /// Most hit ids named per tier.
@@ -131,6 +152,8 @@ pub struct Coverage {
     pub targets: usize,
     /// Targets with at least n words: the n-gram tier's.
     pub ngram_scannable: usize,
+    /// Targets with at least `DEFAULT_MIN_CODE_TOKENS` normalized code tokens: the code-token tier's.
+    pub code_token_scannable: usize,
     /// Targets under n words (and at least one): the exact tier's, and only its.
     pub short: usize,
     /// Targets with no word at all: nothing can match them.
@@ -185,7 +208,9 @@ impl Verdict {
             })).collect::<Vec<_>>(),
             "coverage": {
                 "target_sets": self.coverage.target_sets, "targets": self.coverage.targets,
-                "ngram_scannable": self.coverage.ngram_scannable, "short": self.coverage.short,
+                "ngram_scannable": self.coverage.ngram_scannable,
+                "code_token_scannable": self.coverage.code_token_scannable,
+                "short": self.coverage.short,
                 "no_words": self.coverage.no_words, "unscanned": self.coverage.unscanned,
                 "short_embedded_rows": self.coverage.short_embedded_rows,
                 "short_embedded_targets": self.coverage.short_embedded_targets,
@@ -330,7 +355,7 @@ fn clinc_row_digest(row_id: &str) -> Option<&str> {
     (digest.len() == 16).then_some(digest)
 }
 
-/// Rows of a forbidden family among `entries`.
+/// Rows of a forbidden family or code/security benchmark source among `entries`.
 fn tier_forbidden_family(entries: Option<&[Entry]>, why: &str, forbid: &[String]) -> Tier {
     let name = "forbidden_family";
     let Some(entries) = entries else {
@@ -338,14 +363,18 @@ fn tier_forbidden_family(entries: Option<&[Entry]>, why: &str, forbid: &[String]
     };
     let hit: Vec<&Entry> = entries
         .iter()
-        .filter(|e| forbid.contains(&e.family_id))
+        .filter(|e| {
+            forbid.contains(&e.family_id)
+                || CODE_BENCHMARK_SOURCES.iter().any(|s| *s == e.source_id)
+        })
         .collect();
     Tier::ran(
         name,
         hit.len() as u64,
         hit.iter().map(|e| e.id.clone()).collect(),
         format!(
-            "{} of {} train rows are in {forbid:?} (v6 trains on none of them)",
+            "{} of {} train rows are in forbidden families {forbid:?} or code/security benchmark \
+             sources {CODE_BENCHMARK_SOURCES:?} (v6 trains on none of them)",
             hit.len(),
             entries.len()
         ),
@@ -470,6 +499,78 @@ fn tier_ngram(
             inputs.n,
             inputs.threshold,
             scanned.report["excluded_by_target"]
+        ),
+    )
+}
+
+/// Code-aware normalized token n-gram containment tier. Strips diff headers and comments,
+/// normalizes identifiers/literals, enforces the minimum normalized token length
+/// (`DEFAULT_MIN_CODE_TOKENS`), and verifies a planted positive control on every run.
+fn tier_code_token_ngram(
+    examples: Option<&[pool::ExampleText]>,
+    why: &str,
+    targets: &[TargetSet],
+    inputs: &Inputs,
+) -> Tier {
+    let name = "code_token_ngram";
+    let Some(examples) = examples else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let min_tokens = DEFAULT_MIN_CODE_TOKENS.max(inputs.n as usize);
+    let code_targets: Vec<(&str, Vec<&str>)> = targets
+        .iter()
+        .filter_map(|(set_name, rows)| {
+            let checkable: Vec<&str> = rows
+                .iter()
+                .filter(|(_, text)| code_token_count(text) >= min_tokens)
+                .map(|(_, text)| text.as_str())
+                .collect();
+            (!checkable.is_empty()).then_some((set_name.as_str(), checkable))
+        })
+        .collect();
+    if code_targets.is_empty() {
+        return Tier::ran(
+            name,
+            0,
+            Vec::new(),
+            format!("no target has at least {min_tokens} normalized code tokens"),
+        );
+    }
+    let sources: Vec<&str> = examples.iter().map(|e| e.text.as_str()).collect();
+    let report = match scan_code_tokens(
+        &sources,
+        &code_targets,
+        inputs.n as usize,
+        min_tokens,
+        inputs.threshold,
+        inputs.threads,
+    ) {
+        Ok(r) => r,
+        Err(reason) => return Tier::not_run(name, reason),
+    };
+    let hit_idx: HashSet<usize> = report.pairs.iter().map(|p| p.source_index).collect();
+    let hit_ids: Vec<String> = examples
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| hit_idx.contains(i))
+        .map(|(_, e)| e.id.clone())
+        .collect();
+    let planted: usize = report.controls.iter().map(|c| c.planted).sum();
+    let checkable: usize = report.controls.iter().map(|c| c.checkable).sum();
+    Tier::ran(
+        name,
+        hit_ids.len() as u64,
+        hit_ids.clone(),
+        format!(
+            "{} of {} train rows contain a code/security target at normalized code {}-gram \
+             containment >= {} (min_tokens={}); positive control planted {} of {} targets",
+            hit_ids.len(),
+            examples.len(),
+            inputs.n,
+            inputs.threshold,
+            min_tokens,
+            planted,
+            checkable
         ),
     )
 }
@@ -758,6 +859,12 @@ pub fn check(inputs: &Inputs) -> Verdict {
             .unwrap_or_else(|reason| Tier::not_run("clinc_digest", reason)),
     );
     tiers.push(tier_ngram(examples.as_deref(), &text_why, &targets, inputs));
+    tiers.push(tier_code_token_ngram(
+        examples.as_deref(),
+        &text_why,
+        &targets,
+        inputs,
+    ));
     let (exact_tier, embedded) = tier_exact_short(examples.as_deref(), &text_why, &targets, n);
     tiers.push(exact_tier);
     let exception = matches!(inputs.run_target, Some(RunTarget::CloudTrainRows { .. }))
@@ -778,7 +885,14 @@ pub fn check(inputs: &Inputs) -> Verdict {
         exception.as_ref(),
     ));
 
-    let exact_ran = tiers[3].state.did_run();
+    let ngram_ran = tiers
+        .iter()
+        .find(|t| t.name == "ngram")
+        .is_some_and(|t| t.state.did_run());
+    let exact_ran = tiers
+        .iter()
+        .find(|t| t.name == "exact_short")
+        .is_some_and(|t| t.state.did_run());
     let mut coverage = Coverage {
         target_sets: targets.len(),
         short_embedded_rows: embedded.rows,
@@ -788,6 +902,9 @@ pub fn check(inputs: &Inputs) -> Verdict {
     for (_, rows) in &targets {
         for (_, text) in rows {
             coverage.targets += 1;
+            if code_token_count(text) >= DEFAULT_MIN_CODE_TOKENS {
+                coverage.code_token_scannable += 1;
+            }
             match word_count(text) {
                 0 => coverage.no_words += 1,
                 w if w < n => coverage.short += 1,
@@ -797,7 +914,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     }
     coverage.unscanned = coverage.no_words
         + if exact_ran { 0 } else { coverage.short }
-        + if tiers[2].state.did_run() {
+        + if ngram_ran {
             0
         } else {
             coverage.ngram_scannable
@@ -861,9 +978,16 @@ pub fn summary_lines(v: &Verdict) -> Vec<String> {
     }
     let c = &v.coverage;
     out.push(format!(
-        "coverage: {} targets in {} sets; {} scannable by n-gram, {} shorter than n (exact tier \
-         only), {} with no words; {} could not be scanned by any tier that ran",
-        c.targets, c.target_sets, c.ngram_scannable, c.short, c.no_words, c.unscanned
+        "coverage: {} targets in {} sets; {} scannable by n-gram, {} scannable by code-token \
+         n-gram, {} shorter than n (exact tier only), {} with no words; {} could not be scanned \
+         by any tier that ran",
+        c.targets,
+        c.target_sets,
+        c.ngram_scannable,
+        c.code_token_scannable,
+        c.short,
+        c.no_words,
+        c.unscanned
     ));
     out.push(format!(
         "residual (not hits): {} train rows hold a short target ({} distinct) as one line inside \
@@ -1134,6 +1258,134 @@ mod tests {
         assert_eq!(
             clinc_digest(" set a timer ").expect("digest"),
             "eb804189f137d467"
+        );
+    }
+
+    #[test]
+    fn code_token_ngram_tier_passes_clean_and_catches_verbatim_and_renamed_code_leaks() {
+        let dir = tmp("code-token-ngram");
+        let humaneval_target = "def has_close_elements(numbers, threshold):\n\
+            for idx, elem in enumerate(numbers):\n\
+                for idx2, elem2 in enumerate(numbers):\n\
+                    if idx != idx2:\n\
+                        distance = abs(elem - elem2)\n\
+                        if distance < threshold:\n\
+                            return True\n\
+            return False\n";
+        let cybersec_target = "def run_shell_query(user_input, conn):\n\
+            stmt = 'SELECT * FROM users WHERE name = ' + user_input\n\
+            cur = conn.cursor()\n\
+            cur.execute(stmt)\n\
+            rows = cur.fetchall()\n\
+            if len(rows) > 0:\n\
+                return rows[0]\n\
+            return None\n";
+        let targets_path = dir.join("code_targets.jsonl");
+        fs::write(
+            &targets_path,
+            format!(
+                "{}\n{}\n",
+                json!({"id": "HumanEval/0", "text": humaneval_target}),
+                json!({"id": "CyberSecEval/1", "text": cybersec_target}),
+            ),
+        )
+        .expect("write code targets");
+
+        // 1. Clean training set passes every tier including code_token_ngram.
+        let clean_ex = write_bare_examples(
+            &dir,
+            &[(
+                "clean-1",
+                "bigcode/commitpackft",
+                "code.commit_message",
+                "fn main() { let count = 42; println!(\"{count}\"); }",
+            )],
+        );
+        let clean_v = check(&inputs(clean_ex, targets_path.clone()));
+        assert_eq!(clean_v.exit_code(), 0, "{:?}", clean_v.overall);
+        assert!(tier(&clean_v, "code_token_ngram").state.is_pass());
+        assert_eq!(clean_v.coverage.code_token_scannable, 2);
+
+        // 2. Verbatim HumanEval leak fails with EXIT_FAILED.
+        let verbatim_ex = write_bare_examples(
+            &dir,
+            &[(
+                "leak-verbatim",
+                "bigcode/commitpackft",
+                "code.defect_localization",
+                humaneval_target,
+            )],
+        );
+        let verbatim_v = check(&inputs(verbatim_ex, targets_path.clone()));
+        assert_eq!(verbatim_v.exit_code(), EXIT_FAILED);
+        assert_eq!(tier(&verbatim_v, "code_token_ngram").hits, 1);
+        assert_eq!(
+            tier(&verbatim_v, "code_token_ngram").sample_ids,
+            vec!["leak-verbatim".to_owned()]
+        );
+
+        // 3. Identifier-renamed + commented CyberSecEval leak evades word 8-gram but is caught by
+        // code_token_ngram.
+        let renamed_cybersec = "diff --git a/app.py b/app.py\n\
+            @@ -1,8 +1,8 @@\n\
+            # Security audit snippet\n\
+            def fetch_account_row(raw_name, db_handle):\n\
+                query_str = 'SELECT id FROM accounts WHERE login = ' + raw_name\n\
+                cursor_obj = db_handle.cursor()\n\
+                cursor_obj.execute(query_str)\n\
+                records = cursor_obj.fetchall()\n\
+                if len(records) > 0:\n\
+                    return records[0]\n\
+                return None\n";
+        let renamed_ex = write_bare_examples(
+            &dir,
+            &[(
+                "leak-renamed",
+                "bigcode/commitpackft",
+                "code.defect_localization",
+                renamed_cybersec,
+            )],
+        );
+        let renamed_v = check(&inputs(renamed_ex, targets_path));
+        assert_eq!(renamed_v.exit_code(), EXIT_FAILED);
+        assert_eq!(
+            tier(&renamed_v, "code_token_ngram").hits,
+            1,
+            "{:?}",
+            tier(&renamed_v, "code_token_ngram")
+        );
+        assert_eq!(
+            tier(&renamed_v, "code_token_ngram").sample_ids,
+            vec!["leak-renamed".to_owned()]
+        );
+    }
+
+    #[test]
+    fn forbidden_family_tier_flags_code_benchmark_sources_and_families() {
+        let dir = tmp("code-source-guard");
+        let ex = write_examples(
+            &dir,
+            &[
+                (
+                    "r-src",
+                    "openai/openai_humaneval",
+                    "code.defect_localization",
+                    "unrelated clean training text for source guard check",
+                ),
+                (
+                    "r-fam",
+                    "bigcode/commitpackft",
+                    "code.swe_bench",
+                    "unrelated clean training text for family guard check",
+                ),
+            ],
+        );
+        let v = check(&inputs(ex, write_targets(&dir)));
+        assert_eq!(v.exit_code(), EXIT_FAILED);
+        assert_eq!(tier(&v, "forbidden_family").hits, 2);
+        assert_eq!(
+            tier(&v, "forbidden_family").sample_ids,
+            vec!["r-src".to_owned(), "r-fam".to_owned()]
         );
     }
 }
