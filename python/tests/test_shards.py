@@ -245,7 +245,7 @@ def train_shards(snapshot: Snapshot, tmp_path: Path) -> tuple[Snapshot, Path, Sh
 @pytest.fixture
 def reader(train_shards: tuple[Snapshot, Path, ShardHeader]) -> ShardReader:
     snap, out, _ = train_shards
-    return ShardReader(out, config=snap.config, repo_root=snap.root)
+    return ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 # -- rule 3, at both doors -------------------------------------------------------------
@@ -309,7 +309,7 @@ def test_the_reader_refuses_a_held_out_shard_set(
     )
     (out / HEADER_NAME).write_text(json.dumps(relabelled.to_json()), encoding="utf-8")
     with pytest.raises(ShardContractViolation) as excinfo:
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert "rule 3" in str(excinfo.value).lower()
 
 
@@ -441,7 +441,8 @@ def test_an_unencodable_row_is_still_counted_in_coverage_never_dropped_quietly(
         allow_unencodable=True,
     )
     assert header.n_sequences < 98, "the span rows could not be written"
-    reader = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    reader = ShardReader(out, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root)
     coverage = reader.coverage
     assert isinstance(coverage, Ran)
     assert coverage.n is not None and coverage.n < coverage.n_total == 98
@@ -492,7 +493,8 @@ def test_a_row_the_renderer_refuses_is_excluded_and_counted_not_fatal(
     header = _write(snapshot, "train", out, caps=caps, allow_unencodable=True)
     assert header.n_sequences == len(rows) - n_over
 
-    reader = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    reader = ShardReader(out, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root)
     coverage = reader.coverage
     assert isinstance(coverage, Ran)
     assert coverage.n == len(rows) - n_over and coverage.n_total == len(rows)
@@ -642,7 +644,8 @@ def test_a_report_only_val_set_is_written_refuse_gold_and_says_so(
     )
     raw = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
     assert (raw["report_only"], raw["span_collapse_policy"]) == (True, "refuse-gold")
-    read = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    read = ShardReader(out, manifest=snapshot.paths["val"],
+        config=snapshot.config, repo_root=snapshot.root)
     assert read.header == header
     # A gate set's header is shaped as before: neither key, so its hash is what it was.
     gate = _write(snapshot, "val", tmp_path / "shards" / "val")
@@ -719,14 +722,16 @@ def test_a_hand_edited_report_only_header_fails_its_shard_hash(
     edit(raw)
     (out / HEADER_NAME).write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ShardContractViolation, match="modified after it was written"):
-        ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+        ShardReader(out, manifest=snapshot.paths["val"],
+            config=snapshot.config, repo_root=snapshot.root)
 
 
 def _longest_and_rows_over(snapshot: Snapshot, tmp_path: Path) -> tuple[int, int]:
     """The longest train sequence, and how many rows hold a sequence of that length."""
     out = tmp_path / "shards" / "uncapped"
     header = _write(snapshot, "train", out)
-    reader = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    reader = ShardReader(out, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root)
     longest = header.max_seq_len
     assert reader.sequence_index is not None
     rows_over = {
@@ -765,7 +770,8 @@ def test_with_the_flag_a_row_over_max_seq_len_is_excluded_whole_and_counted(
     out = tmp_path / "shards" / "capped"
     header = _write(snapshot, "train", out, max_seq_len=longest - 1, allow_unencodable=True)
     assert header.max_seq_len <= longest - 1
-    reader = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    reader = ShardReader(out, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root)
     coverage = reader.coverage
     assert isinstance(coverage, Ran)
     assert coverage.n == len(rows) - n_over and coverage.n_total == len(rows)
@@ -809,8 +815,10 @@ def test_a_shard_set_records_whether_its_span_mapping_was_decode_verified(
     _write(snapshot, "train", checked, decode=byte_decode)
     _write(snapshot, "train", unchecked)
 
-    a = ShardReader(checked, config=snapshot.config, repo_root=snapshot.root).to_json()
-    b = ShardReader(unchecked, config=snapshot.config, repo_root=snapshot.root).to_json()
+    a = ShardReader(checked, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root).to_json()
+    b = ShardReader(unchecked, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root).to_json()
     assert "span_check" in a, (
         "a shard set must state whether its span mapping was verified against decoded "
         f"text; to_json() carries only {sorted(a)}"
@@ -854,7 +862,7 @@ def test_a_shard_set_carries_the_remap_its_header_pins(
     assert back.remap_hash() == header.remap_hash
     assert back.vocab_size == header.vocab_size
 
-    reader = ShardReader(out, config=snap.config, repo_root=snap.root)
+    reader = ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     check = reader.checks["shard_remap_matches_header"]
     assert isinstance(check, Ran) and check.passed, check
     assert reader.remap is not None
@@ -876,7 +884,7 @@ def test_a_missing_remap_reads_as_not_run_not_as_matching(
     stem = out / REMAP_NAME
     stem.with_suffix(".npz").unlink()
     stem.with_suffix(".json").unlink()
-    fresh = ShardReader(out, config=snap.config, repo_root=snap.root)
+    fresh = ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     check = fresh.checks["shard_remap_matches_header"]
     assert isinstance(check, NotRun)
     assert not hasattr(check, "passed"), "NotRun has no passed to misread"
@@ -905,7 +913,8 @@ def test_a_remap_that_is_not_the_headers_is_refused_not_recorded(
     )["remap_hash"]
     other.write(out / REMAP_NAME)
     with pytest.raises(ShardContractViolation, match="would mean a different token"):
-        ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+        ShardReader(out, manifest=snapshot.paths["train"],
+            config=snapshot.config, repo_root=snapshot.root)
 
 
 def test_a_missing_span_check_reads_as_not_run_not_as_verified(
@@ -915,7 +924,7 @@ def test_a_missing_span_check_reads_as_not_run_not_as_verified(
     ``NotRun``, the same rule ``coverage.json``'s absence follows."""
     snap, out, _ = train_shards
     (out / SPAN_CHECK_NAME).unlink()
-    fresh = ShardReader(out, config=snap.config, repo_root=snap.root)
+    fresh = ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert isinstance(fresh.span_check, NotRun)
     assert not hasattr(fresh.span_check, "passed")
 
@@ -954,7 +963,8 @@ def test_a_split_with_no_span_rows_reports_the_span_check_as_not_run(tmp_path: P
 
     out = tmp_path / "shards" / "val"
     _write(snapshot, "val", out, decode=byte_decode)
-    reader = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    reader = ShardReader(out, manifest=snapshot.paths["val"],
+        config=snapshot.config, repo_root=snapshot.root)
     assert isinstance(reader.span_check, NotRun)
     assert "0 of 0" in reader.span_check.reason
 
@@ -1006,7 +1016,8 @@ def test_a_split_with_no_span_rows_needs_no_exclusion(snapshot: Snapshot, tmp_pa
     out = tmp_path / "shards" / "val"
     header = _write(snapshot, "val", out)
     assert header.n_sequences == len(snapshot.rows["val"])
-    reader = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    reader = ShardReader(out, manifest=snapshot.paths["val"],
+        config=snapshot.config, repo_root=snapshot.root)
     assert isinstance(reader.coverage, Ran)
     assert reader.coverage.passed and reader.coverage.is_complete_coverage
 
@@ -1017,7 +1028,7 @@ def test_missing_coverage_reads_as_not_run_not_as_full(
     """Absent coverage is unknown coverage. ``NotRun`` has no ``passed`` to misread."""
     snap, out, _ = train_shards
     (out / COVERAGE_NAME).unlink()
-    fresh = ShardReader(out, config=snap.config, repo_root=snap.root)
+    fresh = ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert isinstance(fresh.coverage, NotRun)
     assert not hasattr(fresh.coverage, "passed")
 
@@ -1049,7 +1060,7 @@ def test_a_tampered_header_is_refused(
     raw["n_sequences"] = int(raw["n_sequences"]) - 1
     (out / HEADER_NAME).write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ShardContractViolation) as excinfo:
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert "modified after it was written" in str(excinfo.value)
 
 
@@ -1062,7 +1073,7 @@ def test_a_truncated_token_file_is_refused(
     with path.open("r+b") as fh:
         fh.truncate(path.stat().st_size - 4)
     with pytest.raises(ShardContractViolation) as excinfo:
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert "bytes on disk" in str(excinfo.value)
 
 
@@ -1214,7 +1225,8 @@ def test_the_order_is_the_same_in_a_second_process(
         "from pathlib import Path\n"
         "from qd_data.config import DataConfig\n"
         "from qd_train.shards import ShardReader\n"
-        f"r = ShardReader(Path({str(out)!r}), config=DataConfig.legacy_v5(), "
+        f"r = ShardReader(Path({str(out)!r}), manifest=Path({str(snap.paths['train'])!r}),"
+        f"config=DataConfig.legacy_v5(), "
         f"repo_root=Path({str(snap.root)!r}))\n"
         "h = hashlib.sha256()\n"
         f"for b in r.batches(batch_tokens={width * 4}, seed=7, epoch=0):\n"
@@ -1963,7 +1975,7 @@ def test_a_shard_set_without_a_supervision_file_is_refused(
     snap, out, _ = train_shards
     (out / SUPERVISION_NAME).unlink()
     with pytest.raises(ShardContractViolation) as excinfo:
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert "different objective" in str(excinfo.value)
 
 
@@ -1980,7 +1992,7 @@ def test_a_supervision_file_pointing_past_a_sequence_is_refused(
     fields["span_target"][int(pointing[0]), 1] = 10**6
     np.savez(out / SUPERVISION_NAME, **fields)
     with pytest.raises(ShardContractViolation, match="points past it"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 def test_a_gold_moved_off_its_line_start_is_refused_at_open(
@@ -1997,7 +2009,7 @@ def test_a_gold_moved_off_its_line_start_is_refused_at_open(
     fields["span_target"][i, 0] = int(fields["span_target"][i, 0]) + 1
     np.savez(out / SUPERVISION_NAME, **fields)
     with pytest.raises(ShardContractViolation, match="not one of that sequence"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 def test_a_candidate_in_padding_is_refused_at_open(
@@ -2012,7 +2024,7 @@ def test_a_candidate_in_padding_is_refused_at_open(
     fields["candidate_positions"][lo] = 10**6
     np.savez(out / SUPERVISION_NAME, **fields)
     with pytest.raises(ShardContractViolation, match="outside its"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 def test_a_span_row_with_no_candidates_is_refused_at_open(
@@ -2038,7 +2050,7 @@ def test_a_span_row_with_no_candidates_is_refused_at_open(
         candidate_positions=keep,
     )
     with pytest.raises(ShardContractViolation, match="no line-start candidates"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 def test_a_half_abstaining_span_is_refused_at_open(
@@ -2054,7 +2066,7 @@ def test_a_half_abstaining_span_is_refused_at_open(
     fields["span_target"][int(abst[0]), 1] = 3
     np.savez(out / SUPERVISION_NAME, **fields)
     with pytest.raises(ShardContractViolation, match="abstains in one position only"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 def test_the_trainer_accepts_these_batches_and_routes_spans_to_the_pointer_head(
@@ -2454,21 +2466,21 @@ def test_opening_a_set_whose_generating_code_moved_is_refused(
     """
     snap, out, _ = train_shards
     # Fine before the drift, so the refusal below is the drift and not the fixture.
-    ShardReader(out, config=snap.config, repo_root=snap.root)
+    ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
     drifted = dict(shard_code_fingerprint())
     drifted["render.py"] = "0" * 64
     monkeypatch.setattr(artifacts, "shard_code_fingerprint", lambda rule=0: drifted)
 
     with pytest.raises(ShardContractViolation, match="qd_data has changed"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     # Raw, because the dot is a metacharacter and the point of this assertion is that the
     # refusal names the MODULE -- a pattern that would also match "renderXpy" is not that.
     # Anchored to the drift sentence rather than to the bare filename: "render.py" alone
     # would be satisfied by any ShardContractViolation that happened to mention the path,
     # which is the shape of assertion that passes against the absence of the feature.
     with pytest.raises(ShardContractViolation, match=r"qd_data has changed[^\n]*render\.py"):
-        ShardReader(out, config=snap.config, repo_root=snap.root)
+        ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
 
 
 # -- the revision the corpus was read at, pinned beside the code that read it -----------
@@ -2505,7 +2517,8 @@ def test_a_set_written_without_a_revision_stays_readable_and_reads_not_run(
     """
     snap, out, _ = train_shards
     reader = ShardReader(
-        out, config=snap.config, repo_root=snap.root, expect_rev="0632f69"
+        out, manifest=snap.paths["train"],
+            config=snap.config, repo_root=snap.root, expect_rev="0632f69"
     )
     state = reader.checks["shard_rev_matches"]
     assert isinstance(state, NotRun)
@@ -2527,11 +2540,13 @@ def test_opening_a_set_built_at_another_revision_is_refused(
     out = tmp_path / "shards" / "built-at-0632f69"
     _write(snapshot, "train", out, corpus_rev="0632f69")
     # Fine at its own revision, so the refusal below is the mismatch and not the fixture.
-    ShardReader(out, config=snapshot.config, repo_root=snapshot.root, expect_rev="0632f69")
+    ShardReader(out, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root, expect_rev="0632f69")
 
     with pytest.raises(ShardContractViolation) as excinfo:
         ShardReader(
-            out, config=snapshot.config, repo_root=snapshot.root, expect_rev="deadbee"
+            out, manifest=snapshot.paths["train"],
+                config=snapshot.config, repo_root=snapshot.root, expect_rev="deadbee"
         )
     message = str(excinfo.value)
     assert "0632f69" in message and "deadbee" in message, (
@@ -2553,13 +2568,15 @@ def test_a_reader_that_names_no_revision_has_not_checked_anything(
     out = tmp_path / "shards" / "pinned"
     _write(snapshot, "train", out, corpus_rev="0632f69")
 
-    silent = ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+    silent = ShardReader(out, manifest=snapshot.paths["train"],
+        config=snapshot.config, repo_root=snapshot.root)
     state = silent.checks["shard_rev_matches"]
     assert isinstance(state, NotRun)
     assert "named no revision" in state.reason
 
     asked = ShardReader(
-        out, config=snapshot.config, repo_root=snapshot.root, expect_rev="0632f69"
+        out, manifest=snapshot.paths["train"],
+            config=snapshot.config, repo_root=snapshot.root, expect_rev="0632f69"
     )
     matched = asked.checks["shard_rev_matches"]
     assert isinstance(matched, Ran) and matched.passed
@@ -2582,7 +2599,7 @@ def test_a_deliberate_cross_revision_read_is_recorded_as_a_failure_not_a_pass(
 
     reader = ShardReader(
         out,
-        config=snapshot.config,
+        manifest=snapshot.paths["train"], config=snapshot.config,
         repo_root=snapshot.root,
         expect_rev="deadbee",
         allow_rev_mismatch=True,
@@ -2604,9 +2621,11 @@ def test_a_parity_set_is_marked_and_only_a_parity_reader_opens_it(
     raw = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
     assert (header.purpose, raw["purpose"]) == ("parity", "parity")
     with pytest.raises(ShardContractViolation, match="written for purpose 'parity'"):
-        ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+        ShardReader(out, manifest=snapshot.paths["train"],
+            config=snapshot.config, repo_root=snapshot.root)
     read = ShardReader(
-        out, config=snapshot.config, repo_root=snapshot.root, admit_purpose="parity"
+        out, manifest=snapshot.paths["train"],
+            config=snapshot.config, repo_root=snapshot.root, admit_purpose="parity"
     )
     assert read.header == header
     check = read.checks["shard_purpose_admitted"]
@@ -2621,10 +2640,12 @@ def test_a_parity_reader_refuses_the_training_set(
     snap, out, header = train_shards
     assert header.purpose == ""
     with pytest.raises(ShardContractViolation, match=r"training set \(no purpose\)"):
-        ShardReader(out, config=snap.config, repo_root=snap.root, admit_purpose="parity")
+        ShardReader(out, manifest=snap.paths["train"],
+            config=snap.config, repo_root=snap.root, admit_purpose="parity")
     for bad in ("", "train", "Parity"):
         with pytest.raises(ShardContractViolation, match="admit_purpose"):
-            ShardReader(out, config=snap.config, repo_root=snap.root, admit_purpose=bad)
+            ShardReader(out, manifest=snap.paths["train"],
+                config=snap.config, repo_root=snap.root, admit_purpose=bad)
 
 
 def test_the_purpose_vocabulary_is_closed_and_covered_by_the_hash(
@@ -2646,7 +2667,8 @@ def test_the_purpose_vocabulary_is_closed_and_covered_by_the_hash(
     raw.pop("purpose")
     (out / HEADER_NAME).write_text(json.dumps(raw), encoding="utf-8")
     with pytest.raises(ShardContractViolation, match="modified after it was written"):
-        ShardReader(out, config=snapshot.config, repo_root=snapshot.root)
+        ShardReader(out, manifest=snapshot.paths["train"],
+            config=snapshot.config, repo_root=snapshot.root)
 
 
 def test_an_unmarked_header_is_shaped_and_hashed_as_before_the_field(
@@ -2663,3 +2685,99 @@ def test_an_unmarked_header_is_shaped_and_hashed_as_before_the_field(
     for text in texts:
         pre = json.loads(text)
         assert ShardHeader.from_json(pre).shard_hash() == pre["shard_hash"]
+
+
+# -- manifest admission and header parity at ShardReader ----------------------------------------
+
+
+def test_shard_reader_exposes_merged_manifest_checks_and_training_data(
+    train_shards: tuple[Snapshot, Path, ShardHeader],
+) -> None:
+    snap, out, _ = train_shards
+    reader = ShardReader(out, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
+    assert reader.manifest_path == snap.paths["train"]
+    assert reader.training_data.data_snapshot_hash == reader.header.data_snapshot_hash
+    for key in (
+        "manifest_path_not_held_out",
+        "manifest_manifest_split_trainable",
+        "manifest_no_held_out_families",
+        "manifest_snapshot_status",
+    ):
+        assert key in reader.checks, f"missing {key} in {sorted(reader.checks)}"
+        state = reader.checks[key]
+        assert isinstance(state, Ran) and state.passed, (key, state)
+
+
+def test_shard_reader_refuses_missing_or_tampered_manifest(
+    train_shards: tuple[Snapshot, Path, ShardHeader],
+    tmp_path: Path,
+) -> None:
+    snap, out, _ = train_shards
+    missing = tmp_path / "data" / "pool" / "missing.json"
+    with pytest.raises(FileNotFoundError):
+        ShardReader(out, manifest=missing, config=snap.config, repo_root=snap.root)
+
+    tampered = snap.root / "data" / "pool" / "tampered.json"
+    raw = json.loads(snap.paths["train"].read_text(encoding="utf-8"))
+    raw["data_snapshot_hash"] = "0" * 64
+    tampered.write_text(json.dumps(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match=r"data_snapshot_hash|tamper|hash|mismatch|modified"):
+        ShardReader(out, manifest=tampered, config=snap.config, repo_root=snap.root)
+
+
+def test_shard_reader_refuses_held_out_manifest(
+    train_shards: tuple[Snapshot, Path, ShardHeader],
+) -> None:
+    snap, out, _ = train_shards
+    with pytest.raises(HeldOutViolation):
+        ShardReader(out, manifest=snap.paths[HELD_OUT], config=snap.config, repo_root=snap.root)
+
+
+def test_shard_reader_refuses_manifest_for_wrong_split_or_snapshot(
+    train_shards: tuple[Snapshot, Path, ShardHeader],
+) -> None:
+    snap, out, _ = train_shards
+    from qd_data.manifest import Manifest
+
+    with pytest.raises(ShardContractViolation, match="written from"):
+        ShardReader(out, manifest=snap.paths["val"], config=snap.config, repo_root=snap.root)
+
+    orig = Manifest.read(snap.paths["train"])
+    other_manifest = dataclasses.replace(orig, entries=orig.entries[:-1])
+    other_path = snap.root / "data" / "pool" / "other-train.json"
+    other_manifest.write(other_path)
+    with pytest.raises(ShardContractViolation, match="written from"):
+        ShardReader(out, manifest=other_path, config=snap.config, repo_root=snap.root)
+
+
+def test_shard_reader_refuses_not_run_manifest_unless_explicitly_allowed(
+    train_shards: tuple[Snapshot, Path, ShardHeader],
+) -> None:
+    snap, out, _ = train_shards
+    from qd_data.manifest import Manifest
+
+    orig = Manifest.read(snap.paths["train"])
+    not_run_manifest = dataclasses.replace(orig, status=NotRun(reason="bounded dedupe test"))
+    not_run_path = snap.root / "data" / "pool" / "not-run-train.json"
+    not_run_manifest.write(not_run_path, allow_not_run=True)
+
+    # Re-pin header's data_snapshot_hash to the NotRun manifest so only the NotRun gate is tested.
+    header_raw = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
+    header_raw["data_snapshot_hash"] = not_run_manifest.snapshot_hash()
+    header_raw.pop("shard_hash", None)
+    rebuilt_header = ShardHeader.from_json(header_raw)
+    (out / HEADER_NAME).write_text(json.dumps(rebuilt_header.to_json()), encoding="utf-8")
+
+    with pytest.raises(HeldOutViolation, match="not_run"):
+        ShardReader(out, manifest=not_run_path, config=snap.config, repo_root=snap.root)
+
+    admitted = ShardReader(
+        out,
+        manifest=not_run_path,
+        config=snap.config,
+        repo_root=snap.root,
+        allow_not_run_snapshot=True,
+    )
+    status = admitted.checks["manifest_snapshot_status"]
+    assert isinstance(status, NotRun) and "bounded dedupe test" in status.reason
+

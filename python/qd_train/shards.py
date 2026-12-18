@@ -115,9 +115,9 @@ from qd_data.schema import NOUL_LETTER, ChoiceSlot, ScoreSlot, Slot, SpanSlot
 
 from .artifacts import (
     NO_SPAN,
+    SHARD_PURPOSES,
     SLOT_CHOICE,
     SLOT_SCORE,
-    SHARD_PURPOSES,
     SLOT_SPAN,
     SPAN_ABSTAIN,
     TOKEN_DTYPE,
@@ -2219,24 +2219,34 @@ class ShardReader:
         self,
         root: Path,
         *,
+        manifest: Path,
         config: DataConfig,
         repo_root: Path,
         expect_rev: str | None = None,
         allow_rev_mismatch: bool = False,
         admit_purpose: str | None = None,
+        allow_not_run_snapshot: bool = False,
     ) -> None:
         self.root = Path(root)
+        self.manifest_path = Path(manifest)
         self._config = config
         self._repo_root = Path(repo_root)
 
         self._members: MemberIdentities = assert_shard_files_trainable(
             self.root, config=config, repo_root=self._repo_root
         )
+        admitted = open_training_data(
+            self.manifest_path,
+            config=config,
+            repo_root=self._repo_root,
+            allow_not_run_snapshot=allow_not_run_snapshot,
+        )
+        self.training_data = admitted
 
         raw = json.loads(self._member_bytes(HEADER_NAME).decode("utf-8"))
         # from_json recomputes shard_hash and refuses a header edited after it was written.
         self.header: ShardHeader = ShardHeader.from_json(raw)
-        self.checks: dict[str, TriState] = assert_shard_trainable(
+        shard_checks: dict[str, TriState] = assert_shard_trainable(
             self.header,
             config=config,
             path=self.root,
@@ -2245,6 +2255,21 @@ class ShardReader:
             allow_rev_mismatch=allow_rev_mismatch,
             admit_purpose=admit_purpose,
         )
+        if (
+            self.header.split != admitted.manifest.split
+            or self.header.data_snapshot_hash != admitted.data_snapshot_hash
+        ):
+            raise ShardContractViolation(
+                f"{self.root}: this shard set was built from a {self.header.split} snapshot "
+                f"{self.header.data_snapshot_hash} but the manifest the door admitted, "
+                f"{admitted.path}, is a {admitted.manifest.split} snapshot "
+                f"{admitted.data_snapshot_hash}. A shard set is read only beside the "
+                "manifest it was written from."
+            )
+        self.checks: dict[str, TriState] = {
+            **{f"manifest_{k}": v for k, v in admitted.checks.items()},
+            **shard_checks,
+        }
         # After the rule-3 door, so a held-out set is refused as one whatever its format.
         self.header.require_prompt_format(where=str(self.root))
         if self.header.loss_weight_sha256:

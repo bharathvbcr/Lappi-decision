@@ -384,6 +384,7 @@ fn a_numeric_job_id_in_the_key_is_not_a_phone_number_and_gives_rows_in_all_three
         "{summary}"
     );
     assert_eq!(report(&out)["format"], "qd-job-pool.v2");
+    assert_eq!(report(&out)["text_mode"], vani_pool::TEXT_SCREEN_MODE);
     let door = PostingDoor::build(20260919, &[("held".to_owned(), text("held"))]).unwrap();
     let got = vani_pool::gate(
         "gh:acme:4012345678",

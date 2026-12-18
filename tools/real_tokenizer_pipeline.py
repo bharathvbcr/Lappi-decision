@@ -1210,7 +1210,12 @@ def gate_val_row_ids(gate_set: Path, *, config: DataConfig) -> tuple[frozenset[s
     must itself be a gate population, and the train header supplies the remap the slice
     must be written under.
     """
-    val_reader = ShardReader(gate_set / "shards" / "val", config=config, repo_root=gate_set)
+    val_reader = ShardReader(
+        gate_set / "shards" / "val",
+        manifest=gate_set / "data" / "pool" / "val.json",
+        config=config,
+        repo_root=gate_set,
+    )
     val_reader.header.require_gate_population(where=str(gate_set / "shards" / "val"))
     index = json.loads(
         (gate_set / "shards" / "val" / shards_module.SEQUENCE_INDEX_NAME).read_text(
@@ -4629,7 +4634,12 @@ def run(
                 purpose=header_purpose,
             )
         val_reader = ShardReader(
-            val_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+            val_dir,
+            manifest=paths["val"],
+            config=config,
+            repo_root=out,
+            admit_purpose=admit_purpose,
+            allow_not_run_snapshot=not_run_snapshot,
         )
         val_coverage = val_reader.coverage
         val_slot_coverage = val_reader.slot_coverage
@@ -4662,14 +4672,27 @@ def run(
                 max_seq_len=max_seq_len, span_collapse_policy=span_collapse_policy,
                 exclusions_sha256=exclusions_sha256,
             )
-        replay_reader = ShardReader(replay_dir, config=config, repo_root=out)
+        replay_reader = ShardReader(
+            replay_dir,
+            manifest=paths["train"],
+            config=config,
+            repo_root=out,
+            allow_not_run_snapshot=not_run_snapshot,
+        )
         extra_metrics["replay_shard_slots_written"] = replay_reader.slot_coverage
         extra_metrics["replay_shard_padding_waste"] = replay_reader.padding_waste()
         print(f"  replay: n_sequences={len(replay_reader)} "
               f"{json.dumps(replay_reader.slot_coverage.to_json())[:300]}")
 
     print("\n== stage 7: read back through ShardReader/Batch ==")
-    reader = ShardReader(shard_dir, config=config, repo_root=out, admit_purpose=admit_purpose)
+    reader = ShardReader(
+        shard_dir,
+        manifest=paths["train"],
+        config=config,
+        repo_root=out,
+        admit_purpose=admit_purpose,
+        allow_not_run_snapshot=not_run_snapshot,
+    )
     print(f"  checks: {sorted(reader.checks)}")
     print(f"  coverage: {reader.coverage.to_json()}")
     print(f"  padding_waste: {reader.padding_waste().to_json()}")
@@ -4714,7 +4737,12 @@ def run(
     print(f"  artifacts identical between decode-checked and unchecked writes: {same}")
     print(f"  artifacts that differ: {differ}")
     r2 = ShardReader(
-        undecoded_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+        undecoded_dir,
+        manifest=paths["train"],
+        config=config,
+        repo_root=out,
+        admit_purpose=admit_purpose,
+        allow_not_run_snapshot=not_run_snapshot,
     )
     to_json_identical = _strip_created(reader.to_json()) == _strip_created(r2.to_json())
     print(f"  ShardReader.to_json() identical: {to_json_identical}")

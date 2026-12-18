@@ -98,6 +98,7 @@ from real_tokenizer_pipeline import data_rules
 from qd_data.config import DataConfig
 from qd_data.schema import NOUL_LETTER, OPTION_LETTERS
 from qd_train import lora
+from qd_train.artifacts import SHARD_PURPOSES
 from qd_train.backbone import (
     BackboneContractViolation,
     linear_attention_on_reference_path,
@@ -116,7 +117,6 @@ from qd_train.ledger import (
 )
 from qd_train.memory import ADAMW_BF16, ADAMW_FP32, CheckpointRefused, spec_from_checkpoint
 from qd_train.run_control import RunControl, WallClockCap
-from qd_train.artifacts import SHARD_PURPOSES
 from qd_train.shards import ShardReader, assert_shard_files_trainable
 from qd_train.trainer import train_ft
 from qd_train.tristate import NotRun, Ran
@@ -481,8 +481,12 @@ def run(cfg: LoraRunConfig) -> LoraRunResult:
                 cfg.manifest, config=config, repo_root=cfg.out, run_target=this_host()
             ),
             ShardReader(
-                cfg.out / "shards" / "train", config=config, repo_root=cfg.out,
-                expect_rev=cfg.expect_rev, admit_purpose=cfg.purpose,
+                cfg.out / "shards" / "train",
+                manifest=cfg.manifest,
+                config=config,
+                repo_root=cfg.out,
+                expect_rev=cfg.expect_rev,
+                admit_purpose=cfg.purpose,
             ),
         ),
     )
