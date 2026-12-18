@@ -31,7 +31,8 @@ pub struct ChoiceHead {
     pub prompt_hash: Option<String>,
 }
 
-/// One slot's full-precision scores, and the calibration temperature that scaled them.
+/// One slot's full-precision raw unscaled logits, and the calibration temperature that downstream
+/// [`crate::calibration::calibrate`] will scale them by.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotScore {
     pub slot: String,
@@ -109,8 +110,9 @@ impl ChoiceHead {
     }
 }
 
-/// Score one prefill's posting vector with the four heads. Each slot is scaled by its own
-/// calibration entry. A missing per-slot entry is a refusal, not a fall back to `choice:N`.
+/// Score one prefill's posting vector with the four heads, returning raw unscaled logits alongside
+/// each slot's calibration temperature for downstream [`crate::calibration::calibrate`]. A missing
+/// per-slot entry is a refusal, not a fall back to `choice:N`.
 pub fn score_posting(
     heads: &[ChoiceHead],
     vector: &[f32],
@@ -127,11 +129,7 @@ pub fn score_posting(
         let entry = table
             .lookup_named_slot(slot, head.rows)
             .map_err(|e| e.to_string())?;
-        let raw = head.logits(vector)?;
-        let logits = raw
-            .iter()
-            .map(|z| (f64::from(*z) / entry.temperature) as f32)
-            .collect();
+        let logits = head.logits(vector)?;
         out.push(SlotScore {
             slot: (*slot).to_owned(),
             logits,
@@ -246,6 +244,25 @@ mod tests {
             .unwrap()
             .temperature;
         assert_ne!(role, shared);
+    }
+
+    #[test]
+    fn score_posting_returns_raw_unscaled_logits_for_single_scaling_in_calibrate() {
+        let heads = four(Some("prompt-a"));
+        let vector = [0.25, -0.5];
+        let scores = score_posting(&heads, &vector, &table(), Some("prompt-a")).unwrap();
+        for (head, score) in heads.iter().zip(&scores) {
+            assert_eq!(score.slot, head.slot);
+            assert_eq!(
+                score.logits,
+                head.logits(&vector).unwrap(),
+                "score_posting must return raw unscaled logits for {}",
+                head.slot
+            );
+        }
+        // Same weights and input vector produce identical raw logits even when temperatures differ.
+        assert_ne!(scores[0].temperature, scores[3].temperature);
+        assert_eq!(scores[0].logits[0], scores[3].logits[0]);
     }
 
     #[test]
