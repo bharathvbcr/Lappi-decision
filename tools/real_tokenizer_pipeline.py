@@ -4007,6 +4007,10 @@ def run(
             "--replay-exclude needs --replay-shards: it removes rows from the replay slice, "
             "and without one there is nothing to remove them from"
         )
+    # A malformed argument is refused before the bundle check reads anything (PR #35 placed the
+    # bundle check first, which let a missing bundle mask an unknown vocab policy).
+    if vocab not in VOCAB_POLICIES:
+        raise SystemExit(f"vocab must be one of {VOCAB_POLICIES}, got {vocab!r}")
     require_exclusion_bundle(
         exclude_identity_keys=exclude_identity_keys,
         purpose=purpose,
@@ -4016,8 +4020,6 @@ def run(
     exclude_keys = (
         read_replay_exclude(replay_exclude) if replay_exclude is not None else frozenset()
     )
-    if vocab not in VOCAB_POLICIES:
-        raise SystemExit(f"vocab must be one of {VOCAB_POLICIES}, got {vocab!r}")
     if max_seq_len is not None and max_seq_len < 2:
         raise SystemExit(f"--max-seq-len must be at least 2, got {max_seq_len}")
     if span_collapse_policy not in SPAN_COLLAPSE_POLICIES:
