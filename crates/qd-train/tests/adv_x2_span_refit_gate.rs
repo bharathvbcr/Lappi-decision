@@ -25,7 +25,11 @@ fn rust_agrees_with_python_on_every_mutated_line() {
             ));
         }
     }
-    assert!(diffs.is_empty(), "Rust and Python disagree:\n{}", diffs.join("\n"));
+    assert!(
+        diffs.is_empty(),
+        "Rust and Python disagree:\n{}",
+        diffs.join("\n")
+    );
 }
 
 /// X2 noted that `read_entries` does not apply the check. A reader that loads a ledger holding a
@@ -48,5 +52,8 @@ fn read_entries_refuses_a_line_check_row_line_refuses() {
     std::fs::write(&out, format!("{line}\n")).unwrap();
     let got = qd_train::ledger::read_entries(&out, true);
     std::fs::remove_file(&out).unwrap();
-    assert!(got.is_err(), "read_entries returned a row check_row_line refuses");
+    assert!(
+        got.is_err(),
+        "read_entries returned a row check_row_line refuses"
+    );
 }

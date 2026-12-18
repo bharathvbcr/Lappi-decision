@@ -52,21 +52,20 @@ fn release(
     let rel = dir.join("rel");
     std::fs::create_dir_all(&rel).unwrap();
     let train_path = rel.join("train-manifest.json");
-    let mut tm = json!({"ledger_binding": {"verified": true, "train_manifest_sha256": "ab".repeat(32)}});
+    let mut tm =
+        json!({"ledger_binding": {"verified": true, "train_manifest_sha256": "ab".repeat(32)}});
     if let Some(bytes) = train {
         std::fs::write(&train_path, bytes).unwrap();
         tm["path"] = json!(train_path.display().to_string());
-        tm["sha256"] = json!(
-            recorded_sha.map_or_else(
-                || {
-                    sha2::Sha256::digest(bytes.as_bytes())
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                },
-                str::to_owned,
-            )
-        );
+        tm["sha256"] = json!(recorded_sha.map_or_else(
+            || {
+                sha2::Sha256::digest(bytes.as_bytes())
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect::<String>()
+            },
+            str::to_owned,
+        ));
     } else {
         tm["path"] = json!(rel.join("absent.json").display().to_string());
         tm["sha256"] = json!("00".repeat(32));
@@ -128,7 +127,13 @@ fn line_for(train: &str, release_visibility: Option<&str>) -> String {
 
 #[test]
 fn a_public_release_trained_on_a_by_sa_row_is_refused() {
-    let train = manifest(Some("public"), vec![entry("r0", "vitaminc", "cc-by-sa-3.0"), entry("r1", "s", "mit")]);
+    let train = manifest(
+        Some("public"),
+        vec![
+            entry("r0", "vitaminc", "cc-by-sa-3.0"),
+            entry("r1", "s", "mit"),
+        ],
+    );
     let line = line_for(&train, None);
     assert!(line.starts_with("Fail adapter_visibility"), "{line:?}");
     assert!(line.contains("r0"), "the refusal names the row: {line:?}");
@@ -158,23 +163,36 @@ fn a_private_release_may_carry_by_sa_research_only_and_vani_agreed_rows() {
 
 #[test]
 fn a_research_only_row_and_a_vani_agreed_row_each_refuse_a_public_release() {
-    for (source, licence) in [("mind2web", "CC BY 4.0 research only"), ("vani-agreed", "mit"), ("Vani-Agreed/seniority", "mit")] {
+    for (source, licence) in [
+        ("mind2web", "CC BY 4.0 research only"),
+        ("vani-agreed", "mit"),
+        ("Vani-Agreed/seniority", "mit"),
+    ] {
         let train = manifest(Some("public"), vec![entry("r0", source, licence)]);
         let line = line_for(&train, None);
-        assert!(line.starts_with("Fail adapter_visibility"), "{source} {licence}: {line:?}");
+        assert!(
+            line.starts_with("Fail adapter_visibility"),
+            "{source} {licence}: {line:?}"
+        );
     }
 }
 
 #[test]
 fn a_public_release_with_no_restricted_row_passes() {
-    let train = manifest(Some("public"), vec![entry("r0", "s", "mit"), entry("r1", "t", "cc-by-4.0")]);
+    let train = manifest(
+        Some("public"),
+        vec![entry("r0", "s", "mit"), entry("r1", "t", "cc-by-4.0")],
+    );
     let line = line_for(&train, None);
     assert!(line.starts_with("Pass adapter_visibility"), "{line:?}");
 }
 
 #[test]
 fn a_release_manifest_that_says_public_overrides_a_private_train_manifest() {
-    let train = manifest(Some("private"), vec![entry("r0", "vitaminc", "cc-by-sa-3.0")]);
+    let train = manifest(
+        Some("private"),
+        vec![entry("r0", "vitaminc", "cc-by-sa-3.0")],
+    );
     let line = line_for(&train, Some("public"));
     assert!(line.starts_with("Fail adapter_visibility"), "{line:?}");
 }
@@ -184,13 +202,17 @@ fn an_unrecognised_visibility_is_refused_not_guessed() {
     for bad in ["Private", "internal", ""] {
         let train = manifest(Some(bad), vec![entry("r0", "s", "mit")]);
         let line = line_for(&train, None);
-        assert!(line.starts_with("Fail adapter_visibility"), "{bad:?}: {line:?}");
+        assert!(
+            line.starts_with("Fail adapter_visibility"),
+            "{bad:?}: {line:?}"
+        );
     }
 }
 
 #[test]
 fn a_by_sa_licence_only_the_histogram_counts_still_refuses_a_public_release() {
-    let mut m: Value = serde_json::from_str(&manifest(Some("public"), vec![entry("r0", "s", "mit")])).unwrap();
+    let mut m: Value =
+        serde_json::from_str(&manifest(Some("public"), vec![entry("r0", "s", "mit")])).unwrap();
     m["licence_histogram"] = json!({"mit": 1, "cc-by-sa-4.0": 3});
     let line = line_for(&m.to_string(), None);
     assert!(line.starts_with("Fail adapter_visibility"), "{line:?}");
@@ -203,7 +225,10 @@ fn a_train_manifest_that_is_not_the_one_the_release_records_is_refused() {
     let rel = release(&d, Some(&train), Some(&"11".repeat(32)), None);
     let line = visibility_line(&rel, &d).1;
     assert!(line.starts_with("Fail adapter_visibility"), "{line:?}");
-    assert!(line.contains("not the manifest these weights came from"), "{line:?}");
+    assert!(
+        line.contains("not the manifest these weights came from"),
+        "{line:?}"
+    );
 }
 
 #[test]
@@ -222,7 +247,10 @@ fn a_manifest_with_no_entries_or_an_unreadable_entry_is_refused() {
         json!({"adapter_visibility": "private", "entries": [{"row_id": "r0"}]}).to_string(),
     ] {
         let line = line_for(&train, None);
-        assert!(line.starts_with("Fail adapter_visibility"), "{train}: {line:?}");
+        assert!(
+            line.starts_with("Fail adapter_visibility"),
+            "{train}: {line:?}"
+        );
     }
 }
 
@@ -240,7 +268,11 @@ fn train_set(dir: &Path, source: &str) -> (PathBuf, PathBuf) {
     let examples = dir.join("examples.jsonl");
     std::fs::write(
         &examples,
-        rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n",
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
     )
     .unwrap();
     let targets = dir.join("targets.jsonl");
@@ -379,8 +411,17 @@ fn quick2_target() -> String {
 #[test]
 fn the_quick2_exception_admits_exact_agreed_train_rows_under_its_own_registration() {
     // Owner ruling 2026-11-19 ("Yes, quick2 only"): the second bound exception.
-    let d = door(&agreed_rows(), Some(&quick2_manifest()), Some(&quick2_target()), None);
-    assert!(d.tier.starts_with("tier mac_only: PASS hits=0"), "{:?}", (d.code, &d.tier));
+    let d = door(
+        &agreed_rows(),
+        Some(&quick2_manifest()),
+        Some(&quick2_target()),
+        None,
+    );
+    assert!(
+        d.tier.starts_with("tier mac_only: PASS hits=0"),
+        "{:?}",
+        (d.code, &d.tier)
+    );
     assert!(d.tier.contains(QUICK2), "names the exception: {:?}", d.tier);
 }
 
@@ -393,20 +434,38 @@ fn the_door_refuses_a_cross_bound_registration_a_non_train_scope_and_an_unpinned
     assert!(d.tier.contains("registration"), "{:?}", d.tier);
     let mut j5_cross = export_manifest();
     j5_cross["registration"] = json!(QUICK2_REL);
-    let d = door(&agreed_rows(), Some(&j5_cross), Some(&exception_target()), None);
+    let d = door(
+        &agreed_rows(),
+        Some(&j5_cross),
+        Some(&exception_target()),
+        None,
+    );
     refused(&d, "J5 id with quick2's registration");
-    assert!(!d.tier.contains("stopped"), "the binding refusal comes before the stop: {:?}", d.tier);
+    assert!(
+        !d.tier.contains("stopped"),
+        "the binding refusal comes before the stop: {:?}",
+        d.tier
+    );
     let mut synth = quick2_manifest();
     synth["rows_scope"] = json!("synthetic-only");
-    refused(&door(&agreed_rows(), Some(&synth), Some(&quick2_target()), None), "synthetic scope");
+    refused(
+        &door(&agreed_rows(), Some(&synth), Some(&quick2_target()), None),
+        "synthetic scope",
+    );
     for bad in [json!("short"), Value::Null] {
         let mut m = quick2_manifest();
         m["registration_sha256"] = bad;
-        refused(&door(&agreed_rows(), Some(&m), Some(&quick2_target()), None), "registration_sha256");
+        refused(
+            &door(&agreed_rows(), Some(&m), Some(&quick2_target()), None),
+            "registration_sha256",
+        );
     }
     let mut fam = agreed_rows();
     fam.push(pool_row("k0", "vani-agreed", "career.kb_match"));
-    refused(&door(&fam, Some(&quick2_manifest()), Some(&quick2_target()), None), "kb_match under quick2");
+    refused(
+        &door(&fam, Some(&quick2_manifest()), Some(&quick2_target()), None),
+        "kb_match under quick2",
+    );
 }
 
 fn pool_row(id: &str, source: &str, family: &str) -> Value {
@@ -422,7 +481,12 @@ struct Door {
 
 /// `qd-train-data` over `rows` (examples.jsonl, under `subdir` when given) with `--run-target
 /// target` and, when given, `manifest` as `--manifest`.
-fn door(rows: &[Value], manifest: Option<&Value>, target: Option<&str>, subdir: Option<&str>) -> Door {
+fn door(
+    rows: &[Value],
+    manifest: Option<&Value>,
+    target: Option<&str>,
+    subdir: Option<&str>,
+) -> Door {
     let mut d = tmp();
     if let Some(s) = subdir {
         d = d.join(s);
@@ -431,7 +495,11 @@ fn door(rows: &[Value], manifest: Option<&Value>, target: Option<&str>, subdir: 
     let examples = d.join("examples.jsonl");
     std::fs::write(
         &examples,
-        rows.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") + "\n",
+        rows.iter()
+            .map(Value::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n",
     )
     .unwrap();
     let targets = d.join("targets.jsonl");
@@ -460,7 +528,10 @@ fn door(rows: &[Value], manifest: Option<&Value>, target: Option<&str>, subdir: 
         .find(|l| l.starts_with("tier mac_only"))
         .unwrap_or("")
         .to_owned();
-    Door { code: out.status.code(), tier }
+    Door {
+        code: out.status.code(),
+        tier,
+    }
 }
 
 fn exception_target() -> String {
@@ -534,20 +605,37 @@ fn an_exception_id_that_is_not_the_bound_one_is_refused() {
     let mut m = export_manifest();
     m["exception"] = json!(other);
     m["run_target"] = json!(format!("cloud-train-rows:{other}"));
-    let d = door(&agreed_rows(), Some(&m), Some(&format!("cloud-train-rows:{other}")), None);
+    let d = door(
+        &agreed_rows(),
+        Some(&m),
+        Some(&format!("cloud-train-rows:{other}")),
+        None,
+    );
     refused(&d, "wrong id everywhere");
     // The flag is right and the manifest names another exception.
     let mut m = export_manifest();
     m["exception"] = json!(other);
-    refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), "manifest exception");
+    refused(
+        &door(&agreed_rows(), Some(&m), Some(&exception_target()), None),
+        "manifest exception",
+    );
     // The flag is wrong and the manifest is right.
-    let d = door(&agreed_rows(), Some(&export_manifest()), Some(&format!("cloud-train-rows:{other}")), None);
+    let d = door(
+        &agreed_rows(),
+        Some(&export_manifest()),
+        Some(&format!("cloud-train-rows:{other}")),
+        None,
+    );
     refused(&d, "flag id differs from the manifest's run_target");
 }
 
 #[test]
 fn an_exception_with_no_id_is_a_usage_error() {
-    for target in ["cloud-train-rows:", "cloud-train-rows", "cloud-train-rows: "] {
+    for target in [
+        "cloud-train-rows:",
+        "cloud-train-rows",
+        "cloud-train-rows: ",
+    ] {
         let d = door(&agreed_rows(), Some(&export_manifest()), Some(target), None);
         assert_eq!(d.code, Some(2), "{target:?}");
     }
@@ -555,10 +643,20 @@ fn an_exception_with_no_id_is_a_usage_error() {
 
 #[test]
 fn single_reader_sub_sources_are_refused_under_the_exception() {
-    for source in ["vani-agreed/sonnet-single", "vani-agreed/d1-single", "Vani-Agreed", "vani-agreed "] {
+    for source in [
+        "vani-agreed/sonnet-single",
+        "vani-agreed/d1-single",
+        "Vani-Agreed",
+        "vani-agreed ",
+    ] {
         let mut rows = agreed_rows();
         rows.push(pool_row("x0", source, "career.jd_seniority"));
-        let d = door(&rows, Some(&export_manifest()), Some(&exception_target()), None);
+        let d = door(
+            &rows,
+            Some(&export_manifest()),
+            Some(&exception_target()),
+            None,
+        );
         refused(&d, source);
         assert!(d.tier.contains("x0"), "names the row: {:?}", d.tier);
     }
@@ -569,18 +667,34 @@ fn a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused() {
     type ManifestMutation = (&'static str, fn(&mut Value));
     let cases: [ManifestMutation; 8] = [
         ("val split", |m| m["split"] = json!("val")),
-        ("no split", |m| { m.as_object_mut().unwrap().remove("split"); }),
-        ("redacted missing", |m| { m.as_object_mut().unwrap().remove("redacted"); }),
+        ("no split", |m| {
+            m.as_object_mut().unwrap().remove("split");
+        }),
+        ("redacted missing", |m| {
+            m.as_object_mut().unwrap().remove("redacted");
+        }),
         ("redacted false", |m| m["redacted"] = json!(false)),
         ("redacted a string", |m| m["redacted"] = json!("true")),
-        ("another format", |m| m["format"] = json!("qd-j5-colab-rows.v2")),
-        ("another pool pin", |m| m["pins"]["agreed_rows_sha256"] = json!("00".repeat(32))),
-        ("no pool pin", |m| { m["pins"].as_object_mut().unwrap().remove("agreed_rows_sha256"); }),
+        ("another format", |m| {
+            m["format"] = json!("qd-j5-colab-rows.v2")
+        }),
+        ("another pool pin", |m| {
+            m["pins"]["agreed_rows_sha256"] = json!("00".repeat(32))
+        }),
+        ("no pool pin", |m| {
+            m["pins"]
+                .as_object_mut()
+                .unwrap()
+                .remove("agreed_rows_sha256");
+        }),
     ];
     for (name, mutate) in cases {
         let mut m = export_manifest();
         mutate(&mut m);
-        refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), name);
+        refused(
+            &door(&agreed_rows(), Some(&m), Some(&exception_target()), None),
+            name,
+        );
     }
 }
 
@@ -588,34 +702,58 @@ fn a_manifest_that_is_not_train_redacted_in_format_and_pinned_is_refused() {
 fn a_manifest_that_does_not_state_the_exception_target_is_refused() {
     let mut m = export_manifest();
     m.as_object_mut().unwrap().remove("run_target");
-    refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), "no run_target");
+    refused(
+        &door(&agreed_rows(), Some(&m), Some(&exception_target()), None),
+        "no run_target",
+    );
     let mut m = export_manifest();
     m["run_target"] = json!("mac");
-    refused(&door(&agreed_rows(), Some(&m), Some(&exception_target()), None), "run_target mac");
+    refused(
+        &door(&agreed_rows(), Some(&m), Some(&exception_target()), None),
+        "run_target mac",
+    );
 }
 
 #[test]
 fn a_missing_manifest_is_refused_under_the_exception() {
-    refused(&door(&agreed_rows(), None, Some(&exception_target()), None), "no --manifest");
+    refused(
+        &door(&agreed_rows(), None, Some(&exception_target()), None),
+        "no --manifest",
+    );
 }
 
 #[test]
 fn plain_cloud_and_an_unstated_target_still_refuse_with_the_manifest_in_hand() {
     let m = export_manifest();
-    refused(&door(&agreed_rows(), Some(&m), Some("cloud"), None), "plain cloud");
+    refused(
+        &door(&agreed_rows(), Some(&m), Some("cloud"), None),
+        "plain cloud",
+    );
     refused(&door(&agreed_rows(), Some(&m), None, None), "unstated");
     // A cloud manifest under the exception flag is still a cloud run.
     let mut c = export_manifest();
     c["run_target"] = json!("cloud");
-    refused(&door(&agreed_rows(), Some(&c), Some(&exception_target()), None), "manifest says cloud");
+    refused(
+        &door(&agreed_rows(), Some(&c), Some(&exception_target()), None),
+        "manifest says cloud",
+    );
 }
 
 #[test]
 fn a_family_outside_the_four_is_refused_under_the_exception() {
-    for family in ["career.kb_match", "career.jd_triage", "knowledge.multiple_choice"] {
+    for family in [
+        "career.kb_match",
+        "career.jd_triage",
+        "knowledge.multiple_choice",
+    ] {
         let mut rows = agreed_rows();
         rows.push(pool_row("k0", "vani-agreed", family));
-        let d = door(&rows, Some(&export_manifest()), Some(&exception_target()), None);
+        let d = door(
+            &rows,
+            Some(&export_manifest()),
+            Some(&exception_target()),
+            None,
+        );
         refused(&d, family);
     }
 }
@@ -623,7 +761,12 @@ fn a_family_outside_the_four_is_refused_under_the_exception() {
 #[test]
 fn an_input_path_with_a_heldout_segment_is_refused_under_the_exception() {
     let m = export_manifest();
-    let d = door(&agreed_rows(), Some(&m), Some(&exception_target()), Some("heldout"));
+    let d = door(
+        &agreed_rows(),
+        Some(&m),
+        Some(&exception_target()),
+        Some("heldout"),
+    );
     refused(&d, "heldout directory");
     assert!(
         !d.tier.contains("stopped"),
@@ -632,7 +775,12 @@ fn an_input_path_with_a_heldout_segment_is_refused_under_the_exception() {
     );
     // The same rows and manifest, in a directory that is not held-out, reach the door, which
     // refuses them only because the J5 exception is stopped (owner ruling 2026-11-19, "Refuse it").
-    let ok = door(&agreed_rows(), Some(&m), Some(&exception_target()), Some("train"));
+    let ok = door(
+        &agreed_rows(),
+        Some(&m),
+        Some(&exception_target()),
+        Some("train"),
+    );
     refused(&ok, "stopped exception");
     assert!(ok.tier.contains("stopped"), "{:?}", (ok.code, &ok.tier));
 }
