@@ -230,6 +230,9 @@ pub struct ShardHeader {
     /// What the set was written for ([`SHARD_PURPOSES`]); empty for a training set, which is
     /// every set written before the field existed. Hashed only when non-empty.
     pub purpose: String,
+    /// True only when written with `--allow-unscanned` (without `--exclude-identity-keys`).
+    /// Hashed only when true; refused by training and release gates.
+    pub unscanned: bool,
 }
 
 /// The fingerprint rules this reader knows
@@ -435,6 +438,15 @@ impl ShardHeader {
             },
             // Absent is a training set; a non-string states no purpose and is refused.
             purpose: opt_str(obj, "purpose")?.unwrap_or_default(),
+            unscanned: match obj.get("unscanned") {
+                None => false,
+                Some(Value::Bool(b)) => *b,
+                Some(v) => {
+                    return Err(format!(
+                        "unscanned is {v}; a header states it as a JSON boolean"
+                    ));
+                }
+            },
         };
         header.validate()?;
         let recorded = obj.get("shard_hash").and_then(Value::as_str).ok_or(
@@ -619,6 +631,9 @@ impl ShardHeader {
         if !self.purpose.is_empty() {
             parts.push(format!("purpose:{}", self.purpose).into_bytes());
         }
+        if self.unscanned {
+            parts.push(b"unscanned:true".to_vec());
+        }
         let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         Ok(sha256_parts(&refs))
     }
@@ -626,14 +641,16 @@ impl ShardHeader {
     /// `ShardHeader.require_gate_population`: refuse a set that is not a gate population.
     pub fn require_gate_population(&self, at: &str) -> Result<(), String> {
         if self.report_only
+            || self.unscanned
             || !matches!(self.span_collapse_policy.as_str(), "" | "refuse-any")
             || !self.purpose.is_empty()
         {
             return Err(format!(
                 "{at}: this shard set is not a gate population (report_only={}, \
-                 span_collapse_policy={}, purpose={}). A gate scores the population it was \
-                 measured on.",
+                 unscanned={}, span_collapse_policy={}, purpose={}). A gate scores the \
+                 population it was measured on.",
                 self.report_only,
+                self.unscanned,
                 if self.span_collapse_policy.is_empty() {
                     "refuse-any"
                 } else {
@@ -1099,6 +1116,14 @@ fn shard_trainable(
                 "this reader admits only purpose {admit:?} sets, and this is a training set (no \
                  purpose); a purpose run does not read the training set"
             ),
+        ));
+    }
+    if header.unscanned {
+        return Err(contract(
+            root,
+            "this shard set is marked unscanned (built with --allow-unscanned without \
+             --exclude-identity-keys). Training and release gates refuse unscanned shard sets."
+                .to_owned(),
         ));
     }
     if header.split != manifest.split || header.data_snapshot_hash != manifest.data_snapshot_hash {

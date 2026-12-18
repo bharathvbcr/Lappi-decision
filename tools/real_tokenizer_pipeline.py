@@ -3773,6 +3773,7 @@ def run(
     gate_set: Path | None = None,
     replay_exclude: Path | None = None,
     exclude_identity_keys: Path | None = None,
+    allow_unscanned: bool = False,
     decisions_pool: Path | None = None,
     pre_dedupe_drops: Path | None = None,
     dedupe_report_out: Path | None = None,
@@ -3833,6 +3834,11 @@ def run(
         raise SystemExit(f"--dedupe-report-out {dedupe_report_out} exists; it is written once")
     if pre_dedupe_drops is not None and report_only_slice is not None:
         raise SystemExit("--drop-before-dedupe is a corpus build's; a report-only slice takes none")
+    if exclude_identity_keys is not None and allow_unscanned:
+        raise SystemExit(
+            "--allow-unscanned cannot be combined with --exclude-identity-keys: either apply "
+            "the verified exclusion list or run a diagnostic unscanned build"
+        )
     if exclude_identity_keys is not None and replay_exclude is not None:
         raise SystemExit(
             "--exclude-identity-keys and --replay-exclude together: the containment list "
@@ -3934,6 +3940,19 @@ def run(
     # admit: a training run writes and reads unmarked sets, exactly as before the flag.
     header_purpose = "" if purpose == "train" else purpose
     admit_purpose = None if purpose == "train" else purpose
+    if (
+        purpose == "train"
+        and report_only_slice is None
+        and exclude_identity_keys is None
+        and not allow_unscanned
+    ):
+        raise SystemExit(
+            "--exclude-identity-keys is required for training builds (purpose='train'); "
+            "pass a verified exclusions.txt from qd-prep containment, or pass "
+            "--allow-unscanned for a non-production diagnostic build whose shard headers "
+            "are marked unscanned"
+        )
+    header_unscanned = allow_unscanned and exclude_identity_keys is None
     if defect_class is not None:
         refuse_report_only_corpus(defect_class)
     if not repo_history and commitpackft is None and defect_class is None and (
@@ -4585,6 +4604,7 @@ def run(
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
             purpose=header_purpose,
+            unscanned=header_unscanned,
         )
     print(f"  header: n_sequences={header.n_sequences} total_tokens={header.total_tokens} "
           f"max_seq_len={header.max_seq_len} vocab_size={header.vocab_size}")
@@ -4627,9 +4647,14 @@ def run(
                 span_collapse_policy=val_policy,
                 report_only=report_slice is not None,
                 purpose=header_purpose,
+                unscanned=header_unscanned,
             )
         val_reader = ShardReader(
-            val_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+            val_dir,
+            config=config,
+            repo_root=out,
+            admit_purpose=admit_purpose,
+            allow_unscanned=header_unscanned,
         )
         val_coverage = val_reader.coverage
         val_slot_coverage = val_reader.slot_coverage
@@ -4661,15 +4686,24 @@ def run(
                 allow_not_run_snapshot=not_run_snapshot, corpus_rev=resolved, replay=True,
                 max_seq_len=max_seq_len, span_collapse_policy=span_collapse_policy,
                 exclusions_sha256=exclusions_sha256,
+                unscanned=header_unscanned,
             )
-        replay_reader = ShardReader(replay_dir, config=config, repo_root=out)
+        replay_reader = ShardReader(
+            replay_dir, config=config, repo_root=out, allow_unscanned=header_unscanned
+        )
         extra_metrics["replay_shard_slots_written"] = replay_reader.slot_coverage
         extra_metrics["replay_shard_padding_waste"] = replay_reader.padding_waste()
         print(f"  replay: n_sequences={len(replay_reader)} "
               f"{json.dumps(replay_reader.slot_coverage.to_json())[:300]}")
 
     print("\n== stage 7: read back through ShardReader/Batch ==")
-    reader = ShardReader(shard_dir, config=config, repo_root=out, admit_purpose=admit_purpose)
+    reader = ShardReader(
+        shard_dir,
+        config=config,
+        repo_root=out,
+        admit_purpose=admit_purpose,
+        allow_unscanned=header_unscanned,
+    )
     print(f"  checks: {sorted(reader.checks)}")
     print(f"  coverage: {reader.coverage.to_json()}")
     print(f"  padding_waste: {reader.padding_waste().to_json()}")
@@ -4703,6 +4737,7 @@ def run(
             exclusions_sha256=exclusions_sha256,
             contrast_rows=contrast_header,
             purpose=header_purpose,
+            unscanned=header_unscanned,
         )
     if spancheck is not None:
         # Every set above has been written; the table is closed, and refused if nothing read it.
@@ -4714,7 +4749,11 @@ def run(
     print(f"  artifacts identical between decode-checked and unchecked writes: {same}")
     print(f"  artifacts that differ: {differ}")
     r2 = ShardReader(
-        undecoded_dir, config=config, repo_root=out, admit_purpose=admit_purpose
+        undecoded_dir,
+        config=config,
+        repo_root=out,
+        admit_purpose=admit_purpose,
+        allow_unscanned=header_unscanned,
     )
     to_json_identical = _strip_created(reader.to_json()) == _strip_created(r2.to_json())
     print(f"  ShardReader.to_json() identical: {to_json_identical}")
@@ -5050,8 +5089,17 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "an exclusions.txt written by qd-prep containment (tools/containment_scan.py), "
             "with its attestation.json beside it: those train rows leave the train split "
-            "before the replay draw (Fable's v5 decontamination rule). Refused unless the "
+            "before the replay draw (Fable's v5 decontamination rule). Required for training "
+            "builds (purpose='train') unless --allow-unscanned is passed. Refused unless the "
             "attestation is CLEAN, for this corpus, and every key names a train row"
+        ),
+    )
+    parser.add_argument(
+        "--allow-unscanned", action="store_true",
+        help=(
+            "explicit opt-out for non-production diagnostic builds without "
+            "--exclude-identity-keys: marks every written shard header with unscanned=true so "
+            "training and release gates refuse it"
         ),
     )
     parser.add_argument(
@@ -5177,6 +5225,7 @@ def main(argv: list[str] | None = None) -> int:
         "report_only_slice": args.report_only_slice, "gate_set": args.gate_set,
         "replay_exclude": args.replay_exclude,
         "exclude_identity_keys": args.exclude_identity_keys,
+        "allow_unscanned": args.allow_unscanned,
         "decisions_pool": args.decisions_pool,
         "pre_dedupe_drops": args.pre_dedupe_drops,
         "dedupe_report_out": args.dedupe_report_out,
@@ -5311,6 +5360,8 @@ def main(argv: list[str] | None = None) -> int:
         # A purpose-marked set's recipe_hash can never equal a training build's; a training
         # build records no key, so its recipe_hash is what it was (Fable's ruling 3).
         recipe["purpose"] = args.purpose
+    if args.allow_unscanned:
+        recipe["allow_unscanned"] = True
     # It decides which rows exist (the contradictory-prompt drop runs only under it).
     recipe["max_consistency_rows"] = PIPELINE_MAX_CONSISTENCY_ROWS
     protocol = Protocol(

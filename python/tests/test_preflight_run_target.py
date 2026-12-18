@@ -81,7 +81,8 @@ def _train_data_cmd(tmp_path: Path, train_set: tuple[Path, Path], *make_args: st
     show.write_text(SHOW, encoding="utf-8")
     done = subprocess.run(
         ["make", "-f", str(MAKEFILE), "-f", str(show), "--no-print-directory", "-s",
-         f"TRAIN_SHARDS={examples}", f"BENCHMARK_TARGETS=t={targets}", *make_args, "show"],
+         f"TRAIN_SHARDS={examples}", f"TRAIN_EXAMPLES={examples}",
+         f"BENCHMARK_TARGETS=t={targets}", *make_args, "show"],
         capture_output=True, text=True, timeout=60, check=False,
     )
     assert done.returncode == 0, done.stderr
@@ -142,3 +143,24 @@ def test_the_variable_has_no_default() -> None:
     )
     declared = [ln for ln in done.stdout.splitlines() if ln.startswith("RUN_TARGET")]
     assert declared and all(ln.replace(" ", "").endswith("=") for ln in declared), declared
+
+
+def test_missing_train_examples_is_refused_by_train_data_cmd(
+    tmp_path: Path, train_set: tuple[Path, Path], fake_cargo: Path
+) -> None:
+    examples, targets = train_set
+    show = tmp_path / "show.mk"
+    show.write_text(SHOW, encoding="utf-8")
+    done = subprocess.run(
+        ["make", "-f", str(MAKEFILE), "-f", str(show), "--no-print-directory", "-s",
+         f"TRAIN_SHARDS={examples}", f"BENCHMARK_TARGETS=t={targets}", "show"],
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert done.returncode == 0, done.stderr
+    cmd = done.stdout.strip()
+    env = {**os.environ, "PATH": f"{fake_cargo}:{os.environ['PATH']}"}
+    res = subprocess.run(
+        ["sh", "-c", cmd], capture_output=True, text=True, timeout=60, check=False, env=env
+    )
+    assert res.returncode == 3, (res.returncode, res.stdout, res.stderr)
+    assert "TRAIN_EXAMPLES" in res.stdout

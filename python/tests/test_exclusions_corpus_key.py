@@ -58,7 +58,7 @@ def _listed(tmp: Path, attested: dict[str, Any]) -> Path:
         "export": {"template_strip": {
             "applied": True, "rule": STRIP_RULE, "version": STRIP_VERSION,
         }},
-        "exact_short": {"rule": "exact-short-v1: fixture"},
+        "exact_short": {"rule": "exact-short-v2: fixture"},
         "exclusions_sha256": hashlib.sha256(raw).hexdigest(),
         "n_exclusions": len(KEYS),
         "clean": True,
@@ -115,12 +115,15 @@ def test_an_attestation_without_a_corpus_object_is_refused(
         read_exclusions(listed, corpus=UNBOUNDED)
 
 
-@pytest.mark.parametrize("exact", [None, {}, {"rule": "other-rule: x"}, {"rule": 3}])
+@pytest.mark.parametrize(
+    "exact",
+    [None, {}, {"rule": "other-rule: x"}, {"rule": "exact-short-v1: old"}, {"rule": 3}],
+)
 def test_a_list_from_a_scan_without_the_exact_short_tier_is_refused(
     tmp_path: Path, exact: object,
 ) -> None:
-    """Owner ruling 2026-10-19 (Fable Q22 (b)): a scan blind to targets under n words names no
-    exact-short rule, so its list is refused. Fails on the pre-change reader (accepted)."""
+    """An exclusion list built without the exact-short-v2 embedded tier (including old
+    exact-short-v1 lists) is refused."""
     listed = _listed(tmp_path, UNBOUNDED)
     att = json.loads((tmp_path / ATTESTATION_NAME).read_text(encoding="utf-8"))
     if exact is None:
@@ -128,5 +131,5 @@ def test_a_list_from_a_scan_without_the_exact_short_tier_is_refused(
     else:
         att["exact_short"] = exact
     (tmp_path / ATTESTATION_NAME).write_text(json.dumps(att), encoding="utf-8")
-    with pytest.raises(ExclusionRefusal, match="exact-short-v1 tier"):
+    with pytest.raises(ExclusionRefusal, match="exact-short-v2 tier"):
         read_exclusions(listed, corpus=UNBOUNDED)

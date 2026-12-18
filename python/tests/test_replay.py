@@ -184,6 +184,42 @@ def test_the_attestation_body_is_version_1_and_byte_identical_to_before_the_pair
     assert json.loads(body)["version"] == 1 and "pairs" not in json.loads(body)
 
 
+def test_short_whole_and_qualifying_embedded_targets_are_caught_with_length_floor():
+    """Positive & negative controls for the short-target tier in replay decontamination:
+    - a short replay row (< n words) matching a short target is a hit (not skipped as too_short);
+    - a qualifying short target (>= 3 words or >= 12 chars) embedded as one line inside a
+      multi-line diff is a hit;
+    - a sub-floor boilerplate line (< 3 words and < 12 chars) embedded in a multi-line row is
+      not a false positive."""
+    replay = {
+        "r_whole": "Thank you!",
+        "r_embedded_words": (
+            "diff --git a/auth.py b/auth.py\n+fix null pointer dereference\nreturn ok"
+        ),
+        "r_embedded_chars": "header line\nAUTHENTICATE_USER()\nfooter line with many words here",
+        "r_sub_floor": "a longer multi-line diff prompt here\nthank you\nfooter text follows",
+        "r_clean": LONG_B,
+    }
+    targets = {
+        "val": {
+            "v_long": LONG_A,
+            "v_tiny": "Thank you",
+            "v_short_words": "fix null pointer dereference",
+            "v_short_chars": "authenticate_user",
+        }
+    }
+    report = decontaminate(replay, targets)
+    assert report.hits == {"val": 3}
+    assert not report.clean
+    assert _pairs(report) == {
+        ("r_whole", "val", "v_tiny"),
+        ("r_embedded_words", "val", "v_short_words"),
+        ("r_embedded_chars", "val", "v_short_chars"),
+    }
+    assert all(p.shared == 0 and p.target_ngrams == 0 and p.containment == 1.0
+               for p in report.pairs)
+
+
 # --- prior_kl ---------------------------------------------------------------------------------
 
 

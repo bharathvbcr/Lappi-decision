@@ -41,6 +41,14 @@ def test_commitpackft_rows_feeding_a_trained_and_the_held_out_family_are_reporte
     assert all("identity_key" in kinds for kinds in overlap.values())
 
 
+def test_default_data_config_fails_split_status_on_task_holdout_content_overlap() -> None:
+    config = DataConfig()
+    assert config.refuse_task_holdout_content_overlap is True
+    report, _ = _split(small_corpus(24), config)
+    assert isinstance(report.status, Ran) and not report.status.passed
+    assert "task_holdout_content_disjoint" in report.status.detail
+
+
 def test_the_status_refuses_only_when_the_config_says_so() -> None:
     config = DataConfig.legacy_v5()
     corpus = small_corpus(24)

@@ -1473,6 +1473,7 @@ def write_shards(
     exclusions_sha256: str = "",
     contrast_rows: ContrastRows | None = None,
     purpose: str = "",
+    unscanned: bool = False,
 ) -> ShardHeader:
     """Tokenize a cleared corpus into a shard set and return its header.
 
@@ -1842,6 +1843,7 @@ def write_shards(
         prompt_format=PROMPT_FORMAT,
         # Empty for a training set, so every set written without a purpose is what it was.
         purpose=purpose,
+        unscanned=unscanned,
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -2139,6 +2141,7 @@ class ShardReader:
         expect_rev: str | None = None,
         allow_rev_mismatch: bool = False,
         admit_purpose: str | None = None,
+        allow_unscanned: bool = False,
     ) -> None:
         self.root = Path(root)
         self._config = config
@@ -2159,6 +2162,7 @@ class ShardReader:
             expect_rev=expect_rev,
             allow_rev_mismatch=allow_rev_mismatch,
             admit_purpose=admit_purpose,
+            allow_unscanned=allow_unscanned,
         )
         # After the rule-3 door, so a held-out set is refused as one whatever its format.
         self.header.require_prompt_format(where=str(self.root))

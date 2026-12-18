@@ -68,6 +68,9 @@ __all__ = [
 #: RSI's n and threshold.
 DEFAULT_N: Final[int] = 8
 DEFAULT_THRESHOLD: Final[float] = 0.5
+#: Minimum floor for line-embedded short-target matching (matches qd-prep::exact_short).
+EMBEDDED_MIN_WORDS: Final[int] = 3
+EMBEDDED_MIN_CHARS: Final[int] = 12
 ATTESTATION_VERSION: Final[int] = 1
 #: Bounds on what one decontamination compares, so a mis-pointed target cannot run for ever.
 MAX_ROWS_PER_SIDE: Final[int] = 2_000_000
@@ -125,6 +128,18 @@ def word_ngrams(text: str, n: int = DEFAULT_N) -> frozenset[bytes]:
     )
 
 
+def _normalised(text: str) -> str:
+    """Lower-cased ``\\w+`` words joined by one space (matches ``qd_prep::exact_short``)."""
+    return " ".join(re.findall(r"\w+", text.lower()))
+
+
+def _qualifies_for_embedded(norm: str) -> bool:
+    """Minimum length floor for line-embedded short-target matches."""
+    if not norm:
+        return False
+    return len(norm.split(" ")) >= EMBEDDED_MIN_WORDS or len(norm) >= EMBEDDED_MIN_CHARS
+
+
 def target_digest(texts: Mapping[str, str]) -> str:
     """One digest over a target set's ``(id, content)`` pairs, order-independent."""
     h = hashlib.sha256()
@@ -149,7 +164,7 @@ class DecontamPair:
 
     @property
     def containment(self) -> float:
-        return self.shared / self.target_ngrams
+        return 1.0 if self.target_ngrams == 0 else self.shared / self.target_ngrams
 
 
 @dataclass(frozen=True)
@@ -218,19 +233,27 @@ def decontaminate(
         raise ReplayRefusal(f"{len(replay)} replay rows exceeds {MAX_ROWS_PER_SIDE}")
     report_targets: dict[str, dict[str, Any]] = {}
     indexes: dict[str, tuple[dict[bytes, list[str]], dict[str, int]]] = {}
+    short_targets: dict[str, dict[str, list[str]]] = {}
     for name, rows in targets.items():
         if len(rows) > MAX_ROWS_PER_SIDE:
             raise ReplayRefusal(f"target {name!r}: {len(rows)} rows exceeds {MAX_ROWS_PER_SIDE}")
         index: dict[bytes, list[str]] = defaultdict(list)
         size: dict[str, int] = {}
+        short_by_text: dict[str, list[str]] = defaultdict(list)
         for tid, text in rows.items():
             grams = word_ngrams(text, n)
             if not grams:
+                norm = _normalised(text)
+                if norm:
+                    short_by_text[norm].append(tid)
                 continue
             size[tid] = len(grams)
             for g in grams:
                 index[g].append(tid)
+        for tids in short_by_text.values():
+            tids.sort()
         indexes[name] = (index, size)
+        short_targets[name] = dict(short_by_text)
         report_targets[name] = {
             "rows": len(rows),
             "rows_indexed": len(size),
@@ -243,28 +266,71 @@ def decontaminate(
     checked = too_short = 0
     for rid, text in sorted(replay.items()):
         grams = word_ngrams(text, n)
+        norm_whole = _normalised(text)
+        embedded_norms = {
+            ln
+            for line in text.splitlines()
+            if (ln := _normalised(line)) and _qualifies_for_embedded(ln)
+        }
         if not grams:
             too_short += 1
-            continue
-        checked += 1
+        else:
+            checked += 1
         for name, (index, size) in indexes.items():
-            counts = Counter(t for g in grams for t in index.get(g, ()))
-            best = max(((t, c / size[t]) for t, c in counts.items()), key=lambda z: z[1],
-                       default=None)
-            if best is not None and best[1] >= threshold:
+            best: tuple[str, float] | None = None
+            ngram_pairs: list[DecontamPair] = []
+            if grams:
+                counts = Counter(t for g in grams for t in index.get(g, ()))
+                best = max(
+                    ((t, c / size[t]) for t, c in counts.items()),
+                    key=lambda z: z[1],
+                    default=None,
+                )
+                if best is not None and best[1] >= threshold:
+                    # Every target row over the threshold, not only `best`: the same comparison
+                    # `best` was chosen by, so a row has pairs exactly when it is a hit.
+                    ngram_pairs = [
+                        DecontamPair(rid, name, t, c, size[t])
+                        for t, c in sorted(counts.items())
+                        if c / size[t] >= threshold
+                    ]
+                else:
+                    best = None
+            short_index = short_targets[name]
+            short_hits: set[str] = set()
+            if short_index:
+                if norm_whole in short_index:
+                    short_hits.update(short_index[norm_whole])
+                for ln in embedded_norms:
+                    if ln in short_index:
+                        short_hits.update(short_index[ln])
+            if ngram_pairs or short_hits:
                 hits[name] += 1
                 if len(examples) < MAX_HIT_EXAMPLES:
-                    examples.append(
-                        {"replay_row": rid, "target": name, "target_row": best[0],
-                         "containment": round(best[1], 4)}
-                    )
-                # Every target row over the threshold, not only `best`: the same comparison
-                # `best` was chosen by, so a row has pairs exactly when it is a hit.
-                pairs.extend(
-                    DecontamPair(rid, name, t, c, size[t])
-                    for t, c in sorted(counts.items())
-                    if c / size[t] >= threshold
-                )
+                    if best is not None:
+                        examples.append(
+                            {
+                                "replay_row": rid,
+                                "target": name,
+                                "target_row": best[0],
+                                "containment": round(best[1], 4),
+                            }
+                        )
+                    else:
+                        examples.append(
+                            {
+                                "replay_row": rid,
+                                "target": name,
+                                "target_row": min(short_hits),
+                                "containment": 1.0,
+                            }
+                        )
+                row_pairs = [
+                    *ngram_pairs,
+                    *(DecontamPair(rid, name, tid, 0, 0) for tid in sorted(short_hits)),
+                ]
+                row_pairs.sort(key=lambda p: p.target_row)
+                pairs.extend(row_pairs)
     return DecontamReport(
         n=n, threshold=threshold, replay_rows_total=len(replay), replay_rows_checked=checked,
         replay_rows_too_short=too_short, targets=report_targets, hits=hits,

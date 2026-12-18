@@ -21,11 +21,28 @@ use std::collections::BTreeMap;
 use crate::pyunicode;
 
 /// The rule's name, written into the containment attestation (`exact_short.rule`) and required
-/// by `qd_train.exclusions.read_exclusions`, so a list made without this tier is refused.
-pub const EXACT_SHORT_RULE: &str = "exact-short-v1: a source row whose whole template-stripped \
+/// by `qd_train.exclusions.read_exclusions`, so a list made without embedded short matching is
+/// refused.
+pub const EXACT_SHORT_RULE: &str = "exact-short-v2: a source row whose whole template-stripped \
     text, lower-cased and reduced to its \\w+ words joined by one space, equals a target of 1 to \
-    n-1 words is a hit (pairs carry shared=0 target_ngrams=0); a target equal to one line inside \
-    a longer row is an embedded match, reported by qd-train-data and never a hit";
+    n-1 words is a hit, or whose line equals a qualifying short target (>= 3 words or >= 12 \
+    normalised chars) is an embedded hit (pairs carry shared=0 target_ngrams=0)";
+
+/// Minimum word count for a short target to qualify for line-embedded matching.
+pub const EMBEDDED_MIN_WORDS: usize = 3;
+/// Minimum normalised character count for a short target to qualify for line-embedded matching.
+pub const EMBEDDED_MIN_CHARS: usize = 12;
+
+/// Whether a normalised short-target text meets the length floor for line-embedded matching
+/// (at least [`EMBEDDED_MIN_WORDS`] words or [`EMBEDDED_MIN_CHARS`] normalised characters),
+/// avoiding false positives on common one-word boilerplate lines.
+pub fn qualifies_for_embedded(norm: &str) -> bool {
+    if norm.is_empty() {
+        return false;
+    }
+    let words = norm.split(' ').filter(|w| !w.is_empty()).count();
+    words >= EMBEDDED_MIN_WORDS || norm.chars().count() >= EMBEDDED_MIN_CHARS
+}
 
 /// `text` lower-cased and reduced to its `\w+` words joined by one space.
 pub fn normalised(text: &str) -> String {
@@ -90,20 +107,37 @@ impl ShortTargets {
         self.by_text.get(&normalised(text)).map(Vec::as_slice)
     }
 
-    /// The normalised short targets that are a whole line (or the whole text) of `text`: what
-    /// the superseded per-line rule called a hit. Today only a residual count.
+    /// The qualifying normalised short targets (`qualifies_for_embedded`) that are a whole line
+    /// of `text`.
     pub fn embedded<'a>(&'a self, text: &str) -> Vec<&'a str> {
         let mut found: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
-        let mut probe = |segment: &str| {
-            if let Some((key, _)) = self.by_text.get_key_value(&normalised(segment)) {
+        for line in text.lines() {
+            let norm = normalised(line);
+            if qualifies_for_embedded(&norm)
+                && let Some((key, _)) = self.by_text.get_key_value(&norm)
+            {
                 found.insert(key.as_str());
             }
-        };
-        probe(text);
-        for line in text.lines() {
-            probe(line);
         }
         found.into_iter().collect()
+    }
+
+    /// All target row indices matched by `text` via whole-text equality or a qualifying
+    /// line-embedded match, sorted and deduplicated.
+    pub fn matching_rows(&self, text: &str) -> Vec<usize> {
+        let mut matched: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+        if let Some(rows) = self.whole(text) {
+            matched.extend(rows.iter().copied());
+        }
+        for line in text.lines() {
+            let norm = normalised(line);
+            if qualifies_for_embedded(&norm)
+                && let Some(rows) = self.by_text.get(&norm)
+            {
+                matched.extend(rows.iter().copied());
+            }
+        }
+        matched.into_iter().collect()
     }
 }
 
@@ -122,20 +156,41 @@ mod tests {
     }
 
     #[test]
-    fn whole_matches_only_the_whole_text_and_embedded_matches_a_line() {
+    fn whole_matches_only_the_whole_text_and_embedded_enforces_length_floor() {
         let targets = ShortTargets::build(
             [
                 (0, "Thank you!"),
-                (1, "a much longer target of many words here today"),
+                (1, "Set a timer for ten minutes"),
+                (2, "authenticate_user"),
+                (3, "a much longer target of many words here today"),
             ],
             8,
         );
-        assert_eq!(targets.distinct(), 1);
+        assert_eq!(targets.distinct(), 3);
+        // Sub-floor target ("thank you": 2 words, 9 chars) matches whole text only, not embedded.
         assert_eq!(targets.whole("thank  YOU"), Some(&[0][..]));
         assert_eq!(targets.whole("please thank you"), None);
-        let text = "a longer row\nthank you\nmore text";
-        assert_eq!(targets.whole(text), None);
-        assert_eq!(targets.embedded(text), vec!["thank you"]);
+        let sub_floor_embedded = "a longer row\nthank you\nmore text";
+        assert_eq!(targets.whole(sub_floor_embedded), None);
+        assert!(targets.embedded(sub_floor_embedded).is_empty());
+        assert!(targets.matching_rows(sub_floor_embedded).is_empty());
+
+        // Qualifying 3+ word target matches embedded line.
+        let qualifying_words = "diff --git a/x b/x\nSet a timer for TEN minutes!\n+return ok";
+        assert_eq!(targets.whole(qualifying_words), None);
+        assert_eq!(
+            targets.embedded(qualifying_words),
+            vec!["set a timer for ten minutes"]
+        );
+        assert_eq!(targets.matching_rows(qualifying_words), vec![1]);
+
+        // Qualifying 12+ char single-word target matches embedded line.
+        let qualifying_chars = "prefix line\nAUTHENTICATE_USER()\nsuffix line";
+        assert_eq!(
+            targets.embedded(qualifying_chars),
+            vec!["authenticate_user"]
+        );
+        assert_eq!(targets.matching_rows(qualifying_chars), vec![2]);
     }
 
     #[test]

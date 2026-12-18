@@ -38,7 +38,7 @@ use std::path::{Path, PathBuf};
 
 use qd_prep::blake2b::Keyed;
 use qd_prep::decisions::{Candidate, Gold, TargetSet};
-use qd_prep::exact_short::{ShortTargets, word_count};
+use qd_prep::exact_short::{ShortTargets, qualifies_for_embedded, word_count};
 use qd_prep::heldout::refuse_training_input;
 use qd_prep::pool;
 use serde::Deserialize;
@@ -389,14 +389,19 @@ fn tier_clinc_digest(
     ))
 }
 
-/// Target sets with at least one row of n or more words: the n-gram tier's. A set whose every row
-/// is shorter would fail qd-prep's positive control by design (nothing in it can ever match), so
-/// it is left to the exact tier and counted there.
+/// Target sets filtered to rows of n or more words: the n-gram tier's. Short rows are checked
+/// by `tier_exact_short` so the two tiers keep disjoint target scopes.
 fn ngram_targets(targets: &[TargetSet], n: usize) -> Vec<TargetSet> {
     targets
         .iter()
-        .filter(|(_, rows)| rows.iter().any(|(_, t)| word_count(t) >= n))
-        .cloned()
+        .filter_map(|(name, rows)| {
+            let long_rows: Vec<(String, String)> = rows
+                .iter()
+                .filter(|(_, t)| word_count(t) >= n)
+                .cloned()
+                .collect();
+            (!long_rows.is_empty()).then(|| (name.clone(), long_rows))
+        })
         .collect()
 }
 
@@ -641,18 +646,38 @@ fn tier_exact_short(
             Embedded::default(),
         );
     }
+    let missed_embedded: Vec<&&str> = planted
+        .iter()
+        .filter(|k| {
+            qualifies_for_embedded(k)
+                && short
+                    .embedded(&format!("prefix line\n{k}\nsuffix line"))
+                    .is_empty()
+        })
+        .take(SAMPLE_IDS)
+        .collect();
+    if !missed_embedded.is_empty() {
+        return (
+            Tier::not_run(
+                name,
+                format!(
+                    "positive control: planted embedded short targets were not matched, first {missed_embedded:?}"
+                ),
+            ),
+            Embedded::default(),
+        );
+    }
     let mut hit_ids = Vec::new();
-    let mut targets_hit: BTreeSet<&str> = BTreeSet::new();
     let mut embedded = Embedded::default();
     let mut embedded_targets: BTreeSet<&str> = BTreeSet::new();
     for e in examples {
         if short.whole(&e.text).is_some() {
             hit_ids.push(e.id.clone());
-            targets_hit.insert(&e.id);
             continue;
         }
         let inside = short.embedded(&e.text);
         if !inside.is_empty() {
+            hit_ids.push(e.id.clone());
             embedded.rows += 1;
             embedded_targets.extend(inside);
         }
@@ -664,10 +689,10 @@ fn tier_exact_short(
             hit_ids.len() as u64,
             hit_ids.clone(),
             format!(
-                "{} of {} train rows have a whole stripped text equal to a short target \
-                 (strip-v2 text, whole-text rule); positive control planted {} of {} distinct \
-                 short targets; residual, not hits: {} rows hold a short target ({} distinct) as \
-                 one line inside a longer text",
+                "{} of {} train rows match a short target (whole-text or qualifying embedded \
+                 line); positive control planted {} of {} distinct short targets; embedded hits: \
+                 {} rows hold a qualifying short target ({} distinct) as one line inside a longer \
+                 text",
                 hit_ids.len(),
                 examples.len(),
                 planted.len(),
@@ -805,7 +830,25 @@ pub fn check(inputs: &Inputs) -> Verdict {
 
     let parts: Vec<(&str, TriState)> = tiers.iter().map(|t| (t.name, t.state.clone())).collect();
     let mut overall = aggregate("qd-train-data", &parts);
-    if overall.is_pass() && coverage.unscanned > 0 {
+    let text_not_run: Vec<&str> = tiers
+        .iter()
+        .filter(|t| matches!(t.name, "ngram" | "exact_short") && !t.state.did_run())
+        .map(|t| t.name)
+        .collect();
+    let other_tiers_ran = tiers
+        .iter()
+        .filter(|t| !matches!(t.name, "ngram" | "exact_short"))
+        .all(|t| t.state.did_run());
+    if !text_not_run.is_empty()
+        && other_tiers_ran
+        && !matches!(overall, TriState::Ran { passed: false, .. })
+    {
+        overall = TriState::fail(format!(
+            "text containment tier(s) {:?} did not run ({text_why}); pass --examples for shard \
+             directories so text decontamination cannot be skipped",
+            text_not_run
+        ));
+    } else if overall.is_pass() && coverage.unscanned > 0 {
         overall = TriState::not_run(format!(
             "every tier ran clean, but {} of {} targets could not be scanned by any of them",
             coverage.unscanned, coverage.targets
@@ -866,8 +909,8 @@ pub fn summary_lines(v: &Verdict) -> Vec<String> {
         c.targets, c.target_sets, c.ngram_scannable, c.short, c.no_words, c.unscanned
     ));
     out.push(format!(
-        "residual (not hits): {} train rows hold a short target ({} distinct) as one line inside \
-         a longer text; the exact tier matches a row's whole stripped text only",
+        "embedded short hits: {} train rows hold a qualifying short target ({} distinct) as one \
+         line inside a longer text",
         c.short_embedded_rows, c.short_embedded_targets
     ));
     if let TriState::NotRun { reason } = &v.overall {
@@ -1010,12 +1053,10 @@ mod tests {
         assert_eq!(v.coverage.short_embedded_rows, 0);
     }
 
-    /// The owner's ruling of 2026-10-19 (`human-ruling-2026-10-19.md`, "Strip, whole-text
-    /// match"): a short target equal to one line inside a longer text is NOT a hit. It is a
-    /// counted residual in the coverage output. The per-line rule this replaces called it a hit
-    /// (the test that stood here planted exactly this text and expected `EXIT_FAILED`).
+    /// A qualifying short target (>= 3 words or >= 12 normalised chars) embedded as one line inside
+    /// a longer text is a hard failure in `tier_exact_short`.
     #[test]
-    fn a_short_target_inside_a_longer_text_is_a_counted_residual_not_a_hit() {
+    fn a_qualifying_short_target_inside_a_longer_text_is_a_hard_failure() {
         let dir = tmp("embedded");
         let ex = write_bare_examples(
             &dir,
@@ -1037,11 +1078,12 @@ mod tests {
         let v = check(&inputs(ex, write_targets(&dir)));
         assert_eq!(
             tier(&v, "exact_short").hits,
-            0,
+            1,
             "{:?}",
             tier(&v, "exact_short").state
         );
-        assert_eq!(v.exit_code(), 0, "{:?}", v.overall);
+        assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
+        assert_eq!(v.exit_code(), EXIT_FAILED, "{:?}", v.overall);
         assert_eq!(v.coverage.short_embedded_rows, 1);
         assert_eq!(v.coverage.short_embedded_targets, 1);
         let json = v.to_json();
@@ -1049,12 +1091,38 @@ mod tests {
         assert!(
             summary_lines(&v)
                 .iter()
-                .any(|l| l.contains("residual (not hits): 1 train rows"))
+                .any(|l| l.contains("embedded short hits: 1 train rows"))
         );
     }
 
     #[test]
-    fn a_shard_set_without_text_is_not_run_not_pass() {
+    fn a_sub_floor_short_target_embedded_as_a_line_does_not_false_positive() {
+        let dir = tmp("sub-floor-embedded");
+        let targets_path = dir.join("targets.jsonl");
+        let rows = [
+            json!({"id": "t-long", "text": LONG}),
+            json!({"id": "t-tiny", "text": "Thank you"}),
+        ];
+        let body: Vec<String> = rows.iter().map(Value::to_string).collect();
+        fs::write(&targets_path, body.join("\n") + "\n").expect("targets");
+
+        let ex = write_bare_examples(
+            &dir,
+            &[(
+                "r1",
+                "x/y",
+                "fam.a",
+                "a longer multi-line prompt\nthank you\nend of prompt",
+            )],
+        );
+        let v = check(&inputs(ex, targets_path));
+        assert_eq!(tier(&v, "exact_short").hits, 0);
+        assert_eq!(v.exit_code(), 0, "{:?}", v.overall);
+        assert_eq!(v.coverage.short_embedded_rows, 0);
+    }
+
+    #[test]
+    fn a_shard_set_without_text_fails_closed() {
         let dir = tmp("shards");
         let set = dir.join("shards").join("train");
         fs::create_dir_all(&set).expect("set");
@@ -1070,8 +1138,9 @@ mod tests {
         .expect("manifest");
         let v = check(&inputs(set, write_targets(&dir)));
         assert!(!v.overall.is_pass());
-        assert_eq!(v.exit_code(), EXIT_NOT_RUN, "{:?}", v.overall);
+        assert_eq!(v.exit_code(), EXIT_FAILED, "{:?}", v.overall);
         assert!(!tier(&v, "ngram").state.did_run());
+        assert!(!tier(&v, "exact_short").state.did_run());
         assert!(v.coverage.unscanned > 0);
     }
 

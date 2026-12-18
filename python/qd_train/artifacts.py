@@ -466,22 +466,27 @@ class ShardHeader:
     #: :func:`assert_shard_trainable` refuses a marked set unless the reader admits that
     #: purpose, and refuses an unmarked set to a reader that admits one.
     purpose: str = ""
+    #: True only when built with ``--allow-unscanned`` (no ``--exclude-identity-keys``).
+    #: Serialised and hashed only when True so existing headers verify identically; refused by
+    #: ``require_gate_population`` and ``assert_shard_trainable`` unless explicitly admitted.
+    unscanned: bool = False
 
     def require_gate_population(self, *, where: str) -> None:
-        """Refuse a set that is not a gate population: report-only, any span rule but
+        """Refuse a set that is not a gate population: report-only, unscanned, any span rule but
         refuse-any, or a set written for a purpose other than training. Every gate metric
         reads its val set through this."""
         if (
             self.report_only
+            or self.unscanned
             or self.span_collapse_policy not in ("", "refuse-any")
             or self.purpose
         ):
             raise ShardContractViolation(
                 f"{where}: this shard set is not a gate population (report_only="
-                f"{self.report_only}, span_collapse_policy="
+                f"{self.report_only}, unscanned={self.unscanned}, span_collapse_policy="
                 f"{self.span_collapse_policy or 'refuse-any'}, purpose="
                 f"{self.purpose or 'train'}). A gate scores the population it was measured "
-                "on; a report-only or purpose-marked set is read by its own scorer only."
+                "on; a report-only, unscanned or purpose-marked set is read by its own scorer only."
             )
 
     def require_prompt_format(self, *, where: str) -> None:
@@ -671,6 +676,7 @@ class ShardHeader:
             # Same contract, tagged and last: a training set (empty) hashes to nothing, so
             # every header written before the field still verifies.
             *((b"purpose:" + self.purpose.encode(),) if self.purpose else ()),
+            *((b"unscanned:true",) if self.unscanned else ()),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -707,6 +713,8 @@ class ShardHeader:
             out["code_fingerprint_version"] = self.code_fingerprint_version
         if self.purpose:
             out["purpose"] = self.purpose
+        if self.unscanned:
+            out["unscanned"] = True
         out["shard_hash"] = self.shard_hash()
         return out
 
@@ -715,6 +723,10 @@ class ShardHeader:
         if not isinstance(raw.get("report_only", False), bool):
             raise ShardContractViolation(
                 f"report_only is {raw['report_only']!r}; a header states it as a JSON boolean"
+            )
+        if not isinstance(raw.get("unscanned", False), bool):
+            raise ShardContractViolation(
+                f"unscanned is {raw['unscanned']!r}; a header states it as a JSON boolean"
             )
         prompt_format = raw.get("prompt_format", 1)
         if isinstance(prompt_format, bool) or not isinstance(prompt_format, int):
@@ -763,6 +775,7 @@ class ShardHeader:
             prompt_format=prompt_format,
             code_fingerprint_version=fp_version,
             purpose=purpose,
+            unscanned=raw.get("unscanned", False) is True,
         )
         if "shard_hash" in raw and raw["shard_hash"] != header.shard_hash():
             raise ShardContractViolation(
@@ -1395,6 +1408,7 @@ def assert_shard_trainable(
     expect_rev: str | None = None,
     allow_rev_mismatch: bool = False,
     admit_purpose: str | None = None,
+    allow_unscanned: bool = False,
 ) -> dict[str, TriState]:
     """Rule 3 at the shard boundary. Refuses a held-out split, loudly.
 
@@ -1468,6 +1482,11 @@ def assert_shard_trainable(
         raise ShardContractViolation(
             f"{path}: this reader admits only purpose {admit_purpose!r} sets, and this is a "
             "training set (no purpose); a purpose run does not read the training set"
+        )
+    if header.unscanned and not allow_unscanned:
+        raise ShardContractViolation(
+            f"{path}: this shard set is marked unscanned (built with --allow-unscanned without "
+            "--exclude-identity-keys). Training and release gates refuse unscanned shard sets."
         )
     return {
         "shard_purpose_admitted": Ran(
