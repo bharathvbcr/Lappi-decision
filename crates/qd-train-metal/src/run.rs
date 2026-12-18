@@ -303,7 +303,8 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         HostSpanHead::new(head).map_err(failed("the head"))?,
         a.span_weight,
     )
-    .map_err(failed("the objective"))?;
+    .map_err(failed("the objective"))?
+    .with_shard_digest(manifest_sha256.clone());
     let mut objective = match (answer_ids, &opened) {
         (Some(ids), Some(o)) => {
             // The tied embedding's 17 answer rows, read by name from the base the provider

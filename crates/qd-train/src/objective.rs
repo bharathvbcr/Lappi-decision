@@ -181,6 +181,7 @@ pub struct LetterSpanObjective<B, H: SpanHead> {
     host: HostSet<H>,
     span_weight: f64,
     planned: Option<Planned<H::Span>>,
+    shard_digest: Option<String>,
     _batch: PhantomData<fn(&B)>,
 }
 
@@ -203,8 +204,16 @@ where
             host: HostSet { head, d17: None },
             span_weight,
             planned: None,
+            shard_digest: None,
             _batch: PhantomData,
         })
+    }
+
+    /// Bind the backing shard set's content digest (e.g. manifest SHA-256 hex) into
+    /// checkpoints and constant-time resume verification.
+    pub fn with_shard_digest(mut self, digest: impl Into<String>) -> Self {
+        self.shard_digest = Some(digest.into());
+        self
     }
 
     /// Train the letter channel through D17 (see the module docs). The `letter` channel of the
@@ -244,6 +253,10 @@ where
 
     fn run_kind(&self) -> &'static str {
         "ft"
+    }
+
+    fn shard_digest(&self) -> Option<&str> {
+        self.shard_digest.as_deref()
     }
 
     fn plan(&mut self, batch: &B) -> Result<MicroBatchPlan, TrainError> {
