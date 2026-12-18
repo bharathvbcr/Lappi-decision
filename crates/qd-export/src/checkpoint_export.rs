@@ -9,12 +9,12 @@
 //! **The two layouts** ([`CheckpointLayout`], recognised in one place, [`CheckpointLayout::detect`]):
 //!
 //! * [`CheckpointLayout::Nested`], `ckpt-N/provider/provider/{adapters,moments}.safetensors`: what
-//!   ojas 83c1b003 (this workspace's pin) writes. `TapeStepProvider::save_state_with` writes into
+//!   ojas 83c1b003 (the pin before the public tree) writes. `TapeStepProvider::save_state_with` writes into
 //!   `dir.join("provider")` (ojas-model `qwen35/step_provider.rs:1445-1447`) and the loop hands it
 //!   `ckpt-N/provider` (ojas-train `lappi/trainer.rs:1377-1379`).
-//! * [`CheckpointLayout::Flat`], `ckpt-N/provider/{adapters,moments}.safetensors`: what a later ojas
-//!   writes (`save_state_with` writes into `dir` itself, ojas commit 55a86c12); the run that will be
-//!   exported is built against that tree.
+//! * [`CheckpointLayout::Flat`], `ckpt-N/provider/{adapters,moments}.safetensors`: what ojas from
+//!   55a86c12 writes (`save_state_with` writes into `dir` itself), and so what this workspace's pin,
+//!   the public ojas tree, writes.
 //!
 //! Both record `format` [`CHECKPOINT_FORMAT`] and adapter layout version 1, so no version field
 //! tells them apart: the directory does. Exactly one must be present, with exactly its two files
