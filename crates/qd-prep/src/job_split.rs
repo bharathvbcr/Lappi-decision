@@ -124,7 +124,10 @@ pub fn employer_bucket(salt: &str, employer: &str) -> u8 {
 pub fn load_freeze(path: &Path) -> Result<Freeze, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if v["format"].as_str() != Some("lappi-job-split-freeze.v1") {
+    if !matches!(
+        v["format"].as_str(),
+        Some("lappi-job-split-freeze.v1" | "lappi-job-split-freeze.v2")
+    ) {
         return Err(format!("{} is not the frozen job split", path.display()));
     }
     let salt = v["splits"]["salt"]
