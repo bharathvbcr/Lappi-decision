@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import Final
 
 from .config import DataConfig
-from .licences import admit_licence
+from .licences import admit_licence_for
 from .loaders import ClincRow, CsqaRow, MmluRow
 from .mixture import RowRefused, _request, _row, clinc_keys, refuse_benchmark_target_row
 from .render import DEFAULT_CAPS, DeterministicRng
@@ -181,7 +181,13 @@ def _require_key(value: str, *, reason_code: str, what: str) -> str:
 def rewrite_mmlu(raw: MmluRow, *, family_id: str, index: int, config: DataConfig) -> DataRow:
     """One MMLU question. The answer is the option text, never its letter."""
     source = source_by_id("cais/mmlu")
-    admit_licence(source.declared_licence, config=config.licence, source=source.source_id)
+    admit_licence_for(
+        source.declared_licence,
+        visibility=config.adapter_visibility,
+        config=config.licence,
+        source=source.source_id,
+        source_id=source.source_id,
+    )
     if family_id != MMLU_FAMILY:
         raise RowRefused(
             reason_code="unknown_family_for_source", expected=MMLU_FAMILY,
@@ -232,7 +238,13 @@ def rewrite_mmlu(raw: MmluRow, *, family_id: str, index: int, config: DataConfig
 def rewrite_csqa(raw: CsqaRow, *, family_id: str, index: int, config: DataConfig) -> DataRow:
     """One CommonsenseQA question. The unlabelled test split is refused, counted."""
     source = source_by_id("tau/commonsense_qa")
-    admit_licence(source.declared_licence, config=config.licence, source=source.source_id)
+    admit_licence_for(
+        source.declared_licence,
+        visibility=config.adapter_visibility,
+        config=config.licence,
+        source=source.source_id,
+        source_id=source.source_id,
+    )
     if family_id != CSQA_FAMILY:
         raise RowRefused(
             reason_code="unknown_family_for_source", expected=CSQA_FAMILY,
@@ -410,7 +422,13 @@ def rewrite_clinc_two_stage(
     split whichever CLINC family asks about it.
     """
     source = source_by_id("clinc/clinc_oos")
-    admit_licence(source.declared_licence, config=config.licence, source=source.source_id)
+    admit_licence_for(
+        source.declared_licence,
+        visibility=config.adapter_visibility,
+        config=config.licence,
+        source=source.source_id,
+        source_id=source.source_id,
+    )
     refuse_benchmark_target_row(source.source_id, raw.upstream_split, config=config)
     utterance = raw.utterance.strip()
     if not utterance:

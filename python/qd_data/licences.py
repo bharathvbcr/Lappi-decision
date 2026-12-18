@@ -149,11 +149,11 @@ LICENCE_POLICY: Final[dict[str, LicencePolicy]] = {
             ),
         ),
         _p(
-            "synthetic-by-rule", _A,
+            "synthetic-by-rule", _H, "synthetic-provenance",
             note=(
-                "rows written by rule by qd-prep synth (lappi/synth-*), from no person's data: "
-                "the human's 'Synthetic only' ruling (2026-10-06) for the caller families, and "
-                "the human's allowance of this licence id on 2026-10-08"
+                "rows written by rule by qd-prep synth (lappi/synth-*), from no person's data. "
+                "Requires explicit provenance admission (admitted_by_human or source opt-in in "
+                "admitted_sources_by_human) rather than global ALLOW."
             ),
         ),
         # -- copyleft / non-standard / absent: default-deny --------------
@@ -332,6 +332,7 @@ def admit_licence(
     *,
     config: LicenceConfig = DEFAULT_LICENCE_CONFIG,
     source: str = "<unnamed>",
+    source_id: str | None = None,
 ) -> LicencePolicy:
     """Return the policy for an admitted licence, or raise :class:`LicenceRefused`.
 
@@ -350,6 +351,12 @@ def admit_licence(
         )
     if config.admits(policy.licence_id):
         return policy
+    if (
+        policy.licence_id == "synthetic-by-rule"
+        and source_id is not None
+        and config.admits_source(source_id)
+    ):
+        return policy
     raise LicenceRefused(
         expected="a licence on the permissive allowlist", actual=policy.licence_id,
         detail=(
@@ -363,17 +370,21 @@ class AdapterVisibility(Enum):
     """Who may receive the adapter a pool trains: the second licence gate.
 
     The tier above answers "may this row be in *a* pool". Visibility answers "may it be in a pool
-    whose adapter is *published*". Share-alike and research-only rows are admissible for an
-    adapter that never leaves the owner (v2 plan ruling 7) and for no other.
+    whose adapter is *published*". Share-alike, public-restricted ``cc-by-4.0``, and research-only
+    rows are admissible for an adapter that never leaves the owner and for no other.
     """
 
     PUBLIC = "public"
     PRIVATE = "private"
 
 
-#: Share-alike licences. They stay in the global ALLOW tier (v1's pools read them); a public
-#: adapter is what they are scoped out of.
-PRIVATE_ONLY_LICENCES: Final[frozenset[str]] = frozenset({"cc-by-sa-3.0", "cc-by-sa-4.0"})
+#: Licences restricted to private adapters. They stay in the global ALLOW tier (v1/private pools
+#: read them); a public adapter is what they are scoped out of.
+PRIVATE_ONLY_LICENCES: Final[frozenset[str]] = frozenset({
+    "cc-by-4.0",
+    "cc-by-sa-3.0",
+    "cc-by-sa-4.0",
+})
 
 #: A licence id carrying this segment is a CC BY-SA licence (`pool_policy::SHARE_ALIKE_MARKER`).
 SHARE_ALIKE_MARKER: Final[str] = "by-sa"
@@ -386,10 +397,15 @@ RESEARCH_ONLY_MARKERS: Final[tuple[str, ...]] = ("research-only",)
 def private_only_reason(raw: str) -> str | None:
     """Why this licence may only reach a private adapter, or ``None`` when it may reach any."""
     # Read the way `qd_preflight::pool_policy` reads it: `_` and spaces are `-`, and the marker is
-    # a substring, so "CC BY-SA 4.0" and a future cc-by-sa-2.5 are scoped out with the listed ids.
+    # a substring, so "CC BY-SA 4.0", "CC BY 4.0" and a future cc-by-sa-2.5 are scoped out with
+    # the listed ids.
     key = normalise_licence(raw).replace("_", "-").replace(" ", "-")
-    if key in PRIVATE_ONLY_LICENCES or SHARE_ALIKE_MARKER in key:
+    if SHARE_ALIKE_MARKER in key:
         return f"{key!r} is share-alike: a published adapter would redistribute a derivative"
+    if key in PRIVATE_ONLY_LICENCES:
+        return (
+            f"{key!r} is visibility-restricted: not admitted for a public adapter"
+        )
     if any(marker in key for marker in RESEARCH_ONLY_MARKERS):
         return f"{key!r} is a research-only grant: a published adapter exceeds it"
     return None
@@ -399,8 +415,9 @@ def parse_visibility(raw: object) -> AdapterVisibility:
     """The manifest's ``adapter_visibility``. An absent field is ``PUBLIC``, never ``PRIVATE``.
 
     Public is the stricter reading: a manifest that forgot the field is refused for a
-    share-alike row, where the opposite default would let that row reach a published adapter. An
-    unrecognised value is an error: guessing is how a typo becomes ``private``.
+    share-alike or visibility-restricted row, where the opposite default would let that row reach
+    a published adapter. An unrecognised value is an error: guessing is how a typo becomes
+    ``private``.
     """
     if raw is None:
         return AdapterVisibility.PUBLIC
@@ -419,15 +436,17 @@ def admit_licence_for(
     visibility: AdapterVisibility,
     config: LicenceConfig = DEFAULT_LICENCE_CONFIG,
     source: str = "<unnamed>",
+    source_id: str | None = None,
 ) -> LicencePolicy:
     """:func:`admit_licence`, then the visibility gate. It narrows only: it never admits more."""
-    policy = admit_licence(raw, config=config, source=source)
+    policy = admit_licence(raw, config=config, source=source, source_id=source_id)
     if visibility is AdapterVisibility.PUBLIC:
         reason = private_only_reason(policy.licence_id)
         if reason is not None:
             raise LicenceRefused(
                 expected=(
-                    "a licence a public adapter may carry (not share-alike, not research-only)"
+                    "a licence a public adapter may carry "
+                    "(not share-alike, not cc-by-4.0, not research-only)"
                 ),
                 actual=policy.licence_id,
                 detail=f"{source}: {reason}; this pool's adapter_visibility is public",

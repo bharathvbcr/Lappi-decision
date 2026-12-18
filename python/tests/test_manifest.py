@@ -10,6 +10,7 @@ experiment. Both directions are tested.
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -64,17 +65,30 @@ def test_the_hash_does_not_depend_on_wall_clock_or_host() -> None:
 @pytest.mark.parametrize(
     "mutate",
     [
-        pytest.param(lambda: DataConfig(seed=1), id="seed"),
-        pytest.param(lambda: DataConfig(train_fraction=0.8), id="train_fraction"),
-        pytest.param(lambda: DataConfig(dedupe_threshold=0.7), id="dedupe_threshold"),
-        pytest.param(lambda: DataConfig(shingle_size=3), id="shingle_size"),
+        pytest.param(lambda: dataclasses.replace(DataConfig.legacy_v5(), seed=1), id="seed"),
         pytest.param(
-            lambda: DataConfig(held_out_families=("code.change_scope", "intent.in_scope")),
+            lambda: dataclasses.replace(DataConfig.legacy_v5(), train_fraction=0.8),
+            id="train_fraction",
+        ),
+        pytest.param(
+            lambda: dataclasses.replace(DataConfig.legacy_v5(), dedupe_threshold=0.7),
+            id="dedupe_threshold",
+        ),
+        pytest.param(
+            lambda: dataclasses.replace(DataConfig.legacy_v5(), shingle_size=3),
+            id="shingle_size",
+        ),
+        pytest.param(
+            lambda: dataclasses.replace(
+                DataConfig.legacy_v5(),
+                held_out_families=("code.change_scope", "intent.in_scope"),
+            ),
             id="held_out_families",
         ),
         pytest.param(
-            lambda: DataConfig(
-                licence=LicenceConfig(admitted_by_human={"mpl-2.0": "counsel signed off"})
+            lambda: dataclasses.replace(
+                DataConfig.legacy_v5(),
+                licence=LicenceConfig(admitted_by_human={"mpl-2.0": "counsel signed off"}),
             ),
             id="licence_override",
         ),

@@ -167,9 +167,21 @@ fn a_research_only_row_and_a_vani_agreed_row_each_refuse_a_public_release() {
 
 #[test]
 fn a_public_release_with_no_restricted_row_passes() {
-    let train = manifest(Some("public"), vec![entry("r0", "s", "mit"), entry("r1", "t", "cc-by-4.0")]);
+    let train = manifest(Some("public"), vec![entry("r0", "s", "mit"), entry("r1", "t", "apache-2.0")]);
     let line = line_for(&train, None);
     assert!(line.starts_with("Pass adapter_visibility"), "{line:?}");
+}
+
+#[test]
+fn a_public_release_trained_on_cc_by_4_is_refused_and_private_passes() {
+    let pub_train = manifest(Some("public"), vec![entry("r0", "t", "cc-by-4.0")]);
+    let pub_line = line_for(&pub_train, None);
+    assert!(pub_line.starts_with("Fail adapter_visibility"), "{pub_line:?}");
+    assert!(pub_line.contains("r0"), "the refusal names the row: {pub_line:?}");
+
+    let priv_train = manifest(Some("private"), vec![entry("r0", "t", "cc-by-4.0")]);
+    let priv_line = line_for(&priv_train, Some("private"));
+    assert!(priv_line.starts_with("Pass adapter_visibility"), "{priv_line:?}");
 }
 
 #[test]

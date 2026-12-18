@@ -45,6 +45,8 @@ def test_exactly_these_sources_are_admitted_unattended() -> None:
     # bharathvbcr/own-repositories: the human's own repositories (decided 2026-09-28,
     # docs/train-plan-2026-09-28.md), registered for v5's own-prose noul route
     # (campaign/v5-preregistered.DRAFT.json data.sources[3]).
+    # Note: synthetic-by-rule sources (lappi/synth-*) require explicit provenance admission
+    # and are no longer admitted unattended.
     assert {s.source_id for s in admitted_sources()} == {
         "bigcode/commitpackft", "clinc/clinc_oos", "rajpurkar/squad_v2",
         "qd-mutate/commitpackft", "cais/mmlu", "tau/commonsense_qa",
@@ -55,18 +57,11 @@ def test_exactly_these_sources_are_admitted_unattended() -> None:
         "Mapika/decider/teacher_data",
         # The share-alike pool sources that are not opt-in (ARC is; see qd_data.sources).
         "google/boolq", "tals/vitaminc",
-        # The v6 decision sources (registered 2026-10-08 with the human's rulings that day on
-        # oanc, odc-by-1.0 and synthetic-by-rule). A pool of theirs still loads only once an
-        # allocation has been applied to it (qd_data.decisions.load_decision_pool).
+        # The v6 decision sources (registered 2026-10-08).
         "nyu-mll/multi_nli", "allenai/scirepeval", "code-search-net/code_search_net",
         "nvidia/When2Call", "Team-ACE/ToolACE",
-        "lappi/synth-email", "lappi/synth-jarvis", "lappi/synth-tools",
-        # The caller families (2026-10-12): DevType's route by rule, GitPulse's commit type from
-        # the human's own commit history.
-        "lappi/synth-route", "lappi/own-commits",
-        # Vani's job-posting triage (career.jd_*), by rule: the owner-approved synthetic
-        # generator, registered with no pool built or trained.
-        "lappi/synth-career",
+        # GitPulse's commit type from the human's own commit history.
+        "lappi/own-commits",
     }
 
 
@@ -293,9 +288,9 @@ def test_holding_out_a_family_that_would_never_load_is_refused() -> None:
         for f in TASK_FAMILIES.values()
         if f.source_id not in {s.source_id for s in admitted_sources()}
     ]
-    # ARC is registered for the general-decision pool and is opt-in (share-alike), so under
-    # the default config its family is exactly the case: registered, never loaded.
-    assert unloadable == ["arc.science"]
+    # ARC (share-alike opt-in) and synthetic-by-rule families are registered but not admitted
+    # unattended.
+    assert "arc.science" in unloadable
     with pytest.raises(ValueError, match="not otherwise admitted"):
         DataConfig(held_out_families=("code.commit_intent", "arc.science"))
     with pytest.raises(ValueError, match="not registered task families"):
@@ -316,19 +311,28 @@ def test_a_duplicate_holdout_is_refused() -> None:
 
 def test_a_holdout_that_leaves_nothing_to_train_on_is_refused() -> None:
     """Built from one source's families. Holding out two CLINC families still leaves
-    every other source to train on, so this must construct. Named rather than counted:
-    the two-stage CLINC design adds families to the source (``qd_data.general``)."""
+    every other source to train on under legacy_v5, so this must construct."""
+    import dataclasses
+
     only_clinc = {
         f.family_id for f in TASK_FAMILIES.values() if f.source_id == "clinc/clinc_oos"
     }
     held = ("intent.classification", "intent.in_scope")
     assert set(held) <= only_clinc and len(held) == N_HELD_OUT_FAMILIES
-    DataConfig(held_out_families=held)
+    dataclasses.replace(DataConfig.legacy_v5(), held_out_families=held)
 
 
 def test_training_families_are_the_admitted_ones_minus_the_holdout() -> None:
     config = DataConfig()
-    admitted = {f.family_id for f in admitted_task_families(config.licence)}
+    admitted = {
+        f.family_id
+        for f in admitted_task_families(
+            config.licence,
+            visibility=config.adapter_visibility,
+            allowed_domains=config.allowed_domains,
+            allowed_provenances=config.allowed_provenances,
+        )
+    }
     assert set(config.training_families) == admitted - set(config.held_out_families)
     assert all(not config.is_held_out_family(f) for f in config.training_families)
 

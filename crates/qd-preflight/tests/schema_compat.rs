@@ -355,3 +355,183 @@ fn a_missing_interpreter_fails_rather_than_skipping() {
         "an unavailable interpreter must fail the suite, never skip it into a green run"
     );
 }
+
+fn python_eval_json(py: &Path, body: &str) -> serde_json::Value {
+    let root = repo_root();
+    let code = format!(
+        "import sys, json\nsys.path.insert(0, {:?})\n{body}\n",
+        root.join("python").to_string_lossy()
+    );
+    let mut cmd = Command::new(py);
+    cmd.arg("-c").arg(code);
+    let out = output_bounded(&mut cmd, PYTHON_TIMEOUT)
+        .unwrap_or_else(|e| panic!("could not run {}: {e}", py.display()));
+    if !out.status.success() {
+        panic!(
+            "python parity snippet failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!(
+            "python emitted non-JSON ({e}): {:?}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })
+}
+
+#[test]
+fn rust_and_python_agree_on_every_licence_visibility_classification() {
+    use qd_preflight::pool_policy::{is_private_only_licence, is_synthetic_by_rule_licence};
+
+    let py = require_python();
+    let data = python_eval_json(
+        &py,
+        r#"
+from qd_data.licences import LICENCE_POLICY, private_only_reason
+probe = sorted(set(LICENCE_POLICY.keys()) | {
+    "CC BY 4.0",
+    "CC_BY_4.0",
+    "CC BY-SA 4.0",
+    "cc_by_sa_3.0",
+    "CC BY 4.0 research only",
+    "synthetic-by-rule",
+    "SYNTHETIC_BY_RULE",
+    "mit",
+    "apache-2.0",
+    "bsd-3-clause",
+})
+out = [
+    {
+        "licence": lic,
+        "private_only": private_only_reason(lic) is not None,
+        "synthetic_by_rule": lic.strip().lower().replace("_", "-").replace(" ", "-") == "synthetic-by-rule",
+    }
+    for lic in probe
+]
+print(json.dumps(out))
+"#,
+    );
+    let rows = data.as_array().expect("json array");
+    assert!(!rows.is_empty());
+    for row in rows {
+        let lic = row["licence"].as_str().expect("licence string");
+        let py_priv = row["private_only"].as_bool().expect("bool");
+        let py_synth = row["synthetic_by_rule"].as_bool().expect("bool");
+        assert_eq!(
+            is_private_only_licence(lic),
+            py_priv,
+            "Rust/Python private-only visibility mismatch for licence {lic:?}"
+        );
+        assert_eq!(
+            is_synthetic_by_rule_licence(lic),
+            py_synth,
+            "Rust/Python synthetic-by-rule mismatch for licence {lic:?}"
+        );
+    }
+}
+
+#[test]
+fn rust_and_python_agree_on_every_domain_provenance_and_registered_source() {
+    use qd_preflight::pool_policy::{
+        DEFAULT_ALLOWED_DOMAINS, DEFAULT_ALLOWED_PROVENANCES, KNOWN_DOMAINS, KNOWN_PROVENANCES,
+        is_disallowed_domain, is_disallowed_provenance, is_known_domain, is_known_provenance,
+    };
+
+    let py = require_python();
+    let data = python_eval_json(
+        &py,
+        r#"
+from qd_data.sources import (
+    PR_AUDIT_ALLOWED_DOMAINS,
+    PR_AUDIT_ALLOWED_PROVENANCES,
+    SOURCES,
+    SourceDomain,
+    SourceProvenance,
+)
+print(json.dumps({
+    "domains": sorted(d.value for d in SourceDomain),
+    "default_domains": sorted(d.value for d in PR_AUDIT_ALLOWED_DOMAINS),
+    "provenances": sorted(p.value for p in SourceProvenance),
+    "default_provenances": sorted(p.value for p in PR_AUDIT_ALLOWED_PROVENANCES),
+    "sources": [
+        {
+            "source_id": s.source_id,
+            "domain": s.domain.value,
+            "provenance": s.provenance.value,
+            "domain_allowed_default": s.domain in PR_AUDIT_ALLOWED_DOMAINS,
+            "provenance_allowed_default": s.provenance in PR_AUDIT_ALLOWED_PROVENANCES,
+        }
+        for s in SOURCES.values()
+    ],
+}))
+"#,
+    );
+
+    let mut rs_domains: Vec<&str> = KNOWN_DOMAINS.to_vec();
+    rs_domains.sort_unstable();
+    let py_domains: Vec<&str> = data["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(rs_domains, py_domains, "KNOWN_DOMAINS drift");
+
+    let mut rs_def_domains: Vec<&str> = DEFAULT_ALLOWED_DOMAINS.to_vec();
+    rs_def_domains.sort_unstable();
+    let py_def_domains: Vec<&str> = data["default_domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(rs_def_domains, py_def_domains, "DEFAULT_ALLOWED_DOMAINS drift");
+
+    let mut rs_provs: Vec<&str> = KNOWN_PROVENANCES.to_vec();
+    rs_provs.sort_unstable();
+    let py_provs: Vec<&str> = data["provenances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(rs_provs, py_provs, "KNOWN_PROVENANCES drift");
+
+    let mut rs_def_provs: Vec<&str> = DEFAULT_ALLOWED_PROVENANCES.to_vec();
+    rs_def_provs.sort_unstable();
+    let py_def_provs: Vec<&str> = data["default_provenances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rs_def_provs, py_def_provs,
+        "DEFAULT_ALLOWED_PROVENANCES drift"
+    );
+
+    for src in data["sources"].as_array().unwrap() {
+        let sid = src["source_id"].as_str().unwrap();
+        let dom = src["domain"].as_str().unwrap();
+        let prov = src["provenance"].as_str().unwrap();
+        let py_dom_ok = src["domain_allowed_default"].as_bool().unwrap();
+        let py_prov_ok = src["provenance_allowed_default"].as_bool().unwrap();
+        assert!(is_known_domain(dom), "{sid}: unknown domain {dom:?}");
+        assert!(
+            is_known_provenance(prov),
+            "{sid}: unknown provenance {prov:?}"
+        );
+        assert_eq!(
+            !is_disallowed_domain(dom),
+            py_dom_ok,
+            "{sid}: domain default mismatch for {dom:?}"
+        );
+        assert_eq!(
+            !is_disallowed_provenance(prov),
+            py_prov_ok,
+            "{sid}: provenance default mismatch for {prov:?}"
+        );
+    }
+}

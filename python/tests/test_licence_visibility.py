@@ -64,10 +64,36 @@ def test_a_research_only_licence_is_not_admitted_privately_without_the_human_cal
         )
 
 
-@pytest.mark.parametrize("licence", ["mit", "apache-2.0", "cc-by-4.0", "synthetic-by-rule"])
+@pytest.mark.parametrize("licence", ["mit", "apache-2.0"])
 def test_other_allow_licences_are_unaffected_by_visibility(licence: str) -> None:
     for visibility in AdapterVisibility:
         assert admit_licence_for(licence, visibility=visibility).licence_id == licence
+
+
+def test_cc_by_4_is_refused_for_public_and_admitted_for_private() -> None:
+    with pytest.raises(LicenceRefused, match=r"cc-by-4\.0"):
+        admit_licence_for("cc-by-4.0", visibility=AdapterVisibility.PUBLIC)
+    admitted = admit_licence_for("cc-by-4.0", visibility=AdapterVisibility.PRIVATE)
+    assert admitted.licence_id == "cc-by-4.0"
+
+
+def test_synthetic_by_rule_requires_explicit_provenance_admission() -> None:
+    for visibility in AdapterVisibility:
+        with pytest.raises(LicenceRefused, match="synthetic-by-rule"):
+            admit_licence_for("synthetic-by-rule", visibility=visibility)
+    opted_in = LicenceConfig(
+        admitted_sources_by_human={"lappi/synth-tools": "approved for private eval"}
+    )
+    assert (
+        admit_licence_for(
+            "synthetic-by-rule",
+            visibility=AdapterVisibility.PRIVATE,
+            config=opted_in,
+            source="lappi/synth-tools",
+            source_id="lappi/synth-tools",
+        ).licence_id
+        == "synthetic-by-rule"
+    )
 
 
 def test_a_missing_visibility_is_public_never_private() -> None:

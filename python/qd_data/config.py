@@ -19,8 +19,17 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
-from .licences import DEFAULT_LICENCE_CONFIG, LicenceConfig
-from .sources import TASK_FAMILIES, admitted_task_families
+from .licences import DEFAULT_LICENCE_CONFIG, AdapterVisibility, LicenceConfig
+from .sources import (
+    ALL_SOURCE_DOMAINS,
+    ALL_SOURCE_PROVENANCES,
+    PR_AUDIT_ALLOWED_DOMAINS,
+    PR_AUDIT_ALLOWED_PROVENANCES,
+    TASK_FAMILIES,
+    SourceDomain,
+    SourceProvenance,
+    admitted_task_families,
+)
 
 __all__ = [
     "DEDUPE_KEEP_LEXICAL",
@@ -28,6 +37,7 @@ __all__ = [
     "DEDUPE_KEEP_SPLIT_PRIORITY",
     "DEFAULT_HELD_OUT_FAMILIES",
     "DEFAULT_MAX_CANDIDATE_PAIRS",
+    "LEGACY_HELD_OUT_FAMILIES",
     "N_HELD_OUT_FAMILIES",
     "POOL_MAX_CANDIDATE_PAIRS",
     "SPLITS",
@@ -86,14 +96,13 @@ POOL_MAX_CANDIDATE_PAIRS: Final[int] = 12_500_000
 #: The plan fixes the count at two.
 N_HELD_OUT_FAMILIES: Final[int] = 2
 
-#: Both are ``choice`` families whose *source* still contributes another family to
-#: training. That is deliberate: the holdout then tests generalisation to an unseen
-#: **question shape** rather than to an unseen corpus, which is what
-#: ``docs/schema-api.md`` is asking for when it says the held-out families must go
-#: to ``noul``. Holding out the only ``score`` family or the only ``span`` family
-#: instead would mean the model never saw that slot type at all, and its abstention
-#: would prove nothing about the question.
-DEFAULT_HELD_OUT_FAMILIES: Final[tuple[str, ...]] = ("code.language_id", "qa.answerability")
+#: Default PR-audit held-out families: both are code-audit families from an admitted
+#: public-safe source, leaving other code-audit families to train on.
+DEFAULT_HELD_OUT_FAMILIES: Final[tuple[str, ...]] = ("code.language_id", "code.change_scope")
+
+#: Legacy v5/v6 multi-domain held-out families (used by :meth:`DataConfig.legacy_v5` and
+#: private multi-domain pools that explicitly opt in to non-audit domains).
+LEGACY_HELD_OUT_FAMILIES: Final[tuple[str, ...]] = ("code.language_id", "qa.answerability")
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,6 +111,16 @@ class DataConfig:
 
     seed: int = 20260919
     licence: LicenceConfig = DEFAULT_LICENCE_CONFIG
+    #: Who may receive an adapter trained on this pool. Fail closed: ``PUBLIC`` by default,
+    #: blocking share-alike, public-restricted ``cc-by-4.0``, and research-only licences.
+    adapter_visibility: AdapterVisibility = AdapterVisibility.PUBLIC
+    #: Task domains admitted by default for this build. Defaults to PR audit (``CODE_AUDIT``
+    #: only); non-audit sources require an explicit human opt-in in ``admitted_sources_by_human``
+    #: or an explicit caller override.
+    allowed_domains: frozenset[SourceDomain] = PR_AUDIT_ALLOWED_DOMAINS
+    #: Provenance categories admitted by default for this build. Excludes rule-synthetic and
+    #: unverified LLM-synthetic sources without explicit human opt-in.
+    allowed_provenances: frozenset[SourceProvenance] = PR_AUDIT_ALLOWED_PROVENANCES
     held_out_families: tuple[str, ...] = DEFAULT_HELD_OUT_FAMILIES
     #: Filesystem roots that a training process must never read.
     held_out_roots: tuple[Path, ...] = (Path("data/heldout"),)
@@ -163,6 +182,31 @@ class DataConfig:
     def __post_init__(self) -> None:
         if not isinstance(self.seed, int) or isinstance(self.seed, bool):
             raise TypeError(f"seed must be int, got {type(self.seed).__name__}")
+        if not isinstance(self.adapter_visibility, AdapterVisibility):
+            raise TypeError(
+                "adapter_visibility must be AdapterVisibility, got "
+                f"{type(self.adapter_visibility).__name__}"
+            )
+        if not isinstance(self.allowed_domains, frozenset) or not all(
+            isinstance(d, SourceDomain) for d in self.allowed_domains
+        ):
+            raise TypeError(
+                "allowed_domains must be frozenset[SourceDomain], got "
+                f"{type(self.allowed_domains).__name__}"
+            )
+        if not self.allowed_domains:
+            raise ValueError("allowed_domains is empty: at least one domain must be admitted")
+        if not isinstance(self.allowed_provenances, frozenset) or not all(
+            isinstance(p, SourceProvenance) for p in self.allowed_provenances
+        ):
+            raise TypeError(
+                "allowed_provenances must be frozenset[SourceProvenance], got "
+                f"{type(self.allowed_provenances).__name__}"
+            )
+        if not self.allowed_provenances:
+            raise ValueError(
+                "allowed_provenances is empty: at least one provenance must be admitted"
+            )
 
         fams = tuple(self.held_out_families)
         if len(fams) != N_HELD_OUT_FAMILIES:
@@ -181,14 +225,23 @@ class DataConfig:
             )
 
         # The check this module exists for.
-        admitted = {f.family_id for f in admitted_task_families(self.licence)}
+        admitted = {
+            f.family_id
+            for f in admitted_task_families(
+                self.licence,
+                visibility=self.adapter_visibility,
+                allowed_domains=self.allowed_domains,
+                allowed_provenances=self.allowed_provenances,
+            )
+        }
         never_admitted = [f for f in fams if f not in admitted]
         if never_admitted:
             raise ValueError(
                 f"held-out families {never_admitted} are not otherwise admitted, so holding "
-                "them out tests nothing: their source is refused at load anyway (licence or "
-                "reachability). A holdout must name a family that would otherwise have been "
-                "trained on. Admitted families are: " + ", ".join(sorted(admitted))
+                "them out tests nothing: their source is refused at load anyway (licence, "
+                "visibility, domain, provenance, or reachability). A holdout must name a family "
+                "that would otherwise have been trained on. Admitted families are: "
+                + ", ".join(sorted(admitted))
             )
 
         remaining = admitted - set(fams)
@@ -249,7 +302,15 @@ class DataConfig:
     @property
     def training_families(self) -> tuple[str, ...]:
         """Admitted families minus the holdout: exactly what may enter a shard."""
-        admitted = {f.family_id for f in admitted_task_families(self.licence)}
+        admitted = {
+            f.family_id
+            for f in admitted_task_families(
+                self.licence,
+                visibility=self.adapter_visibility,
+                allowed_domains=self.allowed_domains,
+                allowed_provenances=self.allowed_provenances,
+            )
+        }
         return tuple(sorted(admitted - set(self.held_out_families)))
 
     def is_held_out_family(self, family_id: str) -> bool:
@@ -302,10 +363,34 @@ class DataConfig:
         )
 
     @classmethod
+    def pr_audit(
+        cls,
+        *,
+        adapter_visibility: AdapterVisibility = AdapterVisibility.PUBLIC,
+        licence: LicenceConfig = DEFAULT_LICENCE_CONFIG,
+        seed: int = 20260919,
+    ) -> DataConfig:
+        """Default PR-audit training configuration: code-audit domain only, verified
+        non-synthetic provenances only, and public visibility unless overridden."""
+        return cls(
+            seed=seed,
+            licence=licence,
+            adapter_visibility=adapter_visibility,
+            allowed_domains=PR_AUDIT_ALLOWED_DOMAINS,
+            allowed_provenances=PR_AUDIT_ALLOWED_PROVENANCES,
+            held_out_families=DEFAULT_HELD_OUT_FAMILIES,
+        )
+
+    @classmethod
     def legacy_v5(cls) -> DataConfig:
         """v5's data rules, by name. **Only for a caller that must reproduce or verify an
         already-pinned v5 artifact** (a v5 shard set's manifest, a v5 attestation, v5's suites),
         and each such caller says so where it calls this. These rules let MMLU and CLINC test
         items into training rows (v5r), so nothing new is built under them: ``DataConfig()`` is
         v6 (human ruling 2026-10-17, mistakes M6/M7/M8)."""
-        return cls().with_rules(v6=False)
+        return cls(
+            adapter_visibility=AdapterVisibility.PRIVATE,
+            allowed_domains=ALL_SOURCE_DOMAINS,
+            allowed_provenances=ALL_SOURCE_PROVENANCES,
+            held_out_families=LEGACY_HELD_OUT_FAMILIES,
+        ).with_rules(v6=False)

@@ -81,7 +81,10 @@ def test_every_decision_family_is_a_choice_family_of_a_registered_pinned_source(
             "cc-by-4.0", "apache-2.0", "mit", "cc-by-sa-3.0", "cc-by-sa-4.0",
             "oanc", "odc-by-1.0", "synthetic-by-rule", "owner-granted",
         }
-        assert source.licence_policy.tier is LicenceTier.ALLOW
+        if source.licence_policy.licence_id == "synthetic-by-rule":
+            assert source.licence_policy.tier is LicenceTier.NEEDS_HUMAN_CALL
+        else:
+            assert source.licence_policy.tier is LicenceTier.ALLOW
 
 
 def _arc_row(i: int) -> TypedDecisionRow:
@@ -104,9 +107,17 @@ def test_arc_pool_rows_are_admitted_only_through_the_pool_config() -> None:
         ARC: DECISION_POOL_OPT_INS[ARC]
     }
     assert DataConfig().licence.admitted_sources_by_human == {}, "the default is untouched"
-    # The licence and the candidate bound are all it changes.
+    # The licence, candidate bound, visibility, domain, and provenance gates are all it changes.
+    from qd_data.licences import AdapterVisibility
+    from qd_data.sources import PR_AUDIT_ALLOWED_DOMAINS, PR_AUDIT_ALLOWED_PROVENANCES
+
     assert dataclasses.replace(
-        config, licence=DataConfig().licence, max_candidate_pairs=DEFAULT_MAX_CANDIDATE_PAIRS
+        config,
+        licence=DataConfig().licence,
+        max_candidate_pairs=DEFAULT_MAX_CANDIDATE_PAIRS,
+        adapter_visibility=AdapterVisibility.PUBLIC,
+        allowed_domains=PR_AUDIT_ALLOWED_DOMAINS,
+        allowed_provenances=PR_AUDIT_ALLOWED_PROVENANCES,
     ) == DataConfig()
     mixture = build_mixture(rows, config=config, families=["arc.science"])
     assert sorted(r.row_id for r in mixture.rows) == [

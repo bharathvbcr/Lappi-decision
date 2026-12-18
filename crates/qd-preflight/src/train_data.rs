@@ -47,8 +47,10 @@ use serde_json::{Value, json};
 pub use crate::tristate::{TriState, aggregate};
 
 use crate::pool_policy::{
-    J5_AGREED_ROWS_SHA256, RunTarget, STOPPED_EXCEPTIONS, VaniRow, check_cloud_train_rows,
-    check_run_target, is_exact_vani_agreed, is_vani_agreed, merge_targets,
+    J5_AGREED_ROWS_SHA256, RunTarget, STOPPED_EXCEPTIONS, VaniRow, Visibility,
+    check_cloud_train_rows, check_run_target, is_disallowed_domain, is_disallowed_provenance,
+    is_exact_vani_agreed, is_known_domain, is_known_provenance, is_private_only_licence,
+    is_synthetic_by_rule_licence, is_vani_agreed, merge_targets, parse_visibility,
 };
 
 /// The exit code of a verdict that found a benchmark target in the train set.
@@ -201,6 +203,9 @@ struct Entry {
     id: String,
     source_id: String,
     family_id: String,
+    licence_id: Option<String>,
+    domain: Option<String>,
+    provenance: Option<String>,
     /// The row is a `vani-agreed` row ([`is_vani_agreed`]).
     vani_agreed: bool,
     /// Every field of it that names `vani-agreed` names exactly that, no sub-source
@@ -218,6 +223,10 @@ struct ManifestEntry {
     source: Option<String>,
     #[serde(default)]
     licence_id: Option<String>,
+    #[serde(default)]
+    domain: Option<String>,
+    #[serde(default)]
+    provenance: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -228,6 +237,17 @@ struct Manifest {
     /// Where the run this manifest feeds trains, when the manifest says (`"mac"` or `"cloud"`).
     #[serde(default)]
     run_target: Option<String>,
+    #[serde(default)]
+    adapter_visibility: Option<Value>,
+    #[serde(default)]
+    admitted_sources_by_human: BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct ManifestMeta {
+    run_target: Option<String>,
+    adapter_visibility: Option<Value>,
+    admitted_sources_by_human: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -240,7 +260,7 @@ struct Header {
 fn read_manifest(
     set: &Path,
     explicit: Option<&Path>,
-) -> Result<(Vec<Entry>, Option<String>), String> {
+) -> Result<(Vec<Entry>, ManifestMeta), String> {
     let header_path = set.join("header.json");
     let header: Header = read_json(&header_path)?;
     let manifest_path = match explicit {
@@ -274,7 +294,11 @@ fn read_manifest(
             manifest.entries.len()
         ));
     }
-    let run_target = manifest.run_target;
+    let meta = ManifestMeta {
+        run_target: manifest.run_target,
+        adapter_visibility: manifest.adapter_visibility,
+        admitted_sources_by_human: manifest.admitted_sources_by_human,
+    };
     let entries = manifest
         .entries
         .into_iter()
@@ -290,9 +314,12 @@ fn read_manifest(
             id: e.row_id,
             source_id: e.source_id,
             family_id: e.family_id,
+            licence_id: e.licence_id,
+            domain: e.domain,
+            provenance: e.provenance,
         })
         .collect();
-    Ok((entries, run_target))
+    Ok((entries, meta))
 }
 
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T, String> {
@@ -680,6 +707,174 @@ fn tier_exact_short(
     )
 }
 
+/// Enforce domain and synthetic-provenance gates over manifest entries. Fails closed (`NotRun`)
+/// when any entry lacks `domain` or `provenance`, and `FAILED` when any entry has a disallowed
+/// domain, disallowed/unverified synthetic provenance, or `synthetic-by-rule` licence without an
+/// explicit non-empty entry in `admitted_sources_by_human`.
+fn tier_domain_provenance(
+    entries: Option<&[Entry]>,
+    why: &str,
+    admitted_sources: &BTreeMap<String, String>,
+) -> Tier {
+    let name = "domain_provenance";
+    let Some(entries) = entries else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let mut bad_domain: Vec<String> = Vec::new();
+    let mut bad_provenance: Vec<String> = Vec::new();
+    let mut missing_meta: Vec<String> = Vec::new();
+
+    for e in entries {
+        let dom = e.domain.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let prov = e
+            .provenance
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (dom, prov) {
+            (Some(d), Some(p)) => {
+                let opted_in = admitted_sources
+                    .get(&e.source_id)
+                    .is_some_and(|r| !r.trim().is_empty());
+                if !is_known_domain(d) || (is_disallowed_domain(d) && !opted_in) {
+                    bad_domain.push(e.id.clone());
+                }
+                let synthetic_licence = e
+                    .licence_id
+                    .as_deref()
+                    .is_some_and(is_synthetic_by_rule_licence);
+                if !is_known_provenance(p)
+                    || ((is_disallowed_provenance(p) || synthetic_licence) && !opted_in)
+                {
+                    bad_provenance.push(e.id.clone());
+                }
+            }
+            _ => missing_meta.push(e.id.clone()),
+        }
+    }
+
+    if !bad_domain.is_empty() || !bad_provenance.is_empty() {
+        let mut combined = bad_domain.clone();
+        for id in &bad_provenance {
+            if !combined.contains(id) {
+                combined.push(id.clone());
+            }
+        }
+        return Tier::ran(
+            name,
+            combined.len() as u64,
+            combined,
+            format!(
+                "{} rows with disallowed domain, {} rows with disallowed/unverified synthetic provenance (of {} manifest entries)",
+                bad_domain.len(),
+                bad_provenance.len(),
+                entries.len()
+            ),
+        );
+    }
+
+    if !missing_meta.is_empty() {
+        let sample: Vec<&str> = missing_meta
+            .iter()
+            .take(SAMPLE_IDS)
+            .map(String::as_str)
+            .collect();
+        return Tier::not_run(
+            name,
+            format!(
+                "{} of {} manifest entries are missing required domain or provenance metadata (fail-closed), first {sample:?}",
+                missing_meta.len(),
+                entries.len()
+            ),
+        );
+    }
+
+    Tier::ran(
+        name,
+        0,
+        Vec::new(),
+        format!(
+            "all {} manifest entries satisfy domain and provenance gates",
+            entries.len()
+        ),
+    )
+}
+
+/// Enforce adapter visibility (`public` vs `private`) over manifest entries. Absent
+/// `adapter_visibility` is read as `public`; an unrecognized value is `NotRun`. Public pools
+/// refuse share-alike (BY-SA), `cc-by-4.0`, research-only, and `vani-agreed` rows.
+fn tier_adapter_visibility(
+    entries: Option<&[Entry]>,
+    why: &str,
+    visibility_raw: Option<&Value>,
+) -> Tier {
+    let name = "adapter_visibility";
+    let Some(entries) = entries else {
+        return Tier::not_run(name, why.to_owned());
+    };
+    let visibility = match parse_visibility(visibility_raw) {
+        Ok(v) => v,
+        Err(e) => return Tier::not_run(name, format!("the train manifest's adapter_visibility: {e}")),
+    };
+    if visibility == Visibility::Private {
+        return Tier::ran(
+            name,
+            0,
+            Vec::new(),
+            format!("adapter_visibility is private ({} entries)", entries.len()),
+        );
+    }
+    let mut restricted: Vec<String> = Vec::new();
+    let mut missing_licence: Vec<String> = Vec::new();
+    for e in entries {
+        let licence = e
+            .licence_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if e.vani_agreed || licence.is_some_and(is_private_only_licence) {
+            restricted.push(e.id.clone());
+        } else if licence.is_none() {
+            missing_licence.push(e.id.clone());
+        }
+    }
+    if !restricted.is_empty() {
+        return Tier::ran(
+            name,
+            restricted.len() as u64,
+            restricted,
+            format!(
+                "adapter_visibility is public (or absent, read as public) and {} entries carry private-only licences (BY-SA, CC-BY-4.0, research-only) or vani-agreed rows",
+                entries.len()
+            ),
+        );
+    }
+    if !missing_licence.is_empty() {
+        let sample: Vec<&str> = missing_licence
+            .iter()
+            .take(SAMPLE_IDS)
+            .map(String::as_str)
+            .collect();
+        return Tier::not_run(
+            name,
+            format!(
+                "{} of {} manifest entries are missing licence_id for public visibility check (fail-closed), first {sample:?}",
+                missing_licence.len(),
+                entries.len()
+            ),
+        );
+    }
+    Tier::ran(
+        name,
+        0,
+        Vec::new(),
+        format!(
+            "adapter_visibility is public and all {} manifest entries have public-safe licences",
+            entries.len()
+        ),
+    )
+}
+
 /// Run every tier and combine them. Inputs that cannot be read make every tier that needs them
 /// `NOT_RUN` with the reason; a target set that cannot be read makes the whole verdict `NOT_RUN`.
 pub fn check(inputs: &Inputs) -> Verdict {
@@ -705,7 +900,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     let is_dir = inputs.train.is_dir();
     let mut entries: Option<Vec<Entry>> = None;
     let mut entries_why = String::new();
-    let mut manifest_target: Option<String> = None;
+    let mut manifest_meta = ManifestMeta::default();
     let mut examples: Option<Vec<pool::ExampleText>> = None;
     let mut text_why = String::new();
     let examples_path = if is_dir {
@@ -726,9 +921,9 @@ pub fn check(inputs: &Inputs) -> Verdict {
     }
     if is_dir {
         match read_manifest(&inputs.train, inputs.manifest.as_deref()) {
-            Ok((e, declared)) => {
+            Ok((e, meta)) => {
                 entries = Some(e);
-                manifest_target = declared;
+                manifest_meta = meta;
             }
             Err(reason) => entries_why = format!("cannot read the train manifest: {reason}"),
         }
@@ -741,6 +936,9 @@ pub fn check(inputs: &Inputs) -> Verdict {
                     id: r.id.clone(),
                     source_id: r.source_id.clone(),
                     family_id: r.family_id.clone(),
+                    licence_id: None,
+                    domain: None,
+                    provenance: None,
                 })
                 .collect(),
         );
@@ -765,7 +963,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     // Under the exception the target the manifest declares is the export manifest's, not a train
     // manifest's: the export manifest is no shard set's manifest and has no snapshot hash.
     if let Some(Ok(m)) = exception.as_ref().map(|e| &e.manifest) {
-        manifest_target = m
+        manifest_meta.run_target = m
             .get("run_target")
             .and_then(Value::as_str)
             .map(str::to_owned);
@@ -774,9 +972,21 @@ pub fn check(inputs: &Inputs) -> Verdict {
         entries.as_deref(),
         &entries_why,
         inputs.run_target.clone(),
-        manifest_target.as_deref(),
+        manifest_meta.run_target.as_deref(),
         exception.as_ref(),
     ));
+    if is_dir {
+        tiers.push(tier_domain_provenance(
+            entries.as_deref(),
+            &entries_why,
+            &manifest_meta.admitted_sources_by_human,
+        ));
+        tiers.push(tier_adapter_visibility(
+            entries.as_deref(),
+            &entries_why,
+            manifest_meta.adapter_visibility.as_ref(),
+        ));
+    }
 
     let exact_ran = tiers[3].state.did_run();
     let mut coverage = Coverage {
@@ -1135,5 +1345,187 @@ mod tests {
             clinc_digest(" set a timer ").expect("digest"),
             "eb804189f137d467"
         );
+    }
+
+    fn shard_set_with_manifest(tag: &str, manifest: Value) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = tmp(tag);
+        let set = dir.join("shards").join("train");
+        fs::create_dir_all(&set).expect("set");
+        fs::write(set.join("header.json"), r#"{"data_snapshot_hash": "abc"}"#).expect("header");
+        let pool_dir = dir.join("data").join("pool");
+        fs::create_dir_all(&pool_dir).expect("pool");
+        fs::write(pool_dir.join("train.json"), manifest.to_string()).expect("manifest");
+        let ex = write_examples(
+            &dir,
+            &[(
+                "r1",
+                "bigcode/the-stack-smol",
+                "code.language_id",
+                "nothing like any benchmark item in here at all",
+            )],
+        );
+        let targets = write_targets(&dir);
+        (set, ex, targets)
+    }
+
+    #[test]
+    fn a_clean_pr_audit_manifest_passes_domain_provenance_and_visibility_tiers() {
+        let (set, ex, targets) = shard_set_with_manifest(
+            "pr-audit-clean",
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "public",
+                "entries": [{
+                    "row_id": "r1",
+                    "source_id": "bigcode/the-stack-smol",
+                    "family_id": "code.language_id",
+                    "licence_id": "mit",
+                    "domain": "code_audit",
+                    "provenance": "human_curated"
+                }]
+            }),
+        );
+        let mut inp = inputs(set, targets);
+        inp.examples = Some(ex);
+        let v = check(&inp);
+        assert!(v.overall.is_pass(), "{:?}", v.overall);
+        assert!(tier(&v, "domain_provenance").state.is_pass());
+        assert!(tier(&v, "adapter_visibility").state.is_pass());
+    }
+
+    #[test]
+    fn a_manifest_with_disallowed_domain_fails_domain_provenance_tier() {
+        let (set, ex, targets) = shard_set_with_manifest(
+            "bad-domain",
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "public",
+                "entries": [{
+                    "row_id": "r-chat",
+                    "source_id": "OpenAssistant/oasst1",
+                    "family_id": "chat.general",
+                    "licence_id": "apache-2.0",
+                    "domain": "general_chat",
+                    "provenance": "human_curated"
+                }]
+            }),
+        );
+        let mut inp = inputs(set, targets);
+        inp.examples = Some(ex);
+        let v = check(&inp);
+        assert_eq!(v.exit_code(), EXIT_FAILED);
+        assert_eq!(tier(&v, "domain_provenance").hits, 1);
+        assert_eq!(
+            tier(&v, "domain_provenance").sample_ids,
+            vec!["r-chat".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_manifest_with_unverified_synthetic_provenance_fails_without_opt_in() {
+        let (set, ex, targets) = shard_set_with_manifest(
+            "bad-prov",
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "public",
+                "entries": [{
+                    "row_id": "r-synth",
+                    "source_id": "lappi/synth-tools",
+                    "family_id": "tool.argument_validity",
+                    "licence_id": "synthetic-by-rule",
+                    "domain": "code_audit",
+                    "provenance": "rule_synthetic"
+                }]
+            }),
+        );
+        let mut inp = inputs(set, targets);
+        inp.examples = Some(ex);
+        let v = check(&inp);
+        assert_eq!(v.exit_code(), EXIT_FAILED);
+        assert_eq!(tier(&v, "domain_provenance").hits, 1);
+    }
+
+    #[test]
+    fn a_manifest_missing_domain_or_provenance_fails_closed_as_not_run() {
+        let (set, ex, targets) = shard_set_with_manifest(
+            "missing-meta",
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "public",
+                "entries": [{
+                    "row_id": "r-legacy",
+                    "source_id": "bigcode/the-stack-smol",
+                    "family_id": "code.language_id",
+                    "licence_id": "mit"
+                }]
+            }),
+        );
+        let mut inp = inputs(set, targets);
+        inp.examples = Some(ex);
+        let v = check(&inp);
+        assert_eq!(v.exit_code(), EXIT_NOT_RUN);
+        assert!(!tier(&v, "domain_provenance").state.did_run());
+    }
+
+    #[test]
+    fn a_public_manifest_with_cc_by_4_fails_adapter_visibility_tier() {
+        let (set, ex, targets) = shard_set_with_manifest(
+            "public-cc-by-4",
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "public",
+                "entries": [{
+                    "row_id": "r-cc",
+                    "source_id": "allenai/sciq",
+                    "family_id": "code.language_id",
+                    "licence_id": "cc-by-4.0",
+                    "domain": "code_audit",
+                    "provenance": "human_curated"
+                }]
+            }),
+        );
+        let mut inp = inputs(set, targets);
+        inp.examples = Some(ex);
+        let v = check(&inp);
+        assert_eq!(v.exit_code(), EXIT_FAILED);
+        assert_eq!(tier(&v, "adapter_visibility").hits, 1);
+        assert_eq!(
+            tier(&v, "adapter_visibility").sample_ids,
+            vec!["r-cc".to_owned()]
+        );
+    }
+
+    #[test]
+    fn a_private_opted_in_manifest_with_synthetic_and_cc_by_4_passes() {
+        let (set, ex, targets) = shard_set_with_manifest(
+            "private-opt-in",
+            json!({
+                "data_snapshot_hash": "abc",
+                "n_rows": 1,
+                "adapter_visibility": "private",
+                "admitted_sources_by_human": {
+                    "lappi/synth-tools": "approved for private internal evaluation"
+                },
+                "entries": [{
+                    "row_id": "r-opt",
+                    "source_id": "lappi/synth-tools",
+                    "family_id": "tool.argument_validity",
+                    "licence_id": "synthetic-by-rule",
+                    "domain": "tool_calling",
+                    "provenance": "rule_synthetic"
+                }]
+            }),
+        );
+        let mut inp = inputs(set, targets);
+        inp.examples = Some(ex);
+        let v = check(&inp);
+        assert!(v.overall.is_pass(), "{:?}", v.overall);
+        assert!(tier(&v, "domain_provenance").state.is_pass());
+        assert!(tier(&v, "adapter_visibility").state.is_pass());
     }
 }

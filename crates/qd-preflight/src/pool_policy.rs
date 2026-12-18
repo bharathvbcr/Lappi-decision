@@ -64,8 +64,51 @@ pub const SAMPLE_IDS: usize = 8;
 
 /// A licence id carrying this (after `_` and space become `-`) is a CC BY-SA licence.
 const SHARE_ALIKE_MARKER: &str = "by-sa";
+/// A licence id equal to this (after `_` and space become `-`) is CC BY 4.0 (private-only).
+const CC_BY_4_MARKER: &str = "cc-by-4.0";
 /// A licence id carrying this is a research-only grant (`qd_data.licences.RESEARCH_ONLY_MARKERS`).
 const RESEARCH_ONLY_MARKER: &str = "research-only";
+/// A licence id equal to this requires explicit synthetic provenance admission.
+const SYNTHETIC_BY_RULE_MARKER: &str = "synthetic-by-rule";
+
+/// Canonical `SourceDomain` values mirrored from `qd_data.sources.SourceDomain`.
+pub const KNOWN_DOMAINS: [&str; 9] = [
+    "code_audit",
+    "general_chat",
+    "knowledge_qa",
+    "intent_routing",
+    "structured_decision",
+    "nli_verification",
+    "tool_calling",
+    "retrieval",
+    "caller_app",
+];
+
+/// Domains admitted by default for PR/code-audit training without explicit human opt-in.
+pub const DEFAULT_ALLOWED_DOMAINS: [&str; 1] = ["code_audit"];
+
+/// Canonical `SourceProvenance` values mirrored from `qd_data.sources.SourceProvenance`.
+pub const KNOWN_PROVENANCES: [&str; 6] = [
+    "human_curated",
+    "owner_authored",
+    "verified_mutation",
+    "rule_synthetic",
+    "llm_synthetic_verified",
+    "llm_synthetic_unverified",
+];
+
+/// Provenance categories admitted by default without explicit human opt-in.
+pub const DEFAULT_ALLOWED_PROVENANCES: [&str; 3] = [
+    "human_curated",
+    "owner_authored",
+    "verified_mutation",
+];
+
+/// Synthetic provenance categories that are never admitted without explicit human opt-in.
+pub const UNVERIFIED_SYNTHETIC_PROVENANCES: [&str; 2] = [
+    "rule_synthetic",
+    "llm_synthetic_unverified",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visibility {
@@ -205,8 +248,45 @@ pub fn is_share_alike(licence_id: &str) -> bool {
     licence_key(licence_id).contains(SHARE_ALIKE_MARKER)
 }
 
+pub fn is_cc_by_4(licence_id: &str) -> bool {
+    licence_key(licence_id) == CC_BY_4_MARKER
+}
+
 pub fn is_research_only(licence_id: &str) -> bool {
     licence_key(licence_id).contains(RESEARCH_ONLY_MARKER)
+}
+
+/// True when a licence id is private-only (refused for public adapters).
+pub fn is_private_only_licence(licence_id: &str) -> bool {
+    is_share_alike(licence_id) || is_cc_by_4(licence_id) || is_research_only(licence_id)
+}
+
+/// True when a licence id is `synthetic-by-rule`, which requires explicit provenance admission.
+pub fn is_synthetic_by_rule_licence(licence_id: &str) -> bool {
+    licence_key(licence_id) == SYNTHETIC_BY_RULE_MARKER
+}
+
+pub fn is_known_domain(domain: &str) -> bool {
+    KNOWN_DOMAINS.contains(&domain.trim())
+}
+
+pub fn is_known_provenance(provenance: &str) -> bool {
+    KNOWN_PROVENANCES.contains(&provenance.trim())
+}
+
+/// True when a domain is outside the default PR/code-audit allowed domains.
+pub fn is_disallowed_domain(domain: &str) -> bool {
+    !DEFAULT_ALLOWED_DOMAINS.contains(&domain.trim())
+}
+
+/// True when a provenance is outside the default allowed provenances (including unknown values).
+pub fn is_disallowed_provenance(provenance: &str) -> bool {
+    !DEFAULT_ALLOWED_PROVENANCES.contains(&provenance.trim())
+}
+
+/// True when a provenance is an unverified synthetic category.
+pub fn is_unverified_synthetic_provenance(provenance: &str) -> bool {
+    UNVERIFIED_SYNTHETIC_PROVENANCES.contains(&provenance.trim())
 }
 
 /// A source id (or `source`, or licence id) that names the real-Vani row source: the agreed
@@ -250,26 +330,36 @@ impl Tally {
     }
 }
 
-/// What a pool holds that a public adapter or a cloud run may not.
+/// What a pool holds that a public adapter, PR-audit default, or cloud run may not.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Findings {
     pub rows: u64,
     pub share_alike: Tally,
+    pub cc_by_4: Tally,
     pub research_only: Tally,
     pub vani_agreed: Tally,
+    pub disallowed_domain: Tally,
+    pub disallowed_provenance: Tally,
+    pub missing_metadata: Tally,
 }
 
 impl Findings {
     /// True when a public adapter may not be trained on this pool.
     pub fn restricted_for_public(&self) -> bool {
-        self.share_alike.count + self.research_only.count + self.vani_agreed.count > 0
+        self.share_alike.count
+            + self.cc_by_4.count
+            + self.research_only.count
+            + self.vani_agreed.count
+            > 0
     }
 
     fn describe(&self) -> String {
         format!(
-            "{} share-alike (BY-SA) {:?}, {} research-only {:?}, {} vani-agreed {:?}, of {} rows",
+            "{} share-alike (BY-SA) {:?}, {} cc-by-4.0 {:?}, {} research-only {:?}, {} vani-agreed {:?}, of {} rows",
             self.share_alike.count,
             self.share_alike.sample,
+            self.cc_by_4.count,
+            self.cc_by_4.sample,
             self.research_only.count,
             self.research_only.sample,
             self.vani_agreed.count,
@@ -283,10 +373,19 @@ fn str_field<'a>(entry: &'a Value, key: &str) -> Option<&'a str> {
     entry.get(key).and_then(Value::as_str)
 }
 
-/// Scan a train manifest (`Manifest.to_json()`): every entry's `source_id`, `source` and
-/// `licence_id`, and the `licence_histogram` keys with a non-zero count. A manifest with no
-/// `entries` array, no entry, or an entry that is not an object with a string `licence_id` and
-/// `source_id` cannot be scanned and is refused: a row the scan skipped is a row it did not clear.
+fn source_opted_in(doc: &Value, source_id: &str) -> bool {
+    doc.get("admitted_sources_by_human")
+        .and_then(Value::as_object)
+        .and_then(|map| map.get(source_id))
+        .and_then(Value::as_str)
+        .is_some_and(|ruling| !ruling.trim().is_empty())
+}
+
+/// Scan a train manifest (`Manifest.to_json()`): every entry's `source_id`, `source`, `licence_id`,
+/// `domain`, and `provenance`, plus the `licence_histogram` keys with a non-zero count. A manifest
+/// with no `entries` array, no entry, or an entry that is not an object with a string `licence_id`
+/// and `source_id` cannot be scanned and is refused: a row the scan skipped is a row it did not
+/// clear.
 pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
     let entries = doc
         .get("entries")
@@ -313,12 +412,36 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
         if is_share_alike(licence) {
             found.share_alike.add(&id);
         }
+        if is_cc_by_4(licence) {
+            found.cc_by_4.add(&id);
+        }
         if is_research_only(licence) {
             found.research_only.add(&id);
         }
         let named_source = str_field(entry, "source");
         if is_vani_agreed(source) || is_vani_agreed(licence) || named_source.is_some_and(is_vani_agreed) {
             found.vani_agreed.add(&id);
+        }
+        let domain = str_field(entry, "domain").map(str::trim).filter(|s| !s.is_empty());
+        let provenance = str_field(entry, "provenance")
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        match (domain, provenance) {
+            (Some(dom), Some(prov)) => {
+                let opted_in = source_opted_in(doc, source);
+                if !is_known_domain(dom) || (is_disallowed_domain(dom) && !opted_in) {
+                    found.disallowed_domain.add(&id);
+                }
+                if !is_known_provenance(prov)
+                    || ((is_disallowed_provenance(prov) || is_synthetic_by_rule_licence(licence))
+                        && !opted_in)
+                {
+                    found.disallowed_provenance.add(&id);
+                }
+            }
+            _ => {
+                found.missing_metadata.add(&id);
+            }
         }
     }
     // The histogram is the manifest's own account of what it holds; a licence it counts that the
@@ -331,6 +454,9 @@ pub fn scan_manifest(doc: &Value) -> Result<Findings, PolicyError> {
             }
             if is_share_alike(licence) && found.share_alike.count == 0 {
                 found.share_alike.add(&format!("licence_histogram[{licence}]"));
+            }
+            if is_cc_by_4(licence) && found.cc_by_4.count == 0 {
+                found.cc_by_4.add(&format!("licence_histogram[{licence}]"));
             }
             if is_research_only(licence) && found.research_only.count == 0 {
                 found.research_only.add(&format!("licence_histogram[{licence}]"));
@@ -353,7 +479,7 @@ pub fn check_visibility(findings: &Findings, visibility: Visibility) -> Result<S
             findings.describe()
         )),
         Visibility::Public => Ok(format!(
-            "adapter_visibility is public and the pool holds no BY-SA, research-only or vani-agreed row ({} rows)",
+            "adapter_visibility is public and the pool holds no BY-SA, CC-BY-4.0, research-only or vani-agreed row ({} rows)",
             findings.rows
         )),
     }
