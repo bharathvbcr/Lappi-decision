@@ -1,0 +1,85 @@
+{
+  "schema": "qd-career-slot-contracts.v1",
+  "default_contract": "v1-4slot",
+  "contracts": [
+    {
+      "contract_id": "v1-4slot",
+      "fixture_version": 2,
+      "fixture_file": "career-jd-triage-fixture.json",
+      "fixture_sha256": "0cf04ad791d67fb04bf4e1c5be9b3206f61cf356dddf0a3054c9a8b5a13be47d",
+      "slots": [
+        {
+          "family": "career.jd_role_fit",
+          "slot": "role_fit",
+          "option_count": 5,
+          "probe_rows": 6,
+          "requires_prompt_hash": true
+        },
+        {
+          "family": "career.jd_sponsorship",
+          "slot": "sponsorship",
+          "option_count": 4,
+          "probe_rows": 5,
+          "requires_prompt_hash": false
+        },
+        {
+          "family": "career.jd_work_mode",
+          "slot": "work_mode",
+          "option_count": 4,
+          "probe_rows": 5,
+          "requires_prompt_hash": false
+        },
+        {
+          "family": "career.jd_seniority",
+          "slot": "seniority",
+          "option_count": 5,
+          "probe_rows": 6,
+          "requires_prompt_hash": false
+        }
+      ]
+    },
+    {
+      "contract_id": "v2-5slot",
+      "fixture_version": 3,
+      "fixture_file": "career-jd-triage-fixture-v3.json",
+      "fixture_sha256": "620c68db5e700a76b4400d14833a964dc97f1ff8d6879ee2fd9245dbf935b5d4",
+      "slots": [
+        {
+          "family": "career.jd_role_fit",
+          "slot": "role_fit",
+          "option_count": 5,
+          "probe_rows": 6,
+          "requires_prompt_hash": true
+        },
+        {
+          "family": "career.jd_sponsorship",
+          "slot": "sponsorship",
+          "option_count": 4,
+          "probe_rows": 5,
+          "requires_prompt_hash": false
+        },
+        {
+          "family": "career.jd_work_mode",
+          "slot": "work_mode",
+          "option_count": 4,
+          "probe_rows": 5,
+          "requires_prompt_hash": false
+        },
+        {
+          "family": "career.jd_seniority",
+          "slot": "seniority",
+          "option_count": 5,
+          "probe_rows": 6,
+          "requires_prompt_hash": false
+        },
+        {
+          "family": "career.jd_domain_fit",
+          "slot": "domain_fit",
+          "option_count": 4,
+          "probe_rows": 5,
+          "requires_prompt_hash": true
+        }
+      ]
+    }
+  ]
+}

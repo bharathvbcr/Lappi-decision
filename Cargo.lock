@@ -838,6 +838,7 @@ dependencies = [
  "libloading",
  "qd-export",
  "qd-prep",
+ "qd-runtime",
  "qd-train",
  "serde",
  "serde_json",

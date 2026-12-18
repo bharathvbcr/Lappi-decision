@@ -159,12 +159,47 @@ RUN_TARGET: Final[str] = f"cloud-train-rows:{EXCEPTION_ID}"
 ROWS_SCOPES: Final[tuple[str, ...]] = ("train", "synthetic-only", "parity-floor", "gate-rows")
 #: The scopes whose rows must all be synthetic (none opens a pool file on the Mac).
 SYNTHETIC_SCOPES: Final[tuple[str, ...]] = ("synthetic-only", "parity-floor", "gate-rows")
-SLOTS: Final[tuple[str, ...]] = (
-    "career.jd_role_fit",
-    "career.jd_sponsorship",
-    "career.jd_work_mode",
-    "career.jd_seniority",
-)
+SLOT_CONTRACTS_REL: Final[str] = "fixtures/caller/career-jd-slot-contracts.json"
+SLOT_CONTRACTS_SCHEMA: Final[str] = "qd-career-slot-contracts.v1"
+
+
+@dataclasses.dataclass(frozen=True)
+class SlotContract:
+    contract_id: str
+    fixture_version: int
+    fixture_file: str
+    fixture_sha256: str
+    families: tuple[str, ...]
+    probe_slots: tuple[str, ...]
+    probe_slot_rows: tuple[int, ...]
+
+
+def _load_slot_contracts() -> tuple[dict[str, SlotContract], SlotContract]:
+    raw = json.loads((REPO / SLOT_CONTRACTS_REL).read_text(encoding="utf-8"))
+    if raw.get("schema") != SLOT_CONTRACTS_SCHEMA:
+        raise ValueError(f"{SLOT_CONTRACTS_REL}: unexpected schema {raw.get('schema')!r}")
+    contracts: dict[str, SlotContract] = {}
+    for entry in raw["contracts"]:
+        slots = entry["slots"]
+        c = SlotContract(
+            contract_id=entry["contract_id"],
+            fixture_version=int(entry["fixture_version"]),
+            fixture_file=entry["fixture_file"],
+            fixture_sha256=entry["fixture_sha256"],
+            families=tuple(s["family"] for s in slots),
+            probe_slots=tuple(s["slot"] for s in slots),
+            probe_slot_rows=tuple(int(s["probe_rows"]) for s in slots),
+        )
+        contracts[c.contract_id] = c
+    default_id = raw["default_contract"]
+    return contracts, contracts[default_id]
+
+
+SLOT_CONTRACTS: Final[Mapping[str, SlotContract]]
+DEFAULT_SLOT_CONTRACT: Final[SlotContract]
+SLOT_CONTRACTS, DEFAULT_SLOT_CONTRACT = _load_slot_contracts()
+
+SLOTS: Final[tuple[str, ...]] = DEFAULT_SLOT_CONTRACT.families
 SOURCES: Final[tuple[str, ...]] = ("real", "synthetic")
 ROW_KEYS: Final[frozenset[str]] = frozenset({"i", "slot", "source", "ids", "label", "k", "letters"})
 MODES: Final[tuple[str, ...]] = (
@@ -193,9 +228,9 @@ PAD_ID: Final[int] = 0
 SHA256_RE: Final[re.Pattern[str]] = re.compile(r"[0-9a-f]{64}")
 
 # J3's fixed probe (crates/qd-span-extract/src/posting_arm.rs): slot order and rows per slot,
-# including the reserved row.
-PROBE_SLOTS: Final[tuple[str, ...]] = ("role_fit", "sponsorship", "work_mode", "seniority")
-PROBE_SLOT_ROWS: Final[tuple[int, ...]] = (6, 5, 5, 6)
+# including the reserved row. Derived from the default slot contract (v1-4slot).
+PROBE_SLOTS: Final[tuple[str, ...]] = DEFAULT_SLOT_CONTRACT.probe_slots
+PROBE_SLOT_ROWS: Final[tuple[int, ...]] = DEFAULT_SLOT_CONTRACT.probe_slot_rows
 PROBE_BIAS_DIM: Final[int] = 1_000_000_003
 #: The rule every parity row names (rule 9): the published gated-delta rule, not nanolab's default.
 GDN_RULE: Final[str] = "published"
@@ -386,6 +421,32 @@ class Row:
     letters: tuple[int, ...]
 
 
+def slot_contract_by_id(contract_id: str) -> SlotContract:
+    contract = SLOT_CONTRACTS.get(contract_id)
+    if contract is None:
+        raise JobLoraRefusal(
+            f"unknown slot_contract {contract_id!r} (known: {sorted(SLOT_CONTRACTS)})"
+        )
+    return contract
+
+
+def resolve_slot_contract(manifest: Mapping[str, Any]) -> SlotContract:
+    raw_id = manifest.get("slot_contract")
+    if raw_id is None:
+        contract = DEFAULT_SLOT_CONTRACT
+    elif isinstance(raw_id, str) and raw_id.strip():
+        contract = slot_contract_by_id(raw_id)
+    else:
+        raise JobLoraRefusal(f"manifest slot_contract {raw_id!r} is not a non-empty string")
+    raw_fv = manifest.get("fixture_version")
+    if raw_fv is not None and (not _is_int(raw_fv) or raw_fv != contract.fixture_version):
+        raise JobLoraRefusal(
+            f"manifest fixture_version {raw_fv!r} does not match slot_contract "
+            f"{contract.contract_id!r} (expected {contract.fixture_version})"
+        )
+    return contract
+
+
 @dataclasses.dataclass(frozen=True)
 class RowsAdmission:
     directory: Path
@@ -393,17 +454,25 @@ class RowsAdmission:
     manifest_sha256: str
     scope: str
     rows: tuple[Row, ...]
+    contract: SlotContract = DEFAULT_SLOT_CONTRACT
 
 
-def parse_row(obj: Any, expect_i: int, where: str) -> Row:
+def parse_row(
+    obj: Any,
+    expect_i: int,
+    where: str,
+    *,
+    allowed_slots: Sequence[str] = SLOTS,
+) -> Row:
     if not isinstance(obj, dict) or set(obj) != ROW_KEYS:
         keys = sorted(obj) if isinstance(obj, dict) else type(obj).__name__
         raise JobLoraRefusal(f"{where}: keys are {keys}, not exactly {sorted(ROW_KEYS)}")
     if not _is_int(obj["i"]) or obj["i"] != expect_i:
         raise JobLoraRefusal(f"{where}: i is {obj['i']!r}, the ordinal is {expect_i}")
-    if obj["slot"] not in SLOTS:
+    if obj["slot"] not in allowed_slots:
         raise JobLoraRefusal(
-            f"{where}: slot {obj['slot']!r} is not one of the four career.jd slots"
+            f"{where}: slot {obj['slot']!r} is outside the active slot contract "
+            f"{list(allowed_slots)}"
         )
     if obj["source"] not in SOURCES:
         raise JobLoraRefusal(f"{where}: source {obj['source']!r} is not real or synthetic")
@@ -517,19 +586,29 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         raise JobLoraRefusal("rows.jsonl sha256 does not match the manifest")
     if not _is_int(entry.get("bytes")) or rows_path.stat().st_size != entry["bytes"]:
         raise JobLoraRefusal("rows.jsonl size does not match the manifest")
+    contract = resolve_slot_contract(manifest)
     rows: list[Row] = []
     with rows_path.open(encoding="utf-8") as handle:
         for n, line in enumerate(handle):
             if n >= MAX_ROWS:
                 raise JobLoraRefusal(f"rows.jsonl holds more than {MAX_ROWS} rows")
-            rows.append(parse_row(_loads(line, f"rows.jsonl:{n + 1}"), n, f"rows.jsonl:{n + 1}"))
+            rows.append(
+                parse_row(
+                    _loads(line, f"rows.jsonl:{n + 1}"),
+                    n,
+                    f"rows.jsonl:{n + 1}",
+                    allowed_slots=contract.families,
+                )
+            )
     if not rows:
         raise JobLoraRefusal("rows.jsonl holds no rows")
     counts = manifest.get("counts")
     want_counts = {
         "rows": len(rows),
         "by_slot": {
-            s: sum(r.slot == s for r in rows) for s in SLOTS if any(r.slot == s for r in rows)
+            s: sum(r.slot == s for r in rows)
+            for s in contract.families
+            if any(r.slot == s for r in rows)
         },
         "by_source": {s: sum(r.source == s for r in rows) for s in SOURCES},
         "max_len": max(len(r.ids) for r in rows),
@@ -544,13 +623,18 @@ def admit_rows(rows_dir: Path, reg: Registration) -> RowsAdmission:
         raise JobLoraRefusal(f"{reg.binding.name} reads synthetic rows only in {scope}")
     if scope == "gate-rows":
         pinned = (reg.gate or {}).get("n_slot_after_filter")
-        got = {s: sum(r.slot == s for r in rows) for s in SLOTS}
-        if not isinstance(pinned, dict) or {s: pinned.get(s) for s in SLOTS} != got:
+        got = {s: sum(r.slot == s for r in rows) for s in contract.families}
+        if not isinstance(pinned, dict) or {s: pinned.get(s) for s in contract.families} != got:
             raise JobLoraRefusal(
                 f"gate rows count {got} per slot, not the amendment's {pinned!r}"
             )
     return RowsAdmission(
-        rows_dir, manifest, hashlib.sha256(manifest_bytes).hexdigest(), scope, tuple(rows)
+        rows_dir,
+        manifest,
+        hashlib.sha256(manifest_bytes).hexdigest(),
+        scope,
+        tuple(rows),
+        contract,
     )
 
 
@@ -1191,15 +1275,15 @@ def probe_weights(slot: int, rows: int, hidden: int) -> tuple[Any, Any]:
     return weight(d), weight(np.full((1, 1), PROBE_BIAS_DIM, dtype=np.int64))[:, 0]
 
 
-def probe_tops(vectors: Any) -> Any:
+def probe_tops(vectors: Any, *, contract: SlotContract = DEFAULT_SLOT_CONTRACT) -> Any:
     """Top-1 per (vector, slot): f64 dot accumulated in order from the bias, one f32 round, ties to
     the lower row (``ChoiceHead::logits`` and ``posting_oracle.slot_top``)."""
     import numpy as np
 
     vectors = np.asarray(vectors, dtype=np.float32)
     hidden = vectors.shape[1]
-    tops = np.zeros((vectors.shape[0], len(PROBE_SLOTS)), dtype=np.int64)
-    for s, rows in enumerate(PROBE_SLOT_ROWS):
+    tops = np.zeros((vectors.shape[0], len(contract.probe_slots)), dtype=np.int64)
+    for s, rows in enumerate(contract.probe_slot_rows):
         w, b = probe_weights(s, rows, hidden)
         for n, vec in enumerate(vectors):
             terms = np.concatenate(
@@ -1211,7 +1295,12 @@ def probe_tops(vectors: Any) -> Any:
     return tops
 
 
-def compare_vectors(vec_a: Any, vec_b: Any) -> dict[str, Any]:
+def compare_vectors(
+    vec_a: Any,
+    vec_b: Any,
+    *,
+    contract: SlotContract = DEFAULT_SLOT_CONTRACT,
+) -> dict[str, Any]:
     """Candidate ``vec_a`` against reference ``vec_b`` (both ``[n, hidden]``): row relative L2
     (||a-b|| / ||b||) and the fixed probe's top-1 flips counted per (row, slot)."""
     import numpy as np
@@ -1225,14 +1314,14 @@ def compare_vectors(vec_a: Any, vec_b: Any) -> dict[str, Any]:
     num = np.linalg.norm(a.astype(np.float64) - b.astype(np.float64), axis=1)
     den = np.linalg.norm(b.astype(np.float64), axis=1)
     rel = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.where(num > 0, np.inf, 0.0))
-    flips = probe_tops(a) != probe_tops(b)
+    flips = probe_tops(a, contract=contract) != probe_tops(b, contract=contract)
     return {
         "rows": int(a.shape[0]),
         "max_row_rel_l2": float(rel.max()),
         "mean_row_rel_l2": float(rel.mean()),
         "top1_flips": int(flips.sum()),
         "flipped_rows": int(flips.any(axis=1).sum()),
-        "per_slot_flips": {s: int(flips[:, i].sum()) for i, s in enumerate(PROBE_SLOTS)},
+        "per_slot_flips": {s: int(flips[:, i].sum()) for i, s in enumerate(contract.probe_slots)},
         "stop_condition_met": bool(flips.any()),
         "probe": "posting_arm::probe_weight, reproduced in Python; pinned by bit tests",
     }
@@ -1264,6 +1353,8 @@ def gate_verdict(
     k: Sequence[int],
     slots: Sequence[str],
     pinned_n: Mapping[str, Any],
+    *,
+    contract: SlotContract = DEFAULT_SLOT_CONTRACT,
 ) -> dict[str, Any]:
     """The quick2 gate: per slot, letter argmax over each row's first K, CUDA vs MPS. A slot passes
     iff flips * 200 <= n (gate.bound in integers) and n >= 500 (else not_run). A non-finite value
@@ -1274,10 +1365,16 @@ def gate_verdict(
     b = np.asarray(logits_mps, dtype=np.float32)
     if a.shape != b.shape or a.ndim != 2 or a.shape[0] != len(k) or len(k) != len(slots):
         raise JobLoraRefusal(f"cannot compare logits of shape {a.shape} and {b.shape}")
+    allowed = set(contract.families)
+    unknown = sorted({sl for sl in slots if sl not in allowed})
+    if unknown:
+        raise JobLoraRefusal(
+            f"gate_verdict: slot(s) {unknown} outside active contract {contract.contract_id!r}"
+        )
     per: dict[str, dict[str, Any]] = {}
     non_finite: list[int] = []
     worst = 0.0
-    for s in SLOTS:
+    for s in contract.families:
         idx = [n for n, sl in enumerate(slots) if sl == s]
         if len(idx) != pinned_n.get(s):
             raise JobLoraRefusal(
