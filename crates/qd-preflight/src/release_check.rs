@@ -811,7 +811,10 @@ const MAX_TRAIN_MANIFEST_BYTES: u64 = 1 << 30;
 
 /// Read and hash-verify the train manifest referenced by `r`. Returns `Ok((doc, path))` or a
 /// `Check` failure/NotRun under `name`.
-fn load_verified_train_manifest(r: &ReleaseView, name: &'static str) -> std::result::Result<(Value, PathBuf), Check> {
+fn load_verified_train_manifest(
+    r: &ReleaseView,
+    name: &'static str,
+) -> std::result::Result<(Value, PathBuf), Check> {
     let Some(raw_path) = r.train_manifest_path.as_deref() else {
         return Err(Check::fail(
             name,
@@ -870,7 +873,12 @@ fn load_verified_train_manifest(r: &ReleaseView, name: &'static str) -> std::res
     }
     let doc: Value = match serde_json::from_slice(&bytes) {
         Ok(d) => d,
-        Err(e) => return Err(Check::fail(name, format!("{} is not JSON: {e}", path.display()))),
+        Err(e) => {
+            return Err(Check::fail(
+                name,
+                format!("{} is not JSON: {e}", path.display()),
+            ));
+        }
     };
     Ok((doc, path))
 }
@@ -947,9 +955,7 @@ fn training_profile_check(
         (Some(cli), Some(man)) if cli != man => {
             return Check::fail(
                 NAME,
-                format!(
-                    "CLI --profile {cli:?} disagrees with manifest training_profile {man:?}"
-                ),
+                format!("CLI --profile {cli:?} disagrees with manifest training_profile {man:?}"),
             );
         }
         (Some(cli), _) => cli,
@@ -980,7 +986,8 @@ fn training_profile_check(
             );
         }
     };
-    match pool_policy::evaluate_manifest_profile(&contract, active_profile, doc, Some(release_vis)) {
+    match pool_policy::evaluate_manifest_profile(&contract, active_profile, doc, Some(release_vis))
+    {
         Ok(findings) if findings.is_clean() => Check::pass(NAME, findings.describe()),
         Ok(findings) => Check::fail(NAME, findings.describe()),
         Err(e) => Check::fail(NAME, format!("{}: {e}", path.display())),

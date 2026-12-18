@@ -59,11 +59,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-use serde::Deserialize;
 use qd_train::pool_rule::{CLOUD_TRAIN_ROWS_PREFIX, entry_is_vani_agreed};
 pub use qd_train::pool_rule::{
     PolicyError, RunTarget, VANI_AGREED_SOURCE, Visibility, is_vani_agreed, parse_visibility,
 };
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::Digest;
 
@@ -853,9 +853,10 @@ pub fn evaluate_manifest_profile(
 
     let mut seen_restricted_keys: BTreeSet<String> = BTreeSet::new();
     for (i, entry) in entries.iter().enumerate() {
-        let (Some(source), Some(licence)) =
-            (str_field(entry, "source_id"), str_field(entry, "licence_id"))
-        else {
+        let (Some(source), Some(licence)) = (
+            str_field(entry, "source_id"),
+            str_field(entry, "licence_id"),
+        ) else {
             return Err(PolicyError(format!(
                 "entry {i} has no string source_id and licence_id; a row that cannot be read is not a row that was cleared"
             )));
@@ -915,4 +916,3 @@ pub fn evaluate_manifest_profile(
 
     Ok(findings)
 }
-

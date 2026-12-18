@@ -65,7 +65,11 @@ fn make_manifest(
     m.to_string()
 }
 
-fn write_release_fixture(dir: &Path, train_bytes: &str, release_visibility: Option<&str>) -> PathBuf {
+fn write_release_fixture(
+    dir: &Path,
+    train_bytes: &str,
+    release_visibility: Option<&str>,
+) -> PathBuf {
     let rel = dir.join("rel");
     std::fs::create_dir_all(&rel).unwrap();
     let train_path = rel.join("train-manifest.json");
@@ -413,7 +417,11 @@ fn missing_empty_unknown_and_conflicting_profiles_fail_closed() {
 
     let (td_code, _) =
         run_train_data_with_manifest(&dir, &m_clean, Some("no-such-profile"), Some(&policy));
-    assert_ne!(td_code, Some(0), "qd-train-data must reject unknown profile");
+    assert_ne!(
+        td_code,
+        Some(0),
+        "qd-train-data must reject unknown profile"
+    );
 
     // Empty profile string in manifest
     let m_empty = make_manifest(Some("public"), Some("   "), None, clean_entries.clone());

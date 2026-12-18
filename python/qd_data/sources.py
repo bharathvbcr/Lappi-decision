@@ -31,6 +31,7 @@ from .licences import (
     LicenceTier,
     classify,
 )
+from .target_manifest import DEFAULT_TARGET_MANIFEST, REQUIRED_BENCHMARK_SUITES
 
 __all__ = [
     "AUDIT_DOMAINS",
@@ -42,10 +43,12 @@ __all__ = [
     "DECISION_FAMILIES",
     "DECISION_POOL_OPT_INS",
     "DEFAULT_PROFILE",
+    "DEFAULT_TARGET_MANIFEST",
     "OWN_REPOS_SOURCE_ID",
     "PENDING_SHA256_PIN",
     "PINNED_SPLIT_KEY",
     "PROFILES",
+    "REQUIRED_BENCHMARK_SUITES",
     "SOURCES",
     "TASK_FAMILIES",
     "Reachability",

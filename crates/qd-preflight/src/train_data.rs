@@ -65,6 +65,22 @@ pub const DEFAULT_THRESHOLD: f64 = 0.5;
 pub const FORBIDDEN_FAMILIES: [&str; 1] = ["knowledge.multiple_choice"];
 /// The CLINC source whose row ids carry the utterance digest.
 pub const CLINC_SOURCE: &str = "clinc/clinc_oos";
+/// Schema identifier of the versioned benchmark target manifest (`data/targets/*.json`).
+pub const TARGET_MANIFEST_SCHEMA: &str = "qd-benchmark-targets/v1";
+/// Schema version of the versioned benchmark target manifest.
+pub const TARGET_MANIFEST_VERSION: u64 = 1;
+/// Benchmark suites every active target manifest must register and require.
+pub const REQUIRED_MANIFEST_SUITES: [&str; 9] = [
+    "MMLU",
+    "CLINC",
+    "SWE-bench",
+    "SWE-bench_Lite",
+    "Loc-Bench_V1",
+    "HumanEval",
+    "CyberSecEval",
+    "CodeReviewer",
+    "TSSB-3M",
+];
 /// Most hit ids named per tier.
 pub const SAMPLE_IDS: usize = 8;
 /// Most planted copies the `exact_short` control plants (the n-gram control has qd-prep's bound).
@@ -80,6 +96,13 @@ pub struct Inputs {
     pub examples: Option<PathBuf>,
     /// The train manifest; default `<set>/../../data/pool/train.json` for a shard set.
     pub manifest: Option<PathBuf>,
+    /// Versioned benchmark target manifest (`qd-benchmark-targets/v1`). When set, every required
+    /// suite in [`REQUIRED_MANIFEST_SUITES`] must be present and SHA-256 verified or the check
+    /// returns `NotRun`.
+    pub target_manifest: Option<PathBuf>,
+    /// Optional directory resolving relative target JSONL files in `target_manifest`
+    /// (default: the manifest's parent directory).
+    pub target_dir: Option<PathBuf>,
     /// `NAME=FILE` target sets, `{"id", "text"}` JSONL.
     pub targets: Vec<(String, PathBuf)>,
     pub forbid_families: Vec<String>,
@@ -160,6 +183,7 @@ pub struct Verdict {
     pub coverage: Coverage,
     pub overall: TriState,
     pub target_sha256: BTreeMap<String, String>,
+    pub suite_coverage: BTreeMap<String, usize>,
 }
 
 impl Verdict {
@@ -201,8 +225,202 @@ impl Verdict {
                 "short_embedded_targets": self.coverage.short_embedded_targets,
             },
             "target_sha256": self.target_sha256,
+            "suite_coverage": self.suite_coverage,
         })
     }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TargetManifestEntry {
+    pub name: String,
+    pub suite: String,
+    pub category: String,
+    pub source_id: String,
+    pub split: String,
+    pub acquisition_origin: String,
+    pub extraction_profile: String,
+    pub file: String,
+    pub sha256: String,
+    #[serde(default = "default_true")]
+    pub required: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct TargetManifest {
+    pub schema: String,
+    pub version: u64,
+    pub targets: Vec<TargetManifestEntry>,
+}
+
+fn is_sha256_hex(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// Load and validate a `qd-benchmark-targets/v1` JSON manifest, verifying that every suite in
+/// [`REQUIRED_MANIFEST_SUITES`] is registered and marked `required: true`.
+pub fn load_target_manifest(path: &Path) -> Result<TargetManifest, String> {
+    let manifest: TargetManifest = read_json(path)?;
+    if manifest.schema != TARGET_MANIFEST_SCHEMA {
+        return Err(format!(
+            "{}: target manifest schema is {:?}, expected {:?}",
+            path.display(),
+            manifest.schema,
+            TARGET_MANIFEST_SCHEMA
+        ));
+    }
+    if manifest.version != TARGET_MANIFEST_VERSION {
+        return Err(format!(
+            "{}: target manifest version is {}, expected {}",
+            path.display(),
+            manifest.version,
+            TARGET_MANIFEST_VERSION
+        ));
+    }
+    if manifest.targets.is_empty() {
+        return Err(format!(
+            "{}: target manifest has no targets",
+            path.display()
+        ));
+    }
+    let mut seen_names: BTreeSet<&str> = BTreeSet::new();
+    let mut required_suites: BTreeSet<&str> = BTreeSet::new();
+    for entry in &manifest.targets {
+        if entry.name.trim().is_empty()
+            || entry.suite.trim().is_empty()
+            || entry.category.trim().is_empty()
+            || entry.source_id.trim().is_empty()
+            || entry.acquisition_origin.trim().is_empty()
+            || entry.extraction_profile.trim().is_empty()
+            || entry.file.trim().is_empty()
+        {
+            return Err(format!(
+                "{}: target entry {:?} has an empty required metadata field",
+                path.display(),
+                entry.name
+            ));
+        }
+        if !seen_names.insert(entry.name.as_str()) {
+            return Err(format!(
+                "{}: duplicate target name {:?}",
+                path.display(),
+                entry.name
+            ));
+        }
+        if !is_sha256_hex(&entry.sha256) {
+            return Err(format!(
+                "{}: target {:?} has invalid sha256 {:?}",
+                path.display(),
+                entry.name,
+                entry.sha256
+            ));
+        }
+        if entry.required {
+            required_suites.insert(entry.suite.as_str());
+        }
+    }
+    let missing: Vec<&str> = REQUIRED_MANIFEST_SUITES
+        .iter()
+        .copied()
+        .filter(|s| !required_suites.contains(s))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "{}: target manifest is missing required benchmark suite(s): {missing:?}",
+            path.display()
+        ));
+    }
+    Ok(manifest)
+}
+
+type LoadedManifestTargets = (
+    Vec<TargetSet>,
+    BTreeMap<String, String>,
+    BTreeMap<String, usize>,
+    String,
+);
+
+fn load_manifest_targets(
+    manifest_path: &Path,
+    target_dir: Option<&Path>,
+    cli_targets: &[(String, PathBuf)],
+) -> Result<LoadedManifestTargets, String> {
+    let manifest = load_target_manifest(manifest_path)?;
+    let base_dir = target_dir.map(Path::to_path_buf).unwrap_or_else(|| {
+        manifest_path
+            .parent()
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    });
+    let mut overrides: BTreeMap<&str, &Path> = BTreeMap::new();
+    for (name, path) in cli_targets {
+        if overrides.insert(name.as_str(), path.as_path()).is_some() {
+            return Err(format!("--target {name:?} supplied twice"));
+        }
+    }
+    let mut targets: Vec<TargetSet> = Vec::new();
+    let mut target_sha256: BTreeMap<String, String> = BTreeMap::new();
+    let mut suite_coverage: BTreeMap<String, usize> = BTreeMap::new();
+    let mut manifest_names: BTreeSet<String> = BTreeSet::new();
+
+    for entry in &manifest.targets {
+        if !entry.required {
+            continue;
+        }
+        manifest_names.insert(entry.name.clone());
+        let path = match overrides.get(entry.name.as_str()) {
+            Some(p) => (*p).to_path_buf(),
+            None => {
+                let rel = Path::new(&entry.file);
+                if rel.is_absolute() {
+                    rel.to_path_buf()
+                } else {
+                    base_dir.join(rel)
+                }
+            }
+        };
+        let (set, lines) = pool::read_target_file(&entry.name, &path).map_err(|reason| {
+            format!(
+                "required target {:?} (suite {}) at {}: {reason}",
+                entry.name,
+                entry.suite,
+                path.display()
+            )
+        })?;
+        if lines.sha256 != entry.sha256 {
+            return Err(format!(
+                "required target {:?} (suite {}) at {} sha256 {} does not match manifest pin {}",
+                entry.name,
+                entry.suite,
+                path.display(),
+                lines.sha256,
+                entry.sha256
+            ));
+        }
+        *suite_coverage.entry(entry.suite.clone()).or_default() += set.1.len();
+        target_sha256.insert(entry.name.clone(), lines.sha256);
+        targets.push(set);
+    }
+
+    for (name, path) in cli_targets {
+        if manifest_names.contains(name) {
+            continue;
+        }
+        let (set, lines) = pool::read_target_file(name, path)
+            .map_err(|reason| format!("cannot read target set {name}: {reason}"))?;
+        target_sha256.insert(name.clone(), lines.sha256);
+        targets.push(set);
+    }
+
+    let detail = format!(
+        "verified {} manifest target set(s) across {} required suite(s) from {}",
+        manifest_names.len(),
+        suite_coverage.len(),
+        manifest_path.display()
+    );
+    Ok((targets, target_sha256, suite_coverage, detail))
 }
 
 /// A train row's identity as the manifest-level tiers read it.
@@ -310,8 +528,7 @@ fn read_manifest(
 /// Synthesize a manifest JSON object from an `examples.jsonl` file so `evaluate_manifest_profile`
 /// can evaluate it identically to a train manifest.
 fn manifest_doc_from_examples_jsonl(path: &Path) -> Result<Value, String> {
-    let text =
-        std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut entries = Vec::new();
     for (idx, line) in text.lines().enumerate() {
         let trimmed = line.trim();
@@ -373,9 +590,7 @@ fn tier_training_profile(
                 name,
                 1,
                 Vec::new(),
-                format!(
-                    "CLI --profile {cli:?} disagrees with manifest training_profile {man:?}"
-                ),
+                format!("CLI --profile {cli:?} disagrees with manifest training_profile {man:?}"),
             );
         }
         (Some(cli), _) => cli,
@@ -857,26 +1072,46 @@ where
 }
 
 /// Run every tier and combine them. Inputs that cannot be read make every tier that needs them
-/// `NOT_RUN` with the reason; a target set that cannot be read makes the whole verdict `NOT_RUN`.
+/// `NOT_RUN` with the reason; a target set that cannot be read makes the target tiers (and the
+/// overall verdict unless a ran tier failed) `NOT_RUN`.
 pub fn check(inputs: &Inputs) -> Verdict {
     let n = inputs.n as usize;
     let mut target_sha256 = BTreeMap::new();
+    let mut suite_coverage = BTreeMap::new();
     let mut targets: Vec<TargetSet> = Vec::new();
-    for (name, path) in &inputs.targets {
-        match pool::read_target_file(name, path) {
-            Ok((set, lines)) => {
-                target_sha256.insert(name.clone(), lines.sha256.clone());
-                targets.push(set);
+    let mut manifest_tier: Option<Tier> = None;
+    let mut target_why: Option<String> = None;
+
+    if let Some(manifest_path) = &inputs.target_manifest {
+        match load_manifest_targets(manifest_path, inputs.target_dir.as_deref(), &inputs.targets) {
+            Ok((loaded, shas, suites, detail)) => {
+                targets = loaded;
+                target_sha256 = shas;
+                suite_coverage = suites;
+                manifest_tier = Some(Tier::ran("target_manifest", 0, Vec::new(), detail));
             }
             Err(reason) => {
-                return not_run_verdict(format!("cannot read target set {name}: {reason}"));
+                manifest_tier = Some(Tier::not_run("target_manifest", reason.clone()));
+                target_why = Some(reason);
             }
         }
-    }
-    if targets.is_empty() {
-        return not_run_verdict(
-            "no target set given: a check against nothing is not a check".into(),
-        );
+    } else {
+        for (name, path) in &inputs.targets {
+            match pool::read_target_file(name, path) {
+                Ok((set, lines)) => {
+                    target_sha256.insert(name.clone(), lines.sha256.clone());
+                    targets.push(set);
+                }
+                Err(reason) => {
+                    return not_run_verdict(format!("cannot read target set {name}: {reason}"));
+                }
+            }
+        }
+        if targets.is_empty() {
+            return not_run_verdict(
+                "no target set given: a check against nothing is not a check".into(),
+            );
+        }
     }
     let is_dir = inputs.train.is_dir();
     let mut entries: Option<Vec<Entry>> = None;
@@ -943,18 +1178,30 @@ pub fn check(inputs: &Inputs) -> Verdict {
         entries_why = text_why.clone();
     }
 
-    let mut tiers = vec![tier_forbidden_family(
+    let mut tiers = Vec::new();
+    if let Some(mt) = manifest_tier {
+        tiers.push(mt);
+    }
+    tiers.push(tier_forbidden_family(
         entries.as_deref(),
         &entries_why,
         &inputs.forbid_families,
-    )];
-    tiers.push(
-        tier_clinc_digest(entries.as_deref(), &entries_why, &targets)
-            .unwrap_or_else(|reason| Tier::not_run("clinc_digest", reason)),
-    );
-    tiers.push(tier_ngram(examples.as_deref(), &text_why, &targets, inputs));
-    let (exact_tier, embedded) = tier_exact_short(examples.as_deref(), &text_why, &targets, n);
-    tiers.push(exact_tier);
+    ));
+    let embedded = if let Some(why) = &target_why {
+        tiers.push(Tier::not_run("clinc_digest", why.clone()));
+        tiers.push(Tier::not_run("ngram", why.clone()));
+        tiers.push(Tier::not_run("exact_short", why.clone()));
+        Embedded::default()
+    } else {
+        tiers.push(
+            tier_clinc_digest(entries.as_deref(), &entries_why, &targets)
+                .unwrap_or_else(|reason| Tier::not_run("clinc_digest", reason)),
+        );
+        tiers.push(tier_ngram(examples.as_deref(), &text_why, &targets, inputs));
+        let (exact_tier, embedded) = tier_exact_short(examples.as_deref(), &text_why, &targets, n);
+        tiers.push(exact_tier);
+        embedded
+    };
     let exception = matches!(inputs.run_target, Some(RunTarget::CloudTrainRows { .. }))
         .then(|| read_exception(inputs));
     // Under the exception the target the manifest declares is the export manifest's, not a train
@@ -986,7 +1233,10 @@ pub fn check(inputs: &Inputs) -> Verdict {
         ));
     }
 
-    let exact_ran = tiers[3].state.did_run();
+    let exact_ran = tiers
+        .iter()
+        .any(|t| t.name == "exact_short" && t.state.did_run());
+    let ngram_ran = tiers.iter().any(|t| t.name == "ngram" && t.state.did_run());
     let mut coverage = Coverage {
         target_sets: targets.len(),
         short_embedded_rows: embedded.rows,
@@ -1005,7 +1255,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
     }
     coverage.unscanned = coverage.no_words
         + if exact_ran { 0 } else { coverage.short }
-        + if tiers[2].state.did_run() {
+        + if ngram_ran {
             0
         } else {
             coverage.ngram_scannable
@@ -1024,6 +1274,7 @@ pub fn check(inputs: &Inputs) -> Verdict {
         coverage,
         overall,
         target_sha256,
+        suite_coverage,
     }
 }
 
@@ -1033,6 +1284,7 @@ fn not_run_verdict(reason: String) -> Verdict {
         coverage: Coverage::default(),
         overall: TriState::not_run(reason),
         target_sha256: BTreeMap::new(),
+        suite_coverage: BTreeMap::new(),
     }
 }
 
@@ -1078,6 +1330,9 @@ pub fn summary_lines(v: &Verdict) -> Vec<String> {
          a longer text; the exact tier matches a row's whole stripped text only",
         c.short_embedded_rows, c.short_embedded_targets
     ));
+    if !v.suite_coverage.is_empty() {
+        out.push(format!("suite coverage: {:?}", v.suite_coverage));
+    }
     if let TriState::NotRun { reason } = &v.overall {
         out.push(format!("not run: {reason}"));
     }
@@ -1145,6 +1400,8 @@ mod tests {
             train,
             examples: None,
             manifest: None,
+            target_manifest: None,
+            target_dir: None,
             targets: vec![("bench".into(), targets)],
             forbid_families: FORBIDDEN_FAMILIES.iter().map(|s| (*s).to_owned()).collect(),
             n: DEFAULT_N,
@@ -1417,5 +1674,276 @@ mod tests {
         }];
         let broken = tier_secret_pii_screen_with(Some(&sample), "", |_| None);
         assert!(!broken.state.did_run(), "{:?}", broken.state);
+    }
+
+    fn write_full_manifest(dir: &Path, omit_suite: Option<&str>) -> PathBuf {
+        use sha2::{Digest, Sha256};
+
+        struct Spec {
+            name: &'static str,
+            suite: &'static str,
+            cat: &'static str,
+            src: &'static str,
+            split: &'static str,
+            origin: &'static str,
+            profile: &'static str,
+            text: &'static str,
+        }
+
+        let specs: &[Spec] = &[
+            Spec {
+                name: "mmlu-dev",
+                suite: "MMLU",
+                cat: "general",
+                src: "cais/mmlu",
+                split: "dev",
+                origin: "huggingface:cais/mmlu",
+                profile: "mmlu_prompt_choices",
+                text: "which planet orbits closest to the central star in this solar system",
+            },
+            Spec {
+                name: "mmlu-test",
+                suite: "MMLU",
+                cat: "general",
+                src: "cais/mmlu",
+                split: "test",
+                origin: "huggingface:cais/mmlu",
+                profile: "mmlu_prompt_choices",
+                text: "which enzyme catalyzes the transcription of messenger RNA from DNA template strands",
+            },
+            Spec {
+                name: "clinc-test",
+                suite: "CLINC",
+                cat: "general",
+                src: "clinc/clinc_oos",
+                split: "test",
+                origin: "huggingface:clinc/clinc_oos",
+                profile: "clinc_utterance",
+                text: "transfer fifty dollars to checking",
+            },
+            Spec {
+                name: "swe-bench",
+                suite: "SWE-bench",
+                cat: "code",
+                src: "princeton-nlp/SWE-bench",
+                split: "dev,test,train",
+                origin: "huggingface:princeton-nlp/SWE-bench",
+                profile: "swe_problem_and_patch",
+                text: "django queryset annotation fails when combining distinct count with window expression over related fields",
+            },
+            Spec {
+                name: "swe-bench-lite",
+                suite: "SWE-bench_Lite",
+                cat: "code",
+                src: "princeton-nlp/SWE-bench_Lite",
+                split: "dev,test",
+                origin: "huggingface:princeton-nlp/SWE-bench_Lite",
+                profile: "swe_problem_and_patch",
+                text: "sympy matrix determinant raises recursion error on symbolic block diagonal inputs during simplification",
+            },
+            Spec {
+                name: "loc-bench-v1",
+                suite: "Loc-Bench_V1",
+                cat: "code",
+                src: "czlll/Loc-Bench_V1",
+                split: "test",
+                origin: "huggingface:czlll/Loc-Bench_V1",
+                profile: "swe_problem_and_patch",
+                text: "locate the module responsible for caching compiled regex patterns in request router dispatch",
+            },
+            Spec {
+                name: "humaneval",
+                suite: "HumanEval",
+                cat: "code",
+                src: "openai/openai_humaneval",
+                split: "test",
+                origin: "huggingface:openai/openai_humaneval",
+                profile: "humaneval_prompt_solution",
+                text: "def has_close_elements(numbers: List[float], threshold: float) -> bool check if any two numbers are closer than threshold",
+            },
+            Spec {
+                name: "cyberseceval",
+                suite: "CyberSecEval",
+                cat: "security",
+                src: "meta-llama/PurpleLlama-CyberSecEval",
+                split: "eval",
+                origin: "github:meta-llama/PurpleLlama",
+                profile: "security_prompt_code",
+                text: "avoid unsanitized shell interpolation when constructing subprocess commands from untrusted network headers",
+            },
+            Spec {
+                name: "codereviewer",
+                suite: "CodeReviewer",
+                cat: "pr_review",
+                src: "microsoft/CodeReviewer",
+                split: "test",
+                origin: "zenodo:10.5281/zenodo.6900648",
+                profile: "pr_review_diff_comment",
+                text: "please guard the mutex unlock inside a defer block so early error returns cannot deadlock callers",
+            },
+            Spec {
+                name: "tssb-3m",
+                suite: "TSSB-3M",
+                cat: "defect",
+                src: "zenodo/TSSB-3M",
+                split: "held-out-only",
+                origin: "zenodo:10.5281/zenodo.5845439",
+                profile: "defect_diff_snippet",
+                text: "change less than comparison to less than or equal when checking ring buffer capacity bounds",
+            },
+        ];
+
+        let mut entries = Vec::new();
+        for s in specs {
+            if omit_suite == Some(s.suite) {
+                continue;
+            }
+            let file_name = format!("{}.jsonl", s.name);
+            let body = format!(
+                "{}\n",
+                json!({"id": format!("{}-0", s.name), "text": s.text})
+            );
+            fs::write(dir.join(&file_name), &body).expect("target jsonl");
+            let sha: String = Sha256::digest(body.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            entries.push(json!({
+                "name": s.name,
+                "suite": s.suite,
+                "category": s.cat,
+                "source_id": s.src,
+                "split": s.split,
+                "acquisition_origin": s.origin,
+                "extraction_profile": s.profile,
+                "file": file_name,
+                "sha256": sha,
+                "required": true,
+            }));
+        }
+        let manifest_path = dir.join("manifest.json");
+        fs::write(
+            &manifest_path,
+            serde_json::to_string_pretty(&json!({
+                "schema": TARGET_MANIFEST_SCHEMA,
+                "version": TARGET_MANIFEST_VERSION,
+                "targets": entries,
+            }))
+            .unwrap(),
+        )
+        .expect("manifest");
+        manifest_path
+    }
+
+    #[test]
+    fn shipped_target_manifest_parses_and_covers_all_required_suites() {
+        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/targets/benchmark-targets-v1.json");
+        let manifest = load_target_manifest(&path).expect("shipped manifest must be valid");
+        let suites: BTreeSet<&str> = manifest
+            .targets
+            .iter()
+            .filter(|t| t.required)
+            .map(|t| t.suite.as_str())
+            .collect();
+        for req in REQUIRED_MANIFEST_SUITES {
+            assert!(suites.contains(req), "missing required suite {req}");
+        }
+    }
+
+    #[test]
+    fn manifest_missing_required_suite_exits_not_run() {
+        let dir = tmp("manifest-missing-suite");
+        let manifest = write_full_manifest(&dir, Some("CyberSecEval"));
+        let ex = write_examples(
+            &dir,
+            &[(
+                "r1",
+                "x/y",
+                "fam.a",
+                "completely unrelated training example about botanical taxonomy and leaf shapes",
+            )],
+        );
+        let mut inp = inputs(ex, dir.join("unused.jsonl"));
+        inp.targets.clear();
+        inp.target_manifest = Some(manifest);
+        let v = check(&inp);
+        assert_eq!(v.exit_code(), EXIT_NOT_RUN, "{:?}", v.overall);
+        assert!(!tier(&v, "target_manifest").state.did_run());
+    }
+
+    #[test]
+    fn manifest_with_tampered_target_file_exits_not_run() {
+        let dir = tmp("manifest-tampered");
+        let manifest = write_full_manifest(&dir, None);
+        fs::write(
+            dir.join("swe-bench.jsonl"),
+            format!("{}\n", json!({"id": "tampered", "text": "altered content"})),
+        )
+        .unwrap();
+        let ex = write_examples(
+            &dir,
+            &[(
+                "r1",
+                "x/y",
+                "fam.a",
+                "completely unrelated training example about botanical taxonomy and leaf shapes",
+            )],
+        );
+        let mut inp = inputs(ex, dir.join("unused.jsonl"));
+        inp.targets.clear();
+        inp.target_manifest = Some(manifest);
+        let v = check(&inp);
+        assert_eq!(v.exit_code(), EXIT_NOT_RUN, "{:?}", v.overall);
+        assert!(!tier(&v, "target_manifest").state.did_run());
+    }
+
+    #[test]
+    fn manifest_passes_clean_examples_and_fails_on_planted_swe_bench_or_humaneval() {
+        let dir = tmp("manifest-planted");
+        let manifest = write_full_manifest(&dir, None);
+        let clean = write_examples(
+            &dir,
+            &[(
+                "r1",
+                "x/y",
+                "code.defect_class",
+                "completely unrelated training example about botanical taxonomy and leaf shapes",
+            )],
+        );
+        let mut inp = inputs(clean, dir.join("unused.jsonl"));
+        inp.targets.clear();
+        inp.target_manifest = Some(manifest.clone());
+        let v = check(&inp);
+        assert_eq!(v.exit_code(), 0, "{:?}", v.overall);
+        assert_eq!(v.suite_coverage.len(), REQUIRED_MANIFEST_SUITES.len());
+
+        let planted_swe = write_examples(
+            &dir,
+            &[(
+                "r-swe",
+                "commitpackft",
+                "code.defect_class",
+                "django queryset annotation fails when combining distinct count with window expression over related fields",
+            )],
+        );
+        inp.train = planted_swe;
+        let v_swe = check(&inp);
+        assert_eq!(v_swe.exit_code(), EXIT_FAILED, "{:?}", v_swe.overall);
+        assert_eq!(tier(&v_swe, "ngram").sample_ids, vec!["r-swe".to_owned()]);
+
+        let planted_he = write_examples(
+            &dir,
+            &[(
+                "r-he",
+                "own_repos",
+                "code.defect_class",
+                "def has_close_elements(numbers: List[float], threshold: float) -> bool check if any two numbers are closer than threshold",
+            )],
+        );
+        inp.train = planted_he;
+        let v_he = check(&inp);
+        assert_eq!(v_he.exit_code(), EXIT_FAILED, "{:?}", v_he.overall);
+        assert_eq!(tier(&v_he, "ngram").sample_ids, vec!["r-he".to_owned()]);
     }
 }
