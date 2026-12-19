@@ -64,10 +64,24 @@ def test_a_research_only_licence_is_not_admitted_privately_without_the_human_cal
         )
 
 
-@pytest.mark.parametrize("licence", ["mit", "apache-2.0", "cc-by-4.0", "synthetic-by-rule"])
+@pytest.mark.parametrize("licence", ["mit", "apache-2.0", "cc-by-4.0"])
 def test_other_allow_licences_are_unaffected_by_visibility(licence: str) -> None:
     for visibility in AdapterVisibility:
         assert admit_licence_for(licence, visibility=visibility).licence_id == licence
+
+
+def test_synthetic_by_rule_requires_explicit_human_opt_in_under_any_visibility() -> None:
+    for visibility in AdapterVisibility:
+        with pytest.raises(LicenceRefused):
+            admit_licence_for("synthetic-by-rule", visibility=visibility)
+    opted_in = LicenceConfig(admitted_by_human={"synthetic-by-rule": "explicit opt-in"})
+    for visibility in AdapterVisibility:
+        assert (
+            admit_licence_for(
+                "synthetic-by-rule", visibility=visibility, config=opted_in
+            ).licence_id
+            == "synthetic-by-rule"
+        )
 
 
 def test_a_missing_visibility_is_public_never_private() -> None:

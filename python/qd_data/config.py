@@ -21,11 +21,17 @@ from typing import Final
 
 from .licences import DEFAULT_LICENCE_CONFIG, AdapterVisibility, LicenceConfig
 from .sources import (
+    ALL_SOURCE_DOMAINS,
+    ALL_SOURCE_PROVENANCES,
+    AUDIT_ALLOWED_DOMAINS,
+    AUDIT_ALLOWED_PROVENANCES,
     AUDIT_PROFILE,
     AUDIT_TASK_FAMILIES,
     DEFAULT_PROFILE,
     PROFILES,
     TASK_FAMILIES,
+    SourceDomain,
+    SourceProvenance,
     admitted_task_families,
 )
 
@@ -117,6 +123,16 @@ class DataConfig:
     #: Source admission profile (``"default"`` or ``"audit"``). In :meth:`fingerprint` only when
     #: not ``"default"``, so existing v5/v6/Vani configs hash byte for byte as before.
     profile: str = DEFAULT_PROFILE
+    #: Who may receive an adapter trained on this pool. Defaults to ``PUBLIC`` under
+    #: ``profile="audit"`` and ``PRIVATE`` under ``profile="default"`` (legacy multi-domain pools).
+    adapter_visibility: AdapterVisibility | None = None
+    #: Task domains admitted by default for this build. Defaults to ``AUDIT_ALLOWED_DOMAINS``
+    #: under ``profile="audit"`` and ``ALL_SOURCE_DOMAINS`` under ``profile="default"``.
+    allowed_domains: frozenset[SourceDomain] | None = None
+    #: Provenance categories admitted by default for this build. Defaults to
+    #: ``AUDIT_ALLOWED_PROVENANCES`` under ``profile="audit"`` and ``ALL_SOURCE_PROVENANCES``
+    #: under ``profile="default"``.
+    allowed_provenances: frozenset[SourceProvenance] | None = None
     #: Filesystem roots that a training process must never read.
     held_out_roots: tuple[Path, ...] = (Path("data/heldout"),)
     #: Any path segment equal to one of these marks a path held out, wherever it
@@ -179,10 +195,6 @@ class DataConfig:
     #: (``SplitReport.task_holdout_content_disjoint``). Not in :meth:`fingerprint`: it changes
     #: whether a build is accepted, not the rows built.
     refuse_task_holdout_content_overlap: bool = True
-    #: Adapter visibility enforced by per-row ``admit_licence_for`` checks in rewriters.
-    #: Outside :meth:`fingerprint`: recording or checking visibility moves no existing
-    #: ``data_snapshot_hash``.
-    adapter_visibility: AdapterVisibility = AdapterVisibility.PRIVATE
 
     def __post_init__(self) -> None:
         if not isinstance(self.seed, int) or isinstance(self.seed, bool):
@@ -191,6 +203,54 @@ class DataConfig:
         if self.profile not in PROFILES:
             raise ValueError(f"unknown source profile {self.profile!r}; known: {PROFILES}")
 
+        if self.adapter_visibility is None:
+            default_vis = (
+                AdapterVisibility.PUBLIC
+                if self.profile == AUDIT_PROFILE
+                else AdapterVisibility.PRIVATE
+            )
+            object.__setattr__(self, "adapter_visibility", default_vis)
+        elif not isinstance(self.adapter_visibility, AdapterVisibility):
+            raise TypeError(
+                "adapter_visibility must be AdapterVisibility, got "
+                f"{type(self.adapter_visibility).__name__}"
+            )
+
+        if self.allowed_domains is None:
+            default_doms = (
+                AUDIT_ALLOWED_DOMAINS
+                if self.profile == AUDIT_PROFILE
+                else ALL_SOURCE_DOMAINS
+            )
+            object.__setattr__(self, "allowed_domains", default_doms)
+        elif not isinstance(self.allowed_domains, frozenset) or not all(
+            isinstance(d, SourceDomain) for d in self.allowed_domains
+        ):
+            raise TypeError(
+                "allowed_domains must be frozenset[SourceDomain], got "
+                f"{type(self.allowed_domains).__name__}"
+            )
+        if not self.allowed_domains:
+            raise ValueError("allowed_domains is empty: at least one domain must be admitted")
+
+        if self.allowed_provenances is None:
+            default_provs = (
+                AUDIT_ALLOWED_PROVENANCES
+                if self.profile == AUDIT_PROFILE
+                else ALL_SOURCE_PROVENANCES
+            )
+            object.__setattr__(self, "allowed_provenances", default_provs)
+        elif not isinstance(self.allowed_provenances, frozenset) or not all(
+            isinstance(p, SourceProvenance) for p in self.allowed_provenances
+        ):
+            raise TypeError(
+                "allowed_provenances must be frozenset[SourceProvenance], got "
+                f"{type(self.allowed_provenances).__name__}"
+            )
+        if not self.allowed_provenances:
+            raise ValueError(
+                "allowed_provenances is empty: at least one provenance must be admitted"
+            )
         if self.held_out_families is None:
             default_fams = (
                 AUDIT_DEFAULT_HELD_OUT_FAMILIES
@@ -218,14 +278,24 @@ class DataConfig:
             )
 
         # The check this module exists for.
-        admitted = {f.family_id for f in admitted_task_families(self.licence, profile=self.profile)}
+        admitted = {
+            f.family_id
+            for f in admitted_task_families(
+                self.licence,
+                profile=self.profile,
+                visibility=self.adapter_visibility,
+                allowed_domains=self.allowed_domains,
+                allowed_provenances=self.allowed_provenances,
+            )
+        }
         never_admitted = [f for f in fams if f not in admitted]
         if never_admitted:
             raise ValueError(
                 f"held-out families {never_admitted} are not otherwise admitted, so holding "
-                "them out tests nothing: their source is refused at load anyway (licence or "
-                "reachability). A holdout must name a family that would otherwise have been "
-                "trained on. Admitted families are: " + ", ".join(sorted(admitted))
+                "them out tests nothing: their source is refused at load anyway (licence, "
+                "visibility, domain, provenance, or reachability). A holdout must name a family "
+                "that would otherwise have been trained on. Admitted families are: "
+                + ", ".join(sorted(admitted))
             )
 
         remaining = admitted - set(fams)
@@ -301,7 +371,16 @@ class DataConfig:
     @property
     def training_families(self) -> tuple[str, ...]:
         """Admitted families minus the holdout: exactly what may enter a shard."""
-        admitted = {f.family_id for f in admitted_task_families(self.licence, profile=self.profile)}
+        admitted = {
+            f.family_id
+            for f in admitted_task_families(
+                self.licence,
+                profile=self.profile,
+                visibility=self.adapter_visibility,
+                allowed_domains=self.allowed_domains,
+                allowed_provenances=self.allowed_provenances,
+            )
+        }
         assert self.held_out_families is not None
         return tuple(sorted(admitted - set(self.held_out_families)))
 
@@ -366,9 +445,24 @@ class DataConfig:
         )
 
     @classmethod
-    def audit(cls, *, seed: int = 20260919) -> DataConfig:
-        """Code, PR review, bug-fix, and security audit profile (excludes non-audit sources)."""
-        return cls(seed=seed, profile=AUDIT_PROFILE)
+    def audit(
+        cls,
+        *,
+        seed: int = 20260919,
+        adapter_visibility: AdapterVisibility = AdapterVisibility.PUBLIC,
+        licence: LicenceConfig = DEFAULT_LICENCE_CONFIG,
+    ) -> DataConfig:
+        """Code-audit and security profile (excludes synthetic, general chat, and non-audit
+        sources; enforces verified provenance and public adapter visibility by default)."""
+        return cls(
+            seed=seed,
+            licence=licence,
+            profile=AUDIT_PROFILE,
+            adapter_visibility=adapter_visibility,
+            allowed_domains=AUDIT_ALLOWED_DOMAINS,
+            allowed_provenances=AUDIT_ALLOWED_PROVENANCES,
+            held_out_families=AUDIT_DEFAULT_HELD_OUT_FAMILIES,
+        )
 
     @classmethod
     def legacy_v5(cls) -> DataConfig:

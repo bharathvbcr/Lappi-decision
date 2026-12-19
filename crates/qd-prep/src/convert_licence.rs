@@ -51,7 +51,7 @@ pub const POLICY: [(&str, Tier); 27] = [
     ("owner-granted", A),
     ("oanc", A),
     ("odc-by-1.0", A),
-    ("synthetic-by-rule", A),
+    ("synthetic-by-rule", H),
     ("agpl-3.0", H),
     ("lgpl-2.1", H),
     ("epl-1.0", H),
@@ -250,17 +250,17 @@ mod tests {
 
     #[test]
     fn the_human_registered_dataset_licences_are_admitted_and_named() {
-        for (raw, id) in [
-            ("ODC-BY-1.0", "odc-by-1.0"),
-            ("oanc", "oanc"),
-            ("Synthetic-By-Rule", "synthetic-by-rule"),
-        ] {
+        for (raw, id) in [("ODC-BY-1.0", "odc-by-1.0"), ("oanc", "oanc")] {
             assert_eq!(
                 gate(Some(raw)),
                 Ok(Verdict::Admitted(id.to_owned())),
                 "{raw}"
             );
         }
+        assert_eq!(
+            gate(Some("Synthetic-By-Rule")),
+            Err("licence_needs_human_call:synthetic-by-rule".to_owned())
+        );
         assert!(
             gate(Some("other"))
                 .unwrap_err()

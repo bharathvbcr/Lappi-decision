@@ -803,8 +803,8 @@ pub const POOLS: [&str; 7] = [
     "mnli",
     "scirepeval",
     "csn",
-    "swe-rebench",
     "swe-rebench-filter",
+    "swe-rebench",
     "injections",
 ];
 
@@ -837,10 +837,10 @@ pub fn run(inputs: &Inputs, out_dir: &Path, threads: usize) -> Result<String, St
                 .ok_or("--licence-cache is required for csn")?;
             crate::convert_code::build_csn(&cfg, &views, cache, digests, threads)?
         }
-        "swe-rebench" => crate::convert_code::build_swe_rebench(&cfg, &views, digests, threads)?,
         "swe-rebench-filter" => {
             return crate::convert_code::swe_rebench_filter(&cfg, &views, digests, out_dir);
         }
+        "swe-rebench" => crate::convert_code::build_swe_rebench(&cfg, &views, digests, threads)?,
         "injections" => return crate::convert_inject::run(&cfg, &views, digests, out_dir),
         other => return Err(format!("--pool {other:?} is not one of {POOLS:?}")),
     };
