@@ -108,7 +108,11 @@ from .artifacts import Batch, RemapTable
 try:
     from .fused_ce import fused_linear_cross_entropy
     from .heads import SpanPointerHead, plan_span_batch
-except ModuleNotFoundError:  # pragma: no cover - torch-free config/index inspection only
+except ModuleNotFoundError as exc:  # pragma: no cover - torch-free config/index inspection only
+    # Only a missing torch makes this module torch-free; any other missing module is a broken
+    # install and must not import quietly with the training entry points set to None.
+    if exc.name != "torch":
+        raise
     fused_linear_cross_entropy = None  # type: ignore[assignment]
     SpanPointerHead = None  # type: ignore[assignment,misc]
     plan_span_batch = None  # type: ignore[assignment]
