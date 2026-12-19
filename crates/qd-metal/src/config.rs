@@ -15,7 +15,8 @@ use crate::error::{MetalError, Result};
 pub enum LayerKind {
     /// `linear_attention`: the gated delta net.
     Gdn,
-    /// `full_attention`: gated softmax attention with partial RoPE.
+    /// `full_attention`: softmax attention (gated + partial RoPE for Qwen 3.5; ungated + full RoPE
+    /// for Qwen 3 dense).
     Attention,
 }
 
@@ -464,6 +465,22 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains(key), "expected {key:?} in {err:?}");
+
+            // Qwen 3.5 hybrid text_config
+            let json_text = with(|v| v["text_config"][key] = serde_json::json!(4));
+            let err = ModelConfig::from_json(&json_text).unwrap_err().to_string();
+            assert!(
+                err.contains(key),
+                "hybrid text_config refusal should name {key}: {err:?}"
+            );
+
+            // Qwen 3.5 hybrid top-level
+            let json_top = with(|v| v[key] = serde_json::json!(4));
+            let err = ModelConfig::from_json(&json_top).unwrap_err().to_string();
+            assert!(
+                err.contains(key),
+                "hybrid root refusal should name {key}: {err:?}"
+            );
         }
     }
 }
