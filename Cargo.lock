@@ -823,6 +823,7 @@ dependencies = [
  "clap",
  "qd-lang",
  "qd-prep",
+ "qd-runtime",
  "rand",
  "rand_chacha",
  "serde",

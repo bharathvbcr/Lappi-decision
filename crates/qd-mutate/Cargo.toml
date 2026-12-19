@@ -29,6 +29,9 @@ qd-lang = { path = "../qd-lang" }
 # A workspace crate, not a third-party dependency: the one owner of the caller-record content
 # guard (`qd_prep::heldout`), which every pool read runs through rather than a second copy.
 qd-prep = { path = "../qd-prep" }
+# A workspace crate (pure Rust, zero C dependencies): shared secret and PII screening rules
+# (`qd_runtime::code_screen`) used by pool reads, mutation generation, and own-prose extraction.
+qd-runtime = { path = "../qd-runtime" }
 tree-sitter.workspace = true
 tree-sitter-rust.workspace = true
 tree-sitter-go.workspace = true
