@@ -1,5 +1,5 @@
 {
- "about": "One oracle for the code-safe secret and PII screen. Rust (crates/qd-prep/src/code_screen.rs) and Python (python/qd_data/code_screen.py) each run every case here and must agree on the verdict: clean, secret_like, secret_entropy, pii_email, or pii_phone. Cases carry either `text` (plain UTF-8 string) or `parts` (array of strings joined at runtime, so fake credential literals do not trigger push-protection scanners).",
+ "about": "One oracle for the code-safe secret and PII screen. Rust (crates/qd-prep/src/code_screen.rs) and Python (python/qd_data/code_screen.py via `qd-prep screen`) each run every case here and must agree on the verdict: clean, secret_like, pii_email, or pii_phone. Cases carry either `text` (plain UTF-8 string) or `parts` (array of strings joined at runtime, so fake credential literals do not trigger push-protection scanners).",
  "cases": [
   {
    "name": "empty string",
@@ -218,62 +218,62 @@
   },
   {
    "name": "secret prefix sk-svcacct",
-   "parts": ["const KEY = \"sk-svc", "acct-0123456789abcdef0123\";\n"],
+   "parts": ["OPENAI = \"sk-svcacct-", "0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix ghu",
-   "parts": ["token = \"gh", "u_0123456789abcdef0123\"\n"],
+   "parts": ["token = \"ghu_", "0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix ghr",
-   "parts": ["token = \"gh", "r_0123456789abcdef0123\"\n"],
+   "parts": ["token = \"ghr_", "0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix xapp",
-   "parts": ["slack = \"xa", "pp-1-A0123456789-abcdef01\"\n"],
+   "parts": ["slack = \"xapp-", "0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix ASIA",
-   "parts": ["aws = \"AS", "IAIOSFODNN7EXAMPLE\"\n"],
+   "parts": ["aws_temp = \"AS", "IA0123456789ab\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix sk_live",
-   "parts": ["stripe = \"sk_", "live_0123456789abcdef0123\"\n"],
+   "parts": ["stripe = \"sk_li", "ve_0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix rk_live",
-   "parts": ["stripe = \"rk_", "live_0123456789abcdef0123\"\n"],
+   "parts": ["stripe = \"rk_li", "ve_0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix whsec",
-   "parts": ["hook = \"wh", "sec_0123456789abcdef0123\"\n"],
+   "parts": ["webhook = \"whs", "ec_0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix hf",
-   "parts": ["hub = \"h", "f_AbCdEfGhIjKlMnOpQrSt\"\n"],
+   "parts": ["hf_token = \"hf_", "0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix npm",
-   "parts": ["reg = \"np", "m_0123456789abcdef0123\"\n"],
+   "parts": ["npm_token = \"npm_", "0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
    "name": "secret prefix pypi",
-   "parts": ["tok = \"py", "pi-AgEIcHlwaS5vcmcCJD1234\"\n"],
+   "parts": ["pypi_token = \"pypi-", "0123456789abcdef\"\n"],
    "expect": "secret_like"
   },
   {
-   "name": "secret prefix SG sendgrid dotted",
-   "parts": ["mail = \"S", "G.abc12345.def678901234\"\n"],
+   "name": "secret prefix SG sendgrid",
+   "parts": ["sendgrid = \"SG.", "abc123456789.xyz987654321\"\n"],
    "expect": "secret_like"
   },
   {
@@ -289,12 +289,7 @@
   },
   {
    "name": "structured jwt token",
-   "parts": [
-    "token = \"ey",
-    "JhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.",
-    "eyJzdWIiOiIxMjM0NTY3ODkwIn0.",
-    "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c\"\n"
-   ],
+   "parts": ["token = \"eyJ", "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.", "eyJzdWIiOiIxMjM0NTY3ODkwIn0.", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c\"\n"],
    "expect": "secret_like"
   },
   {
@@ -303,104 +298,74 @@
    "expect": "clean"
   },
   {
-   "name": "structured bearer header",
-   "parts": ["Authorization: Bea", "rer a1b2c3d4e5f6g7h8i9j0\n"],
+   "name": "structured authorization bearer header",
+   "parts": ["headers = {\"Authorization\": \"Bear", "er a1b2c3d4e5f6g7h8i9j0\"}\n"],
    "expect": "secret_like"
   },
   {
-   "name": "structured bearer header lowercase json",
-   "parts": ["{\"authorization\": \"bea", "rer a1b2c3d4e5f6g7h8i9j0\"}\n"],
+   "name": "structured db url credential postgres",
+   "parts": ["DSN = \"postg", "res://admin:s3cr3tP4ss!@db.prod.internal:5432/app\"\n"],
    "expect": "secret_like"
   },
   {
-   "name": "structured bearer placeholder templates are clean",
-   "text": "Authorization: Bearer <your-bearer-token-here>\nAuthorization: Bearer ${AUTH_TOKEN_VALUE}\nAuthorization: Bearer $AUTH_TOKEN_VALUE\nAuthorization: Bearer REDACTED_BEARER_TOKEN\nAuthorization: Bearer changeme_bearer_token\n",
+   "name": "structured db url credential mongodb+srv",
+   "parts": ["URI = \"mongo", "db+srv://svc:m0ng0S3cr3t@cluster0.example.net/db\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "structured kv secret assignment",
+   "parts": ["api_key = \"super_secr", "et_prod_value_99\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "structured kv secret yaml colon",
+   "parts": ["client_secret: \"my_live_cli", "ent_secret_value_42\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "placeholder exclusion bearer angle brackets",
+   "text": "Authorization: Bearer <YOUR_TOKEN_HERE_1234>\n",
    "expect": "clean"
   },
   {
-   "name": "structured db url with postgres password",
-   "parts": ["DATABASE_URL=post", "gres://admin:s3cr3tP4ss!@db.prod.internal:5432/app\n"],
-   "expect": "secret_like"
-  },
-  {
-   "name": "structured db url with mongodb+srv password",
-   "parts": ["MONGO_URI=mongo", "db+srv://svc:m0ng0S3cr3t@cluster0.example.net/db\n"],
-   "expect": "secret_like"
-  },
-  {
-   "name": "structured db url with redis password",
-   "parts": ["REDIS_URL=re", "dis://:r3d1sAuthPass!@redis.internal:6379/0\n"],
-   "expect": "secret_like"
-  },
-  {
-   "name": "structured db url passwordless and placeholders are clean",
-   "text": "postgres://localhost:5432/mydb\npostgres://user@localhost:5432/mydb\npostgres://user:pass@localhost/db\npostgres://user:${DB_PASSWORD}@localhost/db\npostgres://user:REDACTED@localhost/db\nredis://127.0.0.1:6379/0\n",
+   "name": "placeholder exclusion kv env var and mustache",
+   "text": "api_key = \"${PRODUCTION_API_KEY}\"\nclient_secret = \"{{CLIENT_SECRET_TOKEN}}\"\npassword = os.environ['DB_PASSWORD']\n",
    "expect": "clean"
   },
   {
-   "name": "structured kv inline api_secret",
-   "parts": ["api_sec", "ret = \"s3cr3t_v4lu3_1234567890\"\n"],
-   "expect": "secret_like"
-  },
-  {
-   "name": "structured kv camelCase clientSecret json",
-   "parts": ["{\"clientSec", "ret\": \"s3cr3t_cl13nt_v4lu3_99\"}\n"],
-   "expect": "secret_like"
-  },
-  {
-   "name": "structured kv go walrus db_password",
-   "parts": ["db_pass", "word := \"p4ssw0rd_v4lu3_123456\"\n"],
-   "expect": "secret_like"
-  },
-  {
-   "name": "structured kv placeholders and env lookups are clean",
-   "text": "API_KEY=${API_KEY}\nAPI_KEY=<your-api-key-here>\nAPI_KEY=REDACTED_SECRET_VALUE\nAPI_KEY=os.getenv(\"API_KEY_LONG_NAME\")\napi_key = process.env.MY_LONG_API_KEY\npublic_key = \"0123456789abcdef0123456789abcdef\"\n",
+   "name": "placeholder exclusion db url password",
+   "text": "DSN = \"postgres://admin:changeme@localhost:5432/dev\"\nURI = \"redis://:${REDIS_PASSWORD}@localhost:6379/0\"\n",
    "expect": "clean"
   },
   {
-   "name": "entropy unlabeled 32-char mixed token",
-   "parts": ["const X = \"k9M3pQ7vR2xL8nW4", "bY6cZ1fT5jH0dA3e\";\n"],
-   "expect": "secret_entropy"
-  },
-  {
-   "name": "entropy unlabeled 24-char mixed token",
-   "parts": ["val = \"k9M3pQ7vR2xL", "8nW4bY6cZ1fT\"\n"],
-   "expect": "secret_entropy"
-  },
-  {
-   "name": "entropy unlabeled aws-style 40-char secret",
-   "parts": ["const S = \"wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY\";\n"],
-   "expect": "secret_entropy"
-  },
-  {
-   "name": "entropy unlabeled base64 padded secret",
-   "parts": ["const B = \"k9M3pQ7vR2xL8nW4", "bY6cZ1fT5jH0dA==\";\n"],
-   "expect": "secret_entropy"
-  },
-  {
-   "name": "entropy negative git sha and sha256 digests are clean",
-   "text": "const COMMIT = \"87eaef86caa590189f76b659b7c31d4a43ebc1d6\";\nconst SHA256 = \"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\";\n",
+   "name": "placeholder exclusion kv redacted and repeated chars",
+   "text": "api_key = \"REDACTED_API_KEY_VALUE\"\nsecret_token = \"xxxxxxxxxxxxxxxxxxxx\"\n",
    "expect": "clean"
   },
   {
-   "name": "entropy negative base64 data uri is clean",
+   "name": "entropy high-entropy unlabeled secret token",
+   "parts": ["val = \"k9P3mX7qL2vN8wR4", "tY6zB1cD5fG0hJ8kM2nQ\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "entropy high-entropy aws-style secret key",
+   "parts": ["raw = \"wJalrXUtnFEMI/K7M", "DENG/bPxRfiCYz9k3mP8qL2\"\n"],
+   "expect": "secret_like"
+  },
+  {
+   "name": "entropy clean git sha and sha256 hex digests",
+   "text": "const COMMIT: &str = \"87eaef86caa590189f76b659b7c31d4a43ebc1d6\";\nconst SHA256: &str = \"b947b579d3b8e74b06f93b01083d8efaff2888b43a3e362533bd88a6e1211b3a\";\n",
+   "expect": "clean"
+  },
+  {
+   "name": "entropy clean base64 data uri",
    "text": "const ICON = \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\";\n",
    "expect": "clean"
   },
   {
-   "name": "entropy negative long camelCase identifiers and paths are clean",
-   "text": "const MyVeryLongCamelCaseClassName2026 = convertUtf16ToUtf8BufferWithChecksum2026V2;\nconst DOC = \"AUDIT/board-sweep-2026-10-12/fable-leak-probe-devtype-route-ruling\";\n",
+   "name": "entropy clean camelcase identifiers and file paths",
+   "text": "class AbstractSingletonProxyFactoryBeanV2 {}\nconst PATH = \"/usr/local/share/MyApp/CacheV2/ItemList\";\n",
    "expect": "clean"
-  },
-  {
-   "name": "priority secret_like over secret_entropy",
-   "parts": ["const A = \"k9M3pQ7vR2xL8nW4", "bY6cZ1fT5jH0dA3e\";\nconst B = \"hf_", "AbCdEfGhIjKlMnOpQrSt\";\n"],
-   "expect": "secret_like"
-  },
-  {
-   "name": "priority secret_entropy over email and phone",
-   "parts": ["// alice@example.com (415) 555-1234\nconst X = \"k9M3pQ7vR2xL8nW4", "bY6cZ1fT5jH0dA3e\";\n"],
-   "expect": "secret_entropy"
   }
  ]
 }

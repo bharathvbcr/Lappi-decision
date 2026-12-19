@@ -46,11 +46,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use qd_runtime::slot_contract::{SlotContract, contract_by_id, default_v1, v2_five_slot};
 use serde_json::{Value, json};
 
 use crate::files;
 use crate::heldout::{check_held_out_path, refuse_training_input};
-use crate::job_pairs::{JD_TASK, SLOTS, Tier, set_read_only};
+use crate::job_pairs::{JD_TASK, PREREG_FORMAT_V2, Tier, set_read_only};
 use crate::posting_door::PostingDoor;
 use crate::redact::residual;
 use crate::sha256::sha256_hex;
@@ -88,6 +89,10 @@ pub struct Inputs<'a> {
     /// The sha256 its `report.json` must hash to.
     pub split_report_sha256: &'a str,
     pub out_dir: &'a Path,
+    /// Optional explicit slot contract ID (`v1-4slot` or `v2-5slot`). When `None`, inferred from
+    /// the pairs report (`v2-5slot` when `inputs.prereg_format == "lappi-job-preregistration.v2"`,
+    /// otherwise `v1-4slot`).
+    pub slot_contract: Option<&'a str>,
 }
 
 /// One reader's slot values from a line.
@@ -296,11 +301,11 @@ impl PoolOut {
         self.refusals.push(record.to_string());
     }
 
-    fn admit(&mut self, slot: &str, mut row: Value, line: &Line, pair: &str) {
+    fn admit(&mut self, slot: &str, family: &str, mut row: Value, line: &Line, pair: &str) {
         let changed = ["emails", "phones", "names"]
             .iter()
             .any(|k| row["redaction"][k].as_u64().unwrap_or(0) > 0);
-        row["family_id"] = json!(format!("career.jd_{slot}"));
+        row["family_id"] = json!(family);
         row["split"] = json!("train");
         row["stratum"] = json!(line.stratum);
         row["row_version_sha256"] = json!(line.row_version);
@@ -357,15 +362,55 @@ fn named_pair(line: &Line, slot: &str, models: &[String]) -> Result<Pair, String
     })
 }
 
+fn resolve_contract(
+    explicit: Option<&str>,
+    pairs_report: &Value,
+) -> Result<&'static SlotContract, String> {
+    if let Some(id) = explicit {
+        return contract_by_id(id);
+    }
+    if pairs_report
+        .pointer("/inputs/prereg_format")
+        .and_then(Value::as_str)
+        == Some(PREREG_FORMAT_V2)
+    {
+        Ok(v2_five_slot())
+    } else {
+        Ok(default_v1())
+    }
+}
+
 /// One line's rows into the three pools. `Err` refuses the whole run (a line that contradicts
-/// itself); a refused row is a counted refusal. Returns the line's title/location refusal kind.
+/// itself or carries a slot outside the active contract); a refused row is a counted refusal.
+/// Returns the line's title/location refusal kind.
 fn pool_line(
     line: &Line,
+    contract: &SlotContract,
     door: &PostingDoor,
     out: &mut [PoolOut; 3],
 ) -> Result<Option<String>, String> {
+    for slot in line.pairs.keys() {
+        if !contract.contains_slot(slot) {
+            return Err(format!(
+                "slot {slot:?} in pairs is outside active slot contract {:?}",
+                contract.contract_id
+            ));
+        }
+    }
+    for reader in &line.readers {
+        for slot in reader.slots.keys() {
+            if !contract.contains_slot(slot) {
+                return Err(format!(
+                    "slot {slot:?} in reader {:?} is outside active slot contract {:?}",
+                    reader.model, contract.contract_id
+                ));
+            }
+        }
+    }
     let render = screen_render(line).err();
-    for slot in SLOTS {
+    for entry in &contract.slots {
+        let slot = entry.slot.as_str();
+        let family = entry.family.as_str();
         // Arm c: the pair J2 chose, checked against the line's own agreed flag.
         if let Some((models, agreed_flag)) = line.pairs.get(slot) {
             let pair = named_pair(line, slot, models)?;
@@ -390,7 +435,7 @@ fn pool_line(
             match (vani_pool::admit(&pair, door), &render) {
                 (Err(r), _) => out[0].refuse_gated(VANI_AGREED_SOURCE, slot, &line.key, &r),
                 (Ok(_), Some(kind)) => out[0].refuse(VANI_AGREED_SOURCE, slot, &line.key, kind),
-                (Ok(row), None) => out[0].admit(slot, row, line, &pair_name),
+                (Ok(row), None) => out[0].admit(slot, family, row, line, &pair_name),
             }
         }
         // Arms c′ and c″: one reader alone, from its own store.
@@ -422,7 +467,7 @@ fn pool_line(
                         &[label.to_owned()],
                         &red,
                     );
-                    out[i].admit(slot, row, line, tier.name());
+                    out[i].admit(slot, family, row, line, tier.name());
                 }
             }
         }
@@ -490,6 +535,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         PAIRS_FORMAT,
         "the pairs report",
     )?;
+    let contract = resolve_contract(io.slot_contract, &report)?;
     let rec = &report["files"]["train.jsonl"];
     let (Some(want_sha), Some(want_rows)) = (rec["sha256"].as_str(), rec["rows"].as_u64()) else {
         return Err("the pairs report records no sha256 and rows for train.jsonl".into());
@@ -510,7 +556,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     let mut render_by_field_kind: BTreeMap<String, u64> = BTreeMap::new();
     for (i, raw) in text.lines().enumerate() {
         let line = parse_line(i + 1, raw)?;
-        let render = pool_line(&line, &door, &mut out)
+        let render = pool_line(&line, contract, &door, &mut out)
             .map_err(|e| format!("train.jsonl line {}: {e}", i + 1))?;
         if let Some(kind) = render {
             *render_refused.entry(kind).or_default() += 1;
@@ -590,6 +636,8 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         }
         let report = json!({
             "format": POOL_FORMAT,
+            "slot_contract": contract.contract_id,
+            "fixture_version": contract.fixture_version,
             "inputs": {
                 "pairs_report_sha256": io.pairs_report_sha256,
                 "split_report_sha256": io.split_report_sha256,

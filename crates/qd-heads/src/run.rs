@@ -10,6 +10,11 @@ use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use ojas_calibrate::{
+    BinningStrategy, CalibrationReport, DualThresholdObjective, DualThresholdPolicy,
+    DualThresholdSolver, TemperatureScaler,
+};
+use ojas_core::Budget;
 use qd_prep::sha256::sha256_hex;
 use qd_train::posting_head::data::{
     Design, Outputs, Standardizer, Weighting, class_weights, row_weights,
@@ -571,11 +576,16 @@ pub fn run_slot(
 }
 
 /// One head's val calibration: the temperature (`amendment_2026_11_14_j4_head_trainer.
-/// temperature`), the class thresholds at [`TARGETS`] and per-option F1. `options[j]` is the
-/// fixture option of logit `j`; `val_refs` are fixture option indices. Shared by the heads and arm
-/// d, whose amendment names this procedure ("the same procedure, not a head's value").
+/// temperature`), the class thresholds at [`TARGETS`], per-option F1, and `ojas-calibrate`
+/// diagnostics ([`CalibrationReport`], [`TemperatureScaler`], and per-option
+/// [`DualThresholdPolicy`] abstain bands). `options[j]` is the fixture option of logit `j`;
+/// `val_refs` are fixture option indices. Shared by the heads and arm d, whose amendment names
+/// this procedure ("the same procedure, not a head's value").
 pub struct Calibration {
     pub temperature: Temperature,
+    pub scaler: TemperatureScaler,
+    pub report: Option<CalibrationReport>,
+    pub dual_thresholds: Vec<DualThresholdPolicy>,
     pub macro_f1: f64,
     pub per_option_f1: Vec<Option<f64>>,
     pub classes: Vec<Value>,
@@ -592,12 +602,47 @@ pub fn calibrate(
         .map(|&o| options.iter().position(|&v| v == o))
         .collect();
     let t = fit_temperature(logits_val, &refs)?;
+    let scaler = TemperatureScaler::new(t.t)
+        .map_err(|e| format!("ojas-calibrate TemperatureScaler::new: {e}"))?;
     let probs: Vec<Vec<f64>> = logits_val
         .iter()
         .map(|z| option_probs(z, t.beta, options, n_options))
         .collect();
+    let budget = Budget::new(
+        ((logits_val.len() * n_options.max(2) + 256) * std::mem::size_of::<f64>() * 16 + (1 << 20))
+            as u64,
+    );
+    let report = if !probs.is_empty() && n_options >= 2 {
+        let flat: Vec<f64> = probs.iter().flat_map(|row| row.iter().copied()).collect();
+        Some(
+            CalibrationReport::multiclass(
+                &flat,
+                n_options,
+                val_refs,
+                15,
+                BinningStrategy::FixedWidth,
+                &budget,
+            )
+            .map_err(|e| format!("ojas-calibrate CalibrationReport::multiclass: {e}"))?,
+        )
+    } else {
+        None
+    };
     let mut classes = Vec::new();
+    let mut dual_thresholds = Vec::with_capacity(n_options);
     for o in 0..n_options {
+        if !probs.is_empty() {
+            let opt_probs: Vec<f64> = probs.iter().map(|row| row[o]).collect();
+            let opt_labels: Vec<bool> = val_refs.iter().map(|&r| r == o).collect();
+            let sol = DualThresholdSolver::solve(
+                &opt_probs,
+                &opt_labels,
+                &DualThresholdObjective::default(),
+                &budget,
+            )
+            .map_err(|e| format!("ojas-calibrate DualThresholdSolver::solve: {e}"))?;
+            dual_thresholds.push(sol.policy);
+        }
         for target in TARGETS {
             let ct = class_threshold(&probs, val_refs, o, target);
             classes.push(json!({"option": o, "target": target, "val_positives": ct.val_positives,
@@ -611,6 +656,9 @@ pub fn calibrate(
     let m = macro_f1(&preds, val_refs, n_options);
     Ok(Calibration {
         temperature: t,
+        scaler,
+        report,
+        dual_thresholds,
         macro_f1: m.value,
         per_option_f1: m.per_option,
         classes,

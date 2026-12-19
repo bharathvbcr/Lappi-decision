@@ -43,7 +43,7 @@ use crate::backend::{
     DecisionBackend, DecodeMode, Logits, QueryKind, SlotIsolationCheck, SlotQuery, StateSnapshot,
     validate_logits,
 };
-use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate};
+use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
 use crate::choice_head::{SLOTS, SlotScore};
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
@@ -240,7 +240,9 @@ pub fn answer(
             }
             .into());
         }
-        let entry = *ctx.calibration.lookup(spec.name(), spec.kind(), rows)?;
+        let entry = *ctx
+            .calibration
+            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
         plans.push(SlotPlan {
             spec,
             render: slot_render,
@@ -323,8 +325,8 @@ pub fn answer(
 /// One job-choice slot from the posting-vector heads.
 ///
 /// The question is baked into the head, so there is no permuted letter pass. The logits
-/// [`DecisionBackend::score_job_slots`] returns are already divided by that slot's temperature;
-/// the margin and the conformal set are read at temperature 1 from the same calibration entry.
+/// [`DecisionBackend::score_job_slots`] returns are raw unscaled logits; [`calibrate`] scales them
+/// once by the slot's calibration entry temperature and computes the margin and conformal set.
 /// `Ok(None)` means this slot is not one of those four, or the backend has no such heads.
 fn job_choice_answer(
     plan: &SlotPlan<'_>,
@@ -369,14 +371,9 @@ fn job_choice_answer(
         }
         .into());
     }
-    let entry = CalibrationEntry {
-        temperature: 1.0,
-        conformal_quantile: plan.entry.conformal_quantile,
-        noul_margin: plan.entry.noul_margin,
-    };
-    let cal = calibrate(name, &score.logits, &entry)?;
+    let cal = calibrate(name, &score.logits, &plan.entry)?;
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
         return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
     }
     let value = options
@@ -436,7 +433,19 @@ fn answer_generic(
             let cal2 = calibrate(name, &second.values, &plan.entry)?;
             let checks = vec![check];
 
-            if cal.top == noul_row || cal2.top == noul_row {
+            let score = cal.margin.min(cal2.margin);
+
+            if cal.top == noul_row
+                || cal2.top == noul_row
+                || cal.set.is_empty()
+                || cal2.set.is_empty()
+            {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
+            if let Some(detector) = ctx.calibration.feature_ood()
+                && let Some(hidden) = first.final_hidden_row.as_deref()
+                && detector.is_ood(hidden)?
+            {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             // Map both winners back to the option they name. The second pass rendered option
@@ -452,8 +461,8 @@ fn answer_generic(
                 }
                 .into());
             };
-            if first_value != second_value || cal.margin < plan.entry.noul_margin {
-                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            if first_value != second_value || score < plan.entry.noul_margin {
+                return Ok((SlotAnswer::abstained(score, false), checks));
             }
 
             let set: Vec<String> = cal
@@ -466,7 +475,7 @@ fn answer_generic(
                 SlotAnswer::answered(
                     SlotValue::Choice(first_value.clone()),
                     Some(ConformalSet::Choices(set)),
-                    cal.margin,
+                    score,
                 ),
                 checks,
             ))
@@ -480,10 +489,16 @@ fn answer_generic(
                 kind: QueryKind::Letters,
             };
             let (logits, check) = readonly_decode(ctx.backend, snapshot, &query, slot_index)?;
-            let cal = calibrate(name, &logits.values, &plan.entry)?;
+            let cal = calibrate_coral(name, &logits.values, &plan.entry)?;
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-            if cal.top == noul_row || cal.margin < plan.entry.noul_margin {
+            if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            }
+            if let Some(detector) = ctx.calibration.feature_ood()
+                && let Some(hidden) = logits.final_hidden_row.as_deref()
+                && detector.is_ood(hidden)?
+            {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {
@@ -588,6 +603,7 @@ fn answer_registered(
     let logits = Logits {
         kind: QueryKind::Letters,
         values,
+        final_hidden_row: None,
     };
     let query = SlotQuery {
         slot_name: name,
@@ -597,9 +613,13 @@ fn answer_registered(
     };
     validate_logits(&logits, &query)?;
 
-    let cal = calibrate(name, &logits.values, &plan.entry)?;
+    let cal = if matches!(plan.spec, SlotSpec::Score { .. }) {
+        calibrate_coral(name, &logits.values, &plan.entry)?
+    } else {
+        calibrate(name, &logits.values, &plan.entry)?
+    };
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
         return Ok(SlotAnswer::abstained(cal.margin, false));
     }
     match plan.spec {

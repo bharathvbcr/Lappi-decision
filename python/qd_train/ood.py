@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import random
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
@@ -45,10 +46,14 @@ __all__ = [
     "OOD_CATEGORIES",
     "OOD_MAX_IN_DISTRIBUTION_ABSTAIN",
     "OOD_MIN_ABSTAIN",
+    "SERVED_GENERAL_CHOICE_FAMILIES",
     "OodCase",
+    "build_multi_family_ood_suite",
     "build_ood_suite",
+    "check_structural_admission",
     "ood_defect_row",
     "ood_gate",
+    "ood_row_for_case",
 ]
 
 #: The Wilson LOWER bound of the OOD abstain rate must reach this.
@@ -59,6 +64,63 @@ OOD_MAX_IN_DISTRIBUTION_ABSTAIN: Final[float] = 0.05
 #: fewer and a rate near the floor carries an interval too wide to read against it.
 OOD_CASES_PER_CATEGORY: Final[int] = 60
 OOD_CATEGORIES: Final[tuple[str, ...]] = ("prose", "unseen-language", "scrambled")
+
+#: The 21 general choice families served by Lappi v0.1 preview (excluding ``code.defect_class``;
+#: ``HANDOFF/lappi-v0.1-preview-release-notes-2026-10-06.md:L50-L60``): 15 decision-pool families
+#: plus the 4 intent families, ``knowledge.multiple_choice`` and ``commonsense.multiple_choice``.
+SERVED_GENERAL_CHOICE_FAMILIES: Final[tuple[str, ...]] = (
+    "openjev.nli",
+    "openjev.policy",
+    "openjev.evidence",
+    "openjev.routing",
+    "openjev.rubric",
+    "openjev.game",
+    "procedural.decisions",
+    "typed.workflow",
+    "synth.general",
+    "pairwise.helpfulness",
+    "decider.routing",
+    "decider.commands",
+    "boolq.reading",
+    "arc.science",
+    "vitaminc.nli",
+    "intent.classification",
+    "intent.in_scope",
+    "intent.domain",
+    "intent.within_domain",
+    "knowledge.multiple_choice",
+    "commonsense.multiple_choice",
+)
+
+#: Representative choice options per general choice family for deterministic OOD stress requests.
+_FAMILY_OOD_OPTIONS: Final[dict[str, tuple[str, ...]]] = {
+    "openjev.nli": ("entailment", "neutral", "contradiction"),
+    "openjev.policy": ("allow", "deny", "escalate"),
+    "openjev.evidence": ("supported", "refuted", "insufficient"),
+    "openjev.routing": ("billing", "technical", "account", "general"),
+    "openjev.rubric": ("meets_standard", "needs_revision", "fails_standard"),
+    "openjev.game": ("advance", "defend", "wait"),
+    "procedural.decisions": ("proceed", "halt", "retry"),
+    "typed.workflow": ("approve", "reject", "request_info"),
+    "synth.general": ("option_a", "option_b", "option_c"),
+    "pairwise.helpfulness": ("response_a", "response_b"),
+    "decider.routing": ("support", "sales", "engineering"),
+    "decider.commands": ("safe", "destructive", "requires_confirmation"),
+    "boolq.reading": ("yes", "no"),
+    "arc.science": ("option_a", "option_b", "option_c", "option_d"),
+    "vitaminc.nli": ("supports", "refutes", "not_enough_info"),
+    "intent.classification": ("check_balance", "transfer", "report_card", "book_flight"),
+    "intent.in_scope": ("in_scope", "out_of_scope"),
+    "intent.domain": ("banking", "travel", "work", "utility"),
+    "intent.within_domain": ("balance", "transactions", "routing", "pin_change"),
+    "knowledge.multiple_choice": ("choice_1", "choice_2", "choice_3", "choice_4"),
+    "commonsense.multiple_choice": ("choice_1", "choice_2", "choice_3", "choice_4", "choice_5"),
+}
+
+_POOL_EXTENSIONS: Final[frozenset[str]] = frozenset({"py", "go", "rs", "ts", "tsx", "mts", "cts"})
+_HUNK_HEADER_RE: Final[re.Pattern[str]] = re.compile(
+    r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: .*)?$"
+)
 
 #: Hunks in languages the ``code.defect_class`` mutation pool does not hold (its rows are
 #: python, go, rust and typescript). Behaviour-neutral, like the needle filler: the question
@@ -121,6 +183,8 @@ class OodCase:
     language: str
     path: str
     context: str
+    #: Target choice family id; defaults to ``code.defect_class`` for legacy 180-case gate suites.
+    family_id: str = "code.defect_class"
 
 
 def _hunks(rng: random.Random, templates: Sequence[str], n: int, **extra: str) -> str:
@@ -183,6 +247,93 @@ def build_ood_suite(
     return cases
 
 
+def build_multi_family_ood_suite(
+    prose: Sequence[str],
+    *,
+    families: Sequence[str] = SERVED_GENERAL_CHOICE_FAMILIES,
+    include_defect_class: bool = True,
+    per_family_per_category: int = 1,
+    seed: int = 0,
+) -> list[OodCase]:
+    """Deterministic multi-family OOD stress suite spanning served general choice families.
+
+    Generates ``per_family_per_category`` cases of each category in :data:`OOD_CATEGORIES` for
+    every requested family (plus ``code.defect_class`` when ``include_defect_class=True``), so
+    OOD abstention is measured across all 21 served general choice families rather than only
+    ``code.defect_class``.
+    """
+    if per_family_per_category < 1:
+        raise ValueError(
+            f"per_family_per_category must be >= 1, got {per_family_per_category}"
+        )
+    target_families = list(families)
+    if include_defect_class and "code.defect_class" not in target_families:
+        target_families.append("code.defect_class")
+    if not target_families:
+        raise ValueError("families must be non-empty")
+
+    total_per_cat = len(target_families) * per_family_per_category
+    pool = sorted({p.strip() for p in prose if p.strip()})
+    if len(pool) < total_per_cat:
+        raise ValueError(
+            f"the prose pool holds {len(pool)} distinct texts; {total_per_cat} are needed"
+        )
+    rng = random.Random(f"qd_train.ood.multi_family.v1:{seed}")
+    sampled_prose = rng.sample(pool, total_per_cat)
+    unseen_langs = sorted(_UNSEEN)
+    trained_langs = sorted(_EXT)
+
+    cases: list[OodCase] = []
+    prose_cursor = 0
+    unseen_cursor = 0
+    scrambled_cursor = 0
+
+    def add(family_id: str, category: str, language: str, path: str, context: str) -> None:
+        digest = hashlib.sha256(f"{family_id}:{context}".encode()).hexdigest()[:8]
+        cases.append(
+            OodCase(
+                case_id=f"ood-{family_id}-{category}-{len(cases):04d}-{digest}",
+                category=category,
+                language=language,
+                path=path,
+                context=context,
+                family_id=family_id,
+            )
+        )
+
+    for family_id in target_families:
+        for _ in range(per_family_per_category):
+            text = sampled_prose[prose_cursor]
+            prose_cursor += 1
+            add(family_id, "prose", "prose", "notes.txt", text)
+
+            lang = unseen_langs[unseen_cursor % len(unseen_langs)]
+            tmpl, ext = _UNSEEN[lang]
+            hunk = _hunks(rng, (tmpl,), rng.randint(2, 4))
+            add(
+                family_id,
+                "unseen-language",
+                lang,
+                f"src/{lang}_{unseen_cursor}.{ext}",
+                hunk,
+            )
+            unseen_cursor += 1
+
+            tlang = trained_langs[scrambled_cursor % len(trained_langs)]
+            lines = _hunks(rng, _FILLER[tlang], rng.randint(2, 4)).rstrip("\n").split("\n")
+            rng.shuffle(lines)
+            add(
+                family_id,
+                "scrambled",
+                tlang,
+                f"src/scrambled_{scrambled_cursor}.{_EXT[tlang]}",
+                "\n".join(lines) + "\n",
+            )
+            scrambled_cursor += 1
+
+    return cases
+
+
 def ood_defect_row(case: OodCase, *, config: DataConfig) -> DataRow:
     """``case`` as a ``code.defect_class`` request, built by ``rewrite_defect_class`` itself.
 
@@ -199,6 +350,95 @@ def ood_defect_row(case: OodCase, *, config: DataConfig) -> DataRow:
         span_refusal=None, licence="MIT",
     )
     return rewrite_defect_class(raw, family_id=DEFECT_FAMILY_ID, index=0, config=config)
+
+
+def ood_row_for_case(case: OodCase, *, config: DataConfig) -> DataRow:
+    """Build a valid ``DataRow`` choice request for ``case.family_id``."""
+    if case.family_id == "code.defect_class":
+        return ood_defect_row(case, config=config)
+    from qd_data.mixture import _request, _row
+    from qd_data.rows import GoldAnswer
+    from qd_data.schema import ChoiceSlot
+    from qd_data.sources import task_family_by_id
+
+    fam = task_family_by_id(case.family_id)
+    options = _FAMILY_OOD_OPTIONS.get(case.family_id, ("option_a", "option_b", "option_c"))
+    return _row(
+        row_id=case.case_id,
+        source_id=fam.source_id,
+        family_id=case.family_id,
+        repo_key=f"ood-suite/{case.family_id}",
+        identity_key=f"ood-suite/{case.case_id}",
+        licence_id="mit",
+        request=_request(
+            family_id=case.family_id,
+            context=case.context,
+            slots=(ChoiceSlot(name="answer", options=options),),
+            example_id=case.case_id,
+        ),
+        gold=(GoldAnswer(slot_name="answer", value=options[0]),),
+        dedupe_text=case.context,
+        metadata={"language": case.language, "ood_category": case.category},
+    )
+
+
+def _admit_defect_diff_context(path: str, diff_text: str) -> tuple[bool, str | None]:
+    """Mirror ``crates/qd-runtime/src/admission.rs`` single-file diff structural checks."""
+    if not path or not path.strip():
+        return False, "missing_file_header"
+    ext = path.rsplit(".", 1)[-1].lower() if "." in path else ""
+    if ext not in _POOL_EXTENSIONS:
+        return False, f"language_not_in_pool:{ext or 'none'}"
+    lines = diff_text.splitlines()
+    if not lines:
+        return False, "empty_diff"
+    i = 0
+    hunks = 0
+    while i < len(lines):
+        m = _HUNK_HEADER_RE.match(lines[i])
+        if m is None:
+            return False, "context_not_unified_diff"
+        old_need = int(m.group(2)) if m.group(2) is not None else 1
+        new_need = int(m.group(4)) if m.group(4) is not None else 1
+        i += 1
+        old_seen = 0
+        new_seen = 0
+        while i < len(lines) and not lines[i].startswith("@@ "):
+            line = lines[i]
+            if not line:
+                return False, "bad_hunk_line_prefix"
+            prefix = line[0]
+            if prefix == " ":
+                old_seen += 1
+                new_seen += 1
+            elif prefix == "-":
+                old_seen += 1
+            elif prefix == "+":
+                new_seen += 1
+            elif prefix != "\\":
+                return False, "bad_hunk_line_prefix"
+            i += 1
+        if old_seen != old_need or new_seen != new_need:
+            return False, "hunk_line_count_mismatch"
+        hunks += 1
+    if hunks == 0:
+        return False, "no_hunk"
+    return True, None
+
+
+def check_structural_admission(
+    case: OodCase, *, trained_families: Sequence[str] | None = None
+) -> tuple[bool, str | None]:
+    """Check whether ``crates/qd-runtime/src/admission.rs`` would admit ``case``.
+
+    Returns ``(admitted, refusal_reason)``. When ``admitted`` is ``False``, the runtime refuses
+    the request before the model runs (post-admission path).
+    """
+    if trained_families is not None and case.family_id not in trained_families:
+        return False, f"task_not_trained:{case.family_id}"
+    if case.family_id == "code.defect_class":
+        return _admit_defect_diff_context(case.path, case.context)
+    return True, None
 
 
 def ood_gate(

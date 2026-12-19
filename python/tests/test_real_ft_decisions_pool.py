@@ -48,6 +48,7 @@ from test_real_ft_general_record import (  # noqa: E402
     _ManifestsWritten,
     _StubTokenizer,
 )
+from trainer_gates import clean_exclusions  # noqa: E402
 
 from qd_data.config import DataConfig  # noqa: E402
 from qd_data.sources import DECISION_FAMILIES  # noqa: E402
@@ -82,12 +83,16 @@ def test_the_rebuild_is_the_pipelines_own_split_with_the_pool_rows(
         raise _ManifestsWritten
 
     monkeypatch.setattr(pipeline, "census", stop)
-    with pytest.raises(_ManifestsWritten):
-        pipeline.run(out=out, max_pairs=3, blank_line_runs=False, rev=rev, decisions_pool=pool)
-
     config = DataConfig()
+    # One clean scan's list, which the build and the rebuild both name (PR #59).
+    listed = clean_exclusions(tmp_path / "scan", config=config, rev=rev, max_pairs=3,
+                              decisions_pool=pool)
+    with pytest.raises(_ManifestsWritten):
+        pipeline.run(out=out, max_pairs=3, blank_line_runs=False, rev=rev, decisions_pool=pool,
+                     exclude_identity_keys=listed)
+
     splits = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config,
-                           decisions_pool=pool)
+                           decisions_pool=pool, exclude_identity_keys=listed)
     for name, rel in (("train", "data/pool/train.json"), ("val", "data/pool/val.json"),
                       ("heldout", "data/heldout/heldout.json")):
         assert sorted(r.row_id for r in splits[name]) == _manifest_ids(out / rel), name
@@ -95,7 +100,12 @@ def test_the_rebuild_is_the_pipelines_own_split_with_the_pool_rows(
     assert pooled["train"] and pooled["val"], "the fixture's pool fed neither split"
     assert pooled["heldout"] == [], "a pool row in held-out: the pool has no held-out split"
     # Without the pool the rebuild is a different corpus: every pool row is gone.
-    bare = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config)
+    bare = rft.ft_splits(
+        commitpackft=None, max_pairs=3, rev=rev, config=config,
+        exclude_identity_keys=clean_exclusions(
+            tmp_path / "scan-bare", config=config, rev=rev, max_pairs=3
+        ),
+    )
     assert not any(r.source_id == OPEN_JEV for rows in bare.values() for r in rows)
 
 
@@ -123,11 +133,14 @@ def test_a_pool_with_an_opt_in_source_rebuilds_with_the_pipelines_admission(
         raise _ManifestsWritten
 
     monkeypatch.setattr(pipeline, "census", stop)
+    listed = clean_exclusions(tmp_path / "scan", config=DataConfig(), rev=rev, max_pairs=3,
+                              decisions_pool=pool)
     with pytest.raises(_ManifestsWritten):
-        pipeline.run(out=out, max_pairs=3, blank_line_runs=False, rev=rev, decisions_pool=pool)
+        pipeline.run(out=out, max_pairs=3, blank_line_runs=False, rev=rev, decisions_pool=pool,
+                     exclude_identity_keys=listed)
 
     splits = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=DataConfig(),
-                           decisions_pool=pool)
+                           decisions_pool=pool, exclude_identity_keys=listed)
     for name, rel in (("train", "data/pool/train.json"), ("val", "data/pool/val.json"),
                       ("heldout", "data/heldout/heldout.json")):
         assert sorted(r.row_id for r in splits[name]) == _manifest_ids(out / rel), name
@@ -191,7 +204,7 @@ class _Stop(Exception):
 
 
 def test_main_forwards_the_pool_and_pairs_a_pool_set_by_its_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passing_preflight
 ) -> None:
     from types import SimpleNamespace
 
@@ -226,7 +239,7 @@ def test_main_forwards_the_pool_and_pairs_a_pool_set_by_its_index(
     with pytest.raises(_Stop):
         rft.main(["--out", str(tmp_path), "--wall-clock-cap-s", "1800",
                   "--max-pairs", "7", "--rev", rev,
-                  "--decisions-pool", str(pool)])
+                  "--decisions-pool", str(pool), *passing_preflight.argv])
     assert [c["decisions_pool"] for c in calls] == [pool]
     assert [f["decisions_pool"] for f in facts] == [True]
     assert paired == [True]

@@ -48,6 +48,7 @@ use serde_json::{Value, json};
 
 use crate::files;
 use crate::heldout::check_held_out_path;
+use crate::job_dedupe;
 use crate::job_split::{self, JobPosting, Placement, SPLIT_UNSIGNABLE, Version};
 use crate::own_repos::days_from_civil;
 use crate::posting_door::PostingDoor;
@@ -905,7 +906,7 @@ pub fn read_store(
     let name = source.name();
     let text = std::str::from_utf8(bytes).map_err(|e| format!("{name}: not UTF-8: {e}"))?;
     let kb_options: BTreeSet<String> = KB_OPTIONS.iter().map(|s| (*s).to_owned()).collect();
-    let mut out = Vec::new();
+    let mut out: Vec<Record> = Vec::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -921,11 +922,46 @@ pub fn read_store(
             }
         };
         let group = format!("{name}:{task}");
-        if source == Source::Retriage && row.get("op").and_then(Value::as_str) != Some("set") {
-            tally.add(&group, "not_a_set_row");
-            continue;
-        }
         let field = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
+        if source == Source::Retriage {
+            match row.get("op") {
+                Some(Value::String(op)) if op == "set" => {}
+                Some(Value::String(op)) if op == "clear" => {
+                    let key = field("key");
+                    if key.is_empty() {
+                        return Err(format!("{name} line {}: clear row needs key", i + 1));
+                    }
+                    out.retain(|r| !(r.task == task && r.key == key));
+                    tally.add(&group, "clear_row");
+                    continue;
+                }
+                Some(Value::String(other)) => {
+                    tally.add(&group, &format!("unknown_op:{other}"));
+                    continue;
+                }
+                None | Some(Value::Null) => {
+                    tally.add(&group, "unknown_op:missing");
+                    continue;
+                }
+                Some(_) => {
+                    tally.add(&group, "unknown_op:non_string");
+                    continue;
+                }
+            }
+        } else if let Some(op_val) = row.get("op") {
+            match op_val {
+                Value::Null => {}
+                Value::String(op) if op.is_empty() || op == "set" => {}
+                Value::String(other) => {
+                    tally.add(&group, &format!("unknown_op:{other}"));
+                    continue;
+                }
+                _ => {
+                    tally.add(&group, "unknown_op:non_string");
+                    continue;
+                }
+            }
+        }
         let (key, model, at) = (field("key"), field("model"), field("at"));
         if key.is_empty() || model.is_empty() || at.is_empty() {
             return Err(format!(
@@ -1042,42 +1078,80 @@ pub struct OwnerLabels {
     pub all: Vec<(String, String)>,
 }
 
-/// The owner's labels (Vani `eval/labels/labels.jsonl`): the keys labelled at or before
-/// `taken_utc` (refused unless exactly [`OWNER_KEYS_AT_FREEZE`]) and every labelled posting.
+/// The owner's labels (Vani `eval/labels/labels.jsonl`): folds append-only `set` and `clear`
+/// lines in file order, tracks snapshot membership at `taken_utc`, keeps the latest live
+/// `text_sha256` per key, and validates the snapshot count against [`OWNER_KEYS_AT_FREEZE`].
 pub fn owner_labels(bytes: &[u8], taken_utc: &str) -> Result<OwnerLabels, String> {
+    owner_labels_for_freeze(bytes, taken_utc, OWNER_KEYS_AT_FREEZE)
+}
+
+/// Folds append-only owner labels (`eval/labels/labels.jsonl`) in file order against a freeze
+/// manifest's `taken_utc` and expected `expected_at_freeze` key count.
+///
+/// - Missing or empty `op` is treated as `"set"` for backward compatibility with v1 lines.
+/// - `"set"` updates the key's latest live `text_sha256` and, when `labeled_at <= taken_utc`,
+///   marks the key as present in `at_snapshot`.
+/// - `"clear"` removes the key from the live set and, when `labeled_at <= taken_utc`, removes it
+///   from `at_snapshot`.
+/// - Any other `op` value is rejected with an error.
+pub fn owner_labels_for_freeze(
+    bytes: &[u8],
+    taken_utc: &str,
+    expected_at_freeze: usize,
+) -> Result<OwnerLabels, String> {
     let cutoff = utc_micros(taken_utc)?;
     let text = std::str::from_utf8(bytes).map_err(|e| format!("--labels: not UTF-8: {e}"))?;
     let mut at_snapshot = HashSet::new();
-    let mut all = Vec::new();
-    let mut seen = HashSet::new();
+    let mut live: BTreeMap<String, String> = BTreeMap::new();
     for (i, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
         let row: Value =
             serde_json::from_str(line).map_err(|e| format!("--labels line {}: {e}", i + 1))?;
+        let op = match row.get("op") {
+            None | Some(Value::Null) => "set",
+            Some(Value::String(s)) if s.is_empty() || s == "set" => "set",
+            Some(Value::String(s)) if s == "clear" => "clear",
+            Some(other) => {
+                return Err(format!("--labels line {}: unknown op {other}", i + 1));
+            }
+        };
         let get = |k: &str| row.get(k).and_then(Value::as_str).unwrap_or("");
-        let (key, at, sha) = (get("key"), get("labeled_at"), get("text_sha256"));
-        if key.is_empty() || at.is_empty() || sha.is_empty() {
+        let (key, at) = (get("key"), get("labeled_at"));
+        if key.is_empty() || at.is_empty() {
+            return Err(format!(
+                "--labels line {}: a label needs key and labeled_at",
+                i + 1
+            ));
+        }
+        let at_micros = utc_micros(at).map_err(|e| format!("--labels line {}: {e}", i + 1))?;
+        if op == "clear" {
+            live.remove(key);
+            if at_micros <= cutoff {
+                at_snapshot.remove(key);
+            }
+            continue;
+        }
+        let sha = get("text_sha256");
+        if sha.is_empty() {
             return Err(format!(
                 "--labels line {}: a label needs key, labeled_at and text_sha256",
                 i + 1
             ));
         }
-        if !seen.insert(key.to_owned()) {
-            return Err(format!("--labels line {}: a key labelled twice", i + 1));
-        }
-        if utc_micros(at).map_err(|e| format!("--labels line {}: {e}", i + 1))? <= cutoff {
+        if at_micros <= cutoff {
             at_snapshot.insert(key.to_owned());
         }
-        all.push((key.to_owned(), sha.to_owned()));
+        live.insert(key.to_owned(), sha.to_owned());
     }
-    if at_snapshot.len() != OWNER_KEYS_AT_FREEZE {
+    if at_snapshot.len() != expected_at_freeze {
         return Err(format!(
-            "{} owner-labelled keys at {taken_utc}; the freeze recorded {OWNER_KEYS_AT_FREEZE}",
+            "{} owner-labelled keys at {taken_utc}; the freeze recorded {expected_at_freeze}",
             at_snapshot.len()
         ));
     }
+    let all = live.into_iter().collect();
     Ok(OwnerLabels { at_snapshot, all })
 }
 
@@ -1087,18 +1161,71 @@ pub struct FreezeFacts {
     pub snapshot_lines: u64,
     pub taken_utc: String,
     pub postings: usize,
+    pub owner_keys_at_freeze: usize,
+}
+
+fn parse_keys_count(rule: &str) -> Option<usize> {
+    let mut rest = rule;
+    while let Some(open) = rest.find('(') {
+        rest = &rest[open + 1..];
+        if let Some(close) = rest.find(" keys)") {
+            let num = &rest[..close];
+            if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {
+                return num.parse().ok();
+            }
+        }
+    }
+    None
+}
+
+fn freeze_owner_keys(v: &Value) -> Result<usize, String> {
+    if let Some(n) = v["splits"]["owner_keys_at_freeze"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+    {
+        return Ok(n);
+    }
+    if let Some(n) = v["unit"]["counts_at_freeze"]["heldout_owner"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+    {
+        return Ok(n);
+    }
+    if let Some(rules) = v["splits"]["rules_in_precedence_order"].as_array() {
+        for rule in rules {
+            if rule["split"].as_str() == Some("heldout_owner") {
+                if let Some(n) = rule["counts_at_freeze"]["keys"]
+                    .as_u64()
+                    .or_else(|| rule["keys"].as_u64())
+                    .and_then(|n| usize::try_from(n).ok())
+                {
+                    return Ok(n);
+                }
+                if let Some(text) = rule["rule"].as_str()
+                    && let Some(n) = parse_keys_count(text)
+                {
+                    return Ok(n);
+                }
+            }
+        }
+    }
+    Err("--freeze does not record a heldout_owner key count".to_owned())
 }
 
 pub fn freeze_facts(path: &Path) -> Result<FreezeFacts, String> {
     let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "--freeze")?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|e| format!("--freeze: {e}"))?;
-    let s = &v["snapshot"];
-    let text = String::from_utf8_lossy(&bytes);
-    if !text.contains(&format!("({OWNER_KEYS_AT_FREEZE} keys)")) {
+    if !matches!(
+        v["format"].as_str(),
+        Some("lappi-job-split-freeze.v1" | "lappi-job-split-freeze.v2")
+    ) {
         return Err(format!(
-            "--freeze does not record {OWNER_KEYS_AT_FREEZE} heldout_owner keys"
+            "--freeze has unsupported format {:?}",
+            v["format"].as_str()
         ));
     }
+    let s = &v["snapshot"];
+    let owner_keys_at_freeze = freeze_owner_keys(&v)?;
     Ok(FreezeFacts {
         snapshot_sha256: s["sha256"]
             .as_str()
@@ -1115,6 +1242,7 @@ pub fn freeze_facts(path: &Path) -> Result<FreezeFacts, String> {
             .as_u64()
             .and_then(|n| usize::try_from(n).ok())
             .ok_or("--freeze has no unit.counts_at_freeze.postings")?,
+        owner_keys_at_freeze,
     })
 }
 
@@ -1250,7 +1378,7 @@ pub fn split_in_dir_with_mode(
     let postings = read_postings_checked(&snapshot, &facts)?;
     drop(snapshot);
     let labels = files::read_bounded(io.labels, MAX_SMALL_BYTES, "--labels")?;
-    let owners = owner_labels(&labels, &facts.taken_utc)?;
+    let owners = owner_labels_for_freeze(&labels, &facts.taken_utc, facts.owner_keys_at_freeze)?;
     let mut door_rows = Vec::with_capacity(owners.all.len());
     for (key, sha) in &owners.all {
         let text = postings
@@ -1308,10 +1436,16 @@ pub fn split_in_dir_with_mode(
             .map(|(k, kind)| (k.as_str(), *kind))
             .collect();
         let admitted: HashSet<&str> = admission.train.iter().map(String::as_str).collect();
+        let val_refused: HashMap<&str, &str> = admission
+            .val_door_refused
+            .iter()
+            .map(|(k, kind)| (k.as_str(), *kind))
+            .collect();
+        let val_admitted: HashSet<&str> = admission.val.iter().map(String::as_str).collect();
         let mut lines = Vec::with_capacity(admission.placements.len());
         let mut exports: BTreeMap<String, u64> = BTreeMap::new();
         for p in &admission.placements {
-            let export = export_of(p, &admitted, &refused, &vdoor);
+            let export = export_of(p, &admitted, &refused, &val_admitted, &val_refused, &vdoor);
             *exports.entry(export.clone()).or_default() += 1;
             lines.push(
                 json!({"posting_key": p.key, "initial": p.initial, "split": p.split,
@@ -1325,6 +1459,20 @@ pub fn split_in_dir_with_mode(
         for (_, kind) in &admission.door_refused {
             *first_door.entry(kind).or_default() += 1;
         }
+        let mut val_first_door: BTreeMap<&str, u64> = BTreeMap::new();
+        for (_, kind) in &admission.val_door_refused {
+            *val_first_door.entry(kind).or_default() += 1;
+        }
+        let first_description_door = if io.dedupe_mode == job_split::DedupeMode::LegacyV0 {
+            json!({"admitted": admission.train.len(), "refused": first_door})
+        } else {
+            json!({
+                "admitted": admission.train.len(),
+                "refused": first_door,
+                "val_admitted": admission.val.len(),
+                "val_refused": val_first_door,
+            })
+        };
         let stops = admission.closure.stops();
         let report = json!({
             "format": "qd-job-split.v1",
@@ -1342,7 +1490,7 @@ pub fn split_in_dir_with_mode(
             "description_versions": versions.len(),
             "keys_without_description": postings.keys_without_description,
             "closure": admission.closure.to_json(),
-            "first_description_door": {"admitted": admission.train.len(), "refused": first_door},
+            "first_description_door": first_description_door,
             "version_door": vdoor.counts,
             "export": exports,
             "placements_sha256": placements_sha,
@@ -1503,6 +1651,8 @@ fn export_of(
     p: &Placement,
     admitted: &HashSet<&str>,
     refused: &HashMap<&str, &str>,
+    val_admitted: &HashSet<&str>,
+    val_refused: &HashMap<&str, &str>,
     vdoor: &job_split::VersionDoor,
 ) -> String {
     match p.split.as_str() {
@@ -1517,8 +1667,17 @@ fn export_of(
                 "excluded:version_door".to_owned()
             }
         }
-        "val" if vdoor.val.contains(&p.key) => "val".to_owned(),
-        "val" => "excluded:version_door".to_owned(),
+        "val" => {
+            if let Some(kind) = val_refused.get(p.key.as_str()) {
+                format!("excluded:door_{kind}")
+            } else if !val_admitted.contains(p.key.as_str()) {
+                "excluded:door_unknown".to_owned()
+            } else if vdoor.val.contains(&p.key) {
+                "val".to_owned()
+            } else {
+                "excluded:version_door".to_owned()
+            }
+        }
         s if s == SPLIT_UNSIGNABLE => "excluded:unsignable".to_owned(),
         s => s.to_owned(),
     }
@@ -1834,8 +1993,9 @@ impl Counts {
 }
 
 fn stratum(split: &str, company: &str, known: &HashSet<String>) -> &'static str {
+    let key = job_dedupe::normalize_employer(company);
     match split {
-        "test_time" if known.contains(company) => "known_employer",
+        "test_time" if !key.is_empty() && known.contains(&key) => "known_employer",
         "test_time" => "new_employer",
         _ => "",
     }
@@ -1851,6 +2011,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         ));
     }
     let facts = freeze_facts(io.freeze)?;
+    let freeze = job_split::load_freeze(io.freeze)?;
     let (snapshot, snapshot_sha) = frozen_snapshot(io.snapshot, &facts)?;
     let (bindings, prereg_sha, ruling) = load_bindings(io.prereg)?;
     let split = read_split_dir(io.split_dir, &snapshot_sha, ruling.as_ref())?;
@@ -1900,8 +2061,9 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     let known: HashSet<String> = postings
         .units
         .iter()
-        .filter(|p| p.first_seen.as_str() < "2026-11-03")
-        .map(|p| p.company.clone())
+        .filter(|p| p.first_seen.as_str() < freeze.time_cutoff.as_str())
+        .map(|p| job_dedupe::normalize_employer(&p.company))
+        .filter(|c| !c.is_empty())
         .collect();
     let mut by_key: BTreeMap<(&'static str, &str), Vec<Record>> = BTreeMap::new();
     for r in &records {

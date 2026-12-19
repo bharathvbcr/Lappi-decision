@@ -685,4 +685,45 @@ mod tests {
         assert_eq!(t.refused["secret_like"], 1);
         assert_eq!(t.refused["pii_phone"], 1);
     }
+
+    #[test]
+    fn toolace_tainted_rows_are_refused_and_counted_by_acc_offer() {
+        let cfg = crate::convert::tests::cfg();
+        let mut acc = Acc::new(&cfg);
+        let make = |user_msg: &str| {
+            json!({
+                "system": format!(
+                    "You are an expert.\n{TOOLACE_MARKER}\n[{{\"name\": \"Weather API\", \
+                    \"description\": \"w\"}}, {{\"name\": \"Time API\", \"description\": \"t\"}}]. \nShould you decide..."
+                ),
+                "conversations": [
+                    {"from": "user", "value": user_msg},
+                    {"from": "assistant", "value": "[Weather API(city=\"Rome\")]"}
+                ]
+            })
+        };
+        let secret_msg = format!(
+            "Use Authorization: Bearer {}{}",
+            "a1b2c3d4e5f6", "g7h8i9j0k1l2"
+        );
+        let inputs = [
+            make(&secret_msg),
+            make("Send the forecast to bob@company.org"),
+            make("Text the forecast to (415) 555-1234"),
+            make("What is the weather in Rome?"),
+        ];
+        for (idx, raw) in inputs.iter().enumerate() {
+            let rows = toolace_rows(&cfg, 0.0, idx, raw).unwrap();
+            for row in rows {
+                acc.offer(TOOLACE, TOOLACE_FAMILY, Ok(row)).unwrap();
+            }
+        }
+        assert_eq!(acc.rows.len(), 1);
+        let t = &acc.tallies[TOOLACE];
+        assert_eq!(t.offered, 4);
+        assert_eq!(t.kept, 1);
+        assert_eq!(t.refused["secret_like"], 1);
+        assert_eq!(t.refused["pii_email"], 1);
+        assert_eq!(t.refused["pii_phone"], 1);
+    }
 }

@@ -9,6 +9,8 @@
 //!
 //! No GPU: `Model::load` itself needs a Metal device and is not called (CLAUDE.md rule 5).
 
+#![cfg(target_os = "macos")]
+
 mod common;
 
 use std::collections::BTreeMap;

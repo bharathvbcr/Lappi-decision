@@ -252,14 +252,20 @@ def _ft_batch(
 
 
 def test_ft_supervises_the_position_the_batch_names_not_one_inferred_from_lengths():
-    # Row 0 is length 4 but its answer is at index 1, not at lengths-2 == 2. Under the
-    # pre-contract-change loop this row was supervised one position too late.
+    # Row 0 is SLOT_CHOICE (length 4, target_index=1) -> supervised in the letter mask.
+    # Row 1 is SLOT_SCORE (length 2, target_index=0) -> routed to ScoreSupervision for CORAL
+    # ordinal loss and excluded from the unordered softmax letter mask.
     batch = _ft_batch([4, 2], kinds=[SLOT_CHOICE, SLOT_SCORE], target_index=[1, 0])
     sup = ft_supervision(batch)
     assert sup.mask[0].tolist() == [False, True, False, False, False]
-    assert sup.mask[1].tolist() == [True, False, False, False, False]
-    assert sup.n_supervised == 2
+    assert sup.mask[1].tolist() == [False, False, False, False, False]
+    assert sup.n_supervised == 1
     assert sup.span is None
+    assert sup.score is not None
+    assert sup.score.rows.tolist() == [1]
+    assert sup.score.query_index.tolist() == [0]
+    assert sup.score.target_token.tolist() == [int(batch.tokens[1, 1])]
+    assert sup.n_answers == 2
 
 
 def test_a_row_with_no_supervised_position_cannot_be_built_in_the_first_place():

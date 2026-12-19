@@ -26,11 +26,14 @@ from pathlib import Path
 import numpy as np
 
 from qd_train.calibration_fit import (
+    ABSTAIN_ALL_NOUL_MARGIN,
     MAX_OPTIONS,
     MIN_OPTIONS,
     RESERVED_NOUL_ROWS,
+    disjoint_three_way_split,
     ece_gate,
     expected_calibration_error,
+    family_letters_key,
     fit_entry,
     fit_noul_margin,
     fit_span_temperature,
@@ -43,6 +46,9 @@ from qd_train.tristate import Ran
 #: ``fit_temperature``'s defaults, needed only to state the bound diagnostics.
 TEMPERATURE_LO = 0.05
 TEMPERATURE_HI = 20.0
+ECE_BINS = 15
+ECE_MAX = 0.05
+ECE_MIN_SAMPLES = 100
 
 
 class OracleRefusal(ValueError):
@@ -59,12 +65,14 @@ class Letter:
     gold: int
     top: int
     logits: tuple[float, ...]
+    family_id: str | None = None
 
 
 def calibrate(
     logits: Sequence[float], temperature: float, conformal_quantile: float = 1.0
 ) -> tuple[list[float], int, float, list[int]]:
-    """``calibration::calibrate``: f32 logits, f64 softmax, first-maximum top, margin, set.
+    """``calibration::calibrate``: f32 logits, f64 softmax, first-maximum top, margin, set
+    (possibly empty).
 
     The denominator is ``functools.reduce(operator.add, ...)`` -- a left-to-right sum, as
     Rust's ``Iterator::sum`` is. Python's own ``sum()`` of floats is compensated since 3.12
@@ -83,9 +91,9 @@ def calibrate(
     for i, p in enumerate(probs):
         if i != top and p > second:
             second = p
+    # Since #39 the set is exactly the rows at or above the quantile and may be empty (an empty
+    # set abstains); the top row is no longer forced in, as calibration::calibrate.
     members = [i for i, p in enumerate(probs) if p >= conformal_quantile]
-    if top not in members:
-        members = sorted([*members, top])
     return probs, top, probs[top] - second, members
 
 
@@ -178,8 +186,10 @@ def read(paths: Sequence[Path]) -> tuple[list[Letter], list[Span], int]:
             logits = tuple(_f32(x) for x in v["row_logits"])
             if len(logits) != v["rows"] or v["noul_row"] != v["rows"] - RESERVED_NOUL_ROWS:
                 raise OracleRefusal(f"{key}: logits/rows/noul_row disagree")
+            fam = v.get("family_id")
+            family_id = fam if isinstance(fam, str) and fam else None
             letters.append(Letter(eval_row, v["row_id"], v["slot_name"], v["kind"], v["rows"],
-                                  v["gold_row"], v["top"], logits))
+                                  v["gold_row"], v["top"], logits, family_id))
     if spans and spans_without:
         raise OracleRefusal("span lines with and without their pointer distributions")
     if not letters:
@@ -204,26 +214,83 @@ def _ece(probs: list[list[float]], golds: list[int]) -> dict[str, object]:
             "passed": state.passed}
 
 
+def _ece_from_conf_correct(confidence: list[float], correct: list[bool]) -> dict[str, object]:
+    """ECE state from precomputed confidence and boolean correctness (matches ``ece_state``)."""
+    n = len(confidence)
+    if n < ECE_MIN_SAMPLES:
+        return {
+            "state": "not_run",
+            "reason": (
+                f"ECE needs at least {ECE_MIN_SAMPLES} examples to be meaningful; got {n}. "
+                "A binned calibration error over a small sample measures the binning."
+            ),
+        }
+    conf = np.asarray(confidence, dtype=np.float64)
+    corr = np.asarray(correct, dtype=np.float64)
+    edges = np.linspace(0.0, 1.0, ECE_BINS + 1)
+    ece = 0.0
+    populated = 0
+    for b in range(ECE_BINS):
+        lo, hi = edges[b], edges[b + 1]
+        in_bin = (conf >= lo) & (conf <= hi) if b == ECE_BINS - 1 else (conf >= lo) & (conf < hi)
+        cnt = int(in_bin.sum())
+        if cnt == 0:
+            continue
+        populated += 1
+        ece += (cnt / n) * abs(float(corr[in_bin].mean()) - float(conf[in_bin].mean()))
+    return {
+        "state": "ran",
+        "value": float(ece),
+        "n": n,
+        "populated_bins": populated,
+        "passed": bool(ece <= ECE_MAX),
+    }
+
+
 def fit_rows(rows: list[Letter], *, alpha: float, target: float) -> dict[str, object]:
-    """One entry, the way ``calibration_fit.py`` defines each piece."""
-    z = np.asarray([r.logits for r in rows], dtype=np.float64)
-    y = np.asarray([r.gold for r in rows], dtype=int)
-    t = fit_temperature(z, y)
-    read_at_t = [calibrate(r.logits, t) for r in rows]
-    margins = np.asarray([m for _, _, m, _ in read_at_t], dtype=np.float64)
-    correct = np.asarray([top == r.gold for r, (_, top, _, _) in zip(rows, read_at_t, strict=True)])
-    noul = fit_noul_margin(margins, correct, target_precision=target)
+    """One entry fitted on three disjoint splits (temperature, noul_margin, conformal)."""
+    temp_idx, margin_idx, conf_idx = disjoint_three_way_split(len(rows))
+    temp_rows = [rows[i] for i in temp_idx]
+    margin_rows = [rows[i] for i in margin_idx]
+    conf_rows = [rows[i] for i in conf_idx]
+
+    z_temp = np.asarray([r.logits for r in temp_rows], dtype=np.float64)
+    y_temp = np.asarray([r.gold for r in temp_rows], dtype=int)
+    t = fit_temperature(z_temp, y_temp)
+
+    noul_row = rows[0].rows - RESERVED_NOUL_ROWS
+    read_margin = [calibrate(r.logits, t) for r in margin_rows]
+    non_noul = [
+        (m, top == r.gold)
+        for r, (_, top, m, _) in zip(margin_rows, read_margin, strict=True)
+        if top != noul_row
+    ]
+    if not non_noul:
+        noul = ABSTAIN_ALL_NOUL_MARGIN
+    else:
+        margins = np.asarray([m for m, _ in non_noul], dtype=np.float64)
+        correct = np.asarray([c for _, c in non_noul], dtype=bool)
+        noul = fit_noul_margin(margins, correct, target_precision=target)
+
+    read_conf = [calibrate(r.logits, t) for r in conf_rows]
+    y_conf = np.asarray([r.gold for r in conf_rows], dtype=int)
     q_hat = split_conformal_threshold(
-        np.asarray([p for p, _, _, _ in read_at_t], dtype=np.float64), y, alpha=alpha
+        np.asarray([p for p, _, _, _ in read_conf], dtype=np.float64), y_conf, alpha=alpha
     )
     entry = fit_entry(temperature=t, nonconformity_quantile=q_hat, noul_margin=noul)
-    at_t = _nll(z, y, t)
+    at_t = _nll(z_temp, y_temp, t)
     return {
-        "n": len(rows), "temperature": t,
-        "temperature_at_lower_bound": _nll(z, y, TEMPERATURE_LO) <= at_t,
-        "temperature_at_upper_bound": _nll(z, y, TEMPERATURE_HI) <= at_t,
-        "nonconformity_quantile": q_hat, "conformal_quantile": entry.conformal_quantile,
-        "noul_margin": entry.noul_margin, "_entry": entry,
+        "n": len(rows),
+        "n_temp": len(temp_rows),
+        "n_margin": len(margin_rows),
+        "n_conformal": len(conf_rows),
+        "temperature": t,
+        "temperature_at_lower_bound": _nll(z_temp, y_temp, TEMPERATURE_LO) <= at_t,
+        "temperature_at_upper_bound": _nll(z_temp, y_temp, TEMPERATURE_HI) <= at_t,
+        "nonconformity_quantile": q_hat,
+        "conformal_quantile": entry.conformal_quantile,
+        "noul_margin": entry.noul_margin,
+        "_entry": entry,
     }
 
 
@@ -244,7 +311,7 @@ def _score(row: Letter, fit: dict[str, object]) -> dict[str, object]:
 def _summary(rows: list[Letter], scored: list[dict[str, object] | None], how: str) -> dict:
     done = [(r, s) for r, s in zip(rows, scored, strict=True) if s is not None]
     n = len(done)
-    retained = [s for _, s in done if not s["abstained_by_margin"]]
+    retained = [s for _, s in done if not s["abstained_noul_row_or_margin"]]
     retained_correct = sum(1 for s in retained if s["correct"])
     covered = sum(1 for _, s in done if s["gold_in_set"])
     sizes = sum(s["set_size"] for _, s in done)
@@ -267,16 +334,16 @@ def _summary(rows: list[Letter], scored: list[dict[str, object] | None], how: st
 
 
 def _span_nll(spans: list[Span], t: float) -> float:
-    """``fit_span_temperature``'s inner ``nll``, restated: it is a closure there."""
-    per_row = np.empty(2 * len(spans), dtype=np.float64)
-    i = 0
-    for s in spans:
+    """Per-example joint span NLL, matching ``fit_span_temperature``."""
+    per_example = np.empty(len(spans), dtype=np.float64)
+    for i, s in enumerate(spans):
+        ll = 0.0
         for z, y in ((s.start, s.gold_start), (s.end, s.gold_end)):
             v = np.asarray(z, dtype=np.float64) / t
             v = v - v.max()
-            per_row[i] = v[y] - np.log(np.exp(v).sum())
-            i += 1
-    return float(-per_row.mean())
+            ll += float(v[y] - np.log(np.exp(v).sum()))
+        per_example[i] = ll
+    return float(-per_example.mean())
 
 
 def _span_score(s: Span, temperature: float, conformal_quantile: float,
@@ -287,42 +354,76 @@ def _span_score(s: Span, temperature: float, conformal_quantile: float,
     noul = s.rows - RESERVED_NOUL_ROWS
     by_rule = start == noul or end == noul or end < start
     gold_abstains = s.gold_start == noul
-    correct = gold_abstains if by_rule else (start, end) == (s.gold_start, s.gold_end)
+    start_hit = start == s.gold_start
+    end_hit = end == s.gold_end
+    correct = gold_abstains if by_rule else (start_hit and end_hit)
     margin = min(m_start, m_end)
     answered = not by_rule and margin >= noul_margin
+    p_gold_joint = p_start[s.gold_start] * p_end[s.gold_end]
+    p_top_joint = p_start[start] * p_end[end]
+    gold_in_set = p_gold_joint >= conformal_quantile or (start_hit and end_hit)
     return {
-        "scored": True, "top": [start, end], "margin": margin, "correct": correct,
-        "abstained_by_rule": by_rule, "answered": answered,
+        "scored": True,
+        "top": [start, end],
+        "margin": margin,
+        "correct": correct,
+        "abstained_by_rule": by_rule,
+        "answered": answered,
         "served_correct": correct if answered else gold_abstains,
         "p_gold": [p_start[s.gold_start], p_end[s.gold_end]],
+        "p_top": [p_start[start], p_end[end]],
         "_gold_abstains": gold_abstains,
         "_covered": int(s.gold_start in set_start) + int(s.gold_end in set_end),
+        "_p_gold_joint": p_gold_joint,
+        "_p_top_joint": p_top_joint,
+        "_exact_hit": start_hit and end_hit,
+        "_gold_in_set": gold_in_set,
     }
 
 
 def fit_spans(spans: list[Span], *, alpha: float, target: float) -> dict[str, object]:
-    """The span entry, the way ``calibration_fit.py`` defines each piece."""
-    t = fit_span_temperature([s.start for s in spans], [s.end for s in spans],
-                             [s.gold_start for s in spans], [s.gold_end for s in spans])
-    read_at_t = [_span_score(s, t, 1.0, 0.0) for s in spans]
-    margins = np.asarray([r["margin"] for r in read_at_t], dtype=np.float64)
-    correct = np.asarray([r["correct"] for r in read_at_t])
-    noul = fit_noul_margin(margins, correct, target_precision=target)
-    # split_conformal_threshold reads only p(gold): a [p, 1 - p] row whose gold is column 0
-    # hands it exactly 1 - p as the nonconformity score, for the 2n pointers interleaved.
-    p_gold = [p for r in read_at_t for p in r["p_gold"]]  # type: ignore[attr-defined]
+    """The span entry fitted on three disjoint splits with joint per-example scores."""
+    temp_idx, margin_idx, conf_idx = disjoint_three_way_split(len(spans))
+    temp_spans = [spans[i] for i in temp_idx]
+    margin_spans = [spans[i] for i in margin_idx]
+    conf_spans = [spans[i] for i in conf_idx]
+
+    t = fit_span_temperature(
+        [s.start for s in temp_spans],
+        [s.end for s in temp_spans],
+        [s.gold_start for s in temp_spans],
+        [s.gold_end for s in temp_spans],
+    )
+    read_margin = [_span_score(s, t, 1.0, 0.0) for s in margin_spans]
+    non_rule = [(r["margin"], r["correct"]) for r in read_margin if not r["abstained_by_rule"]]
+    if not non_rule:
+        noul = ABSTAIN_ALL_NOUL_MARGIN
+    else:
+        margins = np.asarray([m for m, _ in non_rule], dtype=np.float64)
+        correct = np.asarray([c for _, c in non_rule], dtype=bool)
+        noul = fit_noul_margin(margins, correct, target_precision=target)
+
+    read_conf = [_span_score(s, t, 1.0, 0.0) for s in conf_spans]
+    p_gold_joint = [float(r["_p_gold_joint"]) for r in read_conf]  # type: ignore[arg-type]
     q_hat = split_conformal_threshold(
-        np.asarray([[p, 1.0 - p] for p in p_gold], dtype=np.float64),
-        np.zeros(len(p_gold), dtype=int), alpha=alpha,
+        np.asarray([[p, 1.0 - p] for p in p_gold_joint], dtype=np.float64),
+        np.zeros(len(p_gold_joint), dtype=int),
+        alpha=alpha,
     )
     entry = fit_entry(temperature=t, nonconformity_quantile=q_hat, noul_margin=noul)
-    at_t = _span_nll(spans, t)
+    at_t = _span_nll(temp_spans, t)
     return {
-        "n": len(spans), "temperature": t,
-        "temperature_at_lower_bound": _span_nll(spans, TEMPERATURE_LO) <= at_t,
-        "temperature_at_upper_bound": _span_nll(spans, TEMPERATURE_HI) <= at_t,
-        "nonconformity_quantile": q_hat, "conformal_quantile": entry.conformal_quantile,
-        "noul_margin": entry.noul_margin, "_entry": entry,
+        "n": len(spans),
+        "n_temp": len(temp_spans),
+        "n_margin": len(margin_spans),
+        "n_conformal": len(conf_spans),
+        "temperature": t,
+        "temperature_at_lower_bound": _span_nll(temp_spans, TEMPERATURE_LO) <= at_t,
+        "temperature_at_upper_bound": _span_nll(temp_spans, TEMPERATURE_HI) <= at_t,
+        "nonconformity_quantile": q_hat,
+        "conformal_quantile": entry.conformal_quantile,
+        "noul_margin": entry.noul_margin,
+        "_entry": entry,
     }
 
 
@@ -336,16 +437,31 @@ def _span_summary(scored: list[dict[str, object] | None], how: str) -> dict[str,
     answered = [s for s in done if s["answered"]]
     answered_correct = sum(1 for s in answered if s["correct"])
     served = sum(1 for s in done if s["served_correct"])
+    ece = (
+        _ece_from_conf_correct(
+            [float(s["_p_top_joint"]) for s in done],  # type: ignore[arg-type]
+            [bool(s["_exact_hit"]) for s in done],
+        )
+        if n
+        else {"state": "not_run", "reason": "no row of this entry could be scored"}
+    )
     return {
-        "how": how, "n_scored": n, "n_not_scored": len(scored) - n,
+        "how": how,
+        "n_scored": n,
+        "n_not_scored": len(scored) - n,
+        "ece_after": ece,
         "gold_abstains": sum(1 for s in done if s["_gold_abstains"]),
         "verdict_correct": sum(1 for s in done if s["correct"]),
         "abstained_by_rule": sum(1 for s in done if s["abstained_by_rule"]),
         "abstained_by_margin": sum(
-            1 for s in done if not s["abstained_by_rule"] and not s["answered"]),
-        "answered": len(answered), "answered_correct": answered_correct,
+            1 for s in done if not s["abstained_by_rule"] and not s["answered"]
+        ),
+        "answered": len(answered),
+        "answered_correct": answered_correct,
         "answered_precision": ratio(answered_correct, len(answered)),
-        "served_correct": served, "served_accuracy": ratio(served, n),
+        "served_correct": served,
+        "served_accuracy": ratio(served, n),
+        "span_conformal_coverage": ratio(sum(1 for s in done if s["_gold_in_set"]), n),
         "pointer_conformal_coverage": ratio(sum(s["_covered"] for s in done), 2 * n),
     }
 
@@ -388,10 +504,16 @@ def run_spans(spans: list[Span], *, population: str, split_key: str | None, alph
     report["folds"] = {}
     for f in ("a", "b"):
         members = [s for s, g in zip(spans, folds, strict=True) if g == f]
-        if not members:
+        if len(members) < 3:
             fits[f] = None
-            report["folds"][f] = {"n": 0, "fitted": False,  # type: ignore[index]
-                                  "reason": f"fold {f} holds no span row"}
+            report["folds"][f] = {  # type: ignore[index]
+                "n": len(members),
+                "fitted": False,
+                "reason": (
+                    f"fold {f} holds {len(members)} span row(s); "
+                    "need at least 3 for disjoint splits"
+                ),
+            }
             continue
         fits[f] = fit_spans(members, alpha=alpha, target=target)
         entries[f"fold-{f}"] = fits[f]["_entry"]
@@ -419,12 +541,22 @@ def run(
     letters, spans, spans_without = read(paths)
     groups: dict[str, list[Letter]] = {}
     for r in letters:
-        groups.setdefault(f"{r.kind}:{r.rows}", []).append(r)
+        key = (
+            family_letters_key(r.family_id, r.kind, r.rows)
+            if r.family_id is not None
+            else f"{r.kind}:{r.rows}"
+        )
+        groups.setdefault(key, []).append(r)
     entries: dict[str, dict] = {}
     rows_out: list[dict[str, object]] = []
-    tables: dict[str, dict[tuple[str, int], object]] = {"all": {}, "fold-a": {}, "fold-b": {}}
+    tables_letters: dict[str, dict[tuple[str, int], object]] = {
+        "all": {}, "fold-a": {}, "fold-b": {}
+    }
+    tables_family: dict[str, dict[tuple[str, str, int], object]] = {
+        "all": {}, "fold-a": {}, "fold-b": {}
+    }
     for key, rows in groups.items():
-        kind, width = rows[0].kind, rows[0].rows
+        family_id, kind, width = rows[0].family_id, rows[0].kind, rows[0].rows
         noul_row = width - RESERVED_NOUL_ROWS
         if kind == "choice" and not MIN_OPTIONS <= width - RESERVED_NOUL_ROWS <= MAX_OPTIONS:
             raise OracleRefusal(f"{key}: outside the schema")
@@ -436,9 +568,14 @@ def run(
                 1 for r, (_, top, _, _) in zip(rows, before, strict=True) if r.top != top),
             "ece_before": _ece([p for p, _, _, _ in before], [r.gold for r in rows]),
         }
+        if family_id is not None:
+            entry["family_id"] = family_id
         if population == "all":
             fit = fit_rows(rows, alpha=alpha, target=target)
-            tables["all"][(kind, width)] = fit["_entry"]
+            if family_id is not None:
+                tables_family["all"][(family_id, kind, width)] = fit["_entry"]
+            else:
+                tables_letters["all"][(kind, width)] = fit["_entry"]
             scored = [_score(r, fit) for r in rows]
             entry["fit"] = _public(fit)
             entry["scored"] = _summary(rows, scored, "in_sample")
@@ -453,13 +590,22 @@ def run(
             entry["folds"] = {}
             for f in ("a", "b"):
                 members = [r for r, g in zip(rows, folds, strict=True) if g == f]
-                if not members:
+                if len(members) < 3:
                     fits[f] = None
-                    entry["folds"][f] = {"n": 0, "fitted": False,
-                                         "reason": f"fold {f} holds no row of {key}"}
+                    entry["folds"][f] = {
+                        "n": len(members),
+                        "fitted": False,
+                        "reason": (
+                            f"fold {f} holds {len(members)} row(s) of {key}; "
+                            "need at least 3 for disjoint splits"
+                        ),
+                    }
                     continue
                 fits[f] = fit_rows(members, alpha=alpha, target=target)
-                tables[f"fold-{f}"][(kind, width)] = fits[f]["_entry"]
+                if family_id is not None:
+                    tables_family[f"fold-{f}"][(family_id, kind, width)] = fits[f]["_entry"]
+                else:
+                    tables_letters[f"fold-{f}"][(kind, width)] = fits[f]["_entry"]
                 entry["folds"][f] = {**_public(fits[f]), "fitted": True}
             scored: list[dict[str, object] | None] = []
             for r, f in zip(rows, folds, strict=True):
@@ -484,8 +630,15 @@ def run(
         rows_out.extend(span_lines)
     return {
         "entries": entries,
-        "tables": {which: fit_table(table_name, tables[which], span_entries.get(which))
-                   for which, table_name in names.items()},
+        "tables": {
+            which: fit_table(
+                table_name,
+                tables_letters[which],
+                span_entries.get(which),
+                by_family=tables_family[which] or None,
+            )
+            for which, table_name in names.items()
+        },
         "rows": rows_out,
         "span": span_report,
         "span_rows": len(spans) + spans_without,

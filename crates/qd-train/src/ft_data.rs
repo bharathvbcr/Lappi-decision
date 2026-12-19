@@ -5,8 +5,11 @@
 //! what their candidates and gold are, is L-data's port of Python's `ft_supervision` and
 //! `plan_span_batch` ([`ft_supervision`], [`plan_span_batch`], pinned to Python by
 //! `tests/parity.rs`); this module only re-shapes their output per row, and
-//! `tests/ft_data.rs` checks the re-shaped rows against the same Python dump. The consumed
-//! digest is L-data's `Batch::fold_into`.
+//! `tests/ft_data.rs` checks the re-shaped rows against the same Python dump. The run's consumed
+//! digest is ojas's cursor digest (`run_control::cursor_digest` over the epoch link, the shard
+//! digest, the seed, the epoch and the batch count), not a fold of the batches;
+//! [`ConsumedBatch::fold_into`] still forwards to L-data's `Batch::fold_into`, which ojas's
+//! trainer no longer calls.
 //!
 //! **What the letter channel is.** `ft_supervision` sets exactly one letter position per
 //! non-span row (`choice` and `score` alike, at `target_index`), and none on a span row; a row

@@ -17,8 +17,7 @@ use qd_train::ft_data::{HostSpanHead, RealBatch, load_span_head};
 use qd_train::mock::{SplitMix, ToyProvider};
 use qd_train::objective::{FtBatch, LetterSpanObjective, SpanHead as _};
 use qd_train::recipe::{self, OptimizerRecipe};
-use qd_train::run_control::ConsumedPrefix;
-use qd_train::run_control::{Clock, WallClockCap};
+use qd_train::run_control::{Clock, WallClockCap, cursor_digest};
 use qd_train::schedule::LrSchedule;
 use qd_train::shards::Batch;
 use qd_train::span_head::{PARAMETER_NAMES, SpanHead, SpanRowInput};
@@ -359,7 +358,7 @@ impl Clock for Fixed {
 }
 
 #[test]
-fn the_loop_trains_on_real_fixture_batches_and_folds_exactly_those() {
+fn the_loop_trains_on_real_fixture_batches_and_its_cursor_counts_exactly_those() {
     let h = 4;
     let all: Vec<Batch> = batches(20260919, 0, 3192);
     // Through the first span batch.
@@ -424,12 +423,18 @@ fn the_loop_trains_on_real_fixture_batches_and_folds_exactly_those() {
         before,
         "the head moved"
     );
-    // The digest is L-data's fold over exactly the batches trained on, in order.
-    let mut want = ConsumedPrefix::new();
-    for b in &taken {
-        b.fold_into(&mut want);
-    }
-    assert_eq!(r.consumed_digest, want.hexdigest());
+    // The consumed digest is ojas's cursor over exactly the batches trained on: no epoch link,
+    // this objective's shard digest (none: the run is not checkpointed), the seed, epoch 0 and
+    // n batches (ojas-train/src/lappi/run_control.rs:475, taken at trainer.rs:1262-1270). It no
+    // longer folds the batches' contents; L-data's `Batch::fold_into` is pinned to Python's
+    // `trainer._fold` in tests/parity.rs, not by the loop.
+    assert_eq!(objective.shard_digest(), None);
+    assert_eq!(r.consumed_digest, cursor_digest(None, None, cfg.seed, 0, n));
+    assert_ne!(
+        r.consumed_digest,
+        cursor_digest(None, None, cfg.seed, 0, n - 1),
+        "one batch fewer is the same cursor"
+    );
     assert_eq!(r.consumed_n, n);
 }
 

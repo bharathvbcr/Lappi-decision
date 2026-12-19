@@ -530,3 +530,41 @@ fn an_unknown_purpose_is_refused() {
         }
     }
 }
+
+#[test]
+fn promotable_run_refuses_unpinned_ojas() {
+    match parse(&with(&["--promotable", "--unpinned-ojas"])) {
+        Err(ArgsError::Refused(m)) => assert!(m.contains("--unpinned-ojas"), "{m}"),
+        other => panic!("promotable + --unpinned-ojas must be refused, got {other:?}"),
+    }
+    let non_promotable = parse(&with(&["--unpinned-ojas"])).expect("non-promotable parses");
+    assert!(non_promotable.unpinned_ojas);
+    assert!(!non_promotable.promotable);
+    let promotable = parse(&with(&["--promotable"])).expect("promotable without unpinned parses");
+    assert!(promotable.promotable);
+    assert!(!promotable.unpinned_ojas);
+}
+
+#[test]
+fn preflight_targets_and_prereg_flags_parse() {
+    let parsed = parse(&with(&[
+        "--preflight-target",
+        "val=/tmp/val.jsonl",
+        "--preflight-target",
+        "ood=/tmp/ood.jsonl",
+        "--prereg",
+        "/tmp/prereg.json",
+    ]))
+    .expect("preflight flags parse");
+    assert_eq!(
+        parsed.preflight_targets,
+        vec![
+            "val=/tmp/val.jsonl".to_owned(),
+            "ood=/tmp/ood.jsonl".to_owned()
+        ]
+    );
+    assert_eq!(
+        parsed.prereg.as_deref(),
+        Some(std::path::Path::new("/tmp/prereg.json"))
+    );
+}

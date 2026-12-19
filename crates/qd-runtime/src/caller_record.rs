@@ -53,7 +53,7 @@ pub const READINGS: [&str; 6] = [
 
 /// High-confidence credential prefixes. A backstop, not a redactor: the app redacts before it
 /// writes, and a line that still carries one of these is refused whole.
-const SECRET_PREFIXES: [&str; 24] = [
+pub const SECRET_PREFIXES: [&str; 24] = [
     "sk-ant-",
     "sk-proj-",
     "sk-svcacct-",
@@ -500,7 +500,10 @@ pub fn secret_like_prefix(s: &str) -> Option<&'static str> {
     if let Some(kind) = detect_db_url_cred(s) {
         return Some(kind);
     }
-    detect_kv_secret(s)
+    if let Some(kind) = detect_kv_secret(s) {
+        return Some(kind);
+    }
+    detect_high_entropy_secret(s)
 }
 
 fn is_word_boundary_before(s: &str, at: usize) -> bool {
@@ -917,7 +920,13 @@ fn detect_kv_secret(s: &str) -> Option<&'static str> {
     None
 }
 
-/// Deterministic Shannon entropy in bits per byte over `s`.
+/// Minimum token length (in ASCII bytes) for the calibrated Shannon entropy detector.
+const ENTROPY_MIN_LEN: usize = 24;
+/// Minimum Shannon entropy (bits per byte) for a high-entropy secret token.
+/// Pure lowercase hex (git SHAs, SHA-256 digests) is bounded above by `log2(16) = 4.0`.
+const ENTROPY_THRESHOLD: f64 = 4.5;
+
+/// Computes the Shannon entropy (bits per byte) of `s`. Returns `0.0` for empty strings.
 pub fn shannon_entropy(s: &str) -> f64 {
     let bytes = s.as_bytes();
     if bytes.is_empty() {
@@ -927,95 +936,94 @@ pub fn shannon_entropy(s: &str) -> f64 {
     for &b in bytes {
         counts[b as usize] += 1;
     }
-    let n = bytes.len() as f64;
-    let mut entropy = 0.0;
-    for &count in &counts {
-        if count > 0 {
-            let p = f64::from(count) / n;
+    let len = bytes.len() as f64;
+    let mut entropy = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = f64::from(c) / len;
             entropy -= p * p.log2();
         }
     }
     entropy
 }
 
-fn is_entropy_token_body_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'+' | b'/')
+fn is_entropy_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
 }
 
-/// Whether `s` contains an unlabeled high-entropy token literal (such as a raw API key or
-/// base64/base64url secret without a known prefix or sensitive key name).
+/// Calibrated high-entropy token detector for unlabeled credentials (such as AWS secret access
+/// keys or random base64/base62 API tokens) without flagging git SHAs, SHA-256 digests, UUIDs,
+/// `base64,` data URIs, URLs, file paths, or CamelCase/snake_case identifiers.
 ///
-/// Mirrors `python/qd_data/code_screen.py::has_high_entropy_secret`. Keeps UUIDs, hex digests /
-/// git SHAs, `data:...;base64,...` URIs, URLs, file paths, placeholders, and normal camelCase or
-/// snake_case identifiers clean.
-pub fn has_high_entropy_secret(s: &str) -> bool {
-    const MIN_LEN: usize = 24;
-    const MIN_ENTROPY: f64 = 4.5;
-
+/// A candidate token must:
+/// - be delimited by non-token characters (note `.`, `:`, `?`, `&`, `#`, `@`, whitespace, quotes,
+///   and brackets all end a token, excluding URLs, domain names, and dotted module paths),
+/// - have length `>= 24`,
+/// - not be immediately preceded by a `base64,` data URI prefix,
+/// - contain at least one ASCII uppercase letter, one ASCII lowercase letter, and two ASCII digits,
+/// - not start or end with `/`, contain more than 3 `/` characters, start with `0x`/`0X`, or match
+///   [`is_placeholder`],
+/// - have Shannon entropy `>= 4.5` bits/byte.
+pub fn detect_high_entropy_secret(s: &str) -> Option<&'static str> {
     let bytes = s.as_bytes();
-    let n = bytes.len();
+    let len = bytes.len();
     let mut i = 0;
-    while i < n {
-        if !is_entropy_token_body_byte(bytes[i]) {
+    while i < len {
+        if !is_entropy_token_byte(bytes[i]) {
             i += 1;
             continue;
         }
-        let mut j = i + 1;
-        while j < n && is_entropy_token_body_byte(bytes[j]) {
-            j += 1;
+        let start = i;
+        while i < len && is_entropy_token_byte(bytes[i]) {
+            i += 1;
         }
-        // Consume up to two trailing base64 padding `=` characters.
-        let mut pad = 0;
-        while j < n && bytes[j] == b'=' && pad < 2 {
-            j += 1;
-            pad += 1;
+        let token = &s[start..i];
+        if token.len() < ENTROPY_MIN_LEN {
+            continue;
         }
-
-        // Trim leading/trailing structural separators (`-`, `_`, `/`).
-        let mut start = i;
-        let mut end = j;
-        while start < end && matches!(bytes[start], b'-' | b'_' | b'/') {
-            start += 1;
+        if (start > 0 && bytes[start - 1] == b'.') || (i < len && bytes[i] == b'.') {
+            continue;
         }
-        while end > start && matches!(bytes[end - 1], b'-' | b'_' | b'/') {
-            end -= 1;
+        let mut bstart = start.saturating_sub(16);
+        while bstart < start && !s.is_char_boundary(bstart) {
+            bstart += 1;
         }
-
-        if end - start >= MIN_LEN {
-            let tok = &s[start..end];
-            let before_start = start.saturating_sub(16);
-            // `start` is always an ASCII boundary; find a valid UTF-8 char boundary at or after `before_start`.
-            let mut bstart = before_start;
-            while bstart < start && !s.is_char_boundary(bstart) {
-                bstart += 1;
-            }
-            let before_lower = s[bstart..start].to_ascii_lowercase();
-            let skip_context = before_lower.contains("base64,") || before_lower.ends_with("://");
-
-            if !skip_context && !is_placeholder(tok) {
-                let tb = tok.as_bytes();
-                let has_slash_or_plus = tb.iter().any(|&b| b == b'/' || b == b'+');
-                let has_dash_or_under = tb.iter().any(|&b| b == b'-' || b == b'_');
-                let mixes_b64_and_url = has_slash_or_plus && has_dash_or_under;
-                let dash_count = tb.iter().filter(|&&b| b == b'-').count();
-                let under_count = tb.iter().filter(|&&b| b == b'_').count();
-                let slash_count = tb.iter().filter(|&&b| b == b'/').count();
-                let too_many_seps = dash_count >= 3 || under_count >= 3 || slash_count >= 3;
-                let is_hex_or_uuid = tb.iter().all(|&b| b.is_ascii_hexdigit() || b == b'-');
-
-                if !mixes_b64_and_url && !too_many_seps && !is_hex_or_uuid {
-                    let has_lower = tb.iter().any(u8::is_ascii_lowercase);
-                    let has_upper = tb.iter().any(u8::is_ascii_uppercase);
-                    let has_digit = tb.iter().any(u8::is_ascii_digit);
-                    if has_lower && has_upper && has_digit && shannon_entropy(tok) >= MIN_ENTROPY {
-                        return true;
-                    }
-                }
+        if s[bstart..start].to_ascii_lowercase().contains("base64,") {
+            continue;
+        }
+        if token.starts_with('/')
+            || token.ends_with('/')
+            || token.starts_with("0x")
+            || token.starts_with("0X")
+        {
+            continue;
+        }
+        let mut has_upper = false;
+        let mut has_lower = false;
+        let mut digits = 0usize;
+        let mut slashes = 0usize;
+        for &b in token.as_bytes() {
+            if b.is_ascii_uppercase() {
+                has_upper = true;
+            } else if b.is_ascii_lowercase() {
+                has_lower = true;
+            } else if b.is_ascii_digit() {
+                digits += 1;
+            } else if b == b'/' {
+                slashes += 1;
             }
         }
-        i = j;
+        if !has_upper || !has_lower || digits < 2 || slashes > 3 {
+            continue;
+        }
+        if is_placeholder(token) {
+            continue;
+        }
+        if shannon_entropy(token) >= ENTROPY_THRESHOLD {
+            return Some("high-entropy");
+        }
     }
-    false
+    None
 }
 
 fn screen_secrets(value: &Value, path: &str) -> Result<(), RecordError> {

@@ -32,7 +32,7 @@ from qd_data.split import SplitReport  # noqa: E402
 from qd_train import exclusions  # noqa: E402
 from qd_train.containment_strip import STRIP_RULE, STRIP_VERSION  # noqa: E402
 from qd_train.contrast import contrast_order_key  # noqa: E402
-from qd_train.exclusions import ATTESTATION_NAME  # noqa: E402
+from qd_train.exclusions import ATTESTATION_NAME, ExclusionRefusal  # noqa: E402
 
 torch = pytest.importorskip("torch", reason="real_ft_run imports torch at module scope")
 import real_ft_run as rft  # noqa: E402
@@ -100,14 +100,25 @@ def test_ft_splits_derives_the_pipelines_contrast_rows(crafted) -> None:
 
 
 def test_without_the_exclusion_list_neither_side_derives_contrast_rows(crafted) -> None:
-    """The scan-source build carries none (``apply_contrast``'s NotRun); the rebuild of it
-    must carry none either. Holds before and after the change: a characterization."""
+    """Without a list, a training build and its rebuild are both refused (PR #59's fail-closed
+    ``apply_exclusions``), before any contrast row is drawn. The one build that may still run
+    without a list is an explicit non-training purpose (``parity``): it carries no contrast row
+    (``apply_contrast``'s NotRun), and the rebuild of it carries none either, every split as
+    it was."""
     report, noul, _listed, corpus, _first = crafted
+    with pytest.raises(ExclusionRefusal, match="--exclude-identity-keys is required"):
+        rft.ft_splits(commitpackft=None, max_pairs=3, rev="r", config=CONFIG, defect_noul=noul)
+    with pytest.raises(ExclusionRefusal, match="--exclude-identity-keys is required"):
+        pipeline.exclusions_then_contrast(
+            report, exclude_identity_keys=None, corpus=corpus, defect_noul=noul, config=CONFIG,
+        )
     rebuilt = rft.ft_splits(
         commitpackft=None, max_pairs=3, rev="r", config=CONFIG, defect_noul=noul,
+        purpose="parity",
     )
     built = pipeline.exclusions_then_contrast(
         report, exclude_identity_keys=None, corpus=corpus, defect_noul=noul, config=CONFIG,
+        purpose="parity",
     )
     assert _contrast(rebuilt["train"]) == [] and built.contrast is None
     for name in ("train", "val", "heldout"):

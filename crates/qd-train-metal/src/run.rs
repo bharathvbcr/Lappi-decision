@@ -55,8 +55,10 @@ use qd_train::lora_init::lora_a_digest;
 use qd_train::objective::LetterSpanObjective;
 use qd_train::recipe::{self, LoraHostNames, LowerLayers, OptimizerRecipe};
 use qd_train::run_control::{MonotonicClock, WallClockCap};
-use qd_train::run_files::{TrainDoor, TrainPlans, failed, open_train_plans, refused};
-use qd_train::schedule::LrSchedule;
+use qd_train::run_files::{
+    PreflightGate, TrainDoor, TrainPlans, failed, open_train_plans, refused, run_training_preflight,
+};
+use qd_train::schedule::{LrSchedule, LrScheduleJson};
 use qd_train::span_head::PARAMETER_NAMES;
 use qd_train::step::{ParamSpec, StepProvider};
 use qd_train::trainer::{
@@ -120,6 +122,12 @@ fn quick_reason(
 /// Run `a` to completion. See the module docs for the order of checks.
 pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     // ---- host-side refusals, before the GPU ------------------------------------------------
+    if a.promotable && a.unpinned_ojas {
+        return refused(
+            "--unpinned-ojas is forbidden on promotable runs (--promotable): promotable runs \
+             must use the pinned ojas commit in upstream.lock.json",
+        );
+    }
     // The ojas pin first: a run at an unlocked ojas writes nothing unless --unpinned-ojas.
     let pin = pin::check_ojas(
         Path::new(pin::LOCK_PATH),
@@ -127,6 +135,25 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         a.unpinned_ojas,
     )
     .map_err(RunError::Refused)?;
+    // Shared training preflight gate (qd-train-data + qd-preflight + optional qd-prereg-bind),
+    // before opening training shards or initializing Metal GPU. Never bypassed by --unpinned-ojas.
+    let run_target = qd_train::pool_rule::RunTarget::this_host();
+    let gate = PreflightGate {
+        train_shards: a.shards.clone(),
+        manifest: Some(a.manifest.clone()),
+        examples: None,
+        run_target: Some(run_target.render()),
+        benchmark_targets: a.preflight_targets.clone(),
+        repo_root: a.repo.clone(),
+        prereg: a.prereg.clone(),
+        shard_dir: Some(a.shards.clone()),
+        require_prereg: false,
+        require_all_preflight: true,
+        train_data_bin: a.train_data_bin.clone(),
+        preflight_bin: a.preflight_bin.clone(),
+        prereg_bind_bin: a.prereg_bind_bin.clone(),
+    };
+    run_training_preflight(&gate)?;
     let plan = a.preflight.as_ref().ok_or_else(|| {
         RunError::Refused(
             "the Tape provider plans its widest bucket against measured step peaks before it \

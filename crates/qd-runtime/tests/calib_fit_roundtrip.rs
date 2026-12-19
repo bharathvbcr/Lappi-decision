@@ -191,7 +191,7 @@ fn a_fitted_number_survives_the_trip_through_json_bit_for_bit() {
     let bytes = serde_json::to_vec(&table).expect("serializes");
     let back: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");
     let read = back
-        .lookup("s", SlotKind::Choice, 5)
+        .lookup(None, "s", SlotKind::Choice, 5)
         .expect("entry")
         .conformal_quantile;
     assert_eq!(read.to_bits(), x.to_bits(), "wrote {x:?}, read {read:?}");
@@ -220,7 +220,7 @@ fn the_fitted_file_is_the_table_the_runtime_answers_with() {
         } else {
             (SlotKind::Score, 6)
         };
-        let entry = table.lookup("slot", kind, rows).expect("fitted");
+        let entry = table.lookup(None, "slot", kind, rows).expect("fitted");
         let fit = &report["entries"][key]["fit"];
         assert_eq!(entry.temperature, fit["temperature"].as_f64().unwrap());
         assert_eq!(entry.noul_margin, fit["noul_margin"].as_f64().unwrap());
@@ -236,8 +236,8 @@ fn the_fitted_file_is_the_table_the_runtime_answers_with() {
         calibrate("slot", &vec![0.5f32; rows], entry).expect("calibrates");
     }
     // A shape never fitted, and span, refuse rather than default.
-    assert!(table.lookup("slot", SlotKind::Choice, 3).is_err());
-    assert!(table.lookup("slot", SlotKind::Span, 20).is_err());
+    assert!(table.lookup(None, "slot", SlotKind::Choice, 3).is_err());
+    assert!(table.lookup(None, "slot", SlotKind::Span, 20).is_err());
 
     // Through the runtime: the fitted shape answers, an unfitted one and span refuse.
     let runtime = Runtime::with_backend(
@@ -338,7 +338,7 @@ fn span_lines_with_their_pointer_distributions_fit_the_span_entry_and_a_span_req
     let table: CalibrationTable = serde_json::from_slice(&bytes).expect("the runtime's type");
     table.validate().expect("validates");
     let entry = table
-        .lookup("slot", SlotKind::Span, 20)
+        .lookup(None, "slot", SlotKind::Span, 20)
         .expect("span is fitted");
     let fit = &span["fit"];
     assert_eq!(entry.temperature, fit["temperature"].as_f64().unwrap());
@@ -383,7 +383,7 @@ fn the_span_entry_is_fitted_two_fold_with_the_letters_and_scored_out_of_fold() {
         let bytes = std::fs::read(dir.join("fit").join(file)).expect("fold table");
         let table: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");
         let entry = table
-            .lookup("slot", SlotKind::Span, 9)
+            .lookup(None, "slot", SlotKind::Span, 9)
             .expect("each fold fits span");
         assert_eq!(
             entry.temperature,
@@ -494,4 +494,155 @@ fn an_out_dir_without_a_parent_is_refused_before_the_inputs_are_read() {
         "{err}"
     );
     assert!(!dir.join("missing").exists());
+}
+
+#[test]
+fn per_family_entries_resolve_independently_and_abstain_all_abstains_100pct() {
+    use qd_runtime::backend::{
+        BackendIdentity, DecisionBackend, DecodeMode, Logits, PrefillHandle, SlotQuery,
+        StateSnapshot,
+    };
+    use qd_runtime::refusal::BackendError;
+
+    struct FixedBackend {
+        inner: ReferenceBackend,
+        logits: Vec<f32>,
+    }
+    impl DecisionBackend for FixedBackend {
+        fn identity(&self) -> &BackendIdentity {
+            self.inner.identity()
+        }
+        fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+            self.inner.prefill(prefix)
+        }
+        fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+            self.inner.snapshot(handle)
+        }
+        fn decode_slot(
+            &self,
+            _snapshot: &mut StateSnapshot,
+            query: &SlotQuery<'_>,
+            _mode: DecodeMode,
+        ) -> Result<Logits, BackendError> {
+            Ok(Logits {
+                kind: query.kind,
+                values: self.logits.clone(),
+                final_hidden_row: None,
+            })
+        }
+        fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+            self.inner.pooled_features(snapshot)
+        }
+    }
+
+    let dir = scratch("by-family");
+    let verdicts = dir.join("verdicts.jsonl");
+    let mut out = String::new();
+    // Both families share (score, 5) decode rows, but fam.strong is ~98% accurate (low
+    // noul_margin) while fam.weak is 0% accurate (forcing noul_margin > 1.0 abstain-all).
+    for i in 0..600 {
+        let strong = if i % 50 == 0 {
+            json!({
+                "eval_row_id": "E-fam", "seed": 0, "row_id": format!("s{i}"),
+                "kind": "score", "slot_name": "sev", "family_id": "fam.strong",
+                "correct": false, "top": 0, "gold_row": 1, "rows": 5, "noul_row": 4,
+                "row_logits": [0.1, 0.0, 0.0, 0.0, 0.0],
+            })
+        } else {
+            json!({
+                "eval_row_id": "E-fam", "seed": 0, "row_id": format!("s{i}"),
+                "kind": "score", "slot_name": "sev", "family_id": "fam.strong",
+                "correct": true, "top": 0, "gold_row": 0, "rows": 5, "noul_row": 4,
+                "row_logits": [2.0, 1.9, 0.0, 0.0, 0.0],
+            })
+        };
+        let weak = json!({
+            "eval_row_id": "E-fam", "seed": 0, "row_id": format!("w{i}"),
+            "kind": "score", "slot_name": "sev", "family_id": "fam.weak",
+            "correct": false, "top": 0, "gold_row": 1, "rows": 5, "noul_row": 4,
+            "row_logits": [8.0, 0.0, 0.0, 0.0, 0.0],
+        });
+        out.push_str(&strong.to_string());
+        out.push('\n');
+        out.push_str(&weak.to_string());
+        out.push('\n');
+    }
+    std::fs::write(&verdicts, out).expect("write verdicts");
+
+    let fit_dir = dir.join("fit");
+    let done = Command::new(BIN)
+        .args(["--verdicts"])
+        .arg(&verdicts)
+        .args(["--population", "all", "--name", "fam-v1", "--out-dir"])
+        .arg(&fit_dir)
+        .output()
+        .expect("run qd-calib-fit");
+    assert!(
+        done.status.success(),
+        "qd-calib-fit failed: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+
+    let bytes = std::fs::read(fit_dir.join("table.json")).expect("table");
+    let table: CalibrationTable = serde_json::from_slice(&bytes).expect("parse table");
+    table.validate().expect("validate table");
+
+    let strong_e = table
+        .lookup(Some("fam.strong"), "sev", SlotKind::Score, 5)
+        .expect("fam.strong entry");
+    let weak_e = table
+        .lookup(Some("fam.weak"), "sev", SlotKind::Score, 5)
+        .expect("fam.weak entry");
+    assert!(strong_e.noul_margin <= 1.0, "strong should retain rows");
+    assert!(
+        weak_e.noul_margin > 1.0,
+        "weak unattainable precision must return > 1.0 abstain-all sentinel, got {}",
+        weak_e.noul_margin
+    );
+
+    let backend = FixedBackend {
+        inner: ReferenceBackend::new(true).declaring_calibration(table.hash()),
+        // Cumulative CORAL logits selecting bin 1 (q0 ~ 1, q1 ~ 1, q2 ~ 0, q3 ~ 0, noul ~ 0).
+        logits: vec![8.0, 8.0, -8.0, -8.0, -8.0],
+    };
+    let runtime = Runtime::with_backend(
+        Arc::new(backend),
+        table,
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+    )
+    .expect("runtime");
+
+    let make_req = |task: &str| {
+        let context = b"fn f() {}\n";
+        let value = json!({
+            "schema_version": 1, "task": task,
+            "context_b64": qd_runtime::b64::encode(context), "context_len": context.len(),
+            "question": "Rate severity",
+            "slots": [{"name": "sev", "type": "score", "bins": 4}],
+            "route": "generic",
+        });
+        match parse_line(&serde_json::to_vec(&value).expect("json")) {
+            Ok(Incoming::Request(r)) => *r,
+            other => panic!("unexpected: {other:?}"),
+        }
+    };
+
+    let strong_resp = runtime.answer(&make_req("fam.strong"), None);
+    let Response::Ok(strong_ans) = strong_resp else {
+        panic!("expected Ok for fam.strong, got {strong_resp:?}");
+    };
+    assert!(
+        !strong_ans.slots["sev"].noul,
+        "fam.strong should answer without abstaining"
+    );
+
+    let weak_resp = runtime.answer(&make_req("fam.weak"), None);
+    let Response::Ok(weak_ans) = weak_resp else {
+        panic!("expected Ok for fam.weak, got {weak_resp:?}");
+    };
+    assert!(
+        weak_ans.slots["sev"].noul,
+        "fam.weak with noul_margin > 1.0 must abstain on 100% of rows"
+    );
 }

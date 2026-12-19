@@ -1190,13 +1190,11 @@ where
         );
     }
     let mut hit_ids = Vec::new();
-    let (mut secret_hits, mut entropy_hits, mut email_hits, mut phone_hits) =
-        (0u64, 0u64, 0u64, 0u64);
+    let (mut secret_hits, mut email_hits, mut phone_hits) = (0u64, 0u64, 0u64);
     for e in examples {
         if let Some(refusal) = screen(&e.text) {
             match refusal {
                 CodeRefusal::SecretLike(_) => secret_hits += 1,
-                CodeRefusal::SecretEntropy => entropy_hits += 1,
                 CodeRefusal::PiiEmail => email_hits += 1,
                 CodeRefusal::PiiPhone => phone_hits += 1,
             }
@@ -1208,12 +1206,11 @@ where
         hit_ids.len() as u64,
         hit_ids.clone(),
         format!(
-            "{} of {} train rows matched the secret/PII screen (secret_like={}, \
-             secret_entropy={}, pii_email={}, pii_phone={}); positive control passed",
+            "{} of {} train rows matched the secret/PII screen (secret_like={}, pii_email={}, \
+             pii_phone={}); positive control passed",
             hit_ids.len(),
             examples.len(),
             secret_hits,
-            entropy_hits,
             email_hits,
             phone_hits
         ),
@@ -1665,6 +1662,7 @@ mod tests {
             "the unified pool::scan also catches short targets"
         );
         assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
+        assert_eq!(tier(&v, "exact_short").hits, 1);
         assert_eq!(v.coverage.short_embedded_rows, 0);
     }
 

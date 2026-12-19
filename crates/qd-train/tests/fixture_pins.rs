@@ -28,8 +28,10 @@
 //! pinned here anyway because four bit-exact suites read it (`schedule_oracle.rs`,
 //! `adamw_oracle.rs`, `ledger_oracle.rs`, `pyjson_oracle.rs`) and a regeneration that moved a
 //! byte must show up as a pin change in the same commit. Pinned 2026-10-02 (lane L-v5-train),
-//! when the `--min-lr 0` schedules were added; `python/tests/test_qd_train_oracle_trainer.py`
-//! checks the other direction, that the dumper still writes exactly this file.
+//! when the `--min-lr 0` schedules were added; re-pinned when the ledger row's
+//! `train.consumed_digest` detail changed to describe ojas's cursor digest (only the `ledger`
+//! section moved); `python/tests/test_qd_train_oracle_trainer.py` checks the other direction,
+//! that the dumper still writes exactly this file.
 
 mod common;
 
@@ -64,8 +66,8 @@ const SINGLE: (&str, &str) = (
 /// `tools/qd_train_oracle_trainer.py`'s docstring; update all three together.
 const TRAINER_ORACLE: (&str, &str, u64) = (
     "trainer-oracle.json",
-    "ddb9779aed6908c32937f7c75d0e74389dcb04301316369d3dd82eedf7bfb5bf",
-    165_223,
+    "cce8275fd51222f9b9e96a00446438139ae8208468e20667bb95ea27fca921ea",
+    165_469,
 );
 
 /// The extensions the repository gate allows a binary fixture to have.
