@@ -220,6 +220,15 @@ impl Group {
     }
 }
 
+/// The rows of one named slot (`CalibrationTable::by_slot`), in file order.
+#[derive(Debug, Clone)]
+struct SlotGroup {
+    slot_name: String,
+    kind: SlotKind,
+    rows: LetterRows,
+    lines: Vec<LetterLine>,
+}
+
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Fold {
     A,
@@ -555,6 +564,55 @@ fn group(letters: Vec<LetterLine>) -> Result<Vec<Group>> {
     Ok(groups.into_values().collect())
 }
 
+/// Group letter lines by `slot_name`, keeping file order inside each slot.
+///
+/// Only slots that belong to at most one `family_id` (and have a single consistent decode row
+/// width) are returned: when multiple distinct families share the same `slot_name`, writing a
+/// pooled `by_slot` entry would shadow `by_family` lookups in [`CalibrationTable::lookup`].
+fn group_by_slot(letters: &[LetterLine]) -> Result<Vec<SlotGroup>> {
+    let mut families_by_slot: BTreeMap<String, BTreeSet<Option<String>>> = BTreeMap::new();
+    for line in letters {
+        families_by_slot
+            .entry(line.slot_name.clone())
+            .or_default()
+            .insert(line.family_id.clone());
+    }
+    let mut groups: BTreeMap<String, SlotGroup> = BTreeMap::new();
+    for line in letters {
+        if families_by_slot
+            .get(&line.slot_name)
+            .is_some_and(|fams| fams.len() > 1)
+        {
+            continue;
+        }
+        let group = match groups.entry(line.slot_name.clone()) {
+            std::collections::btree_map::Entry::Occupied(e) => {
+                let g = e.into_mut();
+                ensure!(
+                    g.rows.width() == line.rows,
+                    "slot {}: mixed decode row counts ({} vs {})",
+                    line.slot_name,
+                    g.rows.width(),
+                    line.rows
+                );
+                g
+            }
+            std::collections::btree_map::Entry::Vacant(e) => e.insert(SlotGroup {
+                slot_name: line.slot_name.clone(),
+                kind: line.kind,
+                rows: LetterRows::new(line.rows)?,
+                lines: Vec::new(),
+            }),
+        };
+        group
+            .rows
+            .push(&line.logits, line.gold)
+            .map_err(|e| format!("row {} slot {}: {e}", line.row_id, line.slot_name))?;
+        group.lines.push(line.clone());
+    }
+    Ok(groups.into_values().collect())
+}
+
 fn fit_json(fit: &EntryFit) -> Value {
     json!({
         "n": fit.n,
@@ -840,23 +898,25 @@ fn table_bytes(table: &CalibrationTable) -> Result<Vec<u8>> {
 /// The first number that did not survive the trip through JSON, with both bit patterns.
 fn first_difference(written: &CalibrationTable, read: &CalibrationTable) -> String {
     let (a, b) = (json!(written), json!(read));
-    let (Some(la), Some(lb)) = (a["letters"].as_object(), b["letters"].as_object()) else {
-        return "the letters maps differ in shape".to_string();
-    };
-    for (key, ea) in la {
-        for field in ["temperature", "conformal_quantile", "noul_margin"] {
-            let (x, y) = (
-                ea[field].as_f64(),
-                lb.get(key).and_then(|e| e[field].as_f64()),
-            );
-            if let (Some(x), Some(y)) = (x, y)
-                && x.to_bits() != y.to_bits()
-            {
-                return format!(
-                    "{key}.{field} written {x:?} ({:#018x}) read {y:?} ({:#018x})",
-                    x.to_bits(),
-                    y.to_bits()
+    for section in ["letters", "by_slot", "by_family"] {
+        let (Some(la), Some(lb)) = (a[section].as_object(), b[section].as_object()) else {
+            continue;
+        };
+        for (key, ea) in la {
+            for field in ["temperature", "conformal_quantile", "noul_margin"] {
+                let (x, y) = (
+                    ea[field].as_f64(),
+                    lb.get(key).and_then(|e| e[field].as_f64()),
                 );
+                if let (Some(x), Some(y)) = (x, y)
+                    && x.to_bits() != y.to_bits()
+                {
+                    return format!(
+                        "{section}.{key}.{field} written {x:?} ({:#018x}) read {y:?} ({:#018x})",
+                        x.to_bits(),
+                        y.to_bits()
+                    );
+                }
             }
         }
     }
@@ -914,15 +974,26 @@ fn run(args: &Args) -> Result<Outputs> {
         letter_rows > 0,
         "the inputs hold {span_rows} span rows and no letter row: there is nothing to fit"
     );
+    let slot_groups = group_by_slot(&letters)?;
     let groups = group(letters)?;
 
     let mut entries = serde_json::Map::new();
+    let mut slot_entries = serde_json::Map::new();
     let mut row_lines: Vec<u8> = Vec::new();
     let mut table_all = CalibrationTable::new(args.name.clone());
     let mut table_a = CalibrationTable::new(format!("{}.fold-a", args.name));
     let mut table_b = CalibrationTable::new(format!("{}.fold-b", args.name));
     let (mut fold_rows_a, mut fold_rows_b) = (0usize, 0usize);
     let mut fitted_keys: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut fitted_slots: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    // One set of fit options for every entry: family/letters groups and by_slot groups alike.
+    let fit_opts = FitOptions {
+        calibrator: args.calibrator.into(),
+        conformal: args.conformal_mode.into(),
+        fit_dual_thresholds: args.fit_dual_thresholds,
+        class_precision_target: args.class_precision_target,
+        ..FitOptions::default()
+    };
 
     for g in &groups {
         let key = g.key();
@@ -953,13 +1024,6 @@ fn run(args: &Args) -> Result<Outputs> {
             entry["family_id"] = json!(fam);
         }
 
-        let fit_opts = FitOptions {
-            calibrator: args.calibrator.into(),
-            conformal: args.conformal_mode.into(),
-            fit_dual_thresholds: args.fit_dual_thresholds,
-            class_precision_target: args.class_precision_target,
-            ..FitOptions::default()
-        };
         let mut scored: Vec<Option<(RowScore, CalibrationEntry)>> = vec![None; g.rows.len()];
         match split_key {
             None => {
@@ -1059,6 +1123,85 @@ fn run(args: &Args) -> Result<Outputs> {
         entries.insert(key, entry);
     }
 
+    for sg in &slot_groups {
+        let width = sg.rows.width();
+        let mut slot_report = json!({
+            "slot_name": sg.slot_name,
+            "kind": sg.kind.as_str(),
+            "rows": width,
+            "options": width - RESERVED_NOUL_ROWS,
+            "n": sg.rows.len(),
+        });
+        match split_key {
+            None => {
+                if sg.rows.len() < 3 {
+                    slot_report["fitted"] = json!(false);
+                    slot_report["reason"] = json!(format!(
+                        "slot {} holds {} row(s); need at least 3 for disjoint splits",
+                        sg.slot_name,
+                        sg.rows.len()
+                    ));
+                } else {
+                    let ext =
+                        fit_entry_with_options(&sg.rows, args.alpha, args.target_precision, &fit_opts)
+                            .map_err(|e| format!("slot {}: {e}", sg.slot_name))?;
+                    table_all = table_all.with_slot(&sg.slot_name, ext.entry.clone());
+                    fitted_slots
+                        .entry("all")
+                        .or_default()
+                        .push(sg.slot_name.clone());
+                    slot_report["fitted"] = json!(true);
+                    slot_report["fit"] = fit_json(&ext.base);
+                }
+            }
+            Some(split) => {
+                let folds: Vec<Fold> = sg.lines.iter().map(|l| fold_of(split, &l.row_id)).collect();
+                let mut folds_json = serde_json::Map::new();
+                for fold in [Fold::A, Fold::B] {
+                    let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
+                    if idx.len() < 3 {
+                        folds_json.insert(
+                            fold.as_str().to_string(),
+                            json!({
+                                "n": idx.len(),
+                                "fitted": false,
+                                "reason": format!(
+                                    "fold {} holds {} row(s) of slot {}; need at least 3 for disjoint splits",
+                                    fold.as_str(),
+                                    idx.len(),
+                                    sg.slot_name
+                                )
+                            }),
+                        );
+                    } else {
+                        let ext = fit_entry_with_options(
+                            &sg.rows.subset(&idx)?,
+                            args.alpha,
+                            args.target_precision,
+                            &fit_opts,
+                        )
+                        .map_err(|e| format!("slot {} fold {}: {e}", sg.slot_name, fold.as_str()))?;
+                        let mut body = fit_json(&ext.base);
+                        body["fitted"] = json!(true);
+                        folds_json.insert(fold.as_str().to_string(), body);
+                        let (table, name) = match fold {
+                            Fold::A => (&mut table_a, "fold-a"),
+                            Fold::B => (&mut table_b, "fold-b"),
+                        };
+                        let owned = std::mem::replace(table, CalibrationTable::new(""));
+                        *table = owned.with_slot(&sg.slot_name, ext.entry);
+                        fitted_slots
+                            .entry(name)
+                            .or_default()
+                            .push(sg.slot_name.clone());
+                    }
+                }
+                slot_report["folds"] = Value::Object(folds_json);
+            }
+        }
+        slot_entries.insert(sg.slot_name.clone(), slot_report);
+    }
+
     let span_fit = if spans.is_empty() {
         None
     } else {
@@ -1116,6 +1259,7 @@ fn run(args: &Args) -> Result<Outputs> {
         tables_json.push(json!({
             "file": file, "name": table.name, "sha256": table.hash(), "fitted_on": fitted_on,
             "entries": fitted_keys.get(fitted_on).cloned().unwrap_or_default(),
+            "slots": fitted_slots.get(fitted_on).cloned().unwrap_or_default(),
             "span": span_in(fitted_on),
         }));
         written.push((file.clone(), bytes));
@@ -1221,6 +1365,7 @@ fn run(args: &Args) -> Result<Outputs> {
             }),
         },
         "entries": entries,
+        "slot_entries": slot_entries,
         "tables": tables_json,
         "rows_file": "rows.jsonl",
         "caveats": caveats,
