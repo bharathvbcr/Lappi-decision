@@ -168,9 +168,17 @@ def extract_choice_hidden_states(
     from qd_train.shards import ShardReader, assemble_batch
 
     sys.path.insert(0, str(REPO / "tools"))
+    import numpy as np
     import real_ft_run as rft  # type: ignore[import-not-found]
 
-    reader = ShardReader(shard_dir, config=DataConfig(), repo_root=shard_dir.parent.parent)
+    # The shard's pool manifest, as tools/span_refit_extract.py opens it: shards/<split> pairs
+    # with data/pool/<split>.json under the same root.
+    reader = ShardReader(
+        shard_dir,
+        manifest=shard_dir.parent.parent / "data" / "pool" / f"{shard_dir.name}.json",
+        config=DataConfig(),
+        repo_root=shard_dir.parent.parent,
+    )
     if reader.header.split not in ("train", "val"):
         raise SystemExit(f"refusing shard split {reader.header.split!r}")
     if reader.sequence_index is None:
@@ -203,7 +211,18 @@ def extract_choice_hidden_states(
             row_id = str(reader.sequence_index.sequences[seq_idx][0])
             if row_id in done_ids:
                 continue
-            batch = assemble_batch([reader.read_sequence(seq_idx)])
+            seq = reader.sequence(seq_idx)
+            rows = np.asarray([seq_idx], dtype=np.int64)
+            batch = assemble_batch(
+                [seq],
+                kinds=reader._slot_kind[rows],
+                target_index=reader._target_index[rows],
+                spans=reader._span_target[rows],
+                candidates=[reader.candidates(seq_idx)],
+                width=int(seq.size),
+                bucket=0,
+                index=written,
+            )
             hidden = step.hidden(batch)
             target_pos = int(batch.target_index[0])
             vec = hidden[0, target_pos].float().cpu().tolist()
