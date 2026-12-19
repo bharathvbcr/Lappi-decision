@@ -394,3 +394,46 @@ def test_calibrate_coral_decodes_cumulative_probabilities():
         [-5.0, -5.0, -5.0, -5.0, 6.0], temperature=1.0, conformal_quantile=0.5
     )
     assert top_noul == 4
+
+
+def test_calibrate_coral_returns_empty_set_for_high_uncertainty_logits():
+    """High-uncertainty CORAL logits below conformal_quantile must yield an empty set."""
+    # Nearly uniform cumulative logits -> no single row clears 0.90.
+    probs, top, _margin, members = calibrate_coral(
+        [0.1, 0.0, -0.1, -0.2, -0.3], temperature=1.0, conformal_quantile=0.9
+    )
+    assert probs[top] < 0.9
+    assert members == [], f"expected empty conformal set, got {members}"
+
+
+def test_calibration_entry_fit_dual_thresholds_and_legacy_compat():
+    """Dual thresholds serialize cleanly when set and are omitted for legacy entries."""
+    legacy = CalibrationEntryFit(temperature=1.2, conformal_quantile=0.3, noul_margin=0.1)
+    legacy_json = legacy.to_json()
+    assert set(legacy_json.keys()) == {"temperature", "conformal_quantile", "noul_margin"}
+
+    dual = CalibrationEntryFit(
+        temperature=1.2,
+        conformal_quantile=0.3,
+        noul_margin=0.1,
+        t_low=0.25,
+        t_high=0.80,
+        per_class_thresholds={"critical": {"t_low": 0.4, "t_high": 0.9}},
+    )
+    dual_json = dual.to_json()
+    assert dual_json["t_low"] == 0.25
+    assert dual_json["t_high"] == 0.80
+    assert dual_json["per_class_thresholds"] == {"critical": {"t_low": 0.4, "t_high": 0.9}}
+
+    with pytest.raises(ValueError, match="t_low"):
+        CalibrationEntryFit(
+            temperature=1.0, conformal_quantile=0.3, noul_margin=0.1, t_low=0.8, t_high=0.4
+        )
+    with pytest.raises(ValueError, match="per_class_thresholds"):
+        CalibrationEntryFit(
+            temperature=1.0,
+            conformal_quantile=0.3,
+            noul_margin=0.1,
+            per_class_thresholds={"": {"t_low": 0.2, "t_high": 0.6}},
+        )
+

@@ -404,11 +404,7 @@ pub fn score_rows(rows: &LetterRows, entry: &CalibrationEntry) -> Result<Vec<Row
 /// The entry that reads rows at `temperature` and nothing else: a set holding only the top row,
 /// no margin abstention. What the fit scores through before the other two parameters exist.
 pub fn temperature_only(temperature: f64) -> CalibrationEntry {
-    CalibrationEntry {
-        temperature,
-        conformal_quantile: 1.0,
-        noul_margin: 0.0,
-    }
+    CalibrationEntry::new(temperature, 1.0, 0.0)
 }
 
 /// `fit_noul_margin`: the smallest observed margin whose retained set (`margin >= thr`) reaches
@@ -648,11 +644,11 @@ impl EntryFit {
     /// The runtime's entry. Ranges are checked where the fit is produced rather than where the
     /// table is loaded (`CalibrationEntryFit.__post_init__` / `CalibrationEntry::validate`).
     pub fn entry(&self) -> CalibrationEntry {
-        CalibrationEntry {
-            temperature: self.temperature.temperature,
-            conformal_quantile: self.conformal_quantile,
-            noul_margin: self.noul_margin,
-        }
+        CalibrationEntry::new(
+            self.temperature.temperature,
+            self.conformal_quantile,
+            self.noul_margin,
+        )
     }
 }
 
@@ -1488,7 +1484,7 @@ mod tests {
         let scored: Vec<_> = score_span_rows(&rows, &entry)
             .unwrap()
             .into_iter()
-            .map(|s| Some((s, entry)))
+            .map(|s| Some((s, entry.clone())))
             .collect();
         let summary = summarise_spans(&scored, "in_sample").unwrap();
         assert_eq!(summary["ece_after"]["state"], "ran");

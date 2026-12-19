@@ -310,3 +310,36 @@ def test_offline_fitter_cli_writes_valid_calibration_json(tmp_path):
     id_score = score_feature_ood([1.0, 0.0, 0.0, 0.0], saved["feature_ood"])
     ood_score = score_feature_ood([-5.0, 5.0, 5.0, 5.0], saved["feature_ood"])
     assert ood_score > saved["feature_ood"]["conformal_threshold"] > id_score
+
+
+def test_multi_seed_feature_ood_campaign_ledger_is_verified_and_passes_wilson_gate(
+    tmp_path: Path,
+):
+    import ood_feature_campaign
+
+    from qd_train.ledger import Ledger, classify_ledger
+
+    ledger_path = REPO / "ledger" / "feature-ood-calibration-2026-12-19.jsonl"
+    assert ledger_path.is_file(), f"missing new versioned ledger: {ledger_path}"
+    state = classify_ledger(ledger_path)
+    assert state.kind == "verified", f"ledger failed chain verification: {state}"
+
+    rows = Ledger(ledger_path).rows()
+    assert len(rows) >= 3
+    seeds = {r.protocol.seed for r in rows}
+    assert len(seeds) >= 3, f"expected >= 3 distinct seeds, got {seeds}"
+    for row in rows:
+        assert row.run_kind == "calibration"
+        assert row.status == "completed"
+        gate = row.gates["ood_abstain"]
+        assert isinstance(gate, Ran) and gate.passed
+        assert row.metrics["ood.sample_size"].value == 180
+        assert float(row.metrics["ood.wilson_lower"].value) >= 0.90
+        assert float(row.metrics["ood.in_distribution_wilson_upper"].value) <= 0.05
+
+    # Re-running into a temporary ledger reproduces verified rows across 3 seeds.
+    tmp_ledger = tmp_path / "campaign.jsonl"
+    results = ood_feature_campaign.run_campaign(tmp_ledger, seeds=(0, 1, 2), overwrite=True)
+    assert len(results) == 3
+    assert classify_ledger(tmp_ledger).kind == "verified"
+    assert all(r["gate"].passed and r["ood_wilson_lower"] >= 0.90 for r in results)
