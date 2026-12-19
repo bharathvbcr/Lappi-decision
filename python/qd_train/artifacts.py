@@ -81,6 +81,7 @@ __all__ = [
     "DROPPED",
     "NO_SPAN",
     "REMAP_FORMAT",
+    "SHARD_EXPLICIT_MODEL_ARCHITECTURES",
     "SHARD_FORMAT",
     "SHARD_MODEL_ARCHITECTURES",
     "SLOT_CHOICE",
@@ -151,6 +152,7 @@ SHARD_PURPOSES: Final[tuple[str, ...]] = ("", "parity")
 #: hybrid Gated DeltaNet + full attention (e.g. Qwen3.5), and ``"dense"`` is a pure dense
 #: causal-LM transformer with zero recurrent GDN state (e.g. Qwen3-8B).
 SHARD_MODEL_ARCHITECTURES: Final[tuple[str, ...]] = ("", "hybrid_gdn", "dense")
+SHARD_EXPLICIT_MODEL_ARCHITECTURES: Final[tuple[str, ...]] = ("hybrid_gdn", "dense")
 
 #: A shard's padding waste gate. `docs/...` S4: "Padding waste <= 15% measured over one epoch
 #: of the mixture." Read-only here; rule 2 puts moving it out of an agent's reach.
@@ -785,6 +787,10 @@ class ShardHeader:
                 if self.model_architecture
                 else ()
             ),
+            # Same contract, tagged and last (v7): unpacked (False) hashes to nothing so every
+            # archived v4/v5/v6 unpacked header still verifies unchanged, while packed=True
+            # produces a distinct hash and toggling packed in header.json fails verification.
+            *((b"packed:true",) if self.packed else ()),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -1619,10 +1625,14 @@ def assert_shard_trainable(
             ),
         ),
         "shard_not_packed": Ran(
-            passed=True,
-            value=False,
-            detail="SAFETY-2: packing is unsupported for the hybrid; the header cannot be "
-            "constructed with packed=True",
+            passed=not header.packed,
+            value=header.packed,
+            detail=(
+                "SAFETY-2: packed dense shard (refused on hybrid GDN bases)"
+                if header.packed
+                else "SAFETY-2: packing is unsupported for the hybrid; the header cannot be "
+                "constructed with packed=True"
+            ),
         ),
         "held_out_families_configured": Ran(
             passed=True, value=len(config.held_out_families),
