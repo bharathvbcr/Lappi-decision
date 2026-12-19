@@ -9,8 +9,8 @@
 //! against the bytes before a row is read. It refuses:
 //!
 //! - an input or output path with a held-out segment (`qd_prep::heldout`), a pin mismatch, a row
-//!   whose `split` is not `train`, a family outside the four `career.jd_*` slots, a source that is
-//!   not exactly `vani-agreed`, a label outside the slot's options;
+//!   whose `split` is not `train`, a family outside the active `SlotContract`'s `career.jd_*`
+//!   slots, a source that is not exactly `vani-agreed`, a label outside the slot's options;
 //! - any rendered prompt text (and the context inside it) in which `qd_prep::redact::residual`
 //!   finds an email, phone or name, or `qd_runtime::caller_record::secret_like_prefix` finds a
 //!   credential-shaped string. Title and location are screened, never rewritten (`job_pool.rs`), so
