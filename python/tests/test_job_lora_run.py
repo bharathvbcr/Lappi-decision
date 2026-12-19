@@ -39,6 +39,10 @@ from qd_train import lora  # noqa: E402
 REAL_REGISTRATION = REPO / drv.REGISTRATION_REL
 VOCAB, HIDDEN = tb.TINY_VOCAB, tb.TINY_HIDDEN
 HEX = "ab" * 32
+#: The benchmark target sets a train-mode run hands the shared preflight (PR #55). Empty unless
+#: the test holds ``passing_preflight`` (``world`` does): with none the gate refuses the run, as it
+#: refuses a real one.
+PREFLIGHT_TARGETS: tuple[str, ...] = ()
 
 # Where the tiny model runs. Where causal-conv1d's CUDA extension is installed (stack/train.lock,
 # the Colab VM) transformers routes Qwen3.5's short conv through it for every device, and it refuses
@@ -162,7 +166,8 @@ def write_export(
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch, snapshot):
+def world(tmp_path, monkeypatch, snapshot, passing_preflight):
+    monkeypatch.setattr(sys.modules[__name__], "PREFLIGHT_TARGETS", (passing_preflight.target,))
     base_sha = sha(snapshot / "model.safetensors")
     reg = fake_registration(tmp_path, monkeypatch, base_sha)
     return tmp_path, reg, base_sha
@@ -181,6 +186,7 @@ def cfg_for(rows_dir: Path, snapshot: Path, out: Path, reg: Path, **over) -> drv
         max_batch_tokens=64,
         out=out,
         wall_clock_cap_s=600.0,
+        preflight_targets=PREFLIGHT_TARGETS,
     )
     base.update(over)
     return drv.RunConfig(**base)
@@ -228,11 +234,15 @@ def test_the_registration_s_fields_load_and_a_draft_a_copy_and_a_wrong_exception
 
 
 @pytest.mark.parametrize("mode", ["train", "smoke-parity", "smoke-logits"])
-def test_the_stopped_j5_registration_is_refused_by_every_model_mode(tmp_path, snapshot, mode):
+def test_the_stopped_j5_registration_is_refused_by_every_model_mode(
+    tmp_path, snapshot, mode, passing_preflight, monkeypatch
+):
     """J5 stopped at its smoke step 2 (ledger kind job-model-j5-quick-smoke-verdict). Rule 2: a stop
     is reported, not worked around, so no model mode runs on the committed file again."""
     with pytest.raises(drv.JobLoraRefusal, match="stopped"):
         drv.load_registration(REAL_REGISTRATION)
+    # The preflight passes, so the refusal below is the registration's own.
+    monkeypatch.setattr(sys.modules[__name__], "PREFLIGHT_TARGETS", (passing_preflight.target,))
     out = tmp_path / "out"
     cfg = cfg_for(tmp_path / "rows", snapshot, out, REAL_REGISTRATION, mode=mode)
     with pytest.raises(drv.JobLoraRefusal, match="stopped"):
@@ -543,9 +553,12 @@ def run_train(world, snapshot, rows, **over):
 
 
 def test_a_tiny_train_run_writes_adapter_only_checkpoints_a_loss_log_and_a_quick_row(
-    world, snapshot
+    world, snapshot, passing_preflight
 ):
     out, row = run_train(world, snapshot, make_rows(24), epochs=2)
+    # The run went through the shared preflight, with its benchmark target set.
+    (gate_call,) = passing_preflight.calls()
+    assert f"--target {passing_preflight.target}" in gate_call
     assert row["status"] == "completed" and row["termination"] == "steps_exhausted"
     started, terminal = ledger_rows(out)
     assert started["status"] == "started" and terminal["ends_run_id"] == started["run_id"]
