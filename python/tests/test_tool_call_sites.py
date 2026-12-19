@@ -706,6 +706,9 @@ _SPELLINGS = {
     # Pinned 2026-12-19 (Lappi #43, before the tool's first row): the cross-backend bench hashes
     # its recipe the way real_ft_run does (tools/cross_backend_bench.py), from the start.
     "cross_backend_bench.py": {"sort_keys": True, "separators": (",", ":")},
+    # Pinned 2026-12-19 (Lappi-PR v1): Tier 1 local PR baseline benchmark hashes its recipe
+    # with canonical sorted compact JSON (tools/lappi_pr_benchmark.py), from its first row.
+    "lappi_pr_benchmark.py": {"sort_keys": True, "separators": (",", ":")},
 }
 
 
@@ -845,6 +848,7 @@ def test_the_two_spellings_really_do_disagree() -> None:
     # gate_report_row.py with its first rows (2026-10-01), and qd_train_oracle_trainer.py,
     # pinned on the tight side 2026-10-02, the spelling it always used, and span_refit_rows.py
     # (2026-10-12), and gen_ledger_schema_fixture.py (2026-10-19), and cross_backend_bench.py
-    # (2026-12-19, before its first row); pinned exactly, so a tool moving sides still fails here.
+    # (2026-12-19, before its first row), and lappi_pr_benchmark.py (2026-12-19, Lappi-PR v1);
+    # pinned exactly, so a tool moving sides still fails here.
     assert sorted(digests.values()).count(loose) == 4, digests
-    assert sorted(digests.values()).count(tight) == 10, digests
+    assert sorted(digests.values()).count(tight) == 11, digests

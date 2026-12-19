@@ -263,7 +263,9 @@ pub struct TargetManifest {
 }
 
 fn is_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    s.len() == 64
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && !s.bytes().all(|b| b == b'0')
 }
 
 /// Load and validate a `qd-benchmark-targets/v1` JSON manifest, verifying that every suite in

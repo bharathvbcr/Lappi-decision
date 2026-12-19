@@ -159,6 +159,9 @@ enum Command {
     /// Single-statement bug-fix commits from an own-repos manifest's held-out repositories:
     /// a held-out evaluation set, never training data.
     NaturalBugs(NaturalBugsIo),
+    /// Deterministic TSSB-3M natural-bug held-out dataset builder
+    /// (`campaign/natural-bug-tssb-heldout-preregistered.json`, `qd_prep::tssb_heldout`).
+    TssbHeldout(TssbHeldoutIo),
     /// Span sequences' line starts and gold projected onto token positions, as
     /// qd_train.shards._span_token_positions does before its decode check.
     Spancheck(Io),
@@ -736,6 +739,49 @@ fn run_natural_bugs(io: &NaturalBugsIo) -> Result<String, String> {
     })
 }
 
+/// `qd-prep tssb-heldout`'s inputs.
+#[derive(clap::Args, Debug)]
+struct TssbHeldoutIo {
+    /// TSSB-3M input archive (`.zip`), gzipped JSONL (`.jsonl.gz`), or plain JSONL (`.jsonl`).
+    #[arg(long)]
+    input: PathBuf,
+    /// Per-project licence cache JSONL (`{"repo", "status", "key"}`).
+    #[arg(long)]
+    licence_cache: PathBuf,
+    /// Optional newline-delimited list of train repositories to exclude (step 4a).
+    #[arg(long)]
+    train_repos: Option<PathBuf>,
+    /// Optional `NAME=FILE` JSONL train-text pools for 8-gram containment decontamination (step 4b).
+    #[arg(long = "train-text", value_parser = parse_target)]
+    train_texts: Vec<(String, PathBuf)>,
+    /// Deterministic selection hash seed (default 20261006).
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_SEED)]
+    seed: u64,
+    /// Maximum surviving projects to keep (default 500).
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_MAX_PROJECTS)]
+    max_projects: usize,
+    /// The directory to create; must carry a held-out path marker and must not exist.
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// Worker threads for word 8-gram containment.
+    #[arg(long)]
+    threads: Option<usize>,
+}
+
+fn run_tssb_heldout(io: &TssbHeldoutIo) -> Result<String, String> {
+    let threads = bounded_threads(io.threads)?;
+    qd_prep::tssb_heldout::run(&qd_prep::tssb_heldout::Inputs {
+        input: &io.input,
+        licence_cache: &io.licence_cache,
+        train_repos: io.train_repos.as_deref(),
+        train_texts: &io.train_texts,
+        seed: io.seed,
+        max_projects: io.max_projects,
+        out_dir: &io.out_dir,
+        threads,
+    })
+}
+
 /// `qd-prep decisions`' inputs: the policy (config) and the pinned data it names.
 #[derive(clap::Args, Debug)]
 struct DecisionsIo {
@@ -942,6 +988,7 @@ fn main() -> ExitCode {
         Command::OwnRepos(io) => own_repos::run(&io.code_root, &io.out),
         Command::OwnSwift(io) => own_swift::run(&io.manifest, &io.out_dir),
         Command::NaturalBugs(io) => run_natural_bugs(io),
+        Command::TssbHeldout(io) => run_tssb_heldout(io),
         Command::Spancheck(io) => run(io, spancheck::MAX_INPUT_BYTES, spancheck::run_spancheck),
         Command::Screen(io) => run(io, code_screen::MAX_INPUT_BYTES, code_screen::run_screen),
         Command::Synth(io) => run_synth(io),

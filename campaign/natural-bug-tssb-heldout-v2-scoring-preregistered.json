@@ -1,0 +1,50 @@
+{
+  "schema": "qd-heldout-scoring-protocol/v2",
+  "name": "natural-bug-tssb-heldout-v2",
+  "recorded": "2026-12-19",
+  "supersedes_scoring_of": "campaign/natural-bug-tssb-heldout-preregistered.json",
+  "prior_record_immutable": true,
+  "builder": {
+    "command": "qd-prep tssb-heldout",
+    "implementation": "crates/qd-prep/src/tssb_heldout.rs",
+    "deterministic_sha256": true,
+    "seed": 20261006,
+    "max_projects": 500,
+    "heldout_path_required": true
+  },
+  "rendering": {
+    "task_family": "pr.diff_quality",
+    "triage_family": "pr.defect_triage",
+    "context_format": "file: <file_path>\\n\\n<pre-fix unified diff hunk without post-fix solution leakage>",
+    "anti_shortcut_rule": "Never expose the post-fix diff answer marker as a privileged shortcut (AUDIT/span-in-diff.md); render buggy pre-fix hunk with surrounding function context and pair with clean control hunks."
+  },
+  "scoring_protocol": {
+    "status": "fixed",
+    "seeds": [20261219, 20261220, 20261221],
+    "metrics": {
+      "defect_precision": "TP / (TP + FP) over answered (non-abstained) PR hunks",
+      "defect_recall": "TP / (TP + FN) over all true-defect PR hunks",
+      "hard_pr_abstention_rate": "fraction of hard/ambiguous PR hunks routed to reserved noul abstention",
+      "latency_ms_mean": "mean wall-clock latency per PR hunk in milliseconds",
+      "cost_per_pr_usd": "measured compute or API spend per PR in USD ($0.00 for local Tier 1)"
+    },
+    "required_baselines": [
+      "lappi-pr",
+      "manvi",
+      "waylode",
+      "char-ngram-linear"
+    ],
+    "claim_requirements": [
+      "heldout_set_name",
+      "exact_sample_size",
+      "strongest_local_baseline",
+      "random_seeds",
+      "mean_and_spread_across_seeds",
+      "failing_before_change_test"
+    ]
+  },
+  "caveats": [
+    "Pretraining exposure is assumed: TSSB-3M commits predate 2022 and base models may have seen them.",
+    "Project licences reflect today's GitHub licenseInfo detection rather than historical commit-time licences."
+  ]
+}

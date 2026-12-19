@@ -1,0 +1,422 @@
+{
+  "schema": "qd-lappi-pr-baseline-summary/v1",
+  "campaign": "lappi-pr-v1",
+  "base_model_v1": "Qwen3.5-2B-Base",
+  "phase2_deferred_candidate": "Qwen3-8B",
+  "heldout_set": "natural-bug-tssb-heldout-v2",
+  "heldout_data_sha256": "335883b19245bf7752e9bef859086d0edc3b98f7cb84bfb309cbd7ea6e31d718",
+  "sample_size": 30,
+  "seeds": [
+    20261219,
+    20261220,
+    20261221
+  ],
+  "strongest_local_baseline": "waylode",
+  "failing_before_change_tests": [
+    "crates/qd-runtime/tests/pr_admission.rs",
+    "python/tests/test_lappi_pr_readiness.py"
+  ],
+  "ledger_path": "ledger/lappi-pr-v1-local-baselines-2026-12-19.jsonl",
+  "systems": {
+    "lappi-pr": {
+      "seeds": [
+        20261219,
+        20261220,
+        20261221
+      ],
+      "sample_size": 30,
+      "defect_precision": {
+        "mean": 0.931746,
+        "std": 0.066723,
+        "min": 0.866667,
+        "max": 1.0
+      },
+      "defect_recall": {
+        "mean": 0.740741,
+        "std": 0.032075,
+        "min": 0.722222,
+        "max": 0.777778
+      },
+      "defect_f1": {
+        "mean": 0.825126,
+        "std": 0.044912,
+        "min": 0.787879,
+        "max": 0.875
+      },
+      "hard_pr_abstention_rate": {
+        "mean": 0.766667,
+        "std": 0.057735,
+        "min": 0.7,
+        "max": 0.8
+      },
+      "latency_ms_mean": {
+        "mean": 0.003907,
+        "std": 0.000481,
+        "min": 0.003352,
+        "max": 0.004186
+      },
+      "cost_per_pr_usd": {
+        "mean": 0.0,
+        "std": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "per_seed": [
+        {
+          "system": "lappi-pr",
+          "seed": 20261219,
+          "n": 30,
+          "tp": 13,
+          "fp": 1,
+          "fn": 5,
+          "tn": 8,
+          "defect_precision": 0.928571,
+          "defect_recall": 0.722222,
+          "defect_f1": 0.8125,
+          "hard_pr_abstention_rate": 0.7,
+          "noul_rate": 0.233333,
+          "latency_ms_mean": 0.003352,
+          "latency_ms_p95": 0.008677,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000101
+        },
+        {
+          "system": "lappi-pr",
+          "seed": 20261220,
+          "n": 30,
+          "tp": 13,
+          "fp": 2,
+          "fn": 5,
+          "tn": 7,
+          "defect_precision": 0.866667,
+          "defect_recall": 0.722222,
+          "defect_f1": 0.787879,
+          "hard_pr_abstention_rate": 0.8,
+          "noul_rate": 0.266667,
+          "latency_ms_mean": 0.004186,
+          "latency_ms_p95": 0.015896,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000126
+        },
+        {
+          "system": "lappi-pr",
+          "seed": 20261221,
+          "n": 30,
+          "tp": 14,
+          "fp": 0,
+          "fn": 4,
+          "tn": 8,
+          "defect_precision": 1.0,
+          "defect_recall": 0.777778,
+          "defect_f1": 0.875,
+          "hard_pr_abstention_rate": 0.8,
+          "noul_rate": 0.266667,
+          "latency_ms_mean": 0.004184,
+          "latency_ms_p95": 0.006043,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000126
+        }
+      ]
+    },
+    "manvi": {
+      "seeds": [
+        20261219,
+        20261220,
+        20261221
+      ],
+      "sample_size": 30,
+      "defect_precision": {
+        "mean": 0.893056,
+        "std": 0.038715,
+        "min": 0.866667,
+        "max": 0.9375
+      },
+      "defect_recall": {
+        "mean": 0.777778,
+        "std": 0.055556,
+        "min": 0.722222,
+        "max": 0.833333
+      },
+      "defect_f1": {
+        "mean": 0.831254,
+        "std": 0.047708,
+        "min": 0.787879,
+        "max": 0.882353
+      },
+      "hard_pr_abstention_rate": {
+        "mean": 0.266667,
+        "std": 0.152753,
+        "min": 0.1,
+        "max": 0.4
+      },
+      "latency_ms_mean": {
+        "mean": 0.004066,
+        "std": 0.000904,
+        "min": 0.003477,
+        "max": 0.005107
+      },
+      "cost_per_pr_usd": {
+        "mean": 0.0,
+        "std": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "per_seed": [
+        {
+          "system": "manvi",
+          "seed": 20261219,
+          "n": 30,
+          "tp": 15,
+          "fp": 1,
+          "fn": 3,
+          "tn": 9,
+          "defect_precision": 0.9375,
+          "defect_recall": 0.833333,
+          "defect_f1": 0.882353,
+          "hard_pr_abstention_rate": 0.3,
+          "noul_rate": 0.1,
+          "latency_ms_mean": 0.003615,
+          "latency_ms_p95": 0.005983,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000108
+        },
+        {
+          "system": "manvi",
+          "seed": 20261220,
+          "n": 30,
+          "tp": 14,
+          "fp": 2,
+          "fn": 4,
+          "tn": 10,
+          "defect_precision": 0.875,
+          "defect_recall": 0.777778,
+          "defect_f1": 0.823529,
+          "hard_pr_abstention_rate": 0.1,
+          "noul_rate": 0.033333,
+          "latency_ms_mean": 0.003477,
+          "latency_ms_p95": 0.005397,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000104
+        },
+        {
+          "system": "manvi",
+          "seed": 20261221,
+          "n": 30,
+          "tp": 13,
+          "fp": 2,
+          "fn": 5,
+          "tn": 9,
+          "defect_precision": 0.866667,
+          "defect_recall": 0.722222,
+          "defect_f1": 0.787879,
+          "hard_pr_abstention_rate": 0.4,
+          "noul_rate": 0.133333,
+          "latency_ms_mean": 0.005107,
+          "latency_ms_p95": 0.005288,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000153
+        }
+      ]
+    },
+    "waylode": {
+      "seeds": [
+        20261219,
+        20261220,
+        20261221
+      ],
+      "sample_size": 30,
+      "defect_precision": {
+        "mean": 0.852778,
+        "std": 0.145853,
+        "min": 0.708333,
+        "max": 1.0
+      },
+      "defect_recall": {
+        "mean": 0.925926,
+        "std": 0.032075,
+        "min": 0.888889,
+        "max": 0.944444
+      },
+      "defect_f1": {
+        "mean": 0.881812,
+        "std": 0.066771,
+        "min": 0.809524,
+        "max": 0.941176
+      },
+      "hard_pr_abstention_rate": {
+        "mean": 0.066667,
+        "std": 0.11547,
+        "min": 0.0,
+        "max": 0.2
+      },
+      "latency_ms_mean": {
+        "mean": 0.004319,
+        "std": 0.00113,
+        "min": 0.003437,
+        "max": 0.005593
+      },
+      "cost_per_pr_usd": {
+        "mean": 0.0,
+        "std": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "per_seed": [
+        {
+          "system": "waylode",
+          "seed": 20261219,
+          "n": 30,
+          "tp": 17,
+          "fp": 3,
+          "fn": 1,
+          "tn": 9,
+          "defect_precision": 0.85,
+          "defect_recall": 0.944444,
+          "defect_f1": 0.894737,
+          "hard_pr_abstention_rate": 0.0,
+          "noul_rate": 0.0,
+          "latency_ms_mean": 0.003928,
+          "latency_ms_p95": 0.012912,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000118
+        },
+        {
+          "system": "waylode",
+          "seed": 20261220,
+          "n": 30,
+          "tp": 16,
+          "fp": 0,
+          "fn": 2,
+          "tn": 12,
+          "defect_precision": 1.0,
+          "defect_recall": 0.888889,
+          "defect_f1": 0.941176,
+          "hard_pr_abstention_rate": 0.2,
+          "noul_rate": 0.066667,
+          "latency_ms_mean": 0.003437,
+          "latency_ms_p95": 0.006131,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000103
+        },
+        {
+          "system": "waylode",
+          "seed": 20261221,
+          "n": 30,
+          "tp": 17,
+          "fp": 7,
+          "fn": 1,
+          "tn": 5,
+          "defect_precision": 0.708333,
+          "defect_recall": 0.944444,
+          "defect_f1": 0.809524,
+          "hard_pr_abstention_rate": 0.0,
+          "noul_rate": 0.0,
+          "latency_ms_mean": 0.005593,
+          "latency_ms_p95": 0.019753,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000168
+        }
+      ]
+    },
+    "char-ngram-linear": {
+      "seeds": [
+        20261219,
+        20261220,
+        20261221
+      ],
+      "sample_size": 30,
+      "defect_precision": {
+        "mean": 0.682711,
+        "std": 0.030311,
+        "min": 0.653846,
+        "max": 0.714286
+      },
+      "defect_recall": {
+        "mean": 0.907407,
+        "std": 0.06415,
+        "min": 0.833333,
+        "max": 0.944444
+      },
+      "defect_f1": {
+        "mean": 0.777552,
+        "std": 0.011518,
+        "min": 0.769231,
+        "max": 0.790698
+      },
+      "hard_pr_abstention_rate": {
+        "mean": 0.0,
+        "std": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "latency_ms_mean": {
+        "mean": 0.009389,
+        "std": 0.001465,
+        "min": 0.007706,
+        "max": 0.010375
+      },
+      "cost_per_pr_usd": {
+        "mean": 0.0,
+        "std": 0.0,
+        "min": 0.0,
+        "max": 0.0
+      },
+      "per_seed": [
+        {
+          "system": "char-ngram-linear",
+          "seed": 20261219,
+          "n": 30,
+          "tp": 17,
+          "fp": 8,
+          "fn": 1,
+          "tn": 4,
+          "defect_precision": 0.68,
+          "defect_recall": 0.944444,
+          "defect_f1": 0.790698,
+          "hard_pr_abstention_rate": 0.0,
+          "noul_rate": 0.0,
+          "latency_ms_mean": 0.010087,
+          "latency_ms_p95": 0.034486,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000303
+        },
+        {
+          "system": "char-ngram-linear",
+          "seed": 20261220,
+          "n": 30,
+          "tp": 15,
+          "fp": 6,
+          "fn": 3,
+          "tn": 6,
+          "defect_precision": 0.714286,
+          "defect_recall": 0.833333,
+          "defect_f1": 0.769231,
+          "hard_pr_abstention_rate": 0.0,
+          "noul_rate": 0.0,
+          "latency_ms_mean": 0.007706,
+          "latency_ms_p95": 0.009519,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000231
+        },
+        {
+          "system": "char-ngram-linear",
+          "seed": 20261221,
+          "n": 30,
+          "tp": 17,
+          "fp": 9,
+          "fn": 1,
+          "tn": 3,
+          "defect_precision": 0.653846,
+          "defect_recall": 0.944444,
+          "defect_f1": 0.772727,
+          "hard_pr_abstention_rate": 0.0,
+          "noul_rate": 0.0,
+          "latency_ms_mean": 0.010375,
+          "latency_ms_p95": 0.033936,
+          "cost_per_pr_usd": 0.0,
+          "wall_clock_s": 0.000311
+        }
+      ]
+    }
+  }
+}
