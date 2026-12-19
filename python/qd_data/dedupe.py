@@ -87,6 +87,7 @@ from .minhash import (
     candidate_pairs,
     choose_bands,
     exact_jaccard,
+    shingle,
     shingle_many,
 )
 from .rows import DataRow
@@ -580,8 +581,14 @@ def dedupe(
     signatures: dict[str, tuple[int, ...]] = {}
     n_truncated = 0
     ordered = sorted(searched.items())
-    shingled_all = shingle_many(
-        [unit.text for _, unit in ordered], k=config.shingle_size, mode=config.shingle_mode
+    # Whitespace shingles go through the module-level ``shingle`` one text at a time, the name
+    # real_tokenizer_pipeline.native_minhash replaces with its table; code-v1 is one qd-prep call.
+    shingled_all = (
+        [shingle(unit.text, k=config.shingle_size) for _, unit in ordered]
+        if config.shingle_mode == SHINGLE_WHITESPACE
+        else shingle_many(
+            [unit.text for _, unit in ordered], k=config.shingle_size, mode=config.shingle_mode
+        )
     )
     for (key, _unit), sh in zip(ordered, shingled_all, strict=True):
         if not sh.shingles:

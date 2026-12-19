@@ -2435,6 +2435,7 @@ def native_minhash(
     import qd_data.split as split_module
     from qd_data.minhash import (
         DEFAULT_MAX_DOC_BYTES,
+        SHINGLE_WHITESPACE,
         BandConfig,
         MinHasher,
         ShingleResult,
@@ -2448,6 +2449,12 @@ def native_minhash(
         raise SystemExit(
             f"{PREP_BIN_ENV} is unset. MinHash signing runs in crates/qd-prep; the Python "
             f"MinHasher is the parity oracle, not a fallback. {_PREP_BUILD}"
+        )
+    if config.shingle_mode != SHINGLE_WHITESPACE:
+        raise SystemExit(
+            f"shingle_mode={config.shingle_mode!r}: the native MinHash table is built from "
+            "whitespace shingles and stands in for qd_data.minhash.shingle only; a code-v1 build "
+            "shingles through qd-prep shingle and cannot run inside this block"
         )
     modules = (dedupe_module, split_module)
     for module in modules:

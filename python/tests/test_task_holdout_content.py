@@ -145,9 +145,13 @@ def test_default_v6_status_fails_closed_on_identity_cluster_or_digest_overlap() 
     )
     others = [r for r in base_rows if r.row_id not in (held.row_id, trained.row_id)]
 
-    # 1. Shared identity_key
+    # 1. Shared identity_key. Since PR #53 v6 dedupe merges within-repo near-duplicates, and the
+    # leaked row is its own commit's sibling rows' text in its own repo, so dedupe drops it first;
+    # split's own check is exercised directly on the rows dedupe was handed (as case 3 does).
     leak_identity = replace(trained, identity_key=held.identity_key)
-    rep_id = split(dedupe([*others, held, leak_identity], config=config), config=config)
+    deduped = dedupe([*others, held, leak_identity], config=config)
+    assert leak_identity.row_id not in {r.row_id for r in deduped.kept}
+    rep_id = split(replace(deduped, kept=(*others, held, leak_identity)), config=config)
     assert isinstance(rep_id.status, Ran) and not rep_id.status.passed
     assert "task_holdout_content_disjoint" in rep_id.status.detail
 

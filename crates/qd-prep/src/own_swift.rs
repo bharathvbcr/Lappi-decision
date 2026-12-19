@@ -550,7 +550,7 @@ mod tests {
             out.records[0].0,
             "own-swift:bharathvbcr/gusset:Sources/Clean.swift"
         );
-        let rec: Value = serde_json::from_str(&out.records[0].1).unwrap();
+        let rec: Value = serde_json::from_str(&out.records[0].2).unwrap();
         assert_eq!(rec["source"].as_str(), Some(clean_swift));
         assert_eq!(out.refusals.get("secret_like"), Some(&1));
         assert_eq!(out.refusals.get("pii_email"), Some(&1));

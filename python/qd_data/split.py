@@ -62,7 +62,14 @@ from .dedupe import (
     near_duplicate_policy,
     text_digest,
 )
-from .minhash import MinHasher, candidate_pairs, exact_jaccard, shingle_many
+from .minhash import (
+    SHINGLE_WHITESPACE,
+    MinHasher,
+    candidate_pairs,
+    exact_jaccard,
+    shingle,
+    shingle_many,
+)
 from .rows import DataRow
 from .sources import PINNED_SPLIT_KEY
 
@@ -834,8 +841,13 @@ def _crossing_near_duplicates(
     unit ids (the file-level check asks only about pairs with a composed side)."""
     hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
     uids = list(texts)
-    shingled = shingle_many(
-        [texts[u] for u in uids], k=config.shingle_size, mode=config.shingle_mode
+    # As in dedupe: whitespace through the module-level ``shingle`` (native_minhash's seam).
+    shingled = (
+        [shingle(texts[u], k=config.shingle_size) for u in uids]
+        if config.shingle_mode == SHINGLE_WHITESPACE
+        else shingle_many(
+            [texts[u] for u in uids], k=config.shingle_size, mode=config.shingle_mode
+        )
     )
     sh = {uid: s.shingles for uid, s in zip(uids, shingled, strict=True)}
     sigs = {uid: hasher.signature(s) for uid, s in sh.items()}
