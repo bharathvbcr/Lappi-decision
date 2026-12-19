@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_shards as ts
 
 from qd_data.config import DataConfig
-from qd_data.decisions import rewrite_typed_decision
+from qd_data.decisions import pool_data_config, rewrite_typed_decision
 from qd_data.dedupe import dedupe
 from qd_data.loaders import TypedDecisionRow
 from qd_data.manifest import build_manifests
@@ -83,7 +83,9 @@ def _row(family: str, i: int, *, noul: bool = False, split_name: str = "train") 
 @pytest.mark.parametrize("family", sorted(FAMILIES))
 def test_a_pool_row_becomes_a_choice_request_with_the_families_description(family: str) -> None:
     descriptions = {f: d for f, _, d in DECISION_FAMILIES}
-    row = rewrite_typed_decision(_row(family, 0), family_id=family, index=0, config=DataConfig())
+    row = rewrite_typed_decision(
+        _row(family, 0), family_id=family, index=0, config=pool_data_config()
+    )
     (slot,) = row.request.slots
     assert isinstance(slot, ChoiceSlot)
     assert (slot.name, list(slot.options)) == (FAMILIES[family][0], FAMILIES[family][1])
@@ -91,7 +93,7 @@ def test_a_pool_row_becomes_a_choice_request_with_the_families_description(famil
     assert row.gold[0].value == FAMILIES[family][1][FAMILIES[family][2]]
     noul = rewrite_typed_decision(
         _row(family, 1, noul=True), family_id=family, index=1,
-        config=DataConfig(),
+        config=pool_data_config(),
     ) if family in ABSTAINS else None
     if noul is not None:
         assert noul.gold[0].is_noul and noul.gold[0].value is None
@@ -100,7 +102,7 @@ def test_a_pool_row_becomes_a_choice_request_with_the_families_description(famil
 def test_every_family_renders_through_the_shard_builder_abstain_rows_included(
     tmp_path: Path,
 ) -> None:
-    config = DataConfig.legacy_v5()
+    config = pool_data_config(DataConfig.legacy_v5())
     raw: list[TypedDecisionRow] = []
     for family in FAMILIES:
         for i in range(12):
