@@ -1,0 +1,1 @@
+{"id": "swe-bench-lite-0", "text": "sympy matrix determinant raises recursion error on symbolic block diagonal inputs during algebraic simplification pass"}

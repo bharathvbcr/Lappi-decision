@@ -1,0 +1,56 @@
+{
+  "caveats": [
+    "Pretraining exposure is assumed: TSSB-3M commits predate 2022.",
+    "Project licence reflects today's detected default-branch licence, not the licence at the commit."
+  ],
+  "counts": {
+    "distinct_projects": 24,
+    "step1_row_filter_removed": {},
+    "step2_language_removed": {
+      "not_py_extension": 1
+    },
+    "step3_licence_removed": {
+      "licence_needs_human_call:gpl-3.0": 1
+    },
+    "step4_decontam_removed": {},
+    "step5_per_project_removed": 0,
+    "step6_cap_removed": 0,
+    "survivors": 24,
+    "survivors_per_sstub_pattern": {
+      "CHANGE_BINARY_OPERATOR": 3,
+      "CHANGE_BOOLEAN_LITERAL": 3,
+      "CHANGE_NUMERIC_LITERAL": 3,
+      "CHANGE_OPERAND": 3,
+      "CHANGE_UNARY_OPERATOR": 3,
+      "LESS_SPECIFIC_IF": 3,
+      "MORE_SPECIFIC_IF": 3,
+      "WRONG_FUNCTION_NAME": 3
+    },
+    "total_rows_read": 26
+  },
+  "inputs": {
+    "licence_cache_sha256": "7adae90222080761c6885aa49583bb477f42d6c5c9ea753708364dd2ce4cce68",
+    "source_path": "/app/Lappi-decision/fixtures/tssb_heldout/tssb-3m-sample.jsonl",
+    "source_sha256": "825d67b912ea0ab12d73ab9e39282fa094f17484a6d2279797cc56fc71764899",
+    "train_repos_provided": false,
+    "train_texts_provided": false
+  },
+  "max_rows": 500,
+  "outputs": {
+    "heldout_file": "tssb-heldout.jsonl",
+    "heldout_sha256": "30d777f2e2acf4a0e312f006f20ffba03c519e0bb9b6a9a18bbab40997a9c9bb",
+    "target_file": "target.jsonl",
+    "target_sha256": "62bcc640d104133bfa6063b6c6b3a1594850123f926dcbd648e3d573d29dbeb6"
+  },
+  "schema": "qd-tssb-heldout/v1",
+  "scoring_protocol": {
+    "context_field": "pre_fix_context",
+    "diff_markers_excluded": true,
+    "label_field": "bug_present",
+    "stratification_field": "sstub_pattern",
+    "version": "tssb-scoring/v1"
+  },
+  "seed": 20261006,
+  "tool": "qd-prep tssb-heldout",
+  "tool_version": "0.1.0"
+}

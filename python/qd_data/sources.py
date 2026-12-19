@@ -622,9 +622,18 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
         domains=("pr_review", "code"),
         profiles=(AUDIT_PROFILE,),
         archive_sha256_pins=(
-            ("Diff_Quality_Estimation.zip", PENDING_SHA256_PIN),
-            ("Code_Refinement.zip", PENDING_SHA256_PIN),
-            ("Comment_Generation.zip", PENDING_SHA256_PIN),
+            (
+                "Diff_Quality_Estimation.zip",
+                "61813bc945044b5746b324da66fb954cc2e270747fc9e5c14f8c137f3343903c",
+            ),
+            (
+                "Code_Refinement.zip",
+                "54289bfc3fef70443bb8bfbd663997fd8660b640a3e144f775d35f37affb5b6a",
+            ),
+            (
+                "Comment_Generation.zip",
+                "774a44b3ee0ac3aeb79c3486e90faabde512986f000e6c320cd5d624443fa3ac",
+            ),
         ),
     ),
     Source(
@@ -1242,6 +1251,10 @@ def verify_archive_sha256_pins(source_id: str, actual_hashes: Mapping[str, str])
         if not _is_sha256_hex(expected):
             raise ValueError(
                 f"{source_id}: archive {filename!r} pin {expected!r} is not a 64-char sha256 hex"
+            )
+        if expected == "0" * 64:
+            raise ValueError(
+                f"{source_id}: archive {filename!r} all-zero sha256 placeholder is refused"
             )
         actual = actual_hashes.get(filename)
         if actual is None:

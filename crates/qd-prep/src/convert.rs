@@ -798,7 +798,7 @@ pub struct Inputs {
 }
 
 /// The pools and outputs `qd-prep convert --pool` names.
-pub const POOLS: [&str; 7] = [
+pub const POOLS: [&str; 8] = [
     "tools",
     "mnli",
     "scirepeval",
@@ -806,6 +806,7 @@ pub const POOLS: [&str; 7] = [
     "swe-rebench",
     "swe-rebench-filter",
     "injections",
+    "codereviewer",
 ];
 
 /// `qd-prep convert`: the config, the view record and one pool name in; `out_dir` out.
@@ -842,6 +843,7 @@ pub fn run(inputs: &Inputs, out_dir: &Path, threads: usize) -> Result<String, St
             return crate::convert_code::swe_rebench_filter(&cfg, &views, digests, out_dir);
         }
         "injections" => return crate::convert_inject::run(&cfg, &views, digests, out_dir),
+        "codereviewer" => crate::convert_codereviewer::build(&cfg, &views, digests, threads)?,
         other => return Err(format!("--pool {other:?} is not one of {POOLS:?}")),
     };
     write_pool(out_dir, built, &views)
@@ -1204,8 +1206,8 @@ pub(crate) mod tests {
         // sign-off in docs/lappi-v2-plan-2026-10-20.md, and its caps belong in a new dated
         // config, so here it is refused by name rather than run with invented caps.
         for p in POOLS {
-            if p == "swe-rebench" {
-                assert_eq!(c.pool(p).unwrap_err(), "config: no pools.swe-rebench");
+            if matches!(p, "swe-rebench" | "codereviewer") {
+                assert_eq!(c.pool(p).unwrap_err(), format!("config: no pools.{p}"));
             } else {
                 assert!(c.pool(p).is_ok(), "{p}");
             }

@@ -96,6 +96,8 @@ class TargetManifest:
 def validate_sha256_hex(value: str, *, where: str) -> str:
     if not isinstance(value, str) or not _SHA256_RE.match(value):
         raise ValueError(f"{where}: sha256 must be 64 lowercase hex characters, got {value!r}")
+    if value == "0" * 64:
+        raise ValueError(f"{where}: all-zero sha256 placeholder is refused; pin the real digest")
     return value
 
 
