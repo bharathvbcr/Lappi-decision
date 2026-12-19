@@ -88,7 +88,13 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use qd_runtime::calibration_fit::{ECE_BINS, ECE_THRESHOLD, EceState, ece_state, pairwise_sum};
+use qd_runtime::calibration_fit::{
+    ECE_BINS, ECE_MIN_SAMPLES, ECE_THRESHOLD, EceState, ece_state, pairwise_sum,
+};
+use qd_runtime::eval_metrics::{
+    SELECTIVE_RISK_TARGETS, aurc, brier_score, classwise_ece, coverage_at_risk, e_aurc, ece_em,
+    maximum_calibration_error,
+};
 use qd_runtime::schema::{
     MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind,
 };
@@ -786,9 +792,66 @@ fn confident_answers<'a>(
     out
 }
 
+fn selective_risk_curve_checks(
+    checks: &mut Checks<'_>,
+    prefix: &str,
+    rows: &[(f64, bool)],
+) -> Result<()> {
+    if rows.is_empty() {
+        for suffix in ["aurc", "e_aurc"] {
+            let name = format!("{prefix}.{suffix}");
+            if checks.recorded("metrics", &name).is_some()
+                && let Some(r) = checks.ran_state("metrics", &name)
+            {
+                return Err(format!(
+                    "metrics.{name}: the eval row records it ran ({:?}), the verdicts \
+                     answer no row",
+                    r.get("value")
+                ));
+            }
+        }
+        for target in SELECTIVE_RISK_TARGETS {
+            let name = format!("{prefix}.coverage_at_risk_{target:.2}");
+            if checks.recorded("metrics", &name).is_some()
+                && let Some(r) = checks.ran_state("metrics", &name)
+            {
+                return Err(format!(
+                    "metrics.{name}: the eval row records it ran ({:?}), the verdicts \
+                     answer no row",
+                    r.get("value")
+                ));
+            }
+        }
+        return Ok(());
+    }
+    let conf: Vec<f64> = rows.iter().map(|r| r.0).collect();
+    let ok: Vec<bool> = rows.iter().map(|r| r.1).collect();
+    let n = rows.len();
+    let aurc_name = format!("{prefix}.aurc");
+    if checks.recorded("metrics", &aurc_name).is_some() {
+        checks.value("metrics", &aurc_name, aurc(&conf, &ok)?, Some(n))?;
+    }
+    let e_aurc_name = format!("{prefix}.e_aurc");
+    if checks.recorded("metrics", &e_aurc_name).is_some() {
+        checks.value("metrics", &e_aurc_name, e_aurc(&conf, &ok)?, Some(n))?;
+    }
+    for target in SELECTIVE_RISK_TARGETS {
+        let name = format!("{prefix}.coverage_at_risk_{target:.2}");
+        if checks.recorded("metrics", &name).is_some() {
+            checks.value(
+                "metrics",
+                &name,
+                coverage_at_risk(&conf, &ok, target)?,
+                Some(n),
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// `real_ft_run.selective_risk_metrics`, recomputed: per family and threshold, `n` wrong of
-/// `n_total` answered (not abstained, p_top at or above the threshold). A family with nothing
-/// answered must not be recorded as ran.
+/// `n_total` answered (not abstained, p_top at or above the threshold), plus AURC, E-AURC,
+/// and coverage@risk per family and pooled.
 fn selective_risk_checks(
     checks: &mut Checks<'_>,
     indist: &BTreeMap<String, (bool, Option<String>)>,
@@ -810,7 +873,9 @@ fn selective_risk_checks(
         };
         entry.push(*answer);
     }
+    let mut pooled: Vec<(f64, bool)> = Vec::new();
     for (family, rows) in &by_family {
+        pooled.extend_from_slice(rows);
         for tau in SELECTIVE_RISK_GRID {
             let name = format!("selective_risk.family.{family}.p_top_ge_{tau:.2}");
             let answered: Vec<bool> = rows
@@ -831,6 +896,10 @@ fn selective_risk_checks(
             let wrong = answered.iter().filter(|ok| !**ok).count();
             checks.share_of("metrics", &name, wrong, answered.len())?;
         }
+        selective_risk_curve_checks(checks, &format!("selective_risk.family.{family}"), rows)?;
+    }
+    if !by_family.is_empty() {
+        selective_risk_curve_checks(checks, "selective_risk.pooled", &pooled)?;
     }
     Ok(())
 }
@@ -959,6 +1028,53 @@ impl<'a> Checks<'a> {
             }
         }
     }
+
+    fn optional_ece(&mut self, name: &str, state: &EceState) -> Result<()> {
+        if self.recorded("metrics", name).is_none() {
+            return Ok(());
+        }
+        self.ece(name, state)
+    }
+
+    fn binned_metric(&mut self, name: &str, n: usize, value: Option<f64>) -> Result<()> {
+        if self.recorded("metrics", name).is_none() {
+            return Ok(());
+        }
+        match value {
+            Some(v) => self.value("metrics", name, v, Some(n)),
+            None => {
+                if let Some(r) = self.ran_state("metrics", name) {
+                    return Err(format!(
+                        "metrics.{name}: the eval row records it ran ({:?}), the verdicts hold \
+                         only {n} rows (below {ECE_MIN_SAMPLES})",
+                        r.get("value")
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn top_conf_and_ok(rows: &[&Letter]) -> (Vec<f64>, Vec<bool>) {
+    let conf: Vec<f64> = rows.iter().map(|l| l.confidence).collect();
+    let ok: Vec<bool> = rows.iter().map(|l| l.argmax == l.gold).collect();
+    (conf, ok)
+}
+
+fn check_binned_em_and_mce(checks: &mut Checks<'_>, suffix: &str, rows: &[&Letter]) -> Result<()> {
+    let n = rows.len();
+    if n < ECE_MIN_SAMPLES {
+        checks.binned_metric(&format!("ece_em15.{suffix}"), n, None)?;
+        checks.binned_metric(&format!("mce.{suffix}"), n, None)?;
+        return Ok(());
+    }
+    let (conf, ok) = top_conf_and_ok(rows);
+    let (em_val, _) = ece_em(&conf, &ok, ECE_BINS)?;
+    let (mce_val, _) = maximum_calibration_error(&conf, &ok, ECE_BINS)?;
+    checks.binned_metric(&format!("ece_em15.{suffix}"), n, Some(em_val))?;
+    checks.binned_metric(&format!("mce.{suffix}"), n, Some(mce_val))?;
+    Ok(())
 }
 
 /// Family ids of every line, sorted; `None` when any line has none (fail closed, as Python).
@@ -1317,6 +1433,30 @@ fn report_row(file: &VerdictFile, row: &EvalRow, suite: Option<&Vec<SuiteLine>>)
     for (shape, rows) in &by_shape {
         let state = ece_of(rows)?;
         checks.ece(&format!("ece.{shape}"), &state)?;
+        checks.optional_ece(&format!("ece_ew15.{shape}"), &state)?;
+        check_binned_em_and_mce(&mut checks, shape, rows)?;
+        if !rows.is_empty() {
+            let brier_name = format!("brier.{shape}");
+            let cw_name = format!("classwise_ece.{shape}");
+            if checks.recorded("metrics", &brier_name).is_some()
+                || checks.recorded("metrics", &cw_name).is_some()
+            {
+                let prob_slices: Vec<&[f64]> = rows.iter().map(|l| l.probs.as_slice()).collect();
+                let labels: Vec<usize> = rows.iter().map(|l| l.gold).collect();
+                if checks.recorded("metrics", &brier_name).is_some() {
+                    let brier = brier_score(&prob_slices, &labels)?;
+                    checks.value("metrics", &brier_name, brier, Some(rows.len()))?;
+                }
+                if checks.recorded("metrics", &cw_name).is_some() {
+                    let cw = if rows.len() >= ECE_MIN_SAMPLES {
+                        Some(classwise_ece(&prob_slices, &labels, ECE_BINS)?)
+                    } else {
+                        None
+                    };
+                    checks.binned_metric(&cw_name, rows.len(), cw)?;
+                }
+            }
+        }
         ece_inputs.insert(
             format!("ece.{shape}"),
             ece_value(&state, "one slot shape: a gate input"),
@@ -1431,10 +1571,14 @@ fn report_row(file: &VerdictFile, row: &EvalRow, suite: Option<&Vec<SuiteLine>>)
     let pooled_ece = ece_of(&letters)?;
     // ... and real_ft_run.report_eces' copies of the pooled and per-language ECE.
     checks.ece("ece.report.pooled", &pooled_ece)?;
+    checks.optional_ece("ece_ew15.report.pooled", &pooled_ece)?;
+    check_binned_em_and_mce(&mut checks, "report.pooled", &letters)?;
     let mut lang_report = Map::new();
     for (language, rows) in &by_language {
         let state = ece_of(rows)?;
         checks.ece(&format!("ece.report.lang.{language}"), &state)?;
+        checks.optional_ece(&format!("ece_ew15.report.lang.{language}"), &state)?;
+        check_binned_em_and_mce(&mut checks, &format!("report.lang.{language}"), rows)?;
         lang_report.insert(
             language.clone(),
             ece_value(

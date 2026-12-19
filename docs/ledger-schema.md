@@ -104,7 +104,13 @@ an aggregate hides exactly the failure it is meant to catch:
 
 - `accuracy.k{2,3,4,8,16}` — one tri-state each
 - `accuracy.lang.{rust,go,swift,python,typescript}`
-- `brier.k{...}`, `ece.k{...}`, `ece.lang.{...}`
+- `brier.{kind}.k{...}` (multiclass Brier score, report-only), `ece.{kind}.k{...}` (canonical gated equal-width 15-bin ECE = `ece_ew15`), `ece.lang.{...}`
+- Explicit dual ECE and calibration diagnostics per slot shape `{kind}.k{...}` (report-only):
+  - `ece_ew15.{kind}.k{...}` — equal-width 15-bin ECE (canonical gated ECE metric across Python, `qd-runtime`, and `qd-heads`)
+  - `ece_em15.{kind}.k{...}` — equal-mass (quantile) 15-bin ECE, reported alongside `ece_ew15`
+  - `mce.{kind}.k{...}` — Maximum Calibration Error (15 equal-width bins)
+  - `classwise_ece.{kind}.k{...}` — Classwise ECE (15 equal-width bins)
+  - Pooled and per-language report-only readouts: `ece_ew15.report.{pooled,lang.*}`, `ece_em15.report.{pooled,lang.*}`, and `mce.report.{pooled,lang.*}`
 - `span_iou`, `span_exact`
 - `ordinal_mae`, `ordinal_spearman`
 - Per family, on a `tools/real_ft_run.py` FT `eval` row, **report-only** (never aggregated into
@@ -119,7 +125,10 @@ an aggregate hides exactly the failure it is meant to catch:
   - A row counts as answered when the runtime rule does not abstain on it and its decoded
     answer's uncalibrated probability is at least `tau`.
   - These are the confident-wrong readings v5 pre-registers (AUDIT/hallucination-2026-10-03/).
-  - `qd-gate-report` recomputes them.
+  - Alongside the four-point grid, `tools/real_ft_run.py` emits and `qd-gate-report` independently
+    recomputes selective-risk curve summaries per family (`selective_risk.family.{family_id}.*`)
+    and pooled (`selective_risk.pooled.*`): `aurc`, `e_aurc`, and `coverage_at_risk_{0.01,0.02,0.05,0.10}`.
+  - `qd-gate-report` recomputes every number.
 - `degenerate_head.choice.{shape}.top_class_share`: the share of the most predicted class.
   The verdict reads it under a share-only `degenerate_head_floor`.
 - `split_cache` (and `linear_option_control.split_cache` on option controls): records whether the
@@ -488,20 +497,27 @@ recomputes the chain and reports the first break, exit 1 if broken. (This sectio
 `qd-ledger verify` binary from S6 until 2026-09-19. No such binary ever existed and nothing outside
 the tests had ever called `verify_chain`; the command above is the one that does.)
 
-`verify-all --dir ledger` (the `ledger-verify` gate since 2026-12-04) runs that on every
-`ledger/*.jsonl` and prints three counts: verified, legacy-unchained, broken. Broken fails (exit 1).
+`verify-all --dir ledger` (the `ledger-verify` gate) runs that on every `ledger/*.jsonl` and
+prints two counts: verified and broken (plus not-run if any orphan check cannot run). Broken
+fails (exit 1). Only a directory where every committed ledger verifies as an intact hash chain
+exits 0 (`PASS`).
 
-**Legacy, unchained (the lead's ruling of 2026-12-04).** Six J-track ledgers
-(`cuda-fla-attribution-quick-2026-11-19`, `job-model-j2-2026-11-11`, `job-model-j3-2026-11-12`,
-`job-model-j4-2026-11-13`, `job-model-j5-quick-2026-11-19`, `job-model-lora-quick2-2026-11-19`;
-361 rows) were written by raw O_APPEND writers that set no `prev_row_hash`, so they never had a
-chain and cannot be given one without rewriting lines. `LEGACY_UNCHAINED_LEDGERS` in
-`qd_train/ledger.py` names exactly these six, each pinned by the sha256 of its bytes at main
-4476168c and its line count. A listed file whose bytes match reports "legacy, unchained: N rows,
-not chain-verified" with exit 4: not a pass (0), not a break (1). It is never counted as verified,
-and `make gates` reports it as LEGACY-UNCHAINED and ends NotRun, not PASS. One edited or appended
-byte makes the file verify, and fail, as a normal ledger. The table is closed: no date or shape
-rule, and any other file must verify as a chain.
+**Strict chain policy and J-track migration provenance.** Zero legacy exemptions remain in
+`python/qd_train/ledger.py`, `crates/qd-train/src/ledger.rs`, or `Makefile`. The six historical
+J-track ledgers (361 rows total) that were originally written without `prev_row_hash` were
+deterministically migrated by `tools/migrate_legacy_ledgers.py` (`backfill-jtrack-chain-v1`),
+preserving every original measurement value verbatim while recording `protocol_metadata`
+provenance and valid `prev_row_hash` chains on every line. For audit traceability, the archived
+pre-migration SHA-256 checksums and line counts are:
+
+| File | Rows | Pre-migration SHA-256 |
+| --- | ---: | --- |
+| `cuda-fla-attribution-quick-2026-11-19.jsonl` | 10 | `ef14f66c3f7bbb6e50257b31d1a0a7183d19b9fb0a38cb462333ecb6471132f6` |
+| `job-model-j2-2026-11-11.jsonl` | 2 | `e055f7d20c144805a36f80815976aedd8ad7c653a1d54a9a4b81f10260a409b7` |
+| `job-model-j3-2026-11-12.jsonl` | 3 | `71ad3220bbf834ceb76710ad6eb0e984488042f85c41b597cf7f2b9cca46876f` |
+| `job-model-j4-2026-11-13.jsonl` | 312 | `d1240e009bbc6dd998f96288e53f3eb1ca3c4120d3752ca4f2890089916c9f05` |
+| `job-model-j5-quick-2026-11-19.jsonl` | 9 | `146015493d070479cff908816849f7e9ecb4f3d6fbd67b3088562feaba1eab29` |
+| `job-model-lora-quick2-2026-11-19.jsonl` | 25 | `a8c7c99d12d3ce47209305841081e1a83e16f69eb15918bf6afbdc9c4c73983e` |
 
 **Flat J-track rows.** Rows from `tools/job_lora_run.py` and `crates/qd-heads` are flat objects
 with a string `kind` (and `family` absent or a string), no `protocol`. They are not

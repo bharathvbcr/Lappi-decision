@@ -204,7 +204,14 @@ from qd_train.artifacts import (
     ShardContractViolation,
     ShardHeader,
 )
-from qd_train.calibration_fit import ece_gate, letters_key
+from qd_train.calibration_fit import (
+    brier_state,
+    classwise_ece_state,
+    ece_em_state,
+    ece_gate,
+    letters_key,
+    mce_state,
+)
 from qd_train.data_access import PreflightRefusal, run_training_preflight
 from qd_train.eval_harness import (
     degenerate_head_check,
@@ -212,6 +219,12 @@ from qd_train.eval_harness import (
     permute_within_groups,
     shuffled_label_control,
     top_class_share_state,
+)
+from qd_train.eval_metrics import (
+    SELECTIVE_RISK_TARGETS,
+    aurc,
+    coverage_at_risk,
+    e_aurc,
 )
 from qd_train.fused_ce import fused_linear_cross_entropy, resolve_chunk_size
 from qd_train.heads import (
@@ -5823,16 +5836,25 @@ def report_eces(verdicts: Sequence[Mapping[str, object]]) -> dict[str, TriState]
             z = np.asarray([[float(x) for x in v["row_logits"]]], dtype=np.float64)  # type: ignore[union-attr]
             z = np.exp(z - z.max(axis=1, keepdims=True))
             probs[i, : z.shape[1]] = (z / z.sum(axis=1, keepdims=True))[0]
-        state = ece_gate(probs, np.asarray([v["gold_row"] for v in rows], dtype=int))
+        gold_arr = np.asarray([v["gold_row"] for v in rows], dtype=int)
+        state = ece_gate(probs, gold_arr)
+        em_state = ece_em_state(probs, gold_arr)
+        mce_st = mce_state(probs, gold_arr)
+        suffix = name.removeprefix("ece.")
+        shapes = sorted({f"{v['kind']}.k{int(v['rows']) - RESERVED_NOUL_ROWS}" for v in rows})  # type: ignore[call-overload]
         if not isinstance(state, Ran):
             states[name] = state
-            continue
-        shapes = sorted({f"{v['kind']}.k{int(v['rows']) - RESERVED_NOUL_ROWS}" for v in rows})  # type: ignore[call-overload]
-        states[name] = Ran(
-            passed=True, value=state.value, n=state.n, n_total=state.n_total,
-            detail=(f"{state.detail}; letter rows of slot shapes {shapes} pooled by top-1 "
-                    "confidence; report-only, not the ece gate, whose bar is not applied here"),
-        )
+            states[f"ece_ew15.{suffix}"] = state
+        else:
+            ran_ew = Ran(
+                passed=True, value=state.value, n=state.n, n_total=state.n_total,
+                detail=(f"{state.detail}; letter rows of slot shapes {shapes} pooled by top-1 "
+                        "confidence; report-only, not the ece gate, whose bar is not applied here"),
+            )
+            states[name] = ran_ew
+            states[f"ece_ew15.{suffix}"] = ran_ew
+        states[f"ece_em15.{suffix}"] = em_state
+        states[f"mce.{suffix}"] = mce_st
     return states
 
 
@@ -5895,7 +5917,21 @@ def calibration_states(
     eces: dict[str, TriState] = {}
     degenerate: dict[str, TriState] = {}
     for key, (probs, gold) in letter_distributions(verdicts).items():
-        eces[f"ece.{key}"] = ece_gate(probs, gold)
+        ew_state = ece_gate(probs, gold)
+        eces[f"ece.{key}"] = ew_state
+        metrics[f"ece_ew15.{key}"] = (
+            Ran(
+                passed=True, value=ew_state.value, n=ew_state.n, n_total=ew_state.n_total,
+                detail=(
+                    f"{ew_state.detail}; explicit equal-width 15-bin readout (report-only alias)"
+                ),
+            )
+            if isinstance(ew_state, Ran) else ew_state
+        )
+        metrics[f"ece_em15.{key}"] = ece_em_state(probs, gold)
+        metrics[f"brier.{key}"] = brier_state(probs, gold)
+        metrics[f"mce.{key}"] = mce_state(probs, gold)
+        metrics[f"classwise_ece.{key}"] = classwise_ece_state(probs, gold)
         degenerate[f"degenerate_head.{key}"] = degenerate_head_check(probs)
         # Into the metrics only, for every shape, failing ones included. The promotion verdict
         # reads it when degenerate_head_floor is decided share-only (qd_train.ledger
@@ -7433,7 +7469,45 @@ def selective_risk_metrics(
         if not abstained:
             flags.append((p_top, correct))
     out: dict[str, TriState] = {}
+    def _curve_metrics(
+        prefix: str, answered_rows: list[tuple[float, bool]], scope_label: str, in_bound: int,
+    ) -> None:
+        if not answered_rows:
+            reason = (
+                f"no {scope_label} val choice row is answered "
+                f"(of {in_bound} in the in-distribution bound)"
+            )
+            out[f"{prefix}.aurc"] = NotRun(reason=reason)
+            out[f"{prefix}.e_aurc"] = NotRun(reason=reason)
+            for target_risk in SELECTIVE_RISK_TARGETS:
+                out[f"{prefix}.coverage_at_risk_{target_risk:.2f}"] = NotRun(reason=reason)
+            return
+        confs = [p for p, _ in answered_rows]
+        oks = [ok for _, ok in answered_rows]
+        n_ans = len(answered_rows)
+        a_val = aurc(confs, oks)
+        ea_val = e_aurc(confs, oks)
+        out[f"{prefix}.aurc"] = Ran(
+            passed=True, value=a_val, n=n_ans, n_total=n_ans,
+            detail=f"AURC {a_val:.4f} over {n_ans} answered {scope_label} rows (report-only)",
+        )
+        out[f"{prefix}.e_aurc"] = Ran(
+            passed=True, value=ea_val, n=n_ans, n_total=n_ans,
+            detail=f"E-AURC {ea_val:.4f} over {n_ans} answered {scope_label} rows (report-only)",
+        )
+        for target_risk in SELECTIVE_RISK_TARGETS:
+            cov = coverage_at_risk(confs, oks, target_risk)
+            out[f"{prefix}.coverage_at_risk_{target_risk:.2f}"] = Ran(
+                passed=True, value=cov, n=n_ans, n_total=n_ans,
+                detail=(
+                    f"coverage@risk<={target_risk:.2f} = {cov:.4f} over {n_ans} answered "
+                    f"{scope_label} rows (report-only)"
+                ),
+            )
+
+    pooled_answered: list[tuple[float, bool]] = []
     for family, answered_rows in sorted(by_family.items()):
+        pooled_answered.extend(answered_rows)
         in_bound = sum(1 for r in indist if rows[r][0] == family)
         for tau in SELECTIVE_RISK_GRID:
             name = f"selective_risk.family.{family}.p_top_ge_{tau:.2f}"
@@ -7453,6 +7527,9 @@ def selective_risk_metrics(
                     "report-only, not a gate)"
                 ),
             )
+        _curve_metrics(f"selective_risk.family.{family}", answered_rows, family, in_bound)
+    if by_family:
+        _curve_metrics("selective_risk.pooled", pooled_answered, "pooled", len(indist))
     return out
 
 

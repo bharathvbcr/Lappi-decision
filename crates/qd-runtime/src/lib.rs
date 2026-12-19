@@ -60,6 +60,7 @@ pub mod choice_head;
 pub mod context;
 mod deadline;
 pub mod ensemble;
+pub mod eval_metrics;
 pub mod fixtures;
 pub mod oneshot;
 pub mod reference;
