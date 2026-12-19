@@ -349,14 +349,19 @@ fn score_route_enforces_dual_thresholds_and_index_keyed_class_thresholds() {
     let table = CalibrationTable::new("score-dual").with_letters(SlotKind::Score, 4, entry);
     let req = score_request(3);
 
-    // Bin 2 with p_cal ~ 0.88: passes t_high=0.8 but fails class_thresholds["2"]=0.92 -> abstains.
+    // A score slot decodes CORAL cumulative survival logits (#48): rows 0..3 are P(y >= j) and
+    // row 3 is noul. All three survival logits at 10 put the mass on bin row 2, so
+    // p_cal(row 2) = sigmoid(10) / (sigmoid(10) + sigmoid(noul)).
+    //
+    // noul = -1.85: p_cal ~ 0.88, which passes t_high=0.8 but fails class_thresholds["2"]=0.92
+    // -> abstains.
     let rt_mid = Runtime::with_backend(
         Arc::new(FixedBackend::new(
             table.hash(),
             BTreeMap::new(),
             -5.0,
             -5.0,
-            vec![-5.0, 0.0, 2.0, -5.0],
+            vec![10.0, 10.0, 10.0, -1.85],
         )),
         table.clone(),
         HeadRegistry::new(),
@@ -365,14 +370,40 @@ fn score_route_enforces_dual_thresholds_and_index_keyed_class_thresholds() {
     .expect("assembles");
     assert_eq!(answer_of(&rt_mid, &req, "fit_score").value, None);
 
-    // Bin 2 with p_cal ~ 0.95: passes both t_high=0.8 and class_thresholds["2"]=0.92 -> answers.
+    // The same logits answer once the per-class threshold is gone, so the abstention above is
+    // the class threshold's and not t_high's.
+    let no_class = CalibrationTable::new("score-dual-no-class").with_letters(
+        SlotKind::Score,
+        4,
+        CalibrationEntry::new(1.0, 0.1, 0.0).with_dual_thresholds(Some(0.4), Some(0.8)),
+    );
+    let rt_mid_no_class = Runtime::with_backend(
+        Arc::new(FixedBackend::new(
+            no_class.hash(),
+            BTreeMap::new(),
+            -5.0,
+            -5.0,
+            vec![10.0, 10.0, 10.0, -1.85],
+        )),
+        no_class,
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+    )
+    .expect("assembles");
+    assert_eq!(
+        answer_of(&rt_mid_no_class, &req, "fit_score").value,
+        Some(SlotValue::Score(3))
+    );
+
+    // noul = -3.0: p_cal ~ 0.95, which passes both t_high=0.8 and class_thresholds["2"]=0.92
+    // -> answers.
     let rt_high = Runtime::with_backend(
         Arc::new(FixedBackend::new(
             table.hash(),
             BTreeMap::new(),
             -5.0,
             -5.0,
-            vec![-5.0, 0.0, 3.0, -5.0],
+            vec![10.0, 10.0, 10.0, -3.0],
         )),
         table,
         HeadRegistry::new(),

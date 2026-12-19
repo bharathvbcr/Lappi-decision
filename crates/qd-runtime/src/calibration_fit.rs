@@ -1534,6 +1534,37 @@ mod tests {
         out
     }
 
+    /// Like [`synthetic`], but the winner's lead depends on whether it is gold (`lead_right`)
+    /// or not (`lead_wrong`). In [`synthetic`] the lead is the same either way, so top-1
+    /// confidence says nothing about correctness and a Platt fit on it has no signal to find.
+    fn synthetic_with_leads(
+        n: usize,
+        width: usize,
+        skill: f64,
+        sharpness: f32,
+        seed: u64,
+        lead_right: f32,
+        lead_wrong: f32,
+    ) -> LetterRows {
+        let mut mix = Mix(seed);
+        let mut out = LetterRows::new(width).unwrap();
+        for _ in 0..n {
+            let gold = (mix.next() % width as u64) as usize;
+            let mut logits: Vec<f32> = (0..width).map(|_| mix.unit() as f32).collect();
+            let (winner, lead) = if mix.unit() < skill {
+                (gold, lead_right)
+            } else {
+                ((gold + 1) % width, lead_wrong)
+            };
+            logits[winner] += lead;
+            for v in &mut logits {
+                *v *= sharpness;
+            }
+            out.push(&logits, gold).unwrap();
+        }
+        out
+    }
+
     #[test]
     fn pairwise_sum_is_sequential_below_eight_and_blocked_above() {
         assert_eq!(pairwise_sum(&[]), 0.0);
@@ -1985,7 +2016,8 @@ mod tests {
 
     #[test]
     fn platt_isotonic_dual_class_and_shift_conformal_fitting() {
-        let r = synthetic(600, 4, 0.75, 2.5, 42);
+        // Confidence must carry signal for Platt: a right winner leads by 2.0, a wrong one by 0.5.
+        let r = synthetic_with_leads(600, 4, 0.75, 2.5, 42, 2.0, 0.5);
 
         // Platt scaling (through ojas-calibrate) with APS sets.
         let platt_opts = FitOptions {
@@ -2061,6 +2093,24 @@ mod tests {
             ..FitOptions::default()
         };
         assert!(fit_entry_with_options(&r, 0.1, 0.90, &short).is_err());
+    }
+
+    #[test]
+    fn platt_fit_refuses_a_confidence_order_that_runs_backwards() {
+        // Wrong winners lead by more than right ones: the fitted slope is negative, which would
+        // invert the runtime's confidence order, so the fit is refused rather than stored.
+        let r = synthetic_with_leads(600, 4, 0.75, 2.5, 42, 0.5, 2.0);
+        let err = fit_platt_rows(&r).unwrap_err().to_string();
+        assert!(err.contains("slope"), "{err}");
+        let opts = FitOptions {
+            calibrator: CalibratorKind::Platt,
+            ..FitOptions::default()
+        };
+        assert!(fit_entry_with_options(&r, 0.1, 0.90, &opts).is_err());
+        // The same rows with the order the right way round fit a positive slope.
+        let ok = synthetic_with_leads(600, 4, 0.75, 2.5, 42, 2.0, 0.5);
+        let (slope, intercept) = fit_platt_rows(&ok).unwrap();
+        assert!(slope > 0.0 && intercept.is_finite());
     }
 
     #[test]
