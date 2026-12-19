@@ -496,12 +496,28 @@ pub fn eval_lines(rel: &str, body: &[u8], specs: &[Spec]) -> Result<Vec<EvalLine
                 .map(str::to_owned)
                 .ok_or(format!("{at}: no string {k}"))
         };
+        let title = field("title")?;
+        let location = field("location")?;
+        let description = qd_prep::vani_pool::screen_eval_text(&field("description")?).text;
+        for (name, val) in [
+            ("title", title.as_str()),
+            ("location", location.as_str()),
+            ("description", description.as_str()),
+        ] {
+            let kinds = qd_prep::redact::residual(val);
+            if !kinds.is_empty() {
+                return Err(format!("{at}: {name} carries residual PII ({kinds:?})"));
+            }
+            if qd_prep::code_screen::secret_like_prefix(val).is_some() {
+                return Err(format!("{at}: {name} carries a credential-shaped string"));
+            }
+        }
         out.push(EvalLine {
             source: rel.to_owned(),
             line: i + 1,
-            title: field("title")?,
-            location: field("location")?,
-            description: qd_prep::vani_pool::screen_eval_text(&field("description")?).text,
+            title,
+            location,
+            description,
             stratum: v["stratum"].as_str().map(str::to_owned),
             refs,
         });
@@ -583,4 +599,85 @@ pub fn slot_prompts(
         out.push((i, p));
     }
     Ok((out, counts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_specs() -> Vec<Spec> {
+        vec![Spec {
+            slot: "role_fit".into(),
+            task: "career.jd_role_fit".into(),
+            prompt: "Classify role fit.".into(),
+            options: vec!["strong_fit".into(), "mismatch".into()],
+        }]
+    }
+
+    fn eval_row(title: &str, location: &str, description: &str) -> Vec<u8> {
+        let line = json!({
+            "task": JD_TASK,
+            "uniform_sample": true,
+            "title": title,
+            "location": location,
+            "description": description,
+            "readers": [{
+                "tier": "sonnet",
+                "source": "teacher_store",
+                "slots": {"role_fit": "strong_fit"}
+            }]
+        });
+        format!("{line}\n").into_bytes()
+    }
+
+    #[test]
+    fn eval_lines_redacts_description_and_screens_title_and_location() {
+        let specs = test_specs();
+        let ok = eval_lines(
+            "val.jsonl",
+            &eval_row(
+                "Staff Systems Engineer",
+                "Remote, US",
+                "Build reliable systems. Contact jobs@acme.example or https://calendly.com/jane/30m",
+            ),
+            &specs,
+        )
+        .unwrap();
+        assert_eq!(ok.len(), 1);
+        assert!(ok[0].description.contains("[EMAIL]"));
+        assert!(ok[0].description.contains("[URL]"));
+        assert!(!ok[0].description.contains("jobs@acme.example"));
+
+        let err_title = eval_lines(
+            "val.jsonl",
+            &eval_row("Recruiter: Jane Doe", "Remote", "Clean description text"),
+            &specs,
+        )
+        .unwrap_err();
+        assert!(err_title.contains("title") && err_title.contains("residual PII"));
+
+        let err_loc = eval_lines(
+            "val.jsonl",
+            &eval_row(
+                "Engineer",
+                "Contact jobs@acme.example",
+                "Clean description text",
+            ),
+            &specs,
+        )
+        .unwrap_err();
+        assert!(err_loc.contains("location") && err_loc.contains("residual PII"));
+
+        let err_secret = eval_lines(
+            "val.jsonl",
+            &eval_row(
+                "Engineer",
+                "Remote",
+                "Token sk-ant-api03-1234567890abcdef1234567890abcdef1234567890",
+            ),
+            &specs,
+        )
+        .unwrap_err();
+        assert!(err_secret.contains("description") && err_secret.contains("credential-shaped"));
+    }
 }
