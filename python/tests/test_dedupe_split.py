@@ -136,8 +136,8 @@ def test_a_vendored_copy_in_a_second_repo_is_removed_before_splitting() -> None:
 
 
 def test_within_repo_near_duplicates_are_counted_and_kept() -> None:
-    """Same repo means same side of the split, so dropping them removes data without
-    removing a leak -- and for SQuAD it would remove almost everything."""
+    """Under legacy_v5 (dedupe_within_repo=False), within-repo near-duplicates are counted
+    and kept to preserve historical v5 manifest behavior."""
     config = DataConfig.legacy_v5()
     shared = code_body("dup", lines=30)
     rows = [
@@ -147,8 +147,51 @@ def test_within_repo_near_duplicates_are_counted_and_kept() -> None:
     mixture = build_mixture({"bigcode/commitpackft": rows}, config=config)
     report = dedupe(list(mixture.rows), config=config)
     assert report.n_within_repo_pairs >= 1
+    assert report.n_within_repo_merged_pairs == 0
     assert report.n_dropped_rows == 0
+    assert "dedupe_within_repo" not in report.to_json()
     assert "within one repo and were kept" in report.status.detail  # type: ignore[union-attr]
+
+
+def test_within_repo_near_duplicates_are_merged_under_v6_deterministically() -> None:
+    """Under v6 (dedupe_within_repo=True), confirmed within-repo pairs are merged into clusters
+    independent of input order while recording exact within-repo merge counts."""
+    config = _v6()
+    shared = code_body("dup-v6", lines=30)
+    rows = [
+        _row("r1", repo="org/one", text=shared, path="x.py"),
+        _row("r2", repo="org/one", text=shared + "\n    extra = 1", path="y.py"),
+    ]
+    first = dedupe(rows, config=config)
+    second = dedupe(list(reversed(rows)), config=config)
+    assert first.n_within_repo_pairs == second.n_within_repo_pairs == 1
+    assert first.n_within_repo_merged_pairs == second.n_within_repo_merged_pairs == 1
+    assert first.n_cross_repo_pairs == second.n_cross_repo_pairs == 0
+    assert [r.row_id for r in first.kept] == [r.row_id for r in second.kept] == ["r1"]
+    blob = first.to_json()
+    assert blob["dedupe_within_repo"] is True
+    assert blob["n_within_repo_merged_pairs"] == 1
+    assert "within one repo and were merged" in first.status.detail  # type: ignore[union-attr]
+
+
+def test_within_repo_near_duplicates_with_conflicting_gold_drop_all_copies_under_v6() -> None:
+    """Same-repo near-duplicate diffs with disagreeing gold labels must drop every copy."""
+    config = _v6()
+    shared = code_body("same-repo-conflict", lines=30)
+    r1 = _row("pr1", repo="org/same", text=shared, path="a.py")
+    r2 = dataclasses.replace(
+        _row("pr2", repo="org/same", text=shared + "\n    extra = 1", path="b.py"),
+        gold=(GoldAnswer(slot_name="implements_claim", value="no"),),
+    )
+    report = dedupe([r1, r2], config=config)
+    assert report.n_within_repo_pairs == 1
+    assert report.n_within_repo_merged_pairs == 1
+    assert report.n_cross_repo_pairs == 0
+    assert report.n_conflicting_gold_clusters == 1
+    assert report.n_conflicting_gold_dropped_units == 2
+    assert report.n_conflicting_gold_dropped_rows == 2
+    assert report.kept == ()
+    assert report.dropped_row_ids == frozenset({"pr1", "pr2"})
 
 
 def test_dedupe_of_an_empty_corpus_is_not_run_not_a_clean_pass() -> None:
@@ -281,10 +324,12 @@ def test_the_v6_rules_reach_the_fingerprint_and_v5_fingerprints_as_it_did() -> N
                "train_fraction", "val_fraction", "admitted_by_human"}
     assert set(DataConfig.legacy_v5().fingerprint()) == v5_keys
     v6 = _v6().fingerprint()
-    assert set(v6) - v5_keys == {"dedupe_keep_rule", "lsh_min_agreement_permille",
+    assert set(v6) - v5_keys == {"dedupe_keep_rule", "dedupe_within_repo",
+                                 "lsh_min_agreement_permille",
                                  "benchmark_eval_splits_are_targets",
                                  "commitpackft_repo_partition", "pairwise_length_band"}
-    assert (v6["dedupe_keep_rule"], v6["lsh_min_agreement_permille"]) == ("split_priority", 650)
+    assert (v6["dedupe_keep_rule"], v6["dedupe_within_repo"],
+            v6["lsh_min_agreement_permille"]) == ("split_priority", True, 650)
     for bad in ({"dedupe_keep_rule": "newest"}, {"lsh_min_agreement_permille": 1001},
                 {"lsh_min_agreement_permille": True}):
         with pytest.raises(ValueError):
