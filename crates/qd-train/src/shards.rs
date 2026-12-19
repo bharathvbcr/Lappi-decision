@@ -253,6 +253,9 @@ pub struct ShardHeader {
     /// set written before the field existed (treated as hybrid GDN for SAFETY-2). Hashed only
     /// when non-empty.
     pub model_architecture: String,
+    /// Whether sequences are packed across example boundaries; only permitted when
+    /// `model_architecture == "dense"` (SAFETY-2).
+    pub packed: bool,
 }
 
 /// Which registered window a set's sequences were cut to, and what the cut did: the pre-pass's
@@ -536,6 +539,7 @@ impl ShardHeader {
                 .map(WindowProvenance::from_json)
                 .transpose()?,
             model_architecture,
+            packed,
         };
         header.validate()?;
         let recorded = obj.get("shard_hash").and_then(Value::as_str).ok_or(
@@ -725,6 +729,15 @@ impl ShardHeader {
                 self.model_architecture
             ));
         }
+        if self.packed && self.model_architecture != "dense" {
+            return Err(
+                "packed=True is refused. docs/plan-corrections.md SAFETY-2: packing is \
+                        unsupported for the hybrid -- a GDN layer carries recurrent state along \
+                        the sequence, so two examples in one row bleed state across the boundary \
+                        and no attention mask expresses a reset."
+                    .to_owned(),
+            );
+        }
         Ok(())
     }
 
@@ -748,7 +761,7 @@ impl ShardHeader {
             "total_tokens": self.total_tokens,
             "max_seq_len": self.max_seq_len,
             "buckets": self.buckets,
-            "packed": false,
+            "packed": self.packed,
             "dtype": TOKEN_DTYPE,
             "created_at": created_at,
             "code_fingerprint": Value::Object(fp),
@@ -790,6 +803,9 @@ impl ShardHeader {
         }
         if let Some(w) = &self.window {
             obj.insert("window".into(), w.to_json());
+        }
+        if !self.model_architecture.is_empty() {
+            obj.insert("model_architecture".into(), json!(self.model_architecture));
         }
         obj.insert("shard_hash".into(), json!(self.shard_hash()?));
         Ok(out)
@@ -1402,7 +1418,12 @@ fn shard_trainable(
         ),
         (
             "shard_not_packed".to_owned(),
-            TriState::passed(false, "SAFETY-2"),
+            if header.packed {
+                TriState::ran(false, true)
+                    .with_detail("SAFETY-2: shard header declares packed=true")
+            } else {
+                TriState::passed(false, "SAFETY-2")
+            },
         ),
         (
             "held_out_families_configured".to_owned(),

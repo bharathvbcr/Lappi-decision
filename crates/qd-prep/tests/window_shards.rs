@@ -119,6 +119,7 @@ fn write_set(set: &str, prepass: Option<&Path>, out: &Path) -> Result<ShardHeade
             .expect("exclusions")
             .to_owned(),
         created_at: py["created_at"].as_str().expect("created_at").to_owned(),
+        model_architecture: String::new(),
         out,
     })
 }
@@ -275,6 +276,7 @@ fn pins(pre: &Prepass) -> WriterPins {
         window: Some(pre.window.clone()),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         buckets: None,
+        model_architecture: String::new(),
     }
 }
 
@@ -650,6 +652,63 @@ fn an_unknown_slot_family_is_refused() {
     let mut f = load("unit");
     f.rows[0].insert("slot".into(), "career.jd_unknown".into());
     refused(&f, "family", true, "is not one this registration trains");
+}
+
+#[test]
+fn write_shard_set_persists_dense_and_hybrid_gdn_model_architecture() {
+    let root = fixture();
+    let o = oracle();
+    let fam = families("unit");
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let pre = read_prepass(&root.join("unit/prepass"), &answer_ids(), &fam_ref).expect("prepass");
+    let manifest = root.join(o["sets"]["unit"]["manifest"].as_str().expect("manifest"));
+    let config = DataConfig::default();
+
+    for arch in ["dense", "hybrid_gdn"] {
+        let dir = scratch(&format!("arch-{arch}"));
+        let out = dir.join("shards");
+        let mut p = pins(&pre);
+        p.model_architecture = arch.to_owned();
+        let req = WriteRequest {
+            manifest: &manifest,
+            config: &config,
+            repo_root: &root,
+            allow_not_run_snapshot: false,
+            run_target: &qd_train::pool_rule::RunTarget::this_host(),
+            out: &out,
+        };
+        let header = qd_train::shard_writer::write_shard_set(&req, pre.sequences.clone(), &p)
+            .unwrap_or_else(|e| panic!("write_shard_set for {arch:?} must succeed: {e}"));
+        assert_eq!(header.model_architecture, arch);
+        assert!(!header.packed);
+
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(out.join("header.json")).expect("header.json"),
+        )
+        .expect("json");
+        assert_eq!(raw["model_architecture"], arch);
+        assert_eq!(raw["packed"], false);
+        let parsed = qd_train::shards::ShardHeader::from_json(&raw).expect("from_json");
+        assert_eq!(parsed, header);
+    }
+
+    // Unknown architecture is refused before writing.
+    let dir = scratch("arch-bad");
+    let out = dir.join("shards");
+    let mut bad_pins = pins(&pre);
+    bad_pins.model_architecture = "moe".to_owned();
+    let req = WriteRequest {
+        manifest: &manifest,
+        config: &config,
+        repo_root: &root,
+        allow_not_run_snapshot: false,
+        run_target: &qd_train::pool_rule::RunTarget::this_host(),
+        out: &out,
+    };
+    let err = qd_train::shard_writer::write_shard_set(&req, pre.sequences, &bad_pins)
+        .expect_err("unknown model_architecture must be refused");
+    assert!(err.to_string().contains("is not one of"), "{err}");
+    assert!(!out.exists());
 }
 
 /// Opt-in: open a set `qd-prep shards` wrote, with the trainer's reader. Set
