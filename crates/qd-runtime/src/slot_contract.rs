@@ -57,6 +57,13 @@ pub struct SlotContractManifest {
     pub contracts: Vec<SlotContract>,
 }
 
+impl SlotContractManifest {
+    /// Whether `slot` belongs to any registered slot contract.
+    pub fn contains_slot(&self, slot: &str) -> bool {
+        self.contracts.iter().any(|c| c.contains_slot(slot))
+    }
+}
+
 impl SlotContract {
     /// Ordered family IDs (e.g. `career.jd_role_fit`, ...).
     pub fn families(&self) -> Vec<&str> {
@@ -255,6 +262,9 @@ mod tests {
             v2.slot_of_family("career.jd_domain_fit").unwrap(),
             "domain_fit"
         );
+        assert!(m.contains_slot("role_fit"));
+        assert!(m.contains_slot("domain_fit"));
+        assert!(!m.contains_slot("unknown_slot"));
     }
 
     #[test]
