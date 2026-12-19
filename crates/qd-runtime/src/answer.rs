@@ -43,7 +43,10 @@ use crate::backend::{
     DecisionBackend, DecodeMode, Logits, QueryKind, SlotIsolationCheck, SlotQuery, StateSnapshot,
     validate_logits,
 };
-use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
+use crate::calibration::{
+    CalibrationEntry, CalibrationEntryV2, CalibrationTable, FeatureOodDetector, calibrate,
+    calibrate_coral,
+};
 use crate::choice_head::{SLOTS, SlotScore};
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
@@ -168,6 +171,7 @@ struct SlotPlan<'a> {
     render: &'a SlotRender,
     rows: usize,
     entry: CalibrationEntry,
+    v2_entry: Option<CalibrationEntryV2>,
 }
 
 /// Run the procedure.
@@ -243,11 +247,16 @@ pub fn answer(
         let entry = *ctx
             .calibration
             .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
+        let v2_entry = ctx
+            .calibration
+            .lookup_v2(Some(&request.task), spec.name(), spec.kind(), rows)
+            .cloned();
         plans.push(SlotPlan {
             spec,
             render: slot_render,
             rows,
             entry,
+            v2_entry,
         });
     }
 
@@ -269,12 +278,14 @@ pub fn answer(
         None
     };
 
-    let pooled = match head {
+    let (pooled, registered_hidden) = match head {
         Some(_) => {
             check_deadline(ctx.deadline)?;
-            Some(ctx.backend.pooled_features(&snapshot)?)
+            let features = ctx.backend.pooled_features(&snapshot)?;
+            let hidden = ctx.backend.final_hidden_row(&snapshot)?;
+            (Some(features), hidden)
         }
-        None => None,
+        None => (None, None),
     };
 
     // -- 3-5. one slot at a time, always from the snapshot ----------------------------------
@@ -283,13 +294,14 @@ pub fn answer(
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
-        if let Some(answer) = job_choice_answer(plan, job_scores.as_deref())? {
+        if let Some(answer) = job_choice_answer(ctx, plan, job_scores.as_deref())? {
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
         }
         let (answer, isolation) = match (head, pooled.as_deref()) {
             (Some(head), Some(features)) => {
-                let registered = answer_registered(plan, head, features)?;
+                let registered =
+                    answer_registered(ctx, plan, head, features, registered_hidden.as_deref())?;
                 (registered, None)
             }
             _ => {
@@ -322,6 +334,21 @@ pub fn answer(
     })
 }
 
+/// Fail-closed feature-space OOD check: when a detector is configured in the calibration table,
+/// a missing `final_hidden_row` is a backend decode error rather than a silent skip.
+fn check_feature_ood(
+    detector: &FeatureOodDetector,
+    slot: &str,
+    hidden: Option<&[f32]>,
+) -> Result<bool, BackendError> {
+    let hidden = hidden.ok_or_else(|| BackendError::DecodeFailed {
+        detail: format!(
+            "slot `{slot}`: feature_ood is configured but backend omitted final_hidden_row"
+        ),
+    })?;
+    detector.is_ood(hidden)
+}
+
 /// One job-choice slot from the posting-vector heads.
 ///
 /// The question is baked into the head, so there is no permuted letter pass. The logits
@@ -329,6 +356,7 @@ pub fn answer(
 /// once by the slot's calibration entry temperature and computes the margin and conformal set.
 /// `Ok(None)` means this slot is not one of those four, or the backend has no such heads.
 fn job_choice_answer(
+    ctx: &AnswerContext<'_>,
     plan: &SlotPlan<'_>,
     scores: Option<&[SlotScore]>,
 ) -> Result<Option<SlotAnswer>, QdError> {
@@ -376,6 +404,11 @@ fn job_choice_answer(
     if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
         return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
     }
+    if let Some(detector) = ctx.calibration.feature_ood()
+        && check_feature_ood(detector, name, score.final_hidden_row.as_deref())?
+    {
+        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    }
     let value = options
         .get(cal.top)
         .ok_or_else(|| BackendError::LogitShapeMismatch {
@@ -383,6 +416,11 @@ fn job_choice_answer(
             expected: plan.rows,
             actual: cal.top,
         })?;
+    if let Some(v2) = &plan.v2_entry
+        && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(value))
+    {
+        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    }
     let set: Vec<String> = cal
         .set
         .iter()
@@ -443,10 +481,9 @@ fn answer_generic(
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = first.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
+                && check_feature_ood(detector, name, first.final_hidden_row.as_deref())?
             {
-                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+                return Ok((SlotAnswer::abstained(score, false), checks));
             }
             // Map both winners back to the option they name. The second pass rendered option
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which
@@ -462,6 +499,12 @@ fn answer_generic(
                 .into());
             };
             if first_value != second_value || score < plan.entry.noul_margin {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
+            if let Some(v2) = &plan.v2_entry
+                && (v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(first_value))
+                    || v2.abstains_on_dual_threshold(cal2.probs[cal2.top], Some(second_value)))
+            {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
 
@@ -496,8 +539,7 @@ fn answer_generic(
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = logits.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
+                && check_feature_ood(detector, name, logits.final_hidden_row.as_deref())?
             {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
@@ -508,6 +550,11 @@ fn answer_generic(
                     actual: plan.rows,
                 }
             })?;
+            if let Some(v2) = &plan.v2_entry
+                && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(&bin.to_string()))
+            {
+                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            }
             let set: Vec<u32> = cal
                 .set
                 .iter()
@@ -556,7 +603,22 @@ fn answer_generic(
                 // abstains rather than being silently reordered into a plausible-looking answer.
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
+            if let Some(detector) = ctx.calibration.feature_ood() {
+                let start_ood =
+                    check_feature_ood(detector, name, start_logits.final_hidden_row.as_deref())?;
+                let end_ood =
+                    check_feature_ood(detector, name, end_logits.final_hidden_row.as_deref())?;
+                if start_ood || end_ood {
+                    return Ok((SlotAnswer::abstained(score, false), checks));
+                }
+            }
             if score < plan.entry.noul_margin {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
+            if let Some(v2) = &plan.v2_entry
+                && (v2.abstains_on_dual_threshold(start.probs[start.top], None)
+                    || v2.abstains_on_dual_threshold(end.probs[end.top], None))
+            {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             Ok((
@@ -578,9 +640,11 @@ fn answer_generic(
 /// A slot on the registered route: one GEMV on the pooled features. Same snapshot, same calibration
 /// table, same margin-based abstain rule.
 fn answer_registered(
+    ctx: &AnswerContext<'_>,
     plan: &SlotPlan<'_>,
     head: &RegisteredHead,
     features: &[f32],
+    final_hidden_row: Option<&[f32]>,
 ) -> Result<SlotAnswer, QdError> {
     let name = plan.spec.name();
     let matrix = head
@@ -603,7 +667,7 @@ fn answer_registered(
     let logits = Logits {
         kind: QueryKind::Letters,
         values,
-        final_hidden_row: None,
+        final_hidden_row: final_hidden_row.map(|row| row.to_vec()),
     };
     let query = SlotQuery {
         slot_name: name,
@@ -622,6 +686,11 @@ fn answer_registered(
     if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
         return Ok(SlotAnswer::abstained(cal.margin, false));
     }
+    if let Some(detector) = ctx.calibration.feature_ood()
+        && check_feature_ood(detector, name, logits.final_hidden_row.as_deref())?
+    {
+        return Ok(SlotAnswer::abstained(cal.margin, false));
+    }
     match plan.spec {
         SlotSpec::Choice { options, .. } => {
             let value = options
@@ -631,6 +700,11 @@ fn answer_registered(
                     expected: plan.rows,
                     actual: cal.top,
                 })?;
+            if let Some(v2) = &plan.v2_entry
+                && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(value))
+            {
+                return Ok(SlotAnswer::abstained(cal.margin, false));
+            }
             let set: Vec<String> = cal
                 .set
                 .iter()
@@ -651,6 +725,11 @@ fn answer_registered(
                     actual: cal.top,
                 }
             })?;
+            if let Some(v2) = &plan.v2_entry
+                && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(&bin.to_string()))
+            {
+                return Ok(SlotAnswer::abstained(cal.margin, false));
+            }
             let set: Vec<u32> = cal
                 .set
                 .iter()

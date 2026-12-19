@@ -352,3 +352,776 @@ fn answer_generic_abstains_on_knn_cosine_ood_and_refuses_dim_mismatch() {
         QdError::Backend(BackendError::DecodeFailed { .. })
     ));
 }
+
+/// Flexible test backend for exercising `Choice`, `Score`, `Span`, `answer_registered`, and
+/// `job_choice_answer` with explicit control over logits and `Option<Vec<f32>>` hidden rows.
+struct RouteOodBackend {
+    inner: ReferenceBackend,
+    identity: BackendIdentity,
+    /// Per-call logits for `decode_slot` (popped in order, falling back to last if exhausted).
+    scripted_logits: std::sync::Mutex<std::collections::VecDeque<Vec<f32>>>,
+    decode_hidden: Option<Vec<f32>>,
+    registered_hidden: Option<Vec<f32>>,
+    job_scores: Option<Vec<qd_runtime::choice_head::SlotScore>>,
+}
+
+impl RouteOodBackend {
+    fn new(
+        table: &CalibrationTable,
+        scripted_logits: Vec<Vec<f32>>,
+        decode_hidden: Option<Vec<f32>>,
+        registered_hidden: Option<Vec<f32>>,
+        job_scores: Option<Vec<qd_runtime::choice_head::SlotScore>>,
+    ) -> Self {
+        let inner = ReferenceBackend::new(true).declaring_calibration(table.hash());
+        let mut identity = inner.identity().clone();
+        identity.is_model = true;
+        identity.state_host_visible = true;
+        Self {
+            inner,
+            identity,
+            scripted_logits: std::sync::Mutex::new(scripted_logits.into()),
+            decode_hidden,
+            registered_hidden,
+            job_scores,
+        }
+    }
+}
+
+impl DecisionBackend for RouteOodBackend {
+    fn identity(&self) -> &BackendIdentity {
+        &self.identity
+    }
+
+    fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+        self.inner.prefill(prefix)
+    }
+
+    fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+        self.inner.snapshot(handle)
+    }
+
+    fn decode_slot(
+        &self,
+        _snapshot: &mut StateSnapshot,
+        query: &SlotQuery<'_>,
+        _mode: DecodeMode,
+    ) -> Result<Logits, BackendError> {
+        let mut q = self.scripted_logits.lock().unwrap();
+        let values = if q.len() > 1 {
+            q.pop_front().unwrap()
+        } else if let Some(front) = q.front() {
+            front.clone()
+        } else {
+            let mut v = vec![-8.0f32; query.rows];
+            v[0] = 8.0;
+            v
+        };
+        Ok(Logits {
+            kind: query.kind,
+            values,
+            final_hidden_row: self.decode_hidden.clone(),
+        })
+    }
+
+    fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+        self.inner.pooled_features(snapshot)
+    }
+
+    fn final_hidden_row(
+        &self,
+        _snapshot: &StateSnapshot,
+    ) -> Result<Option<Vec<f32>>, BackendError> {
+        Ok(self.registered_hidden.clone())
+    }
+
+    fn score_job_slots(
+        &self,
+        _snapshot: &StateSnapshot,
+    ) -> Result<Vec<qd_runtime::choice_head::SlotScore>, BackendError> {
+        self.job_scores
+            .clone()
+            .ok_or_else(|| BackendError::Unavailable {
+                detail: "no job scores configured".into(),
+            })
+    }
+}
+
+fn simple_detector() -> FeatureOodDetector {
+    FeatureOodDetector::RelativeMahalanobis {
+        dim: 4,
+        mean: vec![1.0, 0.0, 0.0, 0.0],
+        precision: PrecisionMatrix::Diagonal {
+            diag: vec![1.0, 1.0, 1.0, 1.0],
+        },
+        background_mean: None,
+        background_precision: None,
+        conformal_threshold: 1.0,
+        conformal_alpha: 0.05,
+        calibration_n: 100,
+    }
+}
+
+#[test]
+fn score_slot_abstains_when_coral_conformal_set_is_empty() {
+    use qd_runtime::calibration::calibrate_coral;
+
+    // Top probability is ~0.72 (< 0.95 conformal_quantile), margin is ~0.55 (>= 0.05 noul_margin),
+    // and top is bin 2 (index 1 != noul_row 4). Before removing forced `top` insertion in
+    // `calibrate_coral`, `cal.set` was `[1]` and the Score slot answered instead of abstaining.
+    let entry = CalibrationEntry {
+        temperature: 1.0,
+        conformal_quantile: 0.95,
+        noul_margin: 0.05,
+    };
+    let logits = vec![4.0f32, 1.5, -1.0, -4.0, -4.0];
+    let cal = calibrate_coral("severity", &logits, &entry).unwrap();
+    assert_ne!(cal.top, 4);
+    assert!(cal.margin >= entry.noul_margin);
+    assert!(cal.set.is_empty(), "expected empty CORAL conformal set");
+
+    let table = CalibrationTable::new("coral-empty-set").with_letters(SlotKind::Score, 5, entry);
+    let backend = RouteOodBackend::new(&table, vec![logits], None, None, None);
+    let req = DecisionRequest {
+        schema_version: 1,
+        task: "code.severity".to_string(),
+        route: Route::Generic,
+        context: Context::from_bytes(b"fn f() -> i32 { 1 }\n".to_vec()),
+        question: "Rate severity".to_string(),
+        slots: vec![SlotSpec::Score {
+            name: "severity".to_string(),
+            bins: 4,
+        }],
+        expect: HashExpectation::default(),
+    };
+    let registry = HeadRegistry::default();
+    let caps = RenderCaps::default();
+    let env = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    let slot = &env.slots["severity"];
+    assert!(
+        slot.noul,
+        "Score slot must abstain on empty CORAL conformal set: {slot:?}"
+    );
+    assert!(slot.value.is_none());
+    assert!(slot.conformal_set.is_none());
+}
+
+#[test]
+fn choice_ood_abstention_reports_symmetric_min_score() {
+    use qd_runtime::calibration::calibrate;
+
+    let entry = CalibrationEntry {
+        temperature: 1.0,
+        conformal_quantile: 0.1,
+        noul_margin: 0.05,
+    };
+    let table = CalibrationTable::new("choice-ood-score")
+        .with_letters(SlotKind::Choice, 4, entry)
+        .with_feature_ood(simple_detector());
+
+    // Pass 1 has a much higher margin than pass 2; OOD abstention must report
+    // `score = cal.margin.min(cal2.margin)`, not `cal.margin`.
+    let pass1 = vec![8.0f32, -8.0, -8.0, -8.0];
+    let pass2 = vec![1.0f32, 0.0, 0.0, -8.0];
+    let cal1 = calibrate("verdict", &pass1, &entry).unwrap();
+    let cal2 = calibrate("verdict", &pass2, &entry).unwrap();
+    assert!(cal2.margin < cal1.margin);
+    let expected_score = cal1.margin.min(cal2.margin);
+
+    let backend = RouteOodBackend::new(
+        &table,
+        vec![pass1, pass2],
+        Some(vec![10.0, 10.0, 10.0, 10.0]), // OOD
+        None,
+        None,
+    );
+    let registry = HeadRegistry::default();
+    let caps = RenderCaps::default();
+    let env = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &choice_request(),
+    )
+    .unwrap();
+    let slot = &env.slots["verdict"];
+    assert!(slot.noul);
+    assert!(
+        (slot.score - expected_score).abs() < 1e-12,
+        "Choice OOD must report min(cal.margin, cal2.margin) = {expected_score}, got {}",
+        slot.score
+    );
+}
+
+#[test]
+fn all_five_routes_fail_closed_when_feature_ood_configured_and_hidden_missing() {
+    use qd_runtime::choice_head::SlotScore;
+    use qd_runtime::reference::REFERENCE_FEATURE_DIM;
+    use qd_runtime::registry::{HeadMatrix, RegisteredHead};
+    use std::collections::BTreeMap;
+
+    let entry = CalibrationEntry {
+        temperature: 1.0,
+        conformal_quantile: 0.1,
+        noul_margin: 0.05,
+    };
+    let table = CalibrationTable::new("fail-closed-all-routes")
+        .with_letters(SlotKind::Choice, 4, entry)
+        .with_letters(SlotKind::Score, 5, entry)
+        .with_span(entry)
+        .with_slot("role_fit", entry)
+        .with_feature_ood(simple_detector());
+    table.validate().unwrap();
+    let caps = RenderCaps::default();
+
+    // 1. Generic Choice with final_hidden_row: None -> DecodeFailed.
+    {
+        let backend = RouteOodBackend::new(
+            &table,
+            vec![vec![8.0, -8.0, -8.0, -8.0], vec![8.0, -8.0, -8.0, -8.0]],
+            None,
+            None,
+            None,
+        );
+        let err = answer(
+            &AnswerContext {
+                backend: &backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &choice_request(),
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+            "Choice must fail closed when final_hidden_row is None: {err:?}"
+        );
+    }
+
+    // 2. Generic Score with final_hidden_row: None -> DecodeFailed.
+    {
+        let score_req = DecisionRequest {
+            schema_version: 1,
+            task: "code.severity".to_string(),
+            route: Route::Generic,
+            context: Context::from_bytes(b"fn f() -> i32 { 1 }\n".to_vec()),
+            question: "Rate severity".to_string(),
+            slots: vec![SlotSpec::Score {
+                name: "severity".to_string(),
+                bins: 4,
+            }],
+            expect: HashExpectation::default(),
+        };
+        let backend = RouteOodBackend::new(
+            &table,
+            vec![vec![6.0, 5.0, -5.0, -6.0, -6.0]],
+            None,
+            None,
+            None,
+        );
+        let err = answer(
+            &AnswerContext {
+                backend: &backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &score_req,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+            "Score must fail closed when final_hidden_row is None: {err:?}"
+        );
+    }
+
+    // 3. Generic Span with final_hidden_row: None -> DecodeFailed; OOD -> abstain; ID -> answer.
+    {
+        let span_req = DecisionRequest {
+            schema_version: 1,
+            task: "code.locate".to_string(),
+            route: Route::Generic,
+            context: Context::from_bytes(b"line one\nline two\nline three\n".to_vec()),
+            question: "Where is the bug?".to_string(),
+            slots: vec![SlotSpec::Span {
+                name: "loc".to_string(),
+            }],
+            expect: HashExpectation::default(),
+        };
+        // Missing hidden row -> DecodeFailed
+        let missing_backend = RouteOodBackend::new(
+            &table,
+            vec![vec![8.0, -8.0, -8.0, -8.0], vec![-8.0, 8.0, -8.0, -8.0]],
+            None,
+            None,
+            None,
+        );
+        let err = answer(
+            &AnswerContext {
+                backend: &missing_backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &span_req,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+            "Span must fail closed when final_hidden_row is None: {err:?}"
+        );
+
+        // OOD hidden row -> abstains
+        let ood_backend = RouteOodBackend::new(
+            &table,
+            vec![vec![8.0, -8.0, -8.0, -8.0], vec![-8.0, 8.0, -8.0, -8.0]],
+            Some(vec![10.0, 10.0, 10.0, 10.0]),
+            None,
+            None,
+        );
+        let ood_env = answer(
+            &AnswerContext {
+                backend: &ood_backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &span_req,
+        )
+        .unwrap();
+        assert!(ood_env.slots["loc"].noul, "Span must abstain on OOD hidden");
+
+        // ID hidden row -> answers
+        let id_backend = RouteOodBackend::new(
+            &table,
+            vec![vec![8.0, -8.0, -8.0, -8.0], vec![-8.0, 8.0, -8.0, -8.0]],
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+            None,
+            None,
+        );
+        let id_env = answer(
+            &AnswerContext {
+                backend: &id_backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &span_req,
+        )
+        .unwrap();
+        assert!(
+            !id_env.slots["loc"].noul,
+            "Span must answer on ID hidden: {:?}",
+            id_env.slots["loc"]
+        );
+    }
+
+    // 4. Registered route with final_hidden_row: None -> DecodeFailed; OOD -> abstain; ID -> answer.
+    {
+        let mut reg_req = choice_request();
+        reg_req.route = Route::Registered;
+        let ref_backend = ReferenceBackend::new(true);
+        let backbone = ref_backend.identity().weight_hash.clone();
+        // Construct a head matrix whose row 0 strongly beats rows 1..3 for ReferenceBackend's
+        // pooled_features (which are deterministic non-zero unit-ish floats).
+        let handle = ref_backend.prefill("ignored").unwrap();
+        let snap = ref_backend.snapshot(&handle).unwrap();
+        let _ = snap;
+        // Build a backend to query exact pooled_features for `reg_req`.
+        let probe_backend = RouteOodBackend::new(&table, vec![], None, None, None);
+        let prompt = qd_runtime::render::render(&reg_req, &caps).unwrap();
+        let ph = probe_backend.prefill(&prompt.prefix).unwrap();
+        let ps = probe_backend.snapshot(&ph).unwrap();
+        let feats = probe_backend.pooled_features(&ps).unwrap();
+        let strong_row: Vec<f32> = feats.iter().map(|v| v * 20.0).collect();
+        let neg_row: Vec<f32> = feats.iter().map(|v| -v * 20.0).collect();
+        let mut slots = BTreeMap::new();
+        slots.insert(
+            "verdict".to_string(),
+            HeadMatrix {
+                rows: vec![strong_row, neg_row.clone(), neg_row.clone(), neg_row],
+            },
+        );
+        let mut registry = HeadRegistry::new();
+        registry.insert(RegisteredHead {
+            task: "openjev.nli".to_string(),
+            head_hash: "head-ood".to_string(),
+            backbone_hash: backbone,
+            feature_dim: REFERENCE_FEATURE_DIM,
+            slots,
+        });
+
+        // Missing hidden -> DecodeFailed
+        let err = answer(
+            &AnswerContext {
+                backend: &probe_backend,
+                calibration: &table,
+                registry: &registry,
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &reg_req,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+            "answer_registered must fail closed when final_hidden_row is None: {err:?}"
+        );
+
+        // OOD hidden -> abstain
+        let ood_backend = RouteOodBackend::new(
+            &table,
+            vec![],
+            None,
+            Some(vec![10.0, 10.0, 10.0, 10.0]),
+            None,
+        );
+        let ood_env = answer(
+            &AnswerContext {
+                backend: &ood_backend,
+                calibration: &table,
+                registry: &registry,
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &reg_req,
+        )
+        .unwrap();
+        assert!(
+            ood_env.slots["verdict"].noul,
+            "answer_registered must abstain on OOD hidden"
+        );
+
+        // ID hidden -> answer
+        let id_backend =
+            RouteOodBackend::new(&table, vec![], None, Some(vec![1.0, 0.0, 0.0, 0.0]), None);
+        let id_env = answer(
+            &AnswerContext {
+                backend: &id_backend,
+                calibration: &table,
+                registry: &registry,
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &reg_req,
+        )
+        .unwrap();
+        assert!(
+            !id_env.slots["verdict"].noul,
+            "answer_registered must answer on ID hidden: {:?}",
+            id_env.slots["verdict"]
+        );
+    }
+
+    // 5. job_choice_answer with final_hidden_row: None -> DecodeFailed; OOD -> abstain; ID -> answer.
+    {
+        let job_req = DecisionRequest {
+            schema_version: 1,
+            task: "job.triage".to_string(),
+            route: Route::Generic,
+            context: Context::from_bytes(b"Senior Rust Systems Engineer\n".to_vec()),
+            question: "Role fit?".to_string(),
+            slots: vec![SlotSpec::Choice {
+                name: "role_fit".to_string(),
+                options: vec!["a".into(), "b".into(), "c".into(), "d".into(), "e".into()],
+            }],
+            expect: HashExpectation::default(),
+        };
+        let make_score = |hidden: Option<Vec<f32>>| {
+            vec![SlotScore {
+                slot: "role_fit".to_string(),
+                logits: vec![8.0, -8.0, -8.0, -8.0, -8.0, -8.0],
+                temperature: 1.0,
+                final_hidden_row: hidden,
+            }]
+        };
+
+        // Missing hidden -> DecodeFailed
+        let missing_backend =
+            RouteOodBackend::new(&table, vec![], None, None, Some(make_score(None)));
+        let err = answer(
+            &AnswerContext {
+                backend: &missing_backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &job_req,
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+            "job_choice_answer must fail closed when final_hidden_row is None: {err:?}"
+        );
+
+        // OOD hidden -> abstain
+        let ood_backend = RouteOodBackend::new(
+            &table,
+            vec![],
+            None,
+            None,
+            Some(make_score(Some(vec![10.0, 10.0, 10.0, 10.0]))),
+        );
+        let ood_env = answer(
+            &AnswerContext {
+                backend: &ood_backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &job_req,
+        )
+        .unwrap();
+        assert!(
+            ood_env.slots["role_fit"].noul,
+            "job_choice_answer must abstain on OOD hidden"
+        );
+
+        // ID hidden -> answer
+        let id_backend = RouteOodBackend::new(
+            &table,
+            vec![],
+            None,
+            None,
+            Some(make_score(Some(vec![1.0, 0.0, 0.0, 0.0]))),
+        );
+        let id_env = answer(
+            &AnswerContext {
+                backend: &id_backend,
+                calibration: &table,
+                registry: &HeadRegistry::default(),
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &job_req,
+        )
+        .unwrap();
+        assert!(
+            !id_env.slots["role_fit"].noul,
+            "job_choice_answer must answer on ID hidden: {:?}",
+            id_env.slots["role_fit"]
+        );
+    }
+}
+
+#[test]
+fn calibration_entry_v2_enforces_dual_threshold_and_per_class_abstention_bands() {
+    // Load a v2 CalibrationTable with global [0.30, 0.80) band and stricter per-class
+    // [0.20, 0.96) band on "alpha".
+    let table = CalibrationTable::from_v1_or_v2_json(
+        r#"{
+            "name": "v2-dual-threshold-runtime",
+            "letters": {
+                "choice:4": {
+                    "schema_version": 2,
+                    "temperature": 1.0,
+                    "conformal_quantile": 0.10,
+                    "noul_margin": 0.01,
+                    "t_low": 0.30,
+                    "t_high": 0.80,
+                    "per_class_thresholds": {
+                        "alpha": { "t_low": 0.20, "t_high": 0.96 }
+                    }
+                }
+            },
+            "span": null
+        }"#,
+    )
+    .unwrap();
+    let caps = RenderCaps::default();
+    let registry = HeadRegistry::default();
+    let req = choice_request();
+
+    // Helper backend that always selects `target_option` on both passes with configurable
+    // logit gap `winner_logit` vs 0.0 on other options.
+    struct BandBackend {
+        inner: ReferenceBackend,
+        identity: BackendIdentity,
+        target: &'static str,
+        winner_logit: f32,
+    }
+    impl DecisionBackend for BandBackend {
+        fn identity(&self) -> &BackendIdentity {
+            &self.identity
+        }
+        fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+            self.inner.prefill(prefix)
+        }
+        fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+            self.inner.snapshot(handle)
+        }
+        fn decode_slot(
+            &self,
+            _snapshot: &mut StateSnapshot,
+            query: &SlotQuery<'_>,
+            _mode: DecodeMode,
+        ) -> Result<Logits, BackendError> {
+            let mut values = vec![0.0f32; query.rows];
+            let winner_row = query
+                .suffix
+                .lines()
+                .filter_map(|line| line.split_once(". "))
+                .enumerate()
+                .find_map(|(idx, (_letter, text))| (text == self.target).then_some(idx))
+                .unwrap_or(0);
+            values[winner_row] = self.winner_logit;
+            Ok(Logits {
+                kind: query.kind,
+                values,
+                final_hidden_row: None,
+            })
+        }
+        fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+            self.inner.pooled_features(snapshot)
+        }
+    }
+
+    let make_backend = |target: &'static str, winner_logit: f32| {
+        let inner = ReferenceBackend::new(true).declaring_calibration(table.hash());
+        let mut identity = inner.identity().clone();
+        identity.is_model = true;
+        identity.state_host_visible = true;
+        BandBackend {
+            inner,
+            identity,
+            target,
+            winner_logit,
+        }
+    };
+
+    // 1. "beta" with winner_logit = 1.5 -> softmax top prob ~0.60, inside global [0.30, 0.80)
+    //    -> abstains despite clearing noul_margin (0.01) and conformal_quantile (0.10).
+    let b_mid = make_backend("beta", 1.5);
+    let env_mid = answer(
+        &AnswerContext {
+            backend: &b_mid,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(
+        env_mid.slots["verdict"].noul,
+        "prob ~0.60 inside [0.30, 0.80) must abstain: {:?}",
+        env_mid.slots["verdict"]
+    );
+
+    // 2. "beta" with winner_logit = 3.0 -> softmax top prob ~0.87 >= global t_high (0.80)
+    //    -> answers "beta".
+    let b_high = make_backend("beta", 3.0);
+    let env_high = answer(
+        &AnswerContext {
+            backend: &b_high,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(!env_high.slots["verdict"].noul);
+    assert_eq!(
+        env_high.slots["verdict"].value,
+        Some(SlotValue::Choice("beta".to_string()))
+    );
+
+    // 3. "alpha" with winner_logit = 3.0 -> same prob ~0.87, which clears global t_high (0.80)
+    //    but falls inside per-class "alpha" band [0.20, 0.96) -> abstains!
+    let a_mid = make_backend("alpha", 3.0);
+    let env_a_mid = answer(
+        &AnswerContext {
+            backend: &a_mid,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(
+        env_a_mid.slots["verdict"].noul,
+        "per-class threshold [0.20, 0.96) for alpha must abstain at prob ~0.87: {:?}",
+        env_a_mid.slots["verdict"]
+    );
+
+    // 4. "alpha" with winner_logit = 5.0 -> softmax top prob ~0.98 >= per-class t_high (0.96)
+    //    -> answers "alpha".
+    let a_high = make_backend("alpha", 5.0);
+    let env_a_high = answer(
+        &AnswerContext {
+            backend: &a_high,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(!env_a_high.slots["verdict"].noul);
+    assert_eq!(
+        env_a_high.slots["verdict"].value,
+        Some(SlotValue::Choice("alpha".to_string()))
+    );
+}

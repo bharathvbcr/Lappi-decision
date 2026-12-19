@@ -22,6 +22,7 @@
 //! `score` and a `conformal_set` that were never fitted, and nothing downstream could tell.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +54,192 @@ impl CalibrationEntry {
             return Err(format!("{key}: noul_margin must be finite and >= 0"));
         }
         Ok(())
+    }
+}
+
+/// Schema version tag for [`CalibrationEntryV2`].
+pub const CALIBRATION_ENTRY_V2_SCHEMA_VERSION: u32 = 2;
+
+/// Dual-threshold abstention band `[t_low, t_high)` on calibrated top probability.
+///
+/// Requires `0.0 <= t_low <= t_high <= 1.0`. A probability `p` abstains (`noul`) iff
+/// `t_low <= p < t_high`. When `t_low == t_high`, the abstention band is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DualThresholdBand {
+    pub t_low: f64,
+    pub t_high: f64,
+}
+
+impl DualThresholdBand {
+    pub fn validate(&self, label: &str) -> Result<(), String> {
+        if !(self.t_low.is_finite() && (0.0..=1.0).contains(&self.t_low)) {
+            return Err(format!("{label}: t_low must be finite and in [0, 1]"));
+        }
+        if !(self.t_high.is_finite() && (0.0..=1.0).contains(&self.t_high)) {
+            return Err(format!("{label}: t_high must be finite and in [0, 1]"));
+        }
+        if self.t_low > self.t_high {
+            return Err(format!(
+                "{label}: t_low ({}) must be <= t_high ({})",
+                self.t_low, self.t_high
+            ));
+        }
+        Ok(())
+    }
+
+    /// True iff calibrated probability `prob` falls inside the abstention band `[t_low, t_high)`.
+    pub fn contains(&self, prob: f64) -> bool {
+        prob >= self.t_low && prob < self.t_high
+    }
+}
+
+/// Version-tagged v2 calibration entry supporting dual thresholds (`t_low`, `t_high`) and
+/// per-class threshold bands while remaining backward-compatible with v1 [`CalibrationEntry`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CalibrationEntryV2 {
+    /// Schema version tag; must be [`CALIBRATION_ENTRY_V2_SCHEMA_VERSION`] (`2`).
+    pub schema_version: u32,
+    /// Temperature for the scaling step. `1.0` means the logits were already calibrated.
+    pub temperature: f64,
+    /// The split-conformal quantile: rows at or above this calibrated probability enter the set.
+    pub conformal_quantile: f64,
+    /// Below this margin the answer abstains.
+    pub noul_margin: f64,
+    /// Optional global lower bound of the dual-threshold abstention band `[t_low, t_high)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_low: Option<f64>,
+    /// Optional global upper bound of the dual-threshold abstention band `[t_low, t_high)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_high: Option<f64>,
+    /// Optional per-class dual-threshold bands keyed by predicted class/option label.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_class_thresholds: BTreeMap<String, DualThresholdBand>,
+}
+
+impl CalibrationEntryV2 {
+    /// Upgrade a legacy v1 [`CalibrationEntry`] into a v2 entry with no dual-threshold bands.
+    pub fn from_v1(entry: CalibrationEntry) -> Self {
+        Self {
+            schema_version: CALIBRATION_ENTRY_V2_SCHEMA_VERSION,
+            temperature: entry.temperature,
+            conformal_quantile: entry.conformal_quantile,
+            noul_margin: entry.noul_margin,
+            t_low: None,
+            t_high: None,
+            per_class_thresholds: BTreeMap::new(),
+        }
+    }
+
+    /// Project the v1 calibration fields (`temperature`, `conformal_quantile`, `noul_margin`).
+    pub fn as_v1(&self) -> CalibrationEntry {
+        CalibrationEntry {
+            temperature: self.temperature,
+            conformal_quantile: self.conformal_quantile,
+            noul_margin: self.noul_margin,
+        }
+    }
+
+    /// Validate schema version, base v1 parameters, global `(t_low, t_high)`, and per-class bands.
+    pub fn validate(&self, key: &str) -> Result<(), String> {
+        if self.schema_version != CALIBRATION_ENTRY_V2_SCHEMA_VERSION {
+            return Err(format!(
+                "{key}: unsupported CalibrationEntryV2 schema_version {} (expected {})",
+                self.schema_version, CALIBRATION_ENTRY_V2_SCHEMA_VERSION
+            ));
+        }
+        self.as_v1().validate(key)?;
+        match (self.t_low, self.t_high) {
+            (Some(t_low), Some(t_high)) => {
+                DualThresholdBand { t_low, t_high }.validate(key)?;
+            }
+            (None, None) => {}
+            _ => {
+                return Err(format!(
+                    "{key}: t_low and t_high must both be set or both omitted"
+                ));
+            }
+        }
+        for (class_label, band) in &self.per_class_thresholds {
+            if class_label.trim().is_empty() {
+                return Err(format!("{key}: per_class_thresholds key must be non-empty"));
+            }
+            band.validate(&format!("{key}.per_class_thresholds[{class_label}]"))?;
+        }
+        Ok(())
+    }
+
+    /// Resolve the active dual-threshold band for `class_label`, preferring an explicit per-class
+    /// override and falling back to the entry's global `(t_low, t_high)`.
+    pub fn threshold_band_for(&self, class_label: Option<&str>) -> Option<DualThresholdBand> {
+        if let Some(label) = class_label
+            && let Some(band) = self.per_class_thresholds.get(label)
+        {
+            return Some(*band);
+        }
+        match (self.t_low, self.t_high) {
+            (Some(t_low), Some(t_high)) => Some(DualThresholdBand { t_low, t_high }),
+            _ => None,
+        }
+    }
+
+    /// True iff `prob` falls inside the resolved dual-threshold abstention band `[t_low, t_high)`.
+    pub fn abstains_on_dual_threshold(&self, prob: f64, class_label: Option<&str>) -> bool {
+        self.threshold_band_for(class_label)
+            .is_some_and(|band| band.contains(prob))
+    }
+
+    /// Parse either a v1 [`CalibrationEntry`] JSON object (no `schema_version` or
+    /// `schema_version == 1`) or a v2 [`CalibrationEntryV2`] JSON object (`schema_version == 2`),
+    /// upgrading v1 inputs via [`CalibrationEntryV2::from_v1`] and validating the result.
+    pub fn from_json_value(value: &serde_json::Value) -> Result<Self, String> {
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "calibration entry must be a JSON object".to_string())?;
+        let version = match obj.get("schema_version") {
+            None => 1u64,
+            Some(v) => v
+                .as_u64()
+                .ok_or_else(|| "calibration entry schema_version must be an integer".to_string())?,
+        };
+        let entry = match version {
+            1 => {
+                if obj.contains_key("t_low")
+                    || obj.contains_key("t_high")
+                    || obj.contains_key("per_class_thresholds")
+                {
+                    return Err(
+                        "v1 calibration entry must not carry v2 threshold fields without schema_version=2"
+                            .to_string(),
+                    );
+                }
+                let v1: CalibrationEntry = serde_json::from_value(value.clone())
+                    .map_err(|e| format!("invalid v1 calibration entry: {e}"))?;
+                Self::from_v1(v1)
+            }
+            2 => serde_json::from_value(value.clone())
+                .map_err(|e| format!("invalid v2 calibration entry: {e}"))?,
+            other => {
+                return Err(format!(
+                    "unsupported calibration entry schema_version {other} (expected 1 or 2)"
+                ));
+            }
+        };
+        entry.validate("entry")?;
+        Ok(entry)
+    }
+
+    /// Parse either a v1 or v2 calibration entry from a JSON string.
+    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        let value: serde_json::Value =
+            serde_json::from_str(raw).map_err(|e| format!("invalid calibration JSON: {e}"))?;
+        Self::from_json_value(&value)
+    }
+
+    /// Load either a v1 or v2 calibration entry from a JSON file on disk.
+    pub fn load_from_file(path: &Path) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        Self::from_json_str(&raw)
     }
 }
 
@@ -394,6 +581,19 @@ pub struct CalibrationTable {
     /// empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     by_family: BTreeMap<String, CalibrationEntry>,
+    /// Optional v2 entries keyed identically to `letters`. Omitted when empty so v1 tables keep
+    /// byte-identical serialization and hashes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    v2_letters: BTreeMap<String, CalibrationEntryV2>,
+    /// Optional v2 span entry. Omitted when absent so v1 tables keep byte-identical hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    v2_span: Option<CalibrationEntryV2>,
+    /// Optional v2 entries keyed identically to `by_slot`. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    v2_by_slot: BTreeMap<String, CalibrationEntryV2>,
+    /// Optional v2 entries keyed identically to `by_family`. Omitted when empty.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    v2_by_family: BTreeMap<String, CalibrationEntryV2>,
 }
 
 fn letters_key(kind: SlotKind, rows: usize) -> String {
@@ -414,6 +614,10 @@ impl CalibrationTable {
             by_slot: BTreeMap::new(),
             feature_ood: None,
             by_family: BTreeMap::new(),
+            v2_letters: BTreeMap::new(),
+            v2_span: None,
+            v2_by_slot: BTreeMap::new(),
+            v2_by_family: BTreeMap::new(),
         }
     }
 
@@ -457,6 +661,189 @@ impl CalibrationTable {
         self
     }
 
+    /// Attach a v2 calibration entry for `(kind, rows)`, also populating the v1 projection.
+    pub fn with_v2_letters(
+        mut self,
+        kind: SlotKind,
+        rows: usize,
+        entry: CalibrationEntryV2,
+    ) -> Self {
+        let key = letters_key(kind, rows);
+        self.letters.insert(key.clone(), entry.as_v1());
+        self.v2_letters.insert(key, entry);
+        self
+    }
+
+    /// Attach a v2 calibration entry for a named slot, also populating the v1 projection.
+    pub fn with_v2_slot(mut self, slot: impl Into<String>, entry: CalibrationEntryV2) -> Self {
+        let key = slot.into();
+        self.by_slot.insert(key.clone(), entry.as_v1());
+        self.v2_by_slot.insert(key, entry);
+        self
+    }
+
+    /// Attach a v2 calibration entry scoped to `(family, kind, rows)`.
+    pub fn with_v2_family_letters(
+        mut self,
+        family: impl AsRef<str>,
+        kind: SlotKind,
+        rows: usize,
+        entry: CalibrationEntryV2,
+    ) -> Self {
+        let key = family_letters_key(family.as_ref(), kind, rows);
+        self.by_family.insert(key.clone(), entry.as_v1());
+        self.v2_by_family.insert(key, entry);
+        self
+    }
+
+    /// Attach a v2 calibration entry for `span` slots, also populating the v1 projection.
+    pub fn with_v2_span(mut self, entry: CalibrationEntryV2) -> Self {
+        self.span = Some(entry.as_v1());
+        self.v2_span = Some(entry);
+        self
+    }
+
+    /// Look up an optional v2 entry with the same precedence as [`CalibrationTable::lookup`].
+    pub fn lookup_v2(
+        &self,
+        family: Option<&str>,
+        slot: &str,
+        kind: SlotKind,
+        rows: usize,
+    ) -> Option<&CalibrationEntryV2> {
+        if kind != SlotKind::Span {
+            if let Some(entry) = self.v2_by_slot.get(slot) {
+                return Some(entry);
+            }
+            if let Some(fam) = family
+                && let Some(entry) = self.v2_by_family.get(&family_letters_key(fam, kind, rows))
+            {
+                return Some(entry);
+            }
+        }
+        match kind {
+            SlotKind::Span => self.v2_span.as_ref(),
+            SlotKind::Choice | SlotKind::Score => self.v2_letters.get(&letters_key(kind, rows)),
+        }
+    }
+
+    /// Parse a calibration table from either v1 JSON (plain [`CalibrationEntry`] records) or v2
+    /// JSON (where entries carry `schema_version: 2` with optional `t_low`/`t_high`/
+    /// `per_class_thresholds`, or explicit `v2_*` maps).
+    pub fn from_v1_or_v2_json(raw: &str) -> Result<Self, String> {
+        let value: serde_json::Value = serde_json::from_str(raw)
+            .map_err(|e| format!("invalid calibration table JSON: {e}"))?;
+        let obj = value
+            .as_object()
+            .ok_or_else(|| "calibration table must be a JSON object".to_string())?;
+        let name = obj
+            .get("name")
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| "calibration table missing string `name`".to_string())?;
+        let mut table = CalibrationTable::new(name);
+
+        let parse_map = |field: &str| -> Result<Vec<(String, CalibrationEntryV2, bool)>, String> {
+            let Some(raw_map) = obj.get(field) else {
+                return Ok(Vec::new());
+            };
+            let map = raw_map
+                .as_object()
+                .ok_or_else(|| format!("calibration table `{field}` must be a JSON object"))?;
+            let mut out = Vec::with_capacity(map.len());
+            for (k, v) in map {
+                let is_v2 = v
+                    .as_object()
+                    .and_then(|o| o.get("schema_version"))
+                    .and_then(|sv| sv.as_u64())
+                    == Some(u64::from(CALIBRATION_ENTRY_V2_SCHEMA_VERSION));
+                let entry = CalibrationEntryV2::from_json_value(v)
+                    .map_err(|e| format!("{field}[{k}]: {e}"))?;
+                out.push((k.clone(), entry, is_v2));
+            }
+            Ok(out)
+        };
+
+        for (k, entry, is_v2) in parse_map("letters")? {
+            table.letters.insert(k.clone(), entry.as_v1());
+            if is_v2 {
+                table.v2_letters.insert(k, entry);
+            }
+        }
+        for (k, entry, is_v2) in parse_map("by_slot")? {
+            table.by_slot.insert(k.clone(), entry.as_v1());
+            if is_v2 {
+                table.v2_by_slot.insert(k, entry);
+            }
+        }
+        for (k, entry, is_v2) in parse_map("by_family")? {
+            table.by_family.insert(k.clone(), entry.as_v1());
+            if is_v2 {
+                table.v2_by_family.insert(k, entry);
+            }
+        }
+        if let Some(span_val) = obj.get("span")
+            && !span_val.is_null()
+        {
+            let is_v2 = span_val
+                .as_object()
+                .and_then(|o| o.get("schema_version"))
+                .and_then(|sv| sv.as_u64())
+                == Some(u64::from(CALIBRATION_ENTRY_V2_SCHEMA_VERSION));
+            let entry =
+                CalibrationEntryV2::from_json_value(span_val).map_err(|e| format!("span: {e}"))?;
+            table.span = Some(entry.as_v1());
+            if is_v2 {
+                table.v2_span = Some(entry);
+            }
+        }
+        if let Some(ood_val) = obj.get("feature_ood")
+            && !ood_val.is_null()
+        {
+            let ood: FeatureOodDetector = serde_json::from_value(ood_val.clone())
+                .map_err(|e| format!("invalid feature_ood: {e}"))?;
+            table.feature_ood = Some(ood);
+        }
+        for (k, entry, _) in parse_map("v2_letters")? {
+            table
+                .letters
+                .entry(k.clone())
+                .or_insert_with(|| entry.as_v1());
+            table.v2_letters.insert(k, entry);
+        }
+        for (k, entry, _) in parse_map("v2_by_slot")? {
+            table
+                .by_slot
+                .entry(k.clone())
+                .or_insert_with(|| entry.as_v1());
+            table.v2_by_slot.insert(k, entry);
+        }
+        for (k, entry, _) in parse_map("v2_by_family")? {
+            table
+                .by_family
+                .entry(k.clone())
+                .or_insert_with(|| entry.as_v1());
+            table.v2_by_family.insert(k, entry);
+        }
+        if let Some(v2_span_val) = obj.get("v2_span")
+            && !v2_span_val.is_null()
+        {
+            let entry = CalibrationEntryV2::from_json_value(v2_span_val)
+                .map_err(|e| format!("v2_span: {e}"))?;
+            table.span.get_or_insert_with(|| entry.as_v1());
+            table.v2_span = Some(entry);
+        }
+
+        table.validate()?;
+        Ok(table)
+    }
+
+    /// Load a calibration table from either a v1 or v2 JSON file on disk.
+    pub fn load_v1_or_v2_file(path: &Path) -> Result<Self, String> {
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        Self::from_v1_or_v2_json(&raw)
+    }
+
     /// Refuse a table whose entries are not usable, at construction rather than at decode.
     pub fn validate(&self) -> Result<(), String> {
         for (key, entry) in &self.letters {
@@ -473,6 +860,18 @@ impl CalibrationTable {
         }
         for (key, entry) in &self.by_family {
             entry.validate(key)?;
+        }
+        for (key, entry) in &self.v2_letters {
+            entry.validate(&format!("v2_letters[{key}]"))?;
+        }
+        if let Some(entry) = &self.v2_span {
+            entry.validate("v2_span")?;
+        }
+        for (key, entry) in &self.v2_by_slot {
+            entry.validate(&format!("v2_by_slot[{key}]"))?;
+        }
+        for (key, entry) in &self.v2_by_family {
+            entry.validate(&format!("v2_by_family[{key}]"))?;
         }
         Ok(())
     }
@@ -712,16 +1111,12 @@ pub fn calibrate_coral(
         .fold(0.0f64, f64::max);
     let margin = probs[top] - second;
 
-    let mut set: Vec<usize> = probs
+    let set: Vec<usize> = probs
         .iter()
         .enumerate()
         .filter(|(_, p)| **p >= entry.conformal_quantile)
         .map(|(i, _)| i)
         .collect();
-    if !set.contains(&top) {
-        set.push(top);
-        set.sort_unstable();
-    }
 
     Ok(Calibrated {
         probs,
@@ -865,6 +1260,25 @@ mod tests {
     }
 
     #[test]
+    fn calibrate_coral_emits_empty_set_when_no_row_clears_quantile() {
+        let e = CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.95,
+            noul_margin: 0.05,
+        };
+        // Predicts bin 2 (index 1) with high margin (> 0.05) but top prob < 0.95.
+        let cal = calibrate_coral("severity", &[4.0, 1.5, -1.0, -4.0, -4.0], &e).unwrap();
+        assert_ne!(cal.top, 4);
+        assert!(cal.probs[cal.top] < e.conformal_quantile);
+        assert!(cal.margin >= e.noul_margin);
+        assert!(
+            cal.set.is_empty(),
+            "calibrate_coral must not force top into conformal set when no row clears quantile: {:?}",
+            cal.set
+        );
+    }
+
+    #[test]
     fn conformal_set_is_empty_when_no_row_clears_quantile() {
         let entry = CalibrationEntry {
             temperature: 1.0,
@@ -891,5 +1305,122 @@ mod tests {
         let cal = calibrate("verdict", &[0.0, 1.0, 1.2], &entry).unwrap();
         assert_eq!(cal.top, 2);
         assert_eq!(cal.set, vec![1, 2]);
+    }
+
+    #[test]
+    fn calibration_entry_v2_parses_v1_and_v2_json_and_validates_thresholds() {
+        // Legacy v1 JSON (no schema_version) upgrades cleanly to v2 with no dual thresholds.
+        let v1_json = r#"{"temperature": 1.25, "conformal_quantile": 0.2, "noul_margin": 0.05}"#;
+        let from_v1 = CalibrationEntryV2::from_json_str(v1_json).unwrap();
+        assert_eq!(from_v1.schema_version, CALIBRATION_ENTRY_V2_SCHEMA_VERSION);
+        assert_eq!(from_v1.temperature, 1.25);
+        assert_eq!(from_v1.t_low, None);
+        assert_eq!(from_v1.t_high, None);
+        assert!(from_v1.per_class_thresholds.is_empty());
+        assert!(!from_v1.abstains_on_dual_threshold(0.5, Some("defect")));
+
+        // V2 JSON with global [t_low, t_high) and per-class override.
+        let v2_json = r#"{
+            "schema_version": 2,
+            "temperature": 1.1,
+            "conformal_quantile": 0.15,
+            "noul_margin": 0.02,
+            "t_low": 0.30,
+            "t_high": 0.70,
+            "per_class_thresholds": {
+                "security": { "t_low": 0.20, "t_high": 0.90 }
+            }
+        }"#;
+        let v2 = CalibrationEntryV2::from_json_str(v2_json).unwrap();
+        assert_eq!(v2.schema_version, 2);
+        assert_eq!(v2.t_low, Some(0.30));
+        assert_eq!(v2.t_high, Some(0.70));
+        // Global band [0.30, 0.70): 0.29 answers, 0.50 abstains, 0.70 answers.
+        assert!(!v2.abstains_on_dual_threshold(0.29, Some("cosmetic")));
+        assert!(v2.abstains_on_dual_threshold(0.30, Some("cosmetic")));
+        assert!(v2.abstains_on_dual_threshold(0.50, Some("cosmetic")));
+        assert!(!v2.abstains_on_dual_threshold(0.70, Some("cosmetic")));
+        // Per-class override for "security" [0.20, 0.90): 0.80 abstains, 0.90 answers.
+        assert!(v2.abstains_on_dual_threshold(0.80, Some("security")));
+        assert!(!v2.abstains_on_dual_threshold(0.90, Some("security")));
+
+        // Invalid cases must fail closed.
+        for bad in [
+            r#"{"schema_version": 3, "temperature": 1.0, "conformal_quantile": 0.2, "noul_margin": 0.05}"#,
+            r#"{"temperature": 1.0, "conformal_quantile": 0.2, "noul_margin": 0.05, "t_low": 0.2, "t_high": 0.8}"#,
+            r#"{"schema_version": 2, "temperature": 1.0, "conformal_quantile": 0.2, "noul_margin": 0.05, "t_low": 0.2}"#,
+            r#"{"schema_version": 2, "temperature": 1.0, "conformal_quantile": 0.2, "noul_margin": 0.05, "t_low": 0.8, "t_high": 0.3}"#,
+            r#"{"schema_version": 2, "temperature": 1.0, "conformal_quantile": 0.2, "noul_margin": 0.05, "t_low": -0.1, "t_high": 0.5}"#,
+        ] {
+            assert!(
+                CalibrationEntryV2::from_json_str(bad).is_err(),
+                "expected invalid calibration JSON to fail: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn calibration_table_preserves_v1_hash_and_loads_both_v1_and_v2_files() {
+        let v1_table = CalibrationTable::new("legacy-v1").with_letters(
+            SlotKind::Choice,
+            4,
+            CalibrationEntry {
+                temperature: 1.0,
+                conformal_quantile: 0.2,
+                noul_margin: 0.05,
+            },
+        );
+        let v1_json_val = serde_json::to_value(&v1_table).unwrap();
+        assert!(v1_json_val.get("v2_letters").is_none());
+        assert!(v1_json_val.get("v2_span").is_none());
+        assert!(v1_json_val.get("v2_by_slot").is_none());
+        assert!(v1_json_val.get("v2_by_family").is_none());
+
+        let v1_raw = serde_json::to_string(&v1_table).unwrap();
+        let loaded_v1 = CalibrationTable::from_v1_or_v2_json(&v1_raw).unwrap();
+        assert_eq!(loaded_v1, v1_table);
+        assert_eq!(loaded_v1.hash(), v1_table.hash());
+        assert!(
+            loaded_v1
+                .lookup_v2(None, "verdict", SlotKind::Choice, 4)
+                .is_none()
+        );
+
+        let v2_table_raw = r#"{
+            "name": "dual-threshold-v2",
+            "letters": {
+                "choice:4": {
+                    "schema_version": 2,
+                    "temperature": 1.0,
+                    "conformal_quantile": 0.1,
+                    "noul_margin": 0.01,
+                    "t_low": 0.25,
+                    "t_high": 0.85,
+                    "per_class_thresholds": {
+                        "alpha": { "t_low": 0.20, "t_high": 0.95 }
+                    }
+                }
+            },
+            "span": null
+        }"#;
+        let tmp_dir = std::env::temp_dir();
+        let v1_path = tmp_dir.join("lappi_calib_v1_test.json");
+        let v2_path = tmp_dir.join("lappi_calib_v2_test.json");
+        std::fs::write(&v1_path, &v1_raw).unwrap();
+        std::fs::write(&v2_path, v2_table_raw).unwrap();
+
+        let from_v1_file = CalibrationTable::load_v1_or_v2_file(&v1_path).unwrap();
+        let from_v2_file = CalibrationTable::load_v1_or_v2_file(&v2_path).unwrap();
+        let _ = std::fs::remove_file(&v1_path);
+        let _ = std::fs::remove_file(&v2_path);
+
+        assert_eq!(from_v1_file.hash(), v1_table.hash());
+        let v2_entry = from_v2_file
+            .lookup_v2(None, "verdict", SlotKind::Choice, 4)
+            .expect("v2 entry must be loaded");
+        assert_eq!(v2_entry.t_low, Some(0.25));
+        assert_eq!(v2_entry.t_high, Some(0.85));
+        assert!(v2_entry.abstains_on_dual_threshold(0.90, Some("alpha")));
+        assert!(!v2_entry.abstains_on_dual_threshold(0.90, Some("beta")));
     }
 }
