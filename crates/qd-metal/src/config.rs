@@ -263,6 +263,21 @@ impl ModelConfig {
         tessl::qwen35::AttnProjLayout::new(self.q_heads, self.kv_heads, self.head_dim)
             .map_err(MetalError::Config)
     }
+
+    /// Column width of the fused attention input projection (`q | k | v`):
+    /// `2 * q_heads * head_dim + 2 * kv_heads * head_dim` when `attn_output_gate = true`
+    /// (`[q, gate]` interleaved per head), or `(q_heads + 2 * kv_heads) * head_dim` for
+    /// ungated dense Qwen 3 (`attn_output_gate = false`).
+    pub fn attn_proj_width(&self) -> u32 {
+        let q_mult = if self.attn_output_gate { 2 } else { 1 };
+        (q_mult * self.q_heads + 2 * self.kv_heads) * self.head_dim
+    }
+
+    /// Weight offset applied by RMSNorm kernels: `1.0` for Qwen 3.5 zero-centred RMSNorm
+    /// (`* (1 + w)`), `0.0` for standard Qwen 3 RMSNorm (`* w`).
+    pub fn rms_norm_w_offset(&self) -> f32 {
+        if self.zero_centered_rmsnorm { 1.0 } else { 0.0 }
+    }
 }
 
 /// Where the Qwen3.5-2B-Base snapshot lives: `explicit` if given, else the one directory under
@@ -325,6 +340,24 @@ pub(crate) mod tests_support {
         "rope_parameters": {"mrope_interleaved": true, "mrope_section": [11,11,10],
           "rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 0.25}
       }
+    }"#;
+
+    /// The real Qwen3-8B dense text config, verbatim in the fields this module reads.
+    pub(crate) const QWEN3_8B: &str = r#"{
+      "architectures": ["Qwen3ForCausalLM"],
+      "model_type": "qwen3",
+      "attention_bias": false,
+      "head_dim": 128,
+      "hidden_act": "silu",
+      "hidden_size": 4096,
+      "intermediate_size": 12288,
+      "num_attention_heads": 32,
+      "num_hidden_layers": 36,
+      "num_key_value_heads": 8,
+      "rms_norm_eps": 1e-06,
+      "rope_theta": 1000000,
+      "tie_word_embeddings": false,
+      "vocab_size": 151936
     }"#;
 }
 

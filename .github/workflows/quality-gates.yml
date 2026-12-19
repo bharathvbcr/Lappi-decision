@@ -34,6 +34,15 @@ jobs:
           git -C "$ojas_dir" remote add origin "$ojas_url"
           git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
           git -C "$ojas_dir" checkout --detach FETCH_HEAD
+          # Provide a minimal sibling ojas-cuda stub so `cargo metadata` resolves the workspace
+          # manifest (crates/qd-cuda) on public Linux CI runners where the private ojas-cuda repo
+          # is not checked out; portable `--profile ci` gates never compile qd-cuda.
+          cuda_stub="$parent/ojas-cuda/ojas-cuda"
+          if [ ! -f "$cuda_stub/Cargo.toml" ]; then
+            mkdir -p "$cuda_stub/src"
+            printf '[package]\nname = "ojas-cuda"\nversion = "0.1.0"\nedition = "2021"\n' > "$cuda_stub/Cargo.toml"
+            printf '// CI metadata stub\n' > "$cuda_stub/src/lib.rs"
+          fi
 
       - name: Install Rust toolchain (rustfmt + clippy)
         uses: dtolnay/rust-toolchain@stable

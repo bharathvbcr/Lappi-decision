@@ -305,6 +305,7 @@ fn write_mixed_set(dir: &Path, pre: &Path, manifest: &Path) -> PathBuf {
         corpus_rev: o["corpus_rev"].as_str().expect("rev").to_owned(),
         exclusions_sha256: o["exclusions_sha256"].as_str().expect("x").to_owned(),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
+        model_architecture: String::new(),
         out: &shards,
     })
     .expect("the set is written, bound by content");
