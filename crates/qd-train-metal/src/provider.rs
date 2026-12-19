@@ -42,8 +42,11 @@ use qd_train::step::StepError;
 use crate::args::{Operands, Preflight};
 
 /// The canonical tessl this crate builds against: the path qd-metal and qd-export name
-/// (`../../../tessl` from their manifests), which ojas's own `../../tessl` also reaches.
-pub const TESSL_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tessl");
+/// (`../../../ojas/extensions/tessl` from their manifests), inside the consolidated ojas monorepo.
+pub const TESSL_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../ojas/extensions/tessl"
+);
 /// The ojas workspace the provider is built from.
 pub use crate::pin::OJAS_DIR;
 
@@ -104,39 +107,42 @@ fn backend_err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> StepError 
     move |e| StepError::Backend(format!("{what}: {e}"))
 }
 
-/// The base weights path of `snapshot`: a single `.safetensors` file or a multi-shard
-/// `model.safetensors.index.json` whose referenced shards are all present and readable.
+/// The weights entry point of `snapshot`: either a single `.safetensors` file or a
+/// `model.safetensors.index.json` multi-shard index.
 pub fn base_weights_file(snapshot: &Snapshot) -> Result<PathBuf, StepError> {
-    let verified = crate::base_shards::resolve_and_verify_base(&snapshot.weights_path)?;
-    Ok(verified.path)
+    Ok(snapshot.weights_path.clone())
 }
 
-/// The base's identity: its file name and the sha256 of its bytes (and, for a multi-shard
-/// `model.safetensors.index.json` checkpoint, the deterministically sorted SHA-256 digest of
-/// every shard file), hashed here so any missing or corrupted shard is refused at load.
+/// The base's identity: for a single `.safetensors` file, its file name and SHA-256; for a
+/// `model.safetensors.index.json` multi-shard checkpoint, the index file's SHA-256 together with
+/// every shard's verified SHA-256 (hashed here, never taken from a cache's blob name).
 pub fn base_identity(path: &Path) -> Result<BaseIdentity, StepError> {
-    let verified = crate::base_shards::resolve_and_verify_base(path)?;
-    if verified.shards.is_empty() {
-        Ok(BaseIdentity::single(
-            verified.file_name,
-            verified.sha256,
-            None,
-        ))
-    } else {
-        let shards = verified
+    let resolved = crate::shards::resolve_base_weights(path)?;
+    Ok(base_identity_from_resolved(&resolved))
+}
+
+fn base_identity_from_resolved(resolved: &crate::shards::ResolvedBaseWeights) -> BaseIdentity {
+    if let Some(index_sha256) = &resolved.index_sha256 {
+        let shards = resolved
             .shards
-            .into_iter()
+            .iter()
             .map(|s| ShardDigest {
-                file_name: s.file_name,
-                sha256: s.sha256,
+                file_name: s.file_name.clone(),
+                sha256: s.sha256.clone(),
             })
             .collect();
-        Ok(BaseIdentity::sharded(
-            verified.file_name,
-            verified.sha256,
+        BaseIdentity::sharded(
+            resolved.file_name.clone(),
+            index_sha256.clone(),
             shards,
             None,
-        ))
+        )
+    } else {
+        BaseIdentity::single(
+            resolved.file_name.clone(),
+            resolved.composite_sha256.clone(),
+            None,
+        )
     }
 }
 
@@ -162,19 +168,19 @@ fn open_config(
     dtype: DType,
     widest: usize,
 ) -> OpenConfig {
-    OpenConfig {
-        spec: snapshot.config.tape_spec(),
-        prefix: snapshot.config.tower_prefix.clone(),
+    // `OpenConfig` is `#[non_exhaustive]` in ojas-model: built through its constructor.
+    OpenConfig::new(
+        snapshot.config.tape_spec(),
+        snapshot.config.tower_prefix.clone(),
         base_path,
-        base_file: None,
         base_id,
-        linears: dtype,
-        table: dtype,
         widest,
-        chunk: DEFAULT_CE_CHUNK,
-        // Checkpointing on: off does not fit the 2B at T = 9,638 (runbook section 1).
-        activations: ActivationCheckpoint::Blocks,
-    }
+    )
+    .with_linears(dtype)
+    .with_table(dtype)
+    .with_chunk(DEFAULT_CE_CHUNK)
+    // Checkpointing on: off does not fit the 2B at T = 9,638 (runbook section 1).
+    .with_activations(ActivationCheckpoint::Blocks)
 }
 
 /// [`lora_adapters`]' answer: the adapters, and each module's drawn `A` values by name.
@@ -251,8 +257,9 @@ pub fn open_lora(
     plan: &Preflight,
 ) -> Result<(MetalTape, LoraOpened), StepError> {
     let base_path = base_weights_file(snapshot)?;
-    let base_id = base_identity(&base_path)?;
-    let base_sha256 = base_id.sha256.clone();
+    let resolved = crate::shards::resolve_base_weights(&base_path)?;
+    let base_id = base_identity_from_resolved(&resolved);
+    let base_sha256 = resolved.composite_sha256;
     let cfg = open_config(
         snapshot,
         base_path.clone(),

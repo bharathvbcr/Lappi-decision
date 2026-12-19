@@ -7,8 +7,10 @@
 //! the CUDA trainer does not carry a second copy of the door; `qd_train_metal::run` re-exports
 //! every name, so its callers and tests are unchanged.
 
+use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use crate::files::OsFiles;
@@ -299,4 +301,346 @@ pub fn open_train_plans(
         epochs: trained,
         total_steps,
     })
+}
+
+/// Environment variables checked when locating preflight binaries without explicit paths.
+pub const TRAIN_DATA_BIN_ENV: &str = "QD_TRAIN_DATA_BIN";
+pub const PREFLIGHT_BIN_ENV: &str = "QD_PREFLIGHT_BIN";
+pub const PREREG_BIND_BIN_ENV: &str = "QD_PREREG_BIND_BIN";
+
+/// Inputs to the shared Rust training preflight gate (`qd-train-data`, `qd-preflight`, and
+/// optionally `qd-prereg-bind`), run before opening training shards or initializing any device.
+#[derive(Debug, Clone)]
+pub struct PreflightGate {
+    pub train_shards: PathBuf,
+    pub manifest: Option<PathBuf>,
+    pub examples: Option<PathBuf>,
+    pub run_target: Option<String>,
+    pub benchmark_targets: Vec<String>,
+    pub repo_root: PathBuf,
+    pub prereg: Option<PathBuf>,
+    pub shard_dir: Option<PathBuf>,
+    pub require_prereg: bool,
+    pub require_all_preflight: bool,
+    pub train_data_bin: Option<PathBuf>,
+    pub preflight_bin: Option<PathBuf>,
+    pub prereg_bind_bin: Option<PathBuf>,
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let paths = env::var_os("PATH")?;
+    for dir in env::split_paths(&paths) {
+        let candidate = dir.join(name);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn resolve_preflight_binary(
+    name: &str,
+    explicit: Option<&Path>,
+    env_var: &str,
+    repo_root: &Path,
+) -> Result<PathBuf, RunError> {
+    if let Some(path) = explicit {
+        if !is_executable_file(path) {
+            return refused(format!(
+                "NOT_RUN: {name} binary is not executable: {}",
+                path.display()
+            ));
+        }
+        return Ok(path.to_path_buf());
+    }
+    if let Some(raw) = env::var_os(env_var).filter(|v| !v.is_empty()) {
+        let path = PathBuf::from(raw);
+        if !is_executable_file(&path) {
+            return refused(format!(
+                "NOT_RUN: {env_var}={} is not an executable file for {name}",
+                path.display()
+            ));
+        }
+        return Ok(path);
+    }
+    for rel in [
+        Path::new("target").join("release").join(name),
+        Path::new("target").join("debug").join(name),
+    ] {
+        let candidate = repo_root.join(rel);
+        if is_executable_file(&candidate) {
+            return Ok(candidate);
+        }
+    }
+    if let Some(found) = find_on_path(name) {
+        return Ok(found);
+    }
+    refused(format!(
+        "NOT_RUN: {name} binary not found (checked explicit override, ${env_var}, \
+         {}/target/{{release,debug}}/{name}, and PATH)",
+        repo_root.display()
+    ))
+}
+
+fn run_preflight_cmd(
+    name: &str,
+    cmd: &mut Command,
+    require_result_pass: bool,
+    not_run_codes: &[i32],
+) -> Result<(), RunError> {
+    let output = cmd
+        .output()
+        .map_err(|e| RunError::Refused(format!("NOT_RUN: {name} could not be launched: {e}")))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let last = stdout
+        .lines()
+        .map(str::trim)
+        .rfind(|l| !l.is_empty())
+        .unwrap_or("");
+    let code = output.status.code().unwrap_or(-1);
+    if output.status.success() && (!require_result_pass || last == "RESULT: PASS") {
+        return Ok(());
+    }
+    let verdict = if not_run_codes.contains(&code) {
+        "NOT_RUN"
+    } else if code == 1 {
+        "FAILED"
+    } else if code == 2 {
+        "usage error"
+    } else {
+        "unexpected exit"
+    };
+    let mut msg = format!("{verdict}: {name} exit {code}");
+    if require_result_pass {
+        msg.push_str(&format!(", last line {last:?} (RESULT: PASS is required)"));
+    }
+    let combined = [stdout.trim(), stderr.trim()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !combined.is_empty() {
+        msg.push('\n');
+        msg.push_str(&combined);
+    }
+    Err(RunError::Refused(msg))
+}
+
+/// Run the shared training preflight gate (`qd-train-data`, `qd-preflight`, and optional
+/// `qd-prereg-bind`) before reading training data or opening a device.
+///
+/// Fails closed on any missing binary, missing/malformed benchmark target, `FAILED` verdict,
+/// `NOT_RUN` verdict, or missing `RESULT: PASS` line.
+pub fn run_training_preflight(gate: &PreflightGate) -> Result<(), RunError> {
+    if gate.benchmark_targets.is_empty() {
+        return refused(
+            "NOT_RUN: benchmark_targets is empty; qd-train-data requires at least one \
+             --target NAME=FILE benchmark set",
+        );
+    }
+    for item in &gate.benchmark_targets {
+        match item.split_once('=') {
+            Some((name, path)) if !name.trim().is_empty() && !path.trim().is_empty() => {}
+            _ => {
+                return refused(format!(
+                    "NOT_RUN: malformed benchmark target {item:?}; expected NAME=FILE"
+                ));
+            }
+        }
+    }
+
+    let td_bin = resolve_preflight_binary(
+        "qd-train-data",
+        gate.train_data_bin.as_deref(),
+        TRAIN_DATA_BIN_ENV,
+        &gate.repo_root,
+    )?;
+    let mut td_cmd = Command::new(&td_bin);
+    td_cmd.arg("--train").arg(&gate.train_shards);
+    if let Some(examples) = &gate.examples {
+        td_cmd.arg("--examples").arg(examples);
+    }
+    if let Some(manifest) = &gate.manifest {
+        td_cmd.arg("--manifest").arg(manifest);
+    }
+    if let Some(run_target) = &gate.run_target {
+        td_cmd.arg("--run-target").arg(run_target);
+    }
+    for target in &gate.benchmark_targets {
+        td_cmd.arg("--target").arg(target);
+    }
+    run_preflight_cmd("qd-train-data", &mut td_cmd, true, &[3])?;
+
+    let pf_bin = resolve_preflight_binary(
+        "qd-preflight",
+        gate.preflight_bin.as_deref(),
+        PREFLIGHT_BIN_ENV,
+        &gate.repo_root,
+    )?;
+    let mut pf_cmd = Command::new(&pf_bin);
+    if gate.require_all_preflight {
+        pf_cmd.arg("--require-all");
+    }
+    run_preflight_cmd("qd-preflight", &mut pf_cmd, false, &[2, 3])?;
+
+    if gate.require_prereg && gate.prereg.is_none() {
+        return refused(
+            "NOT_RUN: prereg path is required for qd-prereg-bind; refusing to train unbound",
+        );
+    }
+    if let Some(prereg) = &gate.prereg {
+        let pb_bin = resolve_preflight_binary(
+            "qd-prereg-bind",
+            gate.prereg_bind_bin.as_deref(),
+            PREREG_BIND_BIN_ENV,
+            &gate.repo_root,
+        )?;
+        let shard_dir = gate.shard_dir.as_deref().unwrap_or(&gate.train_shards);
+        let mut pb_cmd = Command::new(&pb_bin);
+        pb_cmd
+            .arg("--prereg")
+            .arg(prereg)
+            .arg("--shard-dir")
+            .arg(shard_dir)
+            .arg("--repo")
+            .arg(&gate.repo_root);
+        run_preflight_cmd("qd-prereg-bind", &mut pb_cmd, true, &[3])?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let p = dir.join(name);
+        fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+        let mut perms = fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&p, perms).unwrap();
+        p
+    }
+
+    fn base_gate(dir: &Path) -> PreflightGate {
+        let td = write_script(dir, "qd-train-data", "echo 'RESULT: PASS'\nexit 0");
+        let pf = write_script(dir, "qd-preflight", "echo 'preflight ok'\nexit 0");
+        let pb = write_script(dir, "qd-prereg-bind", "echo 'RESULT: PASS'\nexit 0");
+        PreflightGate {
+            train_shards: dir.join("shards"),
+            manifest: Some(dir.join("train.json")),
+            examples: None,
+            run_target: Some("mac".to_owned()),
+            benchmark_targets: vec!["val=/tmp/val.jsonl".to_owned()],
+            repo_root: dir.to_path_buf(),
+            prereg: Some(dir.join("prereg.json")),
+            shard_dir: None,
+            require_prereg: false,
+            require_all_preflight: true,
+            train_data_bin: Some(td),
+            preflight_bin: Some(pf),
+            prereg_bind_bin: Some(pb),
+        }
+    }
+
+    #[test]
+    fn preflight_passes_when_all_gates_pass() {
+        let dir = env::temp_dir().join(format!("qd-pf-pass-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let gate = base_gate(&dir);
+        assert!(run_training_preflight(&gate).is_ok());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preflight_refuses_empty_benchmark_targets() {
+        let dir = env::temp_dir().join(format!("qd-pf-notarget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut gate = base_gate(&dir);
+        gate.benchmark_targets.clear();
+        let err = run_training_preflight(&gate).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("NOT_RUN")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preflight_refuses_train_data_failed_and_not_run() {
+        let dir = env::temp_dir().join(format!("qd-pf-td-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut gate = base_gate(&dir);
+        gate.train_data_bin = Some(write_script(
+            &dir,
+            "td-fail",
+            "echo 'RESULT: FAILED'\nexit 1",
+        ));
+        let err = run_training_preflight(&gate).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("FAILED")));
+
+        gate.train_data_bin = Some(write_script(
+            &dir,
+            "td-notrun",
+            "echo 'RESULT: NOT_RUN'\nexit 3",
+        ));
+        let err = run_training_preflight(&gate).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("NOT_RUN")));
+
+        gate.train_data_bin = Some(write_script(&dir, "td-nomarker", "echo 'ok'\nexit 0"));
+        let err = run_training_preflight(&gate).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("RESULT: PASS")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preflight_refuses_missing_binary_and_preflight_not_run() {
+        let dir = env::temp_dir().join(format!("qd-pf-miss-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut gate = base_gate(&dir);
+        gate.train_data_bin = Some(dir.join("nonexistent-bin"));
+        let err = run_training_preflight(&gate).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("NOT_RUN")));
+
+        let mut gate2 = base_gate(&dir);
+        gate2.preflight_bin = Some(write_script(&dir, "pf-notrun", "exit 2"));
+        let err = run_training_preflight(&gate2).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("NOT_RUN")));
+
+        let mut gate3 = base_gate(&dir);
+        gate3.prereg_bind_bin = Some(write_script(
+            &dir,
+            "pb-fail",
+            "echo 'RESULT: FAILED'\nexit 1",
+        ));
+        let err = run_training_preflight(&gate3).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("FAILED")));
+
+        let mut gate4 = base_gate(&dir);
+        gate4.require_prereg = true;
+        gate4.prereg = None;
+        let err = run_training_preflight(&gate4).unwrap_err();
+        assert!(matches!(err, RunError::Refused(m) if m.contains("NOT_RUN")));
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

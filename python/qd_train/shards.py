@@ -96,6 +96,7 @@ from typing import IO, Any, Final
 
 import numpy as np
 
+from qd_data.code_screen import screen_batch
 from qd_data.config import DataConfig
 from qd_data.defect_class import NOUL_ROUTE_CONTRAST, NOUL_ROUTE_KEY
 from qd_data.errors import HeldOutViolation, QdRefusal
@@ -1693,6 +1694,34 @@ def write_shards(
 
     shuffle_seed = config.seed if seed is None else seed
     ordered = sorted(rows, key=lambda r: r.row_id)
+
+    # Final fail-closed secret/PII screening boundary: no tainted or unscreened row may be
+    # tokenized into shards, regardless of how `rows` was constructed.
+    screen_records = [
+        (
+            row.request.context.decode("utf-8", errors="replace"),
+            row.request.question,
+            *(
+                opt
+                for slot in row.request.slots
+                if isinstance(slot, ChoiceSlot)
+                for opt in slot.options
+            ),
+        )
+        for row in ordered
+    ]
+    screen_verdicts = screen_batch(screen_records)
+    tainted = [
+        (row.row_id, verdict)
+        for row, verdict in zip(ordered, screen_verdicts, strict=True)
+        if verdict is not None
+    ]
+    if tainted:
+        first_id, first_reason = tainted[0]
+        raise ShardContractViolation(
+            f"{manifest_path}: secret/PII screen refused {len(tainted)} row(s) before shard "
+            f"tokenization (first: {first_id!r} -> {first_reason!r}). Refused fail-closed."
+        )
 
     # Pass one: tokenize and remap. Held in memory as int32 arrays because the bucket
     # boundaries cannot be chosen until every length is known, and the header cannot be

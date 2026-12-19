@@ -96,7 +96,7 @@ import contextlib
 import dataclasses
 import json
 import warnings
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
@@ -128,10 +128,16 @@ from .memory import (
     estimate_step,
     head_is_tied,
     validate_config_keys,
+    validate_dense_model_config,
 )
 from .optim import DEFAULT_BETA2, apply_lr, build_optimizer, layerwise_param_groups
+from .qwen_config import (
+    LM_HEAD_TENSOR,
+    ConfigRefused,
+    parse_qwen_config_file,
+)
 from .remap import RemapApplication, apply_remap_to_model
-from .trainer import TRAIN_ATTENTION_MASKS, Supervision
+from .trainer import TRAIN_ATTENTION_MASKS, ScoreSupervision, Supervision
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import torch
@@ -146,6 +152,7 @@ __all__ = [
     "NoulWeight",
     "QwenDecisionStep",
     "TextTower",
+    "coral_ordinal_loss",
     "footprint_at",
     "load_text_tower",
     "noul_weight_mask",
@@ -173,6 +180,57 @@ class GradientCheckpointingDisabled(UserWarning):
     A warning class of its own so a caller that genuinely wants it off can silence exactly
     this and stay loud about everything else -- and so a test can assert it was emitted.
     """
+
+
+def coral_ordinal_loss(
+    logits: torch.Tensor,
+    targets: torch.Tensor,
+    *,
+    weights: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Cumulative CORAL-style ordinal binary cross-entropy loss for ``SLOT_SCORE``.
+
+    ``logits`` has shape ``[N, K + 1]`` over ``K`` ordered score levels ``0..K-1`` followed
+    by the ``noul`` abstention row at index ``K``. ``targets`` has shape ``[N]`` with integer
+    class indices in ``0..K``:
+
+    * For an ordinal gold ``y < K``: cumulative targets are ``1`` for ``j <= y`` and ``0``
+      for ``j > y``, with the ``noul`` target set to ``0``.
+    * For ``noul`` (``y == K``): all ``K`` ordinal cumulative targets are ``0`` and the
+      ``noul`` target is ``1``.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    if logits.ndim != 2 or logits.shape[1] < 2:
+        raise BackboneContractViolation(
+            f"coral_ordinal_loss expects [N, K + 1] logits with K >= 1, got {tuple(logits.shape)}"
+        )
+    n, cols = logits.shape
+    if targets.shape != (n,):
+        raise BackboneContractViolation(
+            f"coral_ordinal_loss targets must have shape ({n},), got {tuple(targets.shape)}"
+        )
+    if n == 0:
+        raise BackboneContractViolation("coral_ordinal_loss requires at least one row")
+    k = cols - 1
+    if bool((targets < 0).any()) or bool((targets > k).any()):
+        raise BackboneContractViolation(f"coral_ordinal_loss targets must lie in 0..{k}")
+    is_noul = targets == k
+    col_idx = torch.arange(k, device=logits.device).unsqueeze(0)
+    ord_targets = (col_idx <= targets.unsqueeze(1)) & (~is_noul.unsqueeze(1))
+    cum_targets = torch.cat([ord_targets, is_noul.unsqueeze(1)], dim=1).to(dtype=torch.float32)
+    per_row = F.binary_cross_entropy_with_logits(
+        logits.float(), cum_targets, reduction="none"
+    ).mean(dim=1)
+    if weights is not None:
+        if weights.shape != (n,):
+            raise BackboneContractViolation(
+                f"coral_ordinal_loss weights must have shape ({n},), got {tuple(weights.shape)}"
+            )
+        w = weights.float()
+        return (per_row * w).sum() / w.sum().clamp_min(1e-12)
+    return per_row.mean()
 
 
 # --- reading the checkpoint's own header ---------------------------------------------------
@@ -221,6 +279,11 @@ def text_tensor_index(
 ) -> dict[str, tuple[Path, tuple[int, ...]]]:
     """Every text-tower tensor in ``snapshot``, keyed by its name with its text prefix gone.
 
+    When ``config.json`` is present in ``snapshot``, it is validated through the shared
+    fail-closed allowlist ([`qd_train.qwen_config.parse_qwen_config_file`]) first, resolving
+    the tower prefix (``"model.language_model."`` for wrapped Qwen 3.5 or ``"model."`` for
+    flat Qwen 3 / Qwen 3.5 text configs) and refusing unknown or sparse MoE keys.
+
     The value carries the shard it lives in and its shape, so a caller can check the shape
     the file states against the shape the model wants without loading either.
 
@@ -233,12 +296,13 @@ def text_tensor_index(
     """
     snapshot = Path(snapshot)
     if prefix is None:
-        config_path = snapshot / "config.json"
-        if config_path.is_file():
-            family, _ = validate_backbone_config(snapshot)
-            prefix = DENSE_TEXT_PREFIX if family == "qwen3" else TEXT_PREFIX
-        else:
-            prefix = TEXT_PREFIX
+        prefix = TEXT_PREFIX
+        cfg_path = snapshot / "config.json"
+        if cfg_path.is_file():
+            try:
+                prefix = parse_qwen_config_file(cfg_path).tower_prefix
+            except ConfigRefused as exc:
+                raise BackboneContractViolation(str(exc)) from exc
     return _text_tensors(_checkpoint_index(snapshot), snapshot, prefix=prefix)
 
 
@@ -609,14 +673,23 @@ def load_text_tower(
     snapshot = Path(snapshot)
     if not snapshot.is_dir():
         raise BackboneContractViolation(f"{snapshot} is not a directory")
-
-    # Fail-closed config validation BEFORE importing torch or reading any weights.
-    family, raw_config = validate_backbone_config(snapshot)
+    try:
+        # The tie is checked below against the checkpoint's storage (`head_is_tied`), which
+        # names the contradiction or the untied head it found; a config-only refusal here would
+        # pre-empt that with a diagnosis that cannot see the storage. Every other allowlist and
+        # shape check still runs here.
+        parsed_cfg = parse_qwen_config_file(snapshot / "config.json", defer_tie_check=True)
+    except ConfigRefused as exc:
+        raise BackboneContractViolation(str(exc)) from exc
 
     try:
         import torch
         from safetensors import safe_open
         from transformers import AutoConfig
+        if parsed_cfg.model_type == "qwen3":
+            from transformers.models.qwen3 import Qwen3Model as _TowerCls
+        else:
+            from transformers.models.qwen3_5 import Qwen3_5TextModel as _TowerCls
     except ImportError as exc:  # pragma: no cover - exercised only in a torch-free env
         raise RuntimeError(
             "load_text_tower needs torch, transformers and safetensors, which are the "
@@ -634,27 +707,31 @@ def load_text_tower(
             "Guessing an element size would put an unchecked number in the budget."
         )
 
+    try:
+        raw_config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
+        if not isinstance(raw_config, Mapping):
+            raise BackboneContractViolation(f"{snapshot}: config.json must be a JSON object")
+        validate_dense_model_config(raw_config, where=str(snapshot))
+    except (OSError, json.JSONDecodeError, CheckpointRefused) as exc:
+        raise BackboneContractViolation(str(exc)) from exc
+
+    text_prefix = parsed_cfg.tower_prefix
+    is_dense_qwen3 = parsed_cfg.model_type == "qwen3"
+    model_cls: Any = _TowerCls
     full_config = AutoConfig.from_pretrained(snapshot)
-    if family == "qwen3":
-        from transformers.models.qwen3 import Qwen3Model
-
-        model_cls: Any = Qwen3Model
+    if is_dense_qwen3:
         text_config = full_config
-        text_prefix = FLAT_TEXT_PREFIX
-        is_dense_qwen3 = True
     else:
-        from transformers.models.qwen3_5 import Qwen3_5TextModel
-
         text_config = getattr(full_config, "text_config", None)
         if text_config is None:
-            raise BackboneContractViolation(
-                f"{snapshot}: the config has no `text_config`. This module builds the text tower "
-                f"of a conditional-generation checkpoint; {type(full_config).__name__} does not "
-                "carry one, so which sub-config is the language model is not decided here."
-            )
-        model_cls = Qwen3_5TextModel
-        text_prefix = TEXT_PREFIX
-        is_dense_qwen3 = False
+            if text_prefix == FLAT_TEXT_PREFIX:
+                text_config = full_config
+            else:
+                raise BackboneContractViolation(
+                    f"{snapshot}: the config has no `text_config`. This module builds the text "
+                    f"tower of a conditional-generation checkpoint; {type(full_config).__name__} "
+                    "does not carry one."
+                )
     for key, value in (config_overrides or {}).items():
         setattr(text_config, key, value)
     # Before either construction below, so the skeleton whose state_dict is compared against
@@ -672,8 +749,9 @@ def load_text_tower(
     if not tied and not is_dense_qwen3:
         raise BackboneContractViolation(
             f"{snapshot}: the output head is untied from the embedding (config and storage "
-            "agree). This module trains the embedding as the head and has no untied head to "
-            "load the checkpoint's into; loading it would silently replace that head."
+            "agree). This module trains the embedding as the head for qwen3_5 checkpoints and "
+            "has no untied head to load the checkpoint's into; loading it would silently "
+            "replace that head."
         )
     if is_dense_qwen3:
         unexpected_prefixes = sorted(
@@ -714,20 +792,20 @@ def load_text_tower(
             name: entry for name, entry in full_index.items() if name.startswith(_HEAD_PREFIX)
         }
         expected_head_shape = (int(text_config.vocab_size), int(text_config.hidden_size))
-        if set(head_tensors) != {"lm_head.weight"}:
+        if set(head_tensors) != {LM_HEAD_TENSOR}:
             raise BackboneContractViolation(
-                f"{snapshot}: untied dense checkpoint must store exactly 'lm_head.weight' under "
+                f"{snapshot}: untied dense checkpoint must store exactly {LM_HEAD_TENSOR!r} under "
                 f"{_HEAD_PREFIX!r}, found {sorted(head_tensors)}."
             )
-        actual_head_shape = head_tensors["lm_head.weight"][1]
+        actual_head_shape = head_tensors[LM_HEAD_TENSOR][1]
         if actual_head_shape != expected_head_shape:
             raise BackboneContractViolation(
-                f"{snapshot}: 'lm_head.weight' has shape {actual_head_shape}, expected "
+                f"{snapshot}: {LM_HEAD_TENSOR!r} has shape {actual_head_shape}, expected "
                 f"{expected_head_shape}."
             )
 
     kept = frozenset(keep_stored_dtype)
-    valid_kept = set(index) | ({"lm_head.weight"} if not tied else set())
+    valid_kept = set(index) | ({LM_HEAD_TENSOR} if not tied else set())
     unknown_kept = sorted(kept - valid_kept)
     if unknown_kept:
         raise BackboneContractViolation(
@@ -836,7 +914,7 @@ def load_text_tower(
         optimizer=optimizer,
         footprint=footprint,
         checkpoint_skip_layers=skip_layers,
-        linear_attention_kernels=linear_attention_kernels(model),
+        linear_attention_kernels=linear_attention_kernels(model) if parsed_cfg.has_gdn else {},
         training=training,
         output_head=output_head,
     )
@@ -1269,6 +1347,7 @@ class QwenDecisionStep:
         train_attention_mask: str = "padding",
         noul_weight: NoulWeight | None = None,
         prompt_format: int = 1,
+        score_letter_ids: Sequence[int] | None = None,
     ) -> None:
         import torch
         from torch import nn
@@ -1415,6 +1494,16 @@ class QwenDecisionStep:
         #: actually multiplied, which the caller checks against the plan's count.
         self.noul_weight = noul_weight
         self.noul_weighted_positions = 0
+        if score_letter_ids is not None:
+            ids = tuple(int(i) for i in score_letter_ids)
+            if len(ids) < 2 or len(set(ids)) != len(ids):
+                raise ValueError(
+                    "score_letter_ids must hold at least 2 distinct token ids "
+                    "(ordered score levels followed by noul)"
+                )
+            self.score_letter_ids: tuple[int, ...] | None = ids
+        else:
+            self.score_letter_ids = None
 
     def parameters(self) -> list[torch.nn.Parameter]:
         head_params = (
@@ -1502,30 +1591,70 @@ class QwenDecisionStep:
             hidden.to(self.tower.lm_head_weight.dtype), self.tower.lm_head_weight
         )
 
+    def _score_coral_loss(self, hidden: torch.Tensor, score: ScoreSupervision) -> torch.Tensor:
+        """Cumulative CORAL ordinal loss over ``SLOT_SCORE`` rows."""
+        if self.score_letter_ids is None:
+            raise BackboneContractViolation(
+                "batch carries SLOT_SCORE rows (ScoreSupervision) but QwenDecisionStep was "
+                "constructed without score_letter_ids; pass the ordered score token ids "
+                "ending with noul"
+            )
+        torch = self._torch
+        weight = self.tower.lm_head_weight
+        id_to_col = {tok: col for col, tok in enumerate(self.score_letter_ids)}
+        mapped = []
+        for tok in score.target_token.tolist():
+            if int(tok) not in id_to_col:
+                raise BackboneContractViolation(
+                    f"SLOT_SCORE target token {int(tok)} is not in score_letter_ids "
+                    f"{self.score_letter_ids}"
+                )
+            mapped.append(id_to_col[int(tok)])
+        rows = torch.as_tensor(score.rows.astype(np.int64), device=weight.device)
+        query_idx = torch.as_tensor(score.query_index.astype(np.int64), device=weight.device)
+        h = hidden[rows, query_idx].float()
+        cols = torch.as_tensor(self.score_letter_ids, dtype=torch.int64, device=weight.device)
+        w = weight[cols].float()
+        logits = torch.nn.functional.linear(h, w)
+        targets = torch.as_tensor(mapped, dtype=torch.int64, device=weight.device)
+        return coral_ordinal_loss(logits, targets)
+
     def _letter_loss(
         self, hidden: torch.Tensor, supervision: Supervision,
         *, weights: np.ndarray | None = None,
     ) -> torch.Tensor | None:
-        """``None`` when the batch is all-span: its letter channel is legitimately empty.
+        """``None`` when the batch is all-span: its letter and score channels are empty.
 
         ``weights`` is the per-position weight of a training batch (:meth:`_noul_weights`);
         without it this is the unweighted cross-entropy, which is what the post-training
         floor comparison (``tools/real_ft_run._evaluate``) measures on purpose: a floor is
         an entropy of the gold letter, and a weighted loss is not comparable to it.
         """
-        if supervision.n_supervised == 0:
-            return None
-        torch = self._torch
-        weight = self.tower.lm_head_weight
-        return fused_linear_cross_entropy(
-            hidden[:, :-1],
-            weight,
-            torch.as_tensor(
-                supervision.targets.astype(np.int64), device=weight.device
-            ),
-            mask=torch.as_tensor(supervision.mask.copy(), device=weight.device),
-            weights=None if weights is None else torch.as_tensor(weights, device=weight.device),
-        )
+        choice_loss: torch.Tensor | None = None
+        if supervision.n_supervised > 0:
+            torch = self._torch
+            weight = self.tower.lm_head_weight
+            choice_loss = fused_linear_cross_entropy(
+                hidden[:, :-1],
+                weight,
+                torch.as_tensor(
+                    supervision.targets.astype(np.int64), device=weight.device
+                ),
+                mask=torch.as_tensor(supervision.mask.copy(), device=weight.device),
+                weights=(
+                    None if weights is None else torch.as_tensor(weights, device=weight.device)
+                ),
+            )
+        score_loss: torch.Tensor | None = None
+        if supervision.score is not None:
+            score_loss = self._score_coral_loss(hidden, supervision.score)
+        if choice_loss is None:
+            return score_loss
+        if score_loss is None:
+            return choice_loss
+        n_choice = supervision.n_supervised
+        n_score = supervision.score.n_scores  # type: ignore[union-attr]
+        return (choice_loss * n_choice + score_loss * n_score) / (n_choice + n_score)
 
     def _noul_weights(self, batch: Batch, supervision: Supervision) -> np.ndarray | None:
         """This training batch's per-position weights under ``--noul-weight``, or ``None``

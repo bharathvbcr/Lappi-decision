@@ -125,10 +125,13 @@ def test_a_vendored_copy_in_a_second_repo_is_removed_before_splitting() -> None:
     report = dedupe(list(mixture.rows), config=config)
 
     assert report.n_cross_repo_pairs >= 1, "the vendored pair must be confirmed"
-    assert report.n_dropped_units == 1
-    assert report.n_dropped_rows == 3, "one unit, three families"
+    # Under legacy_v5, build_mixture assigns opposite code.commit_intent gold labels
+    # ('no' vs 'yes') to the two vendored copies, so conflict-aware dedupe drops both.
+    assert report.n_conflicting_gold_clusters == 1
+    assert report.n_dropped_units == 2
+    assert report.n_dropped_rows == 6, "two conflicting units, three families each"
     surviving_repos = {r.repo_key for r in report.kept if "parser.py" in r.identity_key}
-    assert len(surviving_repos) == 1, f"both copies survived: {surviving_repos}"
+    assert not surviving_repos, f"conflicting copies must not survive: {surviving_repos}"
     assert isinstance(report.status, Ran) and report.status.passed
 
 
@@ -537,3 +540,152 @@ def test_a_truncated_pair_search_is_still_not_run_not_a_thinner_bound() -> None:
     # run -- but it must not be mistaken for a completed measurement.
     assert report.to_json()["lsh_per_pair_recall_at_threshold"] < 1.0
     assert report.to_json()["status"]["state"] == "not_run"
+
+
+# -- gold-label conflict checks ----------------------------------------------
+
+
+def _row_with_gold(
+    row_id: str,
+    *,
+    repo: str,
+    text: str,
+    gold_value: str,
+    family: str = "code.commit_intent",
+    slot_name: str = "implements_claim",
+    path: str = "a.py",
+    metadata: dict[str, object] | None = None,
+) -> DataRow:
+    return DataRow(
+        row_id=row_id,
+        source_id="bigcode/commitpackft",
+        host="huggingface",
+        family_id=family,
+        repo_key=repo,
+        identity_key=f"{repo}::{path}",
+        licence_id="mit",
+        obligations=("attribution",),
+        request=Request(
+            task=family,
+            context=text.encode("utf-8"),
+            question="q?",
+            slots=(ChoiceSlot(name=slot_name, options=("yes", "no")),),
+            example_id=row_id,
+        ),
+        gold=(GoldAnswer(slot_name=slot_name, value=gold_value),),
+        dedupe_text=text,
+        metadata=dict(metadata or {}),
+    )
+
+
+def test_minhash_conflicting_gold_drops_whole_cluster_and_reports_counts() -> None:
+    """When two cross-repo duplicates disagree on gold for a shared (family_id, slot_name),
+    the entire component is dropped with no survivor."""
+    config = _v6()
+    text = code_body("conflict", lines=40)
+    rows = [
+        _row_with_gold("r1", repo="org/a", text=text, gold_value="yes"),
+        _row_with_gold("r2", repo="org/b", text=text, gold_value="no"),
+        _row_with_gold("r3", repo="org/c", text=code_body("clean", lines=40), gold_value="yes"),
+    ]
+    report = dedupe(rows, config=config)
+    assert [r.row_id for r in report.kept] == ["r3"]
+    assert len(report.clusters) == 1
+    cluster = report.clusters[0]
+    assert cluster.kept_unit_key is None
+    assert len(cluster.dropped_unit_keys) == 2
+    assert report.n_conflicting_gold_clusters == 1
+    assert report.n_conflicting_gold_dropped_units == 2
+    assert report.n_conflicting_gold_dropped_rows == 2
+    blob = report.to_json()
+    assert blob["n_conflicting_gold_clusters"] == 1
+    assert blob["n_conflicting_gold_dropped_units"] == 2
+    assert blob["n_conflicting_gold_dropped_rows"] == 2
+    assert blob["clusters"][0]["kept_unit_key"] is None
+
+
+def test_minhash_disjoint_tasks_on_duplicate_text_do_not_conflict() -> None:
+    """Labels are compared only within matching (family_id, slot_name) pairs so distinct
+    tasks sharing one source file remain valid and keep the deterministic winner."""
+    config = _v6()
+    text = code_body("shared_file", lines=40)
+    by_split = _repos_by_split(config, "org/d")
+    train, val = by_split["train"][0], by_split["val"][-1]
+    rows = [
+        _row_with_gold(
+            "t1",
+            repo=train,
+            text=text,
+            family="code.commit_intent",
+            slot_name="implements_claim",
+            gold_value="yes",
+        ),
+        _row_with_gold(
+            "v1",
+            repo=val,
+            text=text,
+            family="code.change_scope",
+            slot_name="scope",
+            gold_value="no",
+        ),
+    ]
+    report = dedupe(rows, config=config)
+    assert [r.row_id for r in report.kept] == ["v1"]
+    assert report.n_conflicting_gold_clusters == 0
+    assert report.n_conflicting_gold_dropped_units == 0
+    assert report.n_conflicting_gold_dropped_rows == 0
+    assert report.clusters[0].kept_unit_key is not None
+
+
+def test_exact_content_conflicting_gold_drops_all_members() -> None:
+    """Exact-content path applies the same conflict rule as MinHash, both between
+    EXACT_CONTENT units and when colliding with a searched MinHash unit."""
+    from qd_data.dedupe import EXACT_CONTENT, NEAR_DUPLICATE_POLICY_KEY
+
+    config = _v6()
+    text_a = code_body("exact_only", lines=30)
+    text_b = code_body("exact_vs_minhash", lines=30)
+    rows = [
+        # Two EXACT_CONTENT units with conflicting gold
+        _row_with_gold(
+            "e1",
+            repo="org/e1",
+            text=text_a,
+            gold_value="yes",
+            metadata={NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT},
+        ),
+        _row_with_gold(
+            "e2",
+            repo="org/e2",
+            text=text_a,
+            gold_value="no",
+            metadata={NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT},
+        ),
+        # One EXACT_CONTENT unit colliding with a searched MinHash unit with conflicting gold
+        _row_with_gold(
+            "m1",
+            repo="org/m1",
+            text=text_b,
+            gold_value="yes",
+        ),
+        _row_with_gold(
+            "e3",
+            repo="org/e3",
+            text=text_b,
+            gold_value="no",
+            metadata={NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT},
+        ),
+        # Unrelated survivor
+        _row_with_gold(
+            "ok", repo="org/ok", text=code_body("unrelated", lines=30), gold_value="yes"
+        ),
+    ]
+    report = dedupe(rows, config=config)
+    assert [r.row_id for r in report.kept] == ["ok"]
+    assert len(report.exact_content_clusters) == 2
+    assert all(c.kept_unit_key is None for c in report.exact_content_clusters)
+    assert all(c.minhash_unit_key is None for c in report.exact_content_clusters)
+    assert report.n_conflicting_gold_clusters == 2
+    assert report.n_conflicting_gold_dropped_units == 4
+    assert report.n_conflicting_gold_dropped_rows == 4
+

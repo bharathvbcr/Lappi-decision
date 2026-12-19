@@ -98,7 +98,17 @@ def _oracle(sets: list[ScanSet], scans: list[ScanSpec]) -> tuple[str, dict[str, 
             scan.target: {k: v[2] for k, v in rows[scan.target].items()}
             for scan in scans if scan.source == source
         }
-        report = decontaminate({k: v[2] for k, v in rows[source].items()}, targets)
+        # Each row's real family, as the exporter sends it: qd-prep's lex-norm tier scans
+        # code.* source rows only (#59), so the oracle must carry the same families.
+        report = decontaminate(
+            {k: v[2] for k, v in rows[source].items()},
+            targets,
+            families={k: v[1] for k, v in rows[source].items()},
+            target_families={
+                scan.target: {k: v[1] for k, v in rows[scan.target].items()}
+                for scan in scans if scan.source == source
+            },
+        )
         counted.update(report.targets)
         for p in report.pairs:
             ident, fam, _ = rows[source][p.replay_row]

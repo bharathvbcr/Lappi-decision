@@ -154,6 +154,7 @@ fn generator_config(seed: u64, rows_per_template: usize) -> Config {
         },
         tools: None,
         route: None,
+        slot_contract: None,
     }
 }
 

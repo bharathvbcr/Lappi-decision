@@ -181,7 +181,9 @@ def test_the_toy_runners_rows_carry_the_runners_own_clock(tmp_path: Path) -> Non
         assert row.wall_clock_s > 0.0, f"row {row.row_id} reports a zero-length run"
 
 
-def test_a_priced_run_records_the_rate_against_its_own_clock(tmp_path: Path) -> None:
+def test_a_priced_run_records_the_rate_against_its_own_clock(
+    tmp_path: Path, passing_preflight
+) -> None:
     """The end-to-end claim, on a run whose cost is not zero.
 
     ``tools/rung0_real_run.py`` builds the estimate twice -- once for the ``RunControl``
@@ -199,6 +201,7 @@ def test_a_priced_run_records_the_rate_against_its_own_clock(tmp_path: Path) -> 
     out = tmp_path / "scratch"
     out.mkdir()
     argv = [
+        *passing_preflight.argv,
         "--out", str(out),
         "--rev", "HEAD",
         "--examples", str(examples),
@@ -274,7 +277,7 @@ def _real_argv(
 
 
 def test_a_run_killed_before_training_finishes_still_writes_a_priced_row(
-    tmp_path: Path,
+    tmp_path: Path, passing_preflight
 ) -> None:
     """The gap. Against the pre-fix tool this leaves an empty ledger.
 
@@ -313,6 +316,8 @@ def test_a_run_killed_before_training_finishes_still_writes_a_priced_row(
             sys.executable,
             str(REPO / "tools" / "rung0_real_run.py"),
             *_real_argv(tmp_path, epochs=200, seeds=1, ledger=ledger_path, n_files=24),
+            # The preflight's stand-ins reach the child through the environment it inherits.
+            *passing_preflight.argv,
         ],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -386,7 +391,9 @@ def _read_until(proc: subprocess.Popen[str], prefix: str, *, timeout: float) -> 
     raise AssertionError(f"{prefix!r} never printed within {timeout}s:\n{''.join(seen)}")
 
 
-def test_the_row_carries_the_training_loop_and_not_the_block(tmp_path: Path, capsys) -> None:
+def test_the_row_carries_the_training_loop_and_not_the_block(
+    tmp_path: Path, capsys, passing_preflight
+) -> None:
     """Characterisation: the fix must not change what a successful row means.
 
     Passes before and after, and that is its job -- 53 rows were written by this tool
@@ -402,7 +409,7 @@ def test_the_row_carries_the_training_loop_and_not_the_block(tmp_path: Path, cap
     rounding.
     """
     ledger_path = tmp_path / "loop-ledger.jsonl"
-    argv = _real_argv(tmp_path, epochs=40, seeds=1, ledger=ledger_path)
+    argv = [*_real_argv(tmp_path, epochs=40, seeds=1, ledger=ledger_path), *passing_preflight.argv]
     t0 = time.monotonic()
     # The gates decide whether rung 0 learned anything; on eight synthetic files it plainly
     # did not, and `main` says so with a non-zero exit after the row is already written.

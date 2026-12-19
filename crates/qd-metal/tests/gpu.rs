@@ -5,6 +5,8 @@
 //! cargo test --release -p qd-metal --test gpu -- --ignored --test-threads=1
 //! ```
 
+#![cfg(target_os = "macos")]
+
 use std::time::{Duration, Instant};
 
 use qd_metal::backend::{MetalBackend, MetalConfig, StateRecord};

@@ -433,6 +433,7 @@ impl DecisionBackend for EnsembleBackend {
             kind: query.kind,
             // The trait carries f32. The mean is formed in f64 and narrowed once, here.
             values: sum.iter().map(|s| (s / n) as f32).collect(),
+            final_hidden_row: None,
         })
     }
 

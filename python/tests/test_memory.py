@@ -972,7 +972,7 @@ def test_qwen3_8b_dense_checkpoint_is_budgeted_without_gdn_or_output_gate(tmp_pa
 
     snap = _qwen3_8b_snapshot(tmp_path)
     spec = spec_from_checkpoint(snap)
-    assert spec.name == "Qwen/Qwen3-8B (dense)"
+    assert spec.name == "Qwen/Qwen3-8B (text tower)"
     assert spec.hidden_size == 4096
     assert spec.intermediate_size == 12288
     assert spec.n_full_attention_layers == 36

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use qd_export::bf16::f32_to_bf16_rne;
-use qd_export::layout::{LayerKind, Layout, ModelFamily};
+use qd_export::layout::{LayerKind, Layout, TEXT_PREFIX};
 use qd_export::safetensors::{Dtype, SafeTensorsFile};
 use qd_train::export::{
     EXPORT_SOURCE, ExportError, MASTERS_SOURCE, METAL_DEVICE, METAL_TRAINER, ManifestInfo,
@@ -17,13 +17,15 @@ use qd_train::step::ParamSpec;
 
 fn layout() -> Layout {
     Layout {
-        family: ModelFamily::Qwen35Hybrid,
+        model_type: "qwen3_5_text".to_owned(),
+        tower_prefix: TEXT_PREFIX.to_owned(),
         hidden: 4,
         intermediate: 6,
         vocab: 8,
         layer_kinds: vec![LayerKind::Gdn, LayerKind::Attention],
         attn_output_gate: true,
         tie_word_embeddings: true,
+        zero_centered_rmsnorm: true,
         gdn_k_heads: 1,
         gdn_v_heads: 1,
         gdn_k_dim: 2,
