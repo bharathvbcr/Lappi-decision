@@ -31,6 +31,7 @@ pub type SlotThresholds = Vec<Vec<Vec<Option<f64>>>>;
 
 pub const METRICS_KIND: &str = "job-model-j4-heldout-metrics";
 pub const DECISIONS_KIND: &str = "job-model-j4-decisions";
+pub const COMPARATOR_AGGREGATE_KIND: &str = "job-model-v2-d1-ultra-comparator-metrics";
 pub const REPORT_FORMAT: &str = "qd-j4-heldout-metrics.v1";
 pub const SETS: [&str; 2] = ["test_time", "test_employer"];
 /// `noise_floor_and_comparisons` caps, in the comparison's units.
@@ -1248,4 +1249,121 @@ pub fn run(
     }
     let decision = append_row(ledger, &decision)?;
     Ok(decision)
+}
+
+/// Parse optional per-record `d1-ultra` confidence values (`d1_p` or `d1_confidence` in `[0, 1]`)
+/// from a local comparator JSONL file, aligned with [`parse_comparators`].
+pub fn parse_comparator_confidences(body: &str) -> Result<Vec<Option<f64>>, String> {
+    let mut out = Vec::new();
+    for (i, l) in body.lines().enumerate() {
+        let at = format!("comparator record {}", i + 1);
+        let v: Value = serde_json::from_str(l).map_err(|_| format!("{at}: not JSON"))?;
+        let conf = match v.get("d1_p").or_else(|| v.get("d1_confidence")) {
+            None | Some(Value::Null) => None,
+            Some(val) => {
+                let p = val
+                    .as_f64()
+                    .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
+                    .ok_or_else(|| format!("{at}: invalid d1 confidence"))?;
+                Some(p)
+            }
+        };
+        out.push(conf);
+    }
+    Ok(out)
+}
+
+/// Compute aggregate-only `d1-ultra` macro-F1 and ECE rows per slot and cell from parsed local
+/// comparator records (zero paid API calls; never emits per-row keys, texts, or predictions).
+pub fn d1_ultra_aggregate_rows(
+    sets: &BTreeMap<String, (Vec<Row>, Vec<(Reading, Reading)>, Vec<Option<f64>>)>,
+    specs: &[Spec],
+) -> Result<Vec<Value>, String> {
+    let mut rows_out = Vec::new();
+    for spec in specs {
+        let hlo: Vec<usize> = headline(spec).iter().map(|h| h.0).collect();
+        let mut cells_out = Vec::new();
+        for cell in CELLS {
+            let Some((rows, readers, confs)) = sets.get(cell.1) else {
+                continue;
+            };
+            if rows.len() != readers.len() || rows.len() != confs.len() {
+                return Err(format!(
+                    "{}: comparator rows, readings, and confidences length mismatch",
+                    cell.1
+                ));
+            }
+            let idx: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.slot == spec.slot && in_cell(cell, cell.1, r.stratum.as_deref()))
+                .map(|(i, _)| i)
+                .collect();
+            let d1_readings: Vec<Reading> = readers.iter().map(|r| r.0).collect();
+            let m = reader_metrics(&idx, &d1_readings, rows, spec.options.len(), &hlo);
+            let mut ece_rows: Vec<(f64, usize, bool)> = Vec::new();
+            for &i in &idx {
+                if let (Reading::Option(pred), Some(p)) = (d1_readings[i], confs[i]) {
+                    ece_rows.push((p, rows[i].row, pred == rows[i].reference));
+                }
+            }
+            let ece_val = crate::metrics::ece(&mut ece_rows);
+            let macro_f1_val = (m.covered > 0 && m.macro_f1.is_finite()).then_some(m.macro_f1);
+            cells_out.push(json!({
+                "cell": cell.0,
+                "n": idx.len(),
+                "covered": m.covered,
+                "uncovered": m.uncovered,
+                "ambiguous": m.ambiguous,
+                "coverage": if idx.is_empty() { Value::Null } else { json!(m.covered as f64 / idx.len() as f64) },
+                "macro_f1": macro_f1_val,
+                "ece": ece_val,
+                "ece_rows": ece_rows.len(),
+                "ece_status": if ece_val.is_some() { "computed" } else { "unavailable_no_probabilities" },
+            }));
+        }
+        rows_out.push(json!({
+            "kind": COMPARATOR_AGGREGATE_KIND,
+            "family": spec.task,
+            "comparator": "d1-ultra",
+            "slot": spec.slot,
+            "paid_api_calls": 0,
+            "cost_usd": 0.0,
+            "cells": cells_out,
+            "note": "offline aggregate d1-ultra comparator metrics from local mode-0400 records; zero paid API spend",
+        }));
+    }
+    Ok(rows_out)
+}
+
+/// Offline reporter: read existing local mode-0400 comparator record files with
+/// [`parse_comparators`], compute aggregate `d1-ultra` macro-F1 and ECE rows, and append them to
+/// a chain-verified ledger with zero paid API calls.
+pub fn report_d1_ultra_offline(
+    comparator_files: &[(&str, &Path)],
+    out_ledger: &Path,
+    exe: &str,
+    code_commit: &str,
+) -> Result<Vec<Value>, String> {
+    let specs = synth_career::fixture()?;
+    let mut sets = BTreeMap::new();
+    let mut input_shas = serde_json::Map::new();
+    for &(set_name, path) in comparator_files {
+        let body = files::read_bounded(path, MAX_RECORDS_BYTES, "comparator records")?;
+        input_shas.insert(set_name.to_owned(), json!(sha256_hex(&body)));
+        let text = String::from_utf8(body)
+            .map_err(|_| format!("{}: comparator records are not UTF-8", path.display()))?;
+        let (rows, readers) = parse_comparators(&text)?;
+        let confs = parse_comparator_confidences(&text)?;
+        sets.insert(set_name.to_owned(), (rows, readers, confs));
+    }
+    let rows = d1_ultra_aggregate_rows(&sets, &specs)?;
+    let mut written = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        row["comparator_records_sha256"] = Value::Object(input_shas.clone());
+        row["binary_sha256"] = json!(exe);
+        row["code_commit"] = json!(code_commit);
+        written.push(append_row(out_ledger, &row)?);
+    }
+    Ok(written)
 }

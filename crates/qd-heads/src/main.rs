@@ -183,6 +183,18 @@ enum Cmd {
         #[command(subcommand)]
         cmd: qd_heads::quick2_score::Cmd,
     },
+    /// Offline aggregate d1-ultra comparator reporter: reads existing local mode-0400 comparator
+    /// records via parse_comparators and appends aggregate macro-F1 and ECE rows to a new
+    /// chain-verified ledger with zero paid API calls.
+    #[cfg(target_os = "macos")]
+    D1ComparatorReport {
+        #[arg(long)]
+        test_time_comparators: Option<PathBuf>,
+        #[arg(long)]
+        test_employer_comparators: Option<PathBuf>,
+        #[arg(long)]
+        ledger: PathBuf,
+    },
     /// Run the gate only (layouts, reports, ledgers, pre-registration): no vector, row or label
     /// is read and no number is printed. Prints the admitted roles and binaries, or the refusal.
     Check {
@@ -1425,6 +1437,40 @@ fn main() -> ExitCode {
         })(),
         #[cfg(target_os = "macos")]
         Cmd::Quick2 { cmd } => qd_heads::quick2_score::run(cmd),
+        #[cfg(target_os = "macos")]
+        Cmd::D1ComparatorReport {
+            test_time_comparators,
+            test_employer_comparators,
+            ledger,
+        } => (|| {
+            let mut inputs: Vec<(&str, &std::path::Path)> = Vec::new();
+            if let Some(ref p) = test_time_comparators {
+                inputs.push(("test_time", p.as_path()));
+            }
+            if let Some(ref p) = test_employer_comparators {
+                inputs.push(("test_employer", p.as_path()));
+            }
+            if inputs.is_empty() {
+                return Err(
+                    "pass at least one of --test-time-comparators or --test-employer-comparators"
+                        .to_owned(),
+                );
+            }
+            let repo = ledger
+                .parent()
+                .and_then(std::path::Path::parent)
+                .ok_or_else(|| format!("{}: not under <repo>/ledger", ledger.display()))?;
+            let exe = qd_heads::run::current_exe_sha256()?;
+            let commit = qd_heads::clean_head(repo)?;
+            let written =
+                qd_heads::decisions::report_d1_ultra_offline(&inputs, &ledger, &exe, &commit)?;
+            println!(
+                "wrote {} {} rows (paid_api_calls=0)",
+                written.len(),
+                qd_heads::decisions::COMPARATOR_AGGREGATE_KIND
+            );
+            Ok(())
+        })(),
         #[cfg(not(target_os = "macos"))]
         Cmd::BinnFit { .. }
         | Cmd::BinnRepro { .. }
