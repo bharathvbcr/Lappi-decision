@@ -360,6 +360,14 @@ impl Service {
         }
     }
 
+    /// Eagerly build and retain the warm runtime so the first request does not pay a cold start.
+    ///
+    /// Safe to call concurrently or when already warm (returns `Ok(())` immediately if warm).
+    pub fn warm_up(&self) -> Result<(), BackendError> {
+        let _runtime = self.warm_or_build()?;
+        Ok(())
+    }
+
     /// Drop the fail-closed latch and the warm runtime so a later request may build again.
     ///
     /// A rebuild that poisons a second time stays failed closed until this runs. A build already

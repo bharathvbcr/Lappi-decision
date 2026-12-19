@@ -18,7 +18,7 @@ use qd_runtime::schema::SlotKind;
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_qd-export-ensemble");
-const V5_PROMPT_FORMAT: u64 = 2;
+const V5_PROMPT_FORMAT: u64 = 3;
 
 fn entry() -> CalibrationEntry {
     CalibrationEntry {

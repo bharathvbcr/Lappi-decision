@@ -46,7 +46,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use qd_runtime::render::{RenderCaps, permuted_slot_suffix, render, second_pass_permutation};
+use qd_runtime::render::{RenderCaps, permuted_slot_suffix_for, render, second_pass_permutation};
 use qd_runtime::wire::{Incoming, parse_line};
 use qd_train::ledger::{Environment, Protocol, Row, Status, WallClockSource};
 use qd_train::tristate::TriState;
@@ -414,9 +414,16 @@ fn rendered(lines: usize, k: usize) -> Result<(String, [String; 2])> {
         .suffix
         .clone();
     let perm = second_pass_permutation(&request.digest(), SLOT, k);
-    let second = permuted_slot_suffix(&request.slots[0], &caps, &perm, 0)
-        .map_err(|r| MetalError::Input(format!("the permuted pass was refused: {r:?}")))?
-        .suffix;
+    let second = permuted_slot_suffix_for(
+        &request.task,
+        &request.question,
+        &request.slots[0],
+        &caps,
+        &perm,
+        0,
+    )
+    .map_err(|r| MetalError::Input(format!("the permuted pass was refused: {r:?}")))?
+    .suffix;
     Ok((prompt.prefix, [first, second]))
 }
 

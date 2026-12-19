@@ -134,11 +134,11 @@ MARKERS: Final[tuple[str, ...]] = (
 
 #: The prompt layout this renderer writes, stated in every prompt on the ``M_FORMAT`` line.
 #:
-#: Format 2 (v5, ``campaign/v5-preregistered.DRAFT.json`` ``format.*``) puts the question
-#: line **after** the context: begin, format, schema version, task, route, the context block,
-#: then the question, then the slot suffix. Format 1 (v4) had no format line and rendered the
-#: question between the route and the context. Only the question moved, so N questions over
-#: one context share every byte through ``<|qd_context_end|>``.
+#: Format 3 moves both ``M_TASK`` and ``M_QUESTION`` after ``M_CTX_END`` into each slot's
+#: continuation suffix so every task/question over the same context shares byte-identical
+#: prefix bytes through ``<|qd_context_end|>\n``. Format 2 (v5) kept ``M_TASK`` before the
+#: context and ``M_QUESTION`` in the prefix after ``<|qd_context_end|>``. Format 1 (v4) had
+#: no format line and rendered the question between route and context.
 #:
 #: It is not the wire ``schema_version``, which stays 1: callers send the same requests. It
 #: is what a model was trained on, so everything that pairs a model with prompts refuses a
@@ -146,7 +146,7 @@ MARKERS: Final[tuple[str, ...]] = (
 #: release manifest's ``expected_identity.prompt_format`` (``crates/qd-runtime/src/release.rs``)
 #: and the trainer's recipe. ``crates/qd-runtime/src/render.rs`` carries the same number,
 #: pinned by ``python/tests/test_prompt_format_v5.py``.
-PROMPT_FORMAT: Final[int] = 2
+PROMPT_FORMAT: Final[int] = 3
 
 #: The escape sentinel. Chosen so that escaping is a pure ASCII transform that
 #: never touches a multi-byte sequence, and so ``unescape`` is a single scan.
@@ -731,21 +731,35 @@ def render(
             detail="refused rather than truncated",
         )
 
-    # Prompt format 2 (see `PROMPT_FORMAT`): the question line follows the context.
+    # Prompt format 3 (see `PROMPT_FORMAT`): the cached prefix covers the shared context block
+    # (`M_CTX_BEGIN` through `M_CTX_END`), and `M_TASK` + `M_QUESTION` move into each slot's
+    # continuation suffix so distinct task/question slots over one context share one PrefixState.
     prefix = (
         f"{M_BEGIN}\n"
         f"{M_FORMAT}{PROMPT_FORMAT}\n"
         f"{M_VERSION}{request.schema_version}\n"
-        f"{M_TASK}{escape_inline(request.task)}\n"
         f"{M_ROUTE}{request.route}\n"
         f"{M_CTX_BEGIN}\n"
         f"{escape_block(ctx_text)}\n"
         f"{M_CTX_END}\n"
+    )
+    cont_header = (
+        f"{M_TASK}{escape_inline(request.task)}\n"
         f"{M_QUESTION}{escape_inline(request.question)}\n"
     )
 
-    slots = tuple(
+    raw_slots = (
         _slot_suffix(s, caps, seed=seed, example_id=request.example_id) for s in request.slots
+    )
+    slots = tuple(
+        SlotRender(
+            name=sr.name,
+            type_name=sr.type_name,
+            suffix=cont_header + sr.suffix,
+            letter_to_value=sr.letter_to_value,
+            permutation=sr.permutation,
+        )
+        for sr in raw_slots
     )
 
     rendered = RenderedPrompt(prefix=prefix, slots=slots)

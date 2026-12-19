@@ -31,6 +31,7 @@ pub mod config;
 pub mod decision;
 pub mod error;
 pub mod ledger;
+pub mod lora;
 pub mod model;
 pub mod parity_row;
 pub mod safetensors;

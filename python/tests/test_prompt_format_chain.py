@@ -62,9 +62,9 @@ V4_AVERAGE_KEYS = {
 }
 
 
-def test_format_2_is_what_this_build_renders():
-    """The premise of every test below: v5-build renders format 2."""
-    assert PROMPT_FORMAT == 2
+def test_format_3_is_what_this_build_renders():
+    """The premise of every test below: this build renders format 3."""
+    assert PROMPT_FORMAT == 3
 
 
 # --- the recipe ---------------------------------------------------------------------------

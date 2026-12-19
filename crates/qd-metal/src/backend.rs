@@ -49,7 +49,7 @@
 //! in a bounded LRU; decoding an evicted snapshot is a [`BackendError::DecodeFailed`] that says
 //! so — never a silent re-prefill.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -66,6 +66,7 @@ use qd_runtime::choice_head::{SLOTS, SlotScore};
 
 use crate::choice::ServedChoices;
 use crate::error::{MetalError, Result};
+use crate::lora::{self, LoraConfig};
 use crate::model::{Model, PrefixState};
 use crate::span::{SpanCandidates, SpanPrefix, SpanServing};
 use crate::tokenizer::QwenTokenizer;
@@ -95,6 +96,11 @@ pub struct MetalConfig {
     pub job_timeout: Duration,
     /// The four job-choice heads, when the release carries them. `None` keeps letter decode.
     pub choice: Option<ServedChoices>,
+    /// Explicit byte cap on thread-local `DIGEST_SCRATCH` retention. `None` uses
+    /// [`crate::model::DEFAULT_DIGEST_SCRATCH_CAP_BYTES`].
+    pub digest_scratch_cap_bytes: Option<usize>,
+    /// Optional runtime LoRA adapter served without mutating base weights.
+    pub lora: Option<LoraConfig>,
 }
 
 /// The 52-byte host record for a device state.
@@ -170,21 +176,26 @@ impl QueryHead {
     }
 }
 
-/// Whether these queries may share one batch-2 forward.
+/// Whether these queries may share batched read-only forwards over one [`PrefixState`].
 ///
-/// The only admitted shape is exactly two [`DecodeMode::ReadOnly`] letter queries with the same
-/// row count. Write-back is excluded because `Model::run`'s `keep_state` is batch 1. A pointer
-/// head is excluded because it scores hidden states, not letter rows, and a batch would score
-/// letter rows for it. One query has nothing to batch. Three or more stay one decode each. Different
-/// row counts would score both passes with the first query's answer ids.
+/// Admits two or more [`DecodeMode::ReadOnly`] letter queries where at least two share a row
+/// count (so at least one group batches with `batch >= 2`; [`Worker::decode_batch`] groups by
+/// `(seq_len, rows)` and never pads). Write-back is excluded because `Model::run`'s `keep_state`
+/// is batch 1. Pointer heads are excluded because they score hidden states, not letter rows.
 fn batchable(mode: DecodeMode, queries: &[QueryHead]) -> bool {
-    matches!(
-        queries,
-        [a, b] if mode == DecodeMode::ReadOnly
-            && a.kind == QueryKind::Letters
-            && b.kind == QueryKind::Letters
-            && a.rows == b.rows
-    )
+    if mode != DecodeMode::ReadOnly
+        || queries.len() < 2
+        || !queries.iter().all(|q| q.kind == QueryKind::Letters)
+    {
+        return false;
+    }
+    // At least one pair must share the same row count to form a batch >= 2.
+    for (i, a) in queries.iter().enumerate() {
+        if queries[i + 1..].iter().any(|b| b.rows == a.rows) {
+            return true;
+        }
+    }
+    false
 }
 
 enum Job {
@@ -384,8 +395,8 @@ impl DecisionBackend for MetalBackend {
             });
         }
         let heads: Vec<QueryHead> = queries.iter().map(QueryHead::from_slot).collect();
-        // Write-back, a pointer head, one query, three or more, or two letter queries with
-        // different row counts stay on `decode_slot`. keep_state is batch 1.
+        // Write-back, a pointer head, one query, or queries with no shared row count stay on
+        // `decode_slot`. keep_state is batch 1.
         if !batchable(mode, &heads) {
             let mut out = Vec::with_capacity(queries.len());
             for query in queries {
@@ -471,6 +482,8 @@ struct Worker {
     entries: HashMap<u64, Entry>,
     /// prompt_digest -> the prefill entry for it (never written back to).
     prefills: HashMap<[u8; 32], u64>,
+    prefix_cache_hits: u64,
+    prefix_cache_misses: u64,
     next_id: u64,
     clock: u64,
     max_entries: usize,
@@ -495,11 +508,35 @@ impl Worker {
         let rt = tessl::GpuRuntime::new().map_err(MetalError::Gpu)?;
         rt.set_async_encode(true).map_err(MetalError::Gpu)?;
         let mut model = Model::load(&rt, snapshot)?;
+        if let Some(cap) = cfg.digest_scratch_cap_bytes {
+            model.set_digest_scratch_cap_bytes(cap);
+        }
         let tok = QwenTokenizer::load(&snapshot.join("tokenizer.json"))?;
         // A D17 changes every letter score, so a release whose D17 is unbound or unreadable does
         // not start (a span head is refused lazily instead: choice does not depend on it).
-        if let Some(delta) = crate::weights::open_answer_delta(snapshot, model.config().hidden)? {
+        let release_d17 = crate::weights::open_answer_delta(snapshot, model.config().hidden)?;
+        if let Some(delta) = release_d17 {
             model.set_answer_delta(delta, *tok.letter_ids())?;
+        }
+        if let Some(lora_cfg) = &cfg.lora {
+            let host = lora::load_host_adapter(
+                &lora_cfg.adapter_path,
+                model.config(),
+                model.weight_hash(),
+                &lora_cfg.pins,
+            )?;
+            let gpu_lora = lora::upload_adapter(&rt, &host)?;
+            model.set_lora(gpu_lora)?;
+            if let Some(adapter_d17) = host.d17 {
+                if model.has_answer_delta() {
+                    return Err(MetalError::Weights(
+                        "both the release d17.safetensors and the LoRA adapter carry d17.delta; \
+                         serve only one readout delta"
+                            .into(),
+                    ));
+                }
+                model.set_answer_delta(adapter_d17, *tok.letter_ids())?;
+            }
         }
         let span = crate::span::open(snapshot, model.config().hidden);
         Ok(Self {
@@ -509,6 +546,8 @@ impl Worker {
             choice: cfg.choice.clone(),
             entries: HashMap::new(),
             prefills: HashMap::new(),
+            prefix_cache_hits: 0,
+            prefix_cache_misses: 0,
             next_id: 1,
             clock: 0,
             max_entries: cfg.max_entries,
@@ -532,6 +571,8 @@ impl Worker {
             choice: Some(served),
             entries: HashMap::new(),
             prefills: HashMap::new(),
+            prefix_cache_hits: 0,
+            prefix_cache_misses: 0,
             next_id: 1,
             clock: 0,
             max_entries: 4,
@@ -569,6 +610,10 @@ impl Worker {
         if let Some(choice) = &self.choice {
             head.extend_from_slice(b"qd-metal.choice-heads.f32.v1\0");
             head.extend_from_slice(&choice.weight_digest());
+        }
+        if let Some(lora_sha) = tower.model.lora_adapter_digest() {
+            head.extend_from_slice(b"qd-metal.lora-adapter.v1\0");
+            head.extend_from_slice(&lora_sha);
         }
         let mut labels = b"qd-metal.label-set.v1\0ABCDEFGHIJKLMNOPZ\0".to_vec();
         labels.extend_from_slice(&letters);
@@ -736,6 +781,7 @@ impl Worker {
             && let Some(e) = self.entries.get_mut(&id)
             && &*e.prefix == prefix
         {
+            self.prefix_cache_hits += 1;
             e.last_used = now;
             let tokens = e.tokens as usize;
             let rec = self
@@ -748,6 +794,7 @@ impl Worker {
                 state: StateBuffer::from_bytes(rec.to_bytes()),
             });
         }
+        self.prefix_cache_misses += 1;
         if self.tower.is_none() {
             return self.prefill_stored(prefix, prompt_digest, now);
         }
@@ -1164,8 +1211,12 @@ impl Worker {
         ))
     }
 
-    /// Two read-only letter queries. Equal suffix lengths are one forward; anything else is two
-    /// single decodes. A length mismatch is not padded: padding would attend.
+    /// Two or more read-only letter queries over a shared [`PrefixState`].
+    ///
+    /// Queries are grouped by `(suffix_token_len, answer_rows)` so every group of equal length and
+    /// row count runs in one batched forward without padding (padding would attend). Single-member
+    /// groups still run over the same prefix state in batch 1, and the device state digest is
+    /// re-read once after all groups complete.
     fn decode_batch(
         &mut self,
         snapshot: StateSnapshot,
@@ -1177,24 +1228,14 @@ impl Worker {
         if self.choice.is_some() && queries.iter().any(|q| SLOTS.contains(&q.slot.as_str())) {
             return self.decode_each(snapshot, queries, mode);
         }
-        // Same predicate as `decode_slots`. A write-back, a pointer head, one query, three
-        // queries, or two letter queries with different row counts never reach `model.run` here.
+        // Same predicate as `decode_slots`. A write-back, a pointer head, one query, or queries
+        // with no shared row count never reach `model.run` here.
         if !batchable(mode, &heads) {
             return self.decode_each(snapshot, queries, mode);
         }
         let id = self
             .lookup(&snapshot.backend, &snapshot.state, &snapshot.prompt_digest)
             .map_err(decode_failed)?;
-        let answers = {
-            let tower = self
-                .tower
-                .as_ref()
-                .ok_or_else(|| decode_failed("this worker has no model"))?;
-            tower
-                .tok
-                .answer_ids(queries[0].rows)
-                .map_err(decode_failed)?
-        };
         let now = self.tick();
         let (state, prefix, prefix_ids) = {
             let e = self
@@ -1210,75 +1251,103 @@ impl Worker {
             )
         };
         let state = state.ok_or_else(|| decode_failed("this snapshot has no device state"))?;
-        // Both suffixes take the same continuation checks as `decode` (boundary merge, empty
+        // Every suffix takes the same continuation checks as `decode` (boundary merge, empty
         // suffix, token-count mismatch, max tokens) before any forward.
-        let (c0, c1) = {
+        let (conts, answers_by_rows) = {
             let tower = self
                 .tower
                 .as_ref()
                 .ok_or_else(|| decode_failed("this worker has no model"))?;
-            let (c0, _, _) = continuation_ids(
-                &tower.tok,
-                id,
-                state.tokens(),
-                &prefix,
-                &prefix_ids,
-                &queries[0].suffix,
-                &queries[0].slot,
-                self.max_tokens,
-            )?;
-            let (c1, _, _) = continuation_ids(
-                &tower.tok,
-                id,
-                state.tokens(),
-                &prefix,
-                &prefix_ids,
-                &queries[1].suffix,
-                &queries[1].slot,
-                self.max_tokens,
-            )?;
-            (c0, c1)
+            let mut conts: Vec<Vec<u32>> = Vec::with_capacity(queries.len());
+            let mut answers_by_rows: BTreeMap<usize, Vec<u32>> = BTreeMap::new();
+            for q in queries {
+                let (c, _, _) = continuation_ids(
+                    &tower.tok,
+                    id,
+                    state.tokens(),
+                    &prefix,
+                    &prefix_ids,
+                    &q.suffix,
+                    &q.slot,
+                    self.max_tokens,
+                )?;
+                if !answers_by_rows.contains_key(&q.rows) {
+                    let ans = tower.tok.answer_ids(q.rows).map_err(decode_failed)?;
+                    answers_by_rows.insert(q.rows, ans);
+                }
+                conts.push(c);
+            }
+            (conts, answers_by_rows)
         };
-        // Unequal lengths are two decodes. Nothing is padded: a pad token would attend.
-        // `continuation_ids` has already refused an empty suffix, so this is not that check.
-        let Some((ids, seq)) = equal_length_batch(&c0, &c1) else {
+
+        // Group query indices by `(seq_len, rows)` — no padding across unequal lengths.
+        let mut groups: BTreeMap<(usize, usize), Vec<usize>> = BTreeMap::new();
+        for (idx, (q, cont)) in queries.iter().zip(&conts).enumerate() {
+            groups.entry((cont.len(), q.rows)).or_default().push(idx);
+        }
+
+        // If every group is singleton (all distinct lengths), fall back to `decode_each`.
+        if groups.values().all(|g| g.len() < 2) {
             return self.decode_each(snapshot, queries, mode);
-        };
-        let Some(score_at) = batch_score_rows(seq) else {
-            return Err(decode_failed(format!(
-                "batched continuation of {seq} tokens has no in-range score row"
-            )));
-        };
-        let result = (|| -> Result<BatchedContinuationOutput> {
-            // Read-only: keep_state is batch 1, and `batchable` has already refused write-back.
+        }
+
+        let mut out_slots: Vec<Option<Logits>> = vec![None; queries.len()];
+        let digest = (|| -> Result<[u8; 32]> {
             let model = &mut self
                 .tower
                 .as_mut()
                 .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
                 .model;
-            let out = model.run(&ids, 2, seq, Some(&state), false, None)?;
-            let scores = model.score(&out, &score_at, &answers)?;
-            if scores.logits.len() != answers.len() * 2 {
-                return Err(MetalError::Gpu(format!(
-                    "batched decode returned {} logits, want {}",
-                    scores.logits.len(),
-                    answers.len() * 2
-                )));
-            }
-            let hidden = model.final_hidden(&out, &score_at)?;
             let hidden_dim = model.config().hidden;
-            if hidden.len() != hidden_dim * 2 {
-                return Err(MetalError::Gpu(format!(
-                    "batched decode returned {} hidden values, want {}",
-                    hidden.len(),
-                    hidden_dim * 2
-                )));
+            for ((_seq_len, rows), indices) in &groups {
+                let slices: Vec<&[u32]> = indices.iter().map(|&i| conts[i].as_slice()).collect();
+                let (ids, seq) = equal_length_batch_many(&slices).ok_or_else(|| {
+                    MetalError::Input("batched continuation group has invalid length".into())
+                })?;
+                let batch = u32::try_from(indices.len()).map_err(|_| {
+                    MetalError::Input(format!(
+                        "batched continuation count {} exceeds u32",
+                        indices.len()
+                    ))
+                })?;
+                let score_at = batch_score_rows_many(batch, seq).ok_or_else(|| {
+                    MetalError::Input(format!(
+                        "batched continuation of {batch} x {seq} tokens has no in-range score row"
+                    ))
+                })?;
+                let answers = &answers_by_rows[rows];
+                let out = model.run(&ids, batch, seq, Some(&state), false, None)?;
+                let scores = model.score(&out, &score_at, answers)?;
+                let expected_logits = answers.len() * indices.len();
+                if scores.logits.len() != expected_logits {
+                    return Err(MetalError::Gpu(format!(
+                        "batched decode returned {} logits, want {expected_logits}",
+                        scores.logits.len(),
+                    )));
+                }
+                let hidden = model.final_hidden(&out, &score_at)?;
+                let expected_hidden = hidden_dim * indices.len();
+                if hidden.len() != expected_hidden {
+                    return Err(MetalError::Gpu(format!(
+                        "batched decode returned {} hidden values, want {expected_hidden}",
+                        hidden.len(),
+                    )));
+                }
+                let n = answers.len();
+                for (pos, &orig_idx) in indices.iter().enumerate() {
+                    out_slots[orig_idx] = Some(Logits {
+                        kind: queries[orig_idx].kind,
+                        values: scores.logits[pos * n..(pos + 1) * n].to_vec(),
+                        final_hidden_row: Some(
+                            hidden[pos * hidden_dim..(pos + 1) * hidden_dim].to_vec(),
+                        ),
+                    });
+                }
             }
-            let digest = state.digest()?;
-            Ok((scores.logits, hidden, hidden_dim, digest))
+            state.digest()
         })();
-        let (values, hidden, hidden_dim, digest) = match result {
-            Ok(v) => v,
+        let digest = match digest {
+            Ok(d) => d,
             Err(e) => {
                 self.note(&e);
                 return Err(decode_failed(e));
@@ -1297,19 +1366,13 @@ impl Worker {
         };
         snapshot.token_count = e.tokens as usize;
         snapshot.state = StateBuffer::from_bytes(rec.to_bytes());
-        let n = answers.len();
-        let logits = vec![
-            Logits {
-                kind: queries[0].kind,
-                values: values[..n].to_vec(),
-                final_hidden_row: Some(hidden[..hidden_dim].to_vec()),
-            },
-            Logits {
-                kind: queries[1].kind,
-                values: values[n..].to_vec(),
-                final_hidden_row: Some(hidden[hidden_dim..].to_vec()),
-            },
-        ];
+        let logits: Vec<Logits> = out_slots
+            .into_iter()
+            .enumerate()
+            .map(|(i, slot)| {
+                slot.ok_or_else(|| decode_failed(format!("batched decode missed query {i}")))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
         Ok((logits, snapshot))
     }
 
@@ -1368,13 +1431,28 @@ fn refuse_prefill_handle(is_prefill: bool) -> std::result::Result<(), BackendErr
 /// `seq == 0`). A length that does not fit in `u32` is `None`, so the caller takes two decodes
 /// and each one still refuses before `model.run`.
 pub(crate) fn equal_length_batch(a: &[u32], b: &[u32]) -> Option<(Vec<u32>, u32)> {
-    let seq = shared_seq_len(a.len(), b.len())?;
-    let mut ids = Vec::with_capacity(a.len() * 2);
-    ids.extend_from_slice(a);
-    ids.extend_from_slice(b);
+    equal_length_batch_many(&[a, b])
+}
+
+/// Row-major ids for an N-row continuation when all rows have the same non-zero length.
+pub(crate) fn equal_length_batch_many(rows: &[&[u32]]) -> Option<(Vec<u32>, u32)> {
+    let first = *rows.first()?;
+    if first.is_empty() {
+        return None;
+    }
+    let seq = u32::try_from(first.len()).ok()?;
+    if rows.iter().any(|r| r.len() != first.len()) {
+        return None;
+    }
+    let total = first.len().checked_mul(rows.len())?;
+    let mut ids = Vec::with_capacity(total);
+    for r in rows {
+        ids.extend_from_slice(r);
+    }
     Some((ids, seq))
 }
 
+#[cfg(test)]
 fn shared_seq_len(a: usize, b: usize) -> Option<u32> {
     if a == 0 || a != b {
         return None;
@@ -1391,6 +1469,19 @@ pub(crate) fn batch_score_rows(seq: u32) -> Option<[u32; 2]> {
     let first = seq.checked_sub(1)?;
     let second = seq.checked_mul(2)?.checked_sub(1)?;
     Some([first, second])
+}
+
+/// Last-token rows of a `batch`-row forward of length `seq`: `seq - 1, 2*seq - 1, ..., batch*seq - 1`.
+pub(crate) fn batch_score_rows_many(batch: u32, seq: u32) -> Option<Vec<u32>> {
+    if batch == 0 || seq == 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(batch as usize);
+    for b in 1..=batch {
+        let end = seq.checked_mul(b)?.checked_sub(1)?;
+        out.push(end);
+    }
+    Some(out)
 }
 
 /// The 8 arguments are the call's whole input (the entry's id and state length are only there
@@ -1450,8 +1541,6 @@ pub(crate) fn continuation_ids(
 /// One continuation's letter logits, final hidden row, kept prefix state (write-back only) and
 /// state digest.
 type ContinuationOutput = (Vec<f32>, Vec<f32>, Option<PrefixState>, [u8; 32]);
-/// One batched continuation's letter logits, final hidden row, score row and state digest.
-type BatchedContinuationOutput = (Vec<f32>, Vec<f32>, usize, [u8; 32]);
 
 #[cfg(test)]
 pub(crate) fn start_choice_host(served: ServedChoices, posting: Vec<f32>) -> Result<MetalBackend> {
@@ -1678,15 +1767,26 @@ mod tests {
     /// write-back needs `keep_state`, which is batch 1; a pointer head would be scored as letters;
     /// a different row count would score both passes with one answer-id list.
     #[test]
-    fn the_batch_path_is_only_two_readonly_letter_queries_of_equal_rows() {
+    fn the_batch_path_admits_two_or_more_readonly_letter_queries_with_shared_rows() {
         let pair = [letters(5), letters(5)];
         assert!(
             batchable(DecodeMode::ReadOnly, &pair),
             "the product choice path is this shape"
         );
         assert!(
+            batchable(DecodeMode::ReadOnly, &[letters(5), letters(5), letters(5)]),
+            "three equal-row letter queries must batch"
+        );
+        assert!(
+            batchable(
+                DecodeMode::ReadOnly,
+                &[letters(5), letters(5), letters(6), letters(6)]
+            ),
+            "multi-slot letter queries with shared row-count groups must batch"
+        );
+        assert!(
             !batchable(DecodeMode::WriteBack, &pair),
-            "write-back must not take the batch-2 path"
+            "write-back must not take the batch path"
         );
         assert!(
             !batchable(DecodeMode::ReadOnly, &[letters(5)]),
@@ -1694,12 +1794,8 @@ mod tests {
         );
         assert!(!batchable(DecodeMode::ReadOnly, &[]), "no queries must not");
         assert!(
-            !batchable(DecodeMode::ReadOnly, &[letters(5), letters(5), letters(5)]),
-            "three queries must not"
-        );
-        assert!(
             !batchable(DecodeMode::ReadOnly, &[letters(5), letters(6)]),
-            "different row counts must not"
+            "two queries with different row counts have no pair to batch"
         );
         assert!(
             !batchable(DecodeMode::ReadOnly, &[letters(6), letters(5)]),
@@ -1731,6 +1827,13 @@ mod tests {
             !batchable(DecodeMode::WriteBack, &pointers),
             "write-back of pointer heads must not"
         );
+        assert_eq!(
+            batch_score_rows_many(4, 3),
+            Some(vec![2, 5, 8, 11]),
+            "4-way batch score rows"
+        );
+        assert_eq!(batch_score_rows_many(0, 3), None);
+        assert_eq!(batch_score_rows_many(4, 0), None);
     }
 
     #[test]

@@ -159,21 +159,24 @@ fn request(context: &[u8], slots: Value, route: &str) -> Value {
 
 const SAMPLE_CONTEXT: &[u8] = b"fn add(a: i32, b: i32) -> i32 {\n    todo!()\n}\n";
 
-/// [`SAMPLE_CONTEXT`] with ` // 6` on its first line, for the fixtures that show answered slots.
+/// [`SAMPLE_CONTEXT`] with ` // 63` on its first line, for the fixtures that show answered slots.
 ///
 /// The reference backend's answers are a function of the rendered prompt's bytes
-/// (`reference.rs`'s prefill seeds from the prefix digest), so prompt format 2 re-rolled every
-/// answer fixture, and over [`SAMPLE_CONTEXT`] all of them abstained. `6` is the first suffix that
-/// shows the format-1 corpus's shapes again -- verdict and severity answered, evidence abstained
-/// in the three-slot example, severity answered alone -- found by the deterministic search in
-/// `AUDIT/v5-fmt-2026-10-02/fixture_search.py` (its output beside it). The question is unchanged:
+/// (`reference.rs`'s prefill seeds from the prefix digest), so prompt format 3 re-rolled every
+/// answer fixture. `63` is the first suffix that shows the corpus's shapes again -- verdict and
+/// severity answered, evidence abstained in the three-slot example, severity answered alone --
+/// found by `AUDIT/v5-fmt-2026-10-02/fixture_search.py`. The question is unchanged:
 /// `docs/schema-api.md` quotes it. `tests::every_answer_fixture_shows_its_intended_shape` is what
 /// fails if a later render change re-rolls these again.
-const ANSWERED_SAMPLE_CONTEXT: &[u8] = b"fn add(a: i32, b: i32) -> i32 { // 6\n    todo!()\n}\n";
+const ANSWERED_SAMPLE_CONTEXT: &[u8] = b"fn add(a: i32, b: i32) -> i32 { // 63\n    todo!()\n}\n";
 
-/// The span fixture's four-line context, ` 2` on its first line: the first suffix under which the
-/// `span` slot answers under prompt format 2 (same search, same record).
-const SPAN_CONTEXT: &[u8] = b"alpha 2\nbeta\ngamma\ndelta\n";
+/// The span fixture's four-line context, ` 1` on its first line: the first suffix under which the
+/// `span` slot answers under prompt format 3 (same search, same record).
+const SPAN_CONTEXT: &[u8] = b"alpha 1\nbeta\ngamma\ndelta\n";
+
+/// [`SAMPLE_CONTEXT`] with ` // 1` on its first line: the first suffix under which
+/// `answer-max-options` keeps its abstained shape under prompt format 3.
+const MAX_OPTIONS_CONTEXT: &[u8] = b"fn add(a: i32, b: i32) -> i32 { // 1\n    todo!()\n}\n";
 
 /// A head bound to the reference backend's backbone, with rows for `verdict`.
 fn registered_registry() -> HeadRegistry {
@@ -294,7 +297,7 @@ fn answer_fixtures() -> Result<Vec<WireFixture>, String> {
         "A `choice` slot at the documented maximum of 16 named options, which reads a 17-row head \
          slice: 16 option rows plus the reserved noul row last.",
         request(
-            SAMPLE_CONTEXT,
+            MAX_OPTIONS_CONTEXT,
             json!([{"name": "verdict", "type": "choice", "options": [
                 "o01", "o02", "o03", "o04", "o05", "o06", "o07", "o08",
                 "o09", "o10", "o11", "o12", "o13", "o14", "o15", "o16"

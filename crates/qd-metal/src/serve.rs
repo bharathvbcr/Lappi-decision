@@ -42,6 +42,7 @@ use qd_runtime::window::Window;
 
 use crate::backend::{MetalBackend, MetalConfig};
 use crate::choice::ServedChoices;
+use crate::lora::LoraConfig;
 
 /// Starts a backend that loaded from a release directory.
 pub type BackendStarter =
@@ -86,6 +87,7 @@ pub struct MetalBounds {
     pub max_entries: usize,
     pub max_tokens: usize,
     pub job_timeout: Duration,
+    pub digest_scratch_cap_bytes: Option<usize>,
 }
 
 /// The [`MetalConfig`] for `release`: its directory is the snapshot the loader reads
@@ -95,6 +97,7 @@ pub fn metal_config(
     release: &Release,
     bounds: MetalBounds,
     choice: Option<ServedChoices>,
+    lora: Option<LoraConfig>,
 ) -> MetalConfig {
     MetalConfig {
         snapshot: Some(release.dir().to_path_buf()),
@@ -104,22 +107,27 @@ pub fn metal_config(
         max_tokens: bounds.max_tokens,
         job_timeout: bounds.job_timeout,
         choice,
+        digest_scratch_cap_bytes: bounds.digest_scratch_cap_bytes,
+        lora,
     }
 }
 
 /// Start [`MetalBackend`] over the release. A load failure is `unavailable`, naming the release:
 /// the model was never asked.
-pub fn metal_starter(bounds: MetalBounds, choice: Option<ServedChoices>) -> BackendStarter {
+pub fn metal_starter(
+    bounds: MetalBounds,
+    choice: Option<ServedChoices>,
+    lora: Option<LoraConfig>,
+) -> BackendStarter {
     Arc::new(move |release: &Release| {
         let backend =
-            MetalBackend::start(metal_config(release, bounds, choice.clone())).map_err(|e| {
-                BackendError::Unavailable {
+            MetalBackend::start(metal_config(release, bounds, choice.clone(), lora.clone()))
+                .map_err(|e| BackendError::Unavailable {
                     detail: format!(
                         "the qd-metal backend did not start over release {}: {e}",
                         release.dir().display()
                     ),
-                }
-            })?;
+                })?;
         Ok(Arc::new(backend) as Arc<dyn DecisionBackend>)
     })
 }

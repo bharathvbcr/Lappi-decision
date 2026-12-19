@@ -265,6 +265,8 @@ fn gpu_backend_readonly_decode_leaves_the_runtime_hash_unchanged() {
         max_tokens: 16_384,
         job_timeout: Duration::from_secs(300),
         choice: None,
+        digest_scratch_cap_bytes: None,
+        lora: None,
     })
     .expect("backend");
     let handle = backend.prefill(PREFIX).unwrap();
@@ -666,6 +668,8 @@ fn gpu_product_path_host_cost_vs_model() {
         max_tokens: 16_384,
         job_timeout: Duration::from_secs(300),
         choice: None,
+        digest_scratch_cap_bytes: None,
+        lora: None,
     })
     .expect("backend");
     let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<u32>>();

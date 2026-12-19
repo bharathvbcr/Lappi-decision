@@ -62,7 +62,7 @@ fn release(edit: impl FnOnce(&mut Value)) -> Dir {
             "tokenizer_hash": "b".repeat(64),
             "config_sha256": sha(config),
             "calibration_hash": table.hash(),
-            "prompt_format": 2,
+            "prompt_format": 3,
         },
         "files": {
             "config.json": {"sha256": sha(config)},
@@ -145,11 +145,11 @@ fn a_v2_release_that_states_no_prompt_format_is_refused() {
 /// format), so it is refused rather than served format-2 prompts it never saw.
 #[test]
 fn a_v2_release_of_another_prompt_format_is_refused_naming_both() {
-    for other in [1u64, 3] {
+    for other in [1u64, 2, 4] {
         let dir = release(|m| m["expected_identity"]["prompt_format"] = json!(other));
         let err = refused(&dir.0, "prompt_format", &["prompt_format"]);
         assert!(
-            err.detail.contains(&format!("prompt_format {other}")) && err.detail.contains('2'),
+            err.detail.contains(&format!("prompt_format {other}")) && err.detail.contains('3'),
             "the refusal names the release's format and the runtime's: {err}"
         );
     }

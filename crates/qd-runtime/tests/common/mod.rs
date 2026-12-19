@@ -238,6 +238,10 @@ impl DecisionBackend for Wrapped {
                 }
                 Ok(logits)
             }
+            Behaviour::SlowForTask { delay } if query.suffix.contains("slow-task") => {
+                std::thread::sleep(*delay);
+                self.inner.decode_slot(snapshot, query, mode)
+            }
             _ => self.inner.decode_slot(snapshot, query, mode),
         }
     }
