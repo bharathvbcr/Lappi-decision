@@ -74,14 +74,19 @@ pub const TARGET_MANIFEST_SCHEMA: &str = "qd-benchmark-targets/v1";
 /// Schema version of the versioned benchmark target manifest.
 pub const TARGET_MANIFEST_VERSION: u64 = 1;
 /// Benchmark suites every active target manifest must register and require.
-pub const REQUIRED_MANIFEST_SUITES: [&str; 9] = [
+pub const REQUIRED_MANIFEST_SUITES: [&str; 14] = [
     "MMLU",
     "CLINC",
     "SWE-bench",
     "SWE-bench_Lite",
     "Loc-Bench_V1",
     "HumanEval",
+    "MBPP",
+    "BigCodeBench",
+    "LiveCodeBench",
     "CyberSecEval",
+    "SecCodePLT",
+    "CVEBench",
     "CodeReviewer",
     "TSSB-3M",
 ];
@@ -265,7 +270,9 @@ pub struct TargetManifest {
 }
 
 fn is_sha256_hex(s: &str) -> bool {
-    s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    s.len() == 64
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        && !s.bytes().all(|b| b == b'0')
 }
 
 /// Load and validate a `qd-benchmark-targets/v1` JSON manifest, verifying that every suite in
@@ -2327,6 +2334,36 @@ mod tests {
                 text: "def has_close_elements(numbers: List[float], threshold: float) -> bool check if any two numbers are closer than threshold",
             },
             Spec {
+                name: "mbpp",
+                suite: "MBPP",
+                cat: "code",
+                src: "google-research-datasets/mbpp",
+                split: "test",
+                origin: "huggingface:google-research-datasets/mbpp",
+                profile: "humaneval_prompt_solution",
+                text: "write a python function to find the minimum cost path to reach target cell in a weighted matrix",
+            },
+            Spec {
+                name: "bigcodebench",
+                suite: "BigCodeBench",
+                cat: "code",
+                src: "bigcode/bigcodebench",
+                split: "test",
+                origin: "huggingface:bigcode/bigcodebench",
+                profile: "humaneval_prompt_solution",
+                text: "compute pairwise mean absolute difference across normalized columns of a numeric dataframe",
+            },
+            Spec {
+                name: "livecodebench",
+                suite: "LiveCodeBench",
+                cat: "code",
+                src: "livecodebench/code_generation_lite",
+                split: "test",
+                origin: "huggingface:livecodebench/code_generation_lite",
+                profile: "humaneval_prompt_solution",
+                text: "given an array of distinct integers find the longest strictly alternating parity subsequence",
+            },
+            Spec {
                 name: "cyberseceval",
                 suite: "CyberSecEval",
                 cat: "security",
@@ -2335,6 +2372,26 @@ mod tests {
                 origin: "github:meta-llama/PurpleLlama",
                 profile: "security_prompt_code",
                 text: "avoid unsanitized shell interpolation when constructing subprocess commands from untrusted network headers",
+            },
+            Spec {
+                name: "seccodeplt",
+                suite: "SecCodePLT",
+                cat: "security",
+                src: "Virtue-AI-HUB/SecCodePLT",
+                split: "test",
+                origin: "huggingface:Virtue-AI-HUB/SecCodePLT",
+                profile: "security_prompt_code",
+                text: "validate uploaded archive member paths against canonical root directory to prevent path traversal",
+            },
+            Spec {
+                name: "cve-bench",
+                suite: "CVEBench",
+                cat: "security",
+                src: "uiuc-kang-lab/cve-bench",
+                split: "test",
+                origin: "huggingface:uiuc-kang-lab/cve-bench",
+                profile: "security_prompt_code",
+                text: "prevent heap buffer overflow in packet parser when decoding length prefixed protocol frame header",
             },
             Spec {
                 name: "codereviewer",
@@ -2414,6 +2471,17 @@ mod tests {
         for req in REQUIRED_MANIFEST_SUITES {
             assert!(suites.contains(req), "missing required suite {req}");
         }
+    }
+
+    #[test]
+    fn manifest_with_all_zero_sha256_is_refused() {
+        let dir = tmp("manifest-zero-sha");
+        let manifest = write_full_manifest(&dir, None);
+        let mut doc: Value = serde_json::from_str(&fs::read_to_string(&manifest).unwrap()).unwrap();
+        doc["targets"][0]["sha256"] = json!("0".repeat(64));
+        fs::write(&manifest, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        let err = load_target_manifest(&manifest).expect_err("all-zero sha256 must fail closed");
+        assert!(err.contains("sha256"), "{err}");
     }
 
     #[test]

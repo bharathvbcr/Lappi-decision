@@ -17,6 +17,18 @@ pub const NORMALIZATION_MODE_LEXICAL: &str = "lexical_fallback_v1";
 /// Pipeline-level normalization mode recorded in `attestation.json`.
 pub const NORMALIZATION_PIPELINE_MODE: &str = "ast_with_lexical_fallback_v1";
 
+/// Training row family prefixes routed through AST canonicalization (matching `qd-prep`).
+pub const COVERED_CODE_FAMILIES: [&str; 4] = ["code.*", "pr.*", "swe.*", "security.*"];
+
+/// Whether `family` is a code-bearing family (`code.*`, `pr.*`, `swe.*`, or `security.*`)
+/// that should be routed through AST canonicalization with lexical fallback.
+pub fn is_ast_normalized_family(family: &str) -> bool {
+    family.starts_with("code.")
+        || family.starts_with("pr.")
+        || family.starts_with("swe.")
+        || family.starts_with("security.")
+}
+
 /// Maximum source size in bytes accepted for AST parsing before falling back to lexical mode.
 pub const MAX_AST_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum AST walk depth to prevent pathological nesting.
@@ -745,5 +757,19 @@ end
         assert_eq!(v.get("python"), Some(&"0.23"));
         assert_eq!(v.get("typescript"), Some(&"0.23"));
         assert_eq!(v.get("swift"), Some(&"0.7"));
+    }
+
+    #[test]
+    fn covered_code_families_include_code_pr_swe_and_security() {
+        assert!(is_ast_normalized_family("code.defect_class"));
+        assert!(is_ast_normalized_family("pr.review"));
+        assert!(is_ast_normalized_family("swe.patch"));
+        assert!(is_ast_normalized_family("security.vuln"));
+        assert!(!is_ast_normalized_family("intent.domain"));
+        assert!(!is_ast_normalized_family("knowledge.multiple_choice"));
+        assert_eq!(
+            COVERED_CODE_FAMILIES,
+            ["code.*", "pr.*", "swe.*", "security.*"]
+        );
     }
 }

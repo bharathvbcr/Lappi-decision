@@ -35,7 +35,12 @@ from .licences import (
     classify,
     private_only_reason,
 )
-from .target_manifest import DEFAULT_TARGET_MANIFEST, REQUIRED_BENCHMARK_SUITES
+from .target_manifest import (
+    DEFAULT_TARGET_MANIFEST,
+    REQUIRED_BENCHMARK_SUITES,
+    TargetManifest,
+    load_target_manifest,
+)
 
 __all__ = [
     "ALL_SOURCE_DOMAINS",
@@ -45,6 +50,9 @@ __all__ = [
     "AUDIT_DOMAINS",
     "AUDIT_PROFILE",
     "AUDIT_TASK_FAMILIES",
+    "BENCHMARK_TARGET_MANIFEST",
+    "BENCHMARK_TARGET_NAMES",
+    "BENCHMARK_TARGET_NAME_FOR_SPLIT",
     "BENCHMARK_TARGET_PREFIX",
     "BENCHMARK_TARGET_SHA256_PINS",
     "BENCHMARK_TARGET_SPLITS",
@@ -70,6 +78,7 @@ __all__ = [
     "TaskFamily",
     "admitted_sources",
     "admitted_task_families",
+    "benchmark_target_name",
     "refusal_report",
     "source_by_id",
     "task_family_by_id",
@@ -98,44 +107,86 @@ PINNED_SPLIT_KEY: Final[str] = "pinned_split"
 #: target of the in-corpus scan instead (``tools/containment_scan.py``, v6 by default,
 #: target sets ``<prefix>-<split>`` below). A v5 build ignores this table: v5 pins MMLU test and
 #: dev to train and splits CLINC test by intent, and v5 rebuilds must re-derive v5's rows.
-#: General NLP benchmark splits excluded from v6 training rows and enforced as targets.
-GENERAL_BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
-    "cais/mmlu": ("dev", "test"),
-    "clinc/clinc_oos": ("test",),
-}
-#: Code-generation and security benchmark suites enforced as decontamination targets in v6 scans.
-CODE_SEC_BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
-    "openai/openai_humaneval": ("test",),
-    "google-research-datasets/mbpp": ("test",),
-    "bigcode/bigcodebench": ("test",),
-    "livecodebench/code_generation_lite": ("test",),
-    "meta-llama/CyberSecEval": ("test",),
-    "Virtue-AI-HUB/SecCodePLT": ("test",),
-    "uiuc-kang-lab/cve-bench": ("test",),
-}
-BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
-    **GENERAL_BENCHMARK_TARGET_SPLITS,
-    **CODE_SEC_BENCHMARK_TARGET_SPLITS,
-}
-#: The target-set name prefix of each source in :data:`BENCHMARK_TARGET_SPLITS`.
-BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {
-    "cais/mmlu": "mmlu",
-    "clinc/clinc_oos": "clinc",
-    "openai/openai_humaneval": "humaneval",
-    "google-research-datasets/mbpp": "mbpp",
-    "bigcode/bigcodebench": "bigcodebench",
-    "livecodebench/code_generation_lite": "livecodebench",
-    "meta-llama/CyberSecEval": "cyberseceval",
-    "Virtue-AI-HUB/SecCodePLT": "seccodeplt",
-    "uiuc-kang-lab/cve-bench": "cvebench",
-}
-#: Optional pinned SHA-256 digests per ``(dataset, split)`` verified in addition to the fetch
-#: record's ``jsonl_sha256`` when non-empty.
-BENCHMARK_TARGET_SHA256_PINS: Final[dict[tuple[str, str], str]] = {
-    (dataset, split): ""
-    for dataset, splits in BENCHMARK_TARGET_SPLITS.items()
-    for split in splits
-}
+#: Canonical versioned benchmark target manifest (``data/targets/benchmark-targets-v1.json``).
+#: Every Python benchmark target registry below is derived from this single source of truth so
+#: Rust (``crates/qd-preflight/src/train_data.rs``) and Python can never drift on suite names or
+#: SHA-256 pins.
+BENCHMARK_TARGET_MANIFEST: Final[TargetManifest] = load_target_manifest(
+    DEFAULT_TARGET_MANIFEST, require_all_suites=True
+)
+#: Ordered canonical target names from :data:`BENCHMARK_TARGET_MANIFEST`.
+BENCHMARK_TARGET_NAMES: Final[tuple[str, ...]] = tuple(
+    entry.name for entry in BENCHMARK_TARGET_MANIFEST.targets
+)
+
+
+def _derive_manifest_registries(
+    manifest: TargetManifest,
+) -> tuple[
+    dict[str, tuple[str, ...]],
+    dict[str, tuple[str, ...]],
+    dict[str, tuple[str, ...]],
+    dict[str, str],
+    dict[tuple[str, str], str],
+    dict[str, str],
+]:
+    general_splits: dict[str, list[str]] = {}
+    code_sec_splits: dict[str, list[str]] = {}
+    all_splits: dict[str, list[str]] = {}
+    prefixes: dict[str, str] = {}
+    name_for_split: dict[tuple[str, str], str] = {}
+    sha_pins: dict[str, str] = {}
+
+    for entry in manifest.targets:
+        splits = tuple(s.strip() for s in entry.split.split(",") if s.strip())
+        target_bucket = general_splits if entry.category == "general" else code_sec_splits
+        for bucket in (target_bucket, all_splits):
+            existing = bucket.setdefault(entry.source_id, [])
+            for sp in splits:
+                if sp not in existing:
+                    existing.append(sp)
+        for sp in splits:
+            name_for_split[(entry.source_id, sp)] = entry.name
+        if entry.source_id not in prefixes:
+            if (
+                entry.category == "general"
+                and len(splits) == 1
+                and entry.name.endswith(f"-{splits[0]}")
+            ):
+                prefixes[entry.source_id] = entry.name[: -(len(splits[0]) + 1)]
+            else:
+                prefixes[entry.source_id] = entry.name
+        sha_pins[entry.name] = entry.sha256
+
+    return (
+        {k: tuple(v) for k, v in general_splits.items()},
+        {k: tuple(v) for k, v in code_sec_splits.items()},
+        {k: tuple(v) for k, v in all_splits.items()},
+        prefixes,
+        name_for_split,
+        sha_pins,
+    )
+
+
+(
+    GENERAL_BENCHMARK_TARGET_SPLITS,
+    CODE_SEC_BENCHMARK_TARGET_SPLITS,
+    BENCHMARK_TARGET_SPLITS,
+    BENCHMARK_TARGET_PREFIX,
+    BENCHMARK_TARGET_NAME_FOR_SPLIT,
+    BENCHMARK_TARGET_SHA256_PINS,
+) = _derive_manifest_registries(BENCHMARK_TARGET_MANIFEST)
+
+
+def benchmark_target_name(source_id: str, split: str) -> str:
+    """Resolve ``(source_id, split)`` to its canonical target name from the manifest."""
+    try:
+        return BENCHMARK_TARGET_NAME_FOR_SPLIT[(source_id, split)]
+    except KeyError as exc:
+        raise KeyError(
+            f"unknown benchmark target ({source_id!r}, {split!r}); not in "
+            f"{DEFAULT_TARGET_MANIFEST}"
+        ) from exc
 
 #: The human's own repositories under ``/Users/bharath/Code`` (a remote naming github owner
 #: ``bharathvbcr``), the source of v5's own-prose noul rows. Rows from it are

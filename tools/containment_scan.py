@@ -132,6 +132,73 @@ _TARGET_NAME_CHARS: Final[frozenset[str]] = frozenset(
 MAX_TARGET_LINE_BYTES: Final[int] = 8 << 20
 
 
+#: Training row family prefixes routed through lexical and AST code normalization
+#: (matching ``crates/qd-prep/src/containment.rs::is_code_family`` and ``crates/qd-ast-norm``).
+CODE_FAMILY_PREFIXES: Final[tuple[str, ...]] = ("code.", "pr.", "swe.", "security.")
+
+
+def is_code_family(family: str) -> bool:
+    """Whether ``family`` is code-bearing (``code.*``, ``pr.*``, ``swe.*``, ``security.*``)."""
+    return family.startswith(CODE_FAMILY_PREFIXES)
+
+
+def ast_canonicalize_sets(
+    sets: Sequence[ScanSet],
+    *,
+    ast_norm_bin: Path,
+    default_lang: str | None = None,
+) -> list[ScanSet]:
+    """Canonicalize code-bearing rows (``code.*``, ``pr.*``, ``swe.*``, ``security.*``) and
+    external target rows through ``qd-ast-norm normalize`` so variable-renamed clones match
+    benchmark targets in pure-Rust ``qd-prep containment``."""
+    payload_lines: list[str] = []
+    targets_map: list[tuple[int, int]] = []
+    for set_idx, s in enumerate(sets):
+        is_target_set = s.name.startswith(TARGET_PREFIX)
+        for row_idx, (key, _identity, family, text) in enumerate(s.rows):
+            if is_target_set or is_code_family(family):
+                rec: dict[str, object] = {"id": f"{set_idx}:{row_idx}:{key}", "text": text}
+                if not is_target_set:
+                    rec["family"] = family
+                if default_lang is not None:
+                    rec["lang"] = default_lang
+                payload_lines.append(json.dumps(rec, ensure_ascii=False))
+                targets_map.append((set_idx, row_idx))
+    if not payload_lines:
+        return list(sets)
+
+    cmd = [str(ast_norm_bin), "normalize"]
+    if default_lang is not None:
+        cmd += ["--lang", default_lang]
+    done = subprocess.run(
+        cmd,
+        input="\n".join(payload_lines) + "\n",
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise SystemExit(
+            f"{ast_norm_bin} normalize exited {done.returncode}: {done.stderr.strip()[-2000:]}"
+        )
+    out_lines = [line for line in done.stdout.splitlines() if line.strip()]
+    if len(out_lines) != len(targets_map):
+        raise SystemExit(
+            f"{ast_norm_bin} normalize returned {len(out_lines)} rows, expected {len(targets_map)}"
+        )
+
+    updated: list[list[tuple[str, str, str, str]]] = [list(s.rows) for s in sets]
+    for (set_idx, row_idx), line in zip(targets_map, out_lines, strict=True):
+        norm = json.loads(line)
+        key, identity, family, _old_text = updated[set_idx][row_idx]
+        updated[set_idx][row_idx] = (key, identity, family, str(norm["text"]))
+
+    return [
+        ScanSet(name=s.name, rows=tuple(rows), unrenderable=s.unrenderable)
+        for s, rows in zip(sets, updated, strict=True)
+    ]
+
+
 @dataclass(frozen=True)
 class ScanSet:
     """One named set: ``(key, identity_key, family_id, text)`` per rendered slot."""
@@ -289,9 +356,9 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
     from qd_data.defect_class import sha256_file
     from qd_data.loaders import parse_mmlu
     from qd_data.sources import (
-        BENCHMARK_TARGET_PREFIX,
-        BENCHMARK_TARGET_SHA256_PINS,
+        BENCHMARK_TARGET_NAMES,
         BENCHMARK_TARGET_SPLITS,
+        benchmark_target_name,
     )
 
     _raw, entries = fetch_record_entries(
@@ -299,13 +366,20 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
         allowed_datasets=frozenset(GENERAL_DATASETS) | frozenset(BENCHMARK_TARGET_SPLITS),
     )
     root = record.parent.resolve()
-    out: list[TargetSet] = []
+    by_name: dict[str, list[tuple[str, str]]] = {}
+    sha_by_name: dict[str, list[str]] = {}
+    sources_by_name: dict[str, list[str]] = {}
+    fallback_by_name: dict[str, int] = {}
+    seen_split: set[tuple[str, str]] = set()
     for entry in entries:
         dataset = str(entry["dataset"])
         path = Path(str(entry["jsonl"])).resolve()
         split_name = path.stem
         if split_name not in BENCHMARK_TARGET_SPLITS.get(dataset, ()):
             continue
+        if (dataset, split_name) in seen_split:
+            raise SystemExit(f"{record}: target {(dataset, split_name)} named twice")
+        seen_split.add((dataset, split_name))
         if not path.is_relative_to(root):
             raise SystemExit(f"{record}: {path} is outside the cache root {root}")
         if not path.is_file():
@@ -314,13 +388,7 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
         if found != entry["jsonl_sha256"]:
             raise SystemExit(f"{path}: sha256 {found} but the fetch record says "
                              f"{entry['jsonl_sha256']}; the cache is not the approved download")
-        pinned = BENCHMARK_TARGET_SHA256_PINS.get((dataset, split_name), "")
-        if pinned and found != pinned:
-            raise SystemExit(
-                f"{path}: sha256 {found} does not match pinned digest {pinned} for "
-                f"{dataset} {split_name}"
-            )
-        name = f"{BENCHMARK_TARGET_PREFIX[dataset]}-{split_name}"
+        name = benchmark_target_name(dataset, split_name)
         texts: list[str] = []
         fallback = 0
         with path.open("r", encoding="utf-8") as fh:
@@ -343,14 +411,27 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
                     texts.append(_code_security_target_text(obj, dataset, path, i + 1))
         if len(texts) != int(entry["rows"]):
             raise SystemExit(f"{path}: {len(texts)} rows but the fetch record says {entry['rows']}")
-        if any(t.name == name for t in out):
-            raise SystemExit(f"{record}: target {name} named twice")
+        by_name.setdefault(name, []).extend((f"{split_name}-{i}", t) for i, t in enumerate(texts))
+        sha_by_name.setdefault(name, []).append(found)
+        sources_by_name.setdefault(name, []).append(f"{dataset} {split_name} ({path})")
+        fallback_by_name[name] = fallback_by_name.get(name, 0) + fallback
+
+    out: list[TargetSet] = []
+    for name, rows in by_name.items():
+        shas = sha_by_name[name]
+        combined_sha = (
+            shas[0]
+            if len(shas) == 1
+            else hashlib.sha256("\n".join(sorted(shas)).encode("utf-8")).hexdigest()
+        )
         out.append(TargetSet(
-            name=name, rows=tuple((f"{split_name}-{i}", t) for i, t in enumerate(texts)),
-            sha256=found, source=f"{dataset} {split_name} ({path})", raw_fallback=fallback,
+            name=name,
+            rows=tuple(rows),
+            sha256=combined_sha,
+            source="; ".join(sources_by_name[name]),
+            raw_fallback=fallback_by_name[name],
         ))
-    want = sorted(f"{BENCHMARK_TARGET_PREFIX[d]}-{s}" for d, ss in BENCHMARK_TARGET_SPLITS.items()
-                  for s in ss)
+    want = sorted(BENCHMARK_TARGET_NAMES)
     if sorted(t.name for t in out) != want:
         missing = sorted(set(want) - {t.name for t in out})
         raise SystemExit(
@@ -631,11 +712,12 @@ def _str(fh: BinaryIO, value: str, what: str) -> int:
 
 def ast_normalization_block(targets: Sequence[TargetSet] = ()) -> dict[str, object]:
     """The attestation's ``ast_normalization`` metadata: pinned tree-sitter grammar versions,
-    normalization mode, and enforced benchmark target sets."""
+    normalization mode, covered code-bearing families, and enforced benchmark target sets."""
     enforced = sorted({t.name for t in targets}) if targets else list(REQUIRED_ENFORCED_BENCHMARKS)
     return {
         "mode": AST_NORMALIZATION_MODE,
         "grammar_versions": dict(AST_GRAMMAR_VERSIONS),
+        "covered_families": [f"{p}*" for p in CODE_FAMILY_PREFIXES],
         "enforced_benchmarks": enforced,
     }
 
