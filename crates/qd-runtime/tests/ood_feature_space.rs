@@ -107,6 +107,7 @@ fn base_table() -> CalibrationTable {
             temperature: 1.0,
             conformal_quantile: 0.1,
             noul_margin: 0.05,
+            ..Default::default()
         },
     )
 }

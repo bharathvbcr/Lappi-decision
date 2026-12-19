@@ -216,6 +216,35 @@ enum Command {
     /// The door-format training manifest for a registration-1 pre-pass
     /// (`qd_prep::window_manifest`), which `shards` binds by row id and content.
     ShardsManifest(ShardsManifestIo),
+    /// Pre-registered Zenodo TSSB-3M natural-bug held-out builder (`qd_prep::tssb3m`).
+    #[command(name = "tssb-3m")]
+    Tssb3m(Tssb3mIo),
+}
+
+/// `qd-prep tssb-3m`'s inputs.
+#[derive(clap::Args, Debug)]
+struct Tssb3mIo {
+    /// Path to `tssb_data_3M.zip`, a directory of `.jsonl`/`.jsonl.gz` files, or a single file.
+    #[arg(long)]
+    input: PathBuf,
+    /// `csn_licences.py`-style licence cache JSON.
+    #[arg(long)]
+    licence_cache: PathBuf,
+    /// Train repository list file(s) for step-4 repo decontamination; repeatable.
+    #[arg(long = "train-repos")]
+    train_repos: Vec<PathBuf>,
+    /// Train text JSONL file(s) for step-4 word 8-gram decontamination; repeatable.
+    #[arg(long = "train-texts")]
+    train_texts: Vec<PathBuf>,
+    /// Output directory; MUST carry a held-out path marker (`heldout`, `held_out`, or `held-out`).
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// Selection hash seed (default 20261006).
+    #[arg(long, default_value_t = qd_prep::tssb3m::DEFAULT_SEED)]
+    seed: u64,
+    /// Maximum surviving projects (default 500).
+    #[arg(long, default_value_t = qd_prep::tssb3m::DEFAULT_MAX_PROJECTS)]
+    max_projects: usize,
 }
 
 /// `qd-prep shards-manifest`' inputs. Every one is required; none has a default.
@@ -1022,6 +1051,15 @@ fn main() -> ExitCode {
         }),
         Command::Shards(io) => run_shards(io),
         Command::ShardsManifest(io) => run_shards_manifest(io),
+        Command::Tssb3m(io) => qd_prep::tssb3m::run(&qd_prep::tssb3m::Inputs {
+            input: &io.input,
+            licence_cache: &io.licence_cache,
+            train_repos: &io.train_repos,
+            train_texts: &io.train_texts,
+            out_dir: &io.out_dir,
+            seed: io.seed,
+            max_projects: io.max_projects,
+        }),
     };
     match result {
         Ok(line) => {

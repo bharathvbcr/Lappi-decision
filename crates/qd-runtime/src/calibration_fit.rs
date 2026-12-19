@@ -41,6 +41,8 @@
 //! `&[f32]`. A verdict file's `row_logits` are bf16 widened to fp32, so this is the identity on
 //! real data; on anything else it is the runtime's view of the number, not the file's.
 
+use std::collections::BTreeMap;
+
 // ojas-calibrate is the canonical owner of Platt, isotonic and dual-threshold fitting, which
 // this module re-exports. The temperature search and the ECE stay the bit-exact port of
 // `calibration_fit.py` above: ojas-calibrate's damped-Newton temperature fit lands up to 0.06
@@ -55,7 +57,9 @@ pub use ojas_calibrate::{
 };
 use ojas_core::Budget;
 
-use crate::calibration::{CalibrationEntry, calibrate};
+use crate::calibration::{
+    CalibrationEntry, Calibrator as EntryCalibrator, ConformalMode, calibrate,
+};
 use crate::schema::RESERVED_NOUL_ROWS;
 use serde_json::{Value, json};
 
@@ -404,11 +408,7 @@ pub fn score_rows(rows: &LetterRows, entry: &CalibrationEntry) -> Result<Vec<Row
 /// The entry that reads rows at `temperature` and nothing else: a set holding only the top row,
 /// no margin abstention. What the fit scores through before the other two parameters exist.
 pub fn temperature_only(temperature: f64) -> CalibrationEntry {
-    CalibrationEntry {
-        temperature,
-        conformal_quantile: 1.0,
-        noul_margin: 0.0,
-    }
+    CalibrationEntry::new(temperature, 1.0, 0.0)
 }
 
 /// `fit_noul_margin`: the smallest observed margin whose retained set (`margin >= thr`) reaches
@@ -648,11 +648,11 @@ impl EntryFit {
     /// The runtime's entry. Ranges are checked where the fit is produced rather than where the
     /// table is loaded (`CalibrationEntryFit.__post_init__` / `CalibrationEntry::validate`).
     pub fn entry(&self) -> CalibrationEntry {
-        CalibrationEntry {
-            temperature: self.temperature.temperature,
-            conformal_quantile: self.conformal_quantile,
-            noul_margin: self.noul_margin,
-        }
+        CalibrationEntry::new(
+            self.temperature.temperature,
+            self.conformal_quantile,
+            self.noul_margin,
+        )
     }
 }
 
@@ -1124,6 +1124,600 @@ pub fn fit_span_entry(rows: &SpanRows, alpha: f64, target_precision: f64) -> Res
     )
 }
 
+/// Which post-hoc calibrator to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CalibratorKind {
+    #[default]
+    Temperature,
+    Platt,
+    IsotonicPava,
+}
+
+/// Which conformal prediction set method to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConformalKind {
+    #[default]
+    Split,
+    Weighted,
+    Adaptive,
+}
+
+/// Options for [`fit_entry_with_options`]. Defaults match [`fit_entry`] exactly.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FitOptions {
+    pub calibrator: CalibratorKind,
+    pub conformal: ConformalKind,
+    pub fit_dual_thresholds: bool,
+    pub dual_reject_error_cap: f64,
+    pub class_precision_target: Option<f64>,
+    pub class_min_positives: usize,
+    pub weights: Option<Vec<f64>>,
+}
+
+impl Default for FitOptions {
+    fn default() -> Self {
+        Self {
+            calibrator: CalibratorKind::Temperature,
+            conformal: ConformalKind::Split,
+            fit_dual_thresholds: false,
+            dual_reject_error_cap: 0.05,
+            class_precision_target: None,
+            class_min_positives: 10,
+            weights: None,
+        }
+    }
+}
+
+/// Extended fitted entry including calibrator mode, dual thresholds, per-class thresholds,
+/// and shift-aware conformal mode.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtendedEntryFit {
+    pub base: EntryFit,
+    pub entry: CalibrationEntry,
+}
+
+fn sigmoid_f64(x: f64) -> f64 {
+    if x >= 0.0 {
+        1.0 / (1.0 + (-x).exp())
+    } else {
+        let e = x.exp();
+        e / (1.0 + e)
+    }
+}
+
+fn log_odds_f64(p: f64) -> f64 {
+    let c = p.clamp(1e-12, 1.0 - 1e-12);
+    (c / (1.0 - c)).ln()
+}
+
+/// Fit Platt scaling `(slope, intercept)` minimizing binary cross-entropy NLL with damped
+/// Newton-Raphson updates (`slope > 0`, `intercept` finite).
+///
+/// For 2-class rows, uses raw logit difference `z_0 - z_1` against `gold == 0`; for K > 2,
+/// uses top-1 log-odds `log(p_top / (1 - p_top))` against `top == gold`.
+pub fn fit_letter_platt(rows: &LetterRows) -> Result<(f64, f64)> {
+    ensure!(
+        !rows.is_empty(),
+        "fit_letter_platt requires at least one row"
+    );
+    let t1 = temperature_only(1.0);
+    let mut xs = Vec::with_capacity(rows.len());
+    let mut ys = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let logits = rows.row(i);
+        let gold = rows.gold(i);
+        if rows.width() == 2 {
+            xs.push(f64::from(logits[0]) - f64::from(logits[1]));
+            ys.push(if gold == 0 { 1.0 } else { 0.0 });
+        } else {
+            let cal = calibrate("platt-fit", logits, &t1).map_err(|e| e.to_string())?;
+            xs.push(log_odds_f64(cal.probs[cal.top]));
+            ys.push(if cal.top == gold { 1.0 } else { 0.0 });
+        }
+    }
+
+    let n = xs.len() as f64;
+    let reg = 1e-4;
+    let loss = |a: f64, b: f64| -> f64 {
+        let mut s = 0.0;
+        for (&x, &y) in xs.iter().zip(&ys) {
+            let z = a * x + b;
+            let log1pexp = if z > 0.0 {
+                z + (-z).exp().ln_1p()
+            } else {
+                z.exp().ln_1p()
+            };
+            s += log1pexp - y * z;
+        }
+        s / n + 0.5 * reg * ((a - 1.0) * (a - 1.0) + b * b)
+    };
+
+    let (mut a, mut b) = (1.0_f64, 0.0_f64);
+    for _ in 0..60 {
+        let (mut ga, mut gb) = (0.0, 0.0);
+        let (mut haa, mut hab, mut hbb) = (0.0, 0.0, 0.0);
+        for (&x, &y) in xs.iter().zip(&ys) {
+            let p = sigmoid_f64(a * x + b);
+            let diff = p - y;
+            let w = (p * (1.0 - p)).max(1e-12);
+            ga += diff * x;
+            gb += diff;
+            haa += w * x * x;
+            hab += w * x;
+            hbb += w;
+        }
+        ga = ga / n + reg * (a - 1.0);
+        gb = gb / n + reg * b;
+        haa = haa / n + reg;
+        hab /= n;
+        hbb = hbb / n + reg;
+        let det = haa * hbb - hab * hab;
+        if det.abs() < 1e-15 {
+            break;
+        }
+        let da = -(hbb * ga - hab * gb) / det;
+        let db = -(-hab * ga + haa * gb) / det;
+        if da.abs() < 1e-10 && db.abs() < 1e-10 {
+            break;
+        }
+        let cur = loss(a, b);
+        let mut step = 1.0;
+        while step > 1e-6 {
+            let na = (a + step * da).clamp(1e-3, 50.0);
+            let nb = (b + step * db).clamp(-50.0, 50.0);
+            if loss(na, nb) <= cur {
+                a = na;
+                b = nb;
+                break;
+            }
+            step *= 0.5;
+        }
+        if step <= 1e-6 {
+            break;
+        }
+    }
+    ensure!(
+        a.is_finite() && a > 0.0 && b.is_finite(),
+        "fit_platt produced non-finite parameters ({a}, {b})"
+    );
+    Ok((a, b))
+}
+
+/// Fit non-parametric isotonic regression via Pool Adjacent Violators Algorithm (PAVA).
+///
+/// Returns sorted `(upper_bound_x, calibrated_prob_y)` knots with both coordinates in `[0, 1]`
+/// and monotonically non-decreasing.
+pub fn fit_isotonic_pava(confidence: &[f64], correct: &[bool]) -> Result<Vec<(f64, f64)>> {
+    ensure!(
+        !confidence.is_empty(),
+        "fit_isotonic_pava requires at least one row"
+    );
+    ensure!(
+        confidence.len() == correct.len(),
+        "confidence/correct length mismatch: {} vs {}",
+        confidence.len(),
+        correct.len()
+    );
+    ensure!(
+        confidence
+            .iter()
+            .all(|c| c.is_finite() && (0.0..=1.0).contains(c)),
+        "confidence values must be finite and in [0, 1]"
+    );
+    let mut order: Vec<usize> = (0..confidence.len()).collect();
+    order.sort_by(|a, b| confidence[*a].total_cmp(&confidence[*b]));
+
+    let mut blocks: Vec<(f64, usize, f64)> = Vec::new();
+    let mut i = 0usize;
+    while i < order.len() {
+        let x = confidence[order[i]];
+        let mut sum_y = 0.0;
+        let mut count = 0usize;
+        while i < order.len() && confidence[order[i]] == x {
+            sum_y += if correct[order[i]] { 1.0 } else { 0.0 };
+            count += 1;
+            i += 1;
+        }
+        blocks.push((sum_y, count, x));
+        while blocks.len() >= 2 {
+            let n = blocks.len();
+            let prev_mean = blocks[n - 2].0 / blocks[n - 2].1 as f64;
+            let curr_mean = blocks[n - 1].0 / blocks[n - 1].1 as f64;
+            if prev_mean > curr_mean {
+                let curr = blocks.pop().unwrap();
+                let prev = blocks.last_mut().unwrap();
+                prev.0 += curr.0;
+                prev.1 += curr.1;
+                prev.2 = curr.2;
+            } else {
+                break;
+            }
+        }
+    }
+    let knots: Vec<(f64, f64)> = blocks
+        .into_iter()
+        .map(|(sum_y, count, max_x)| {
+            (
+                max_x.clamp(0.0, 1.0),
+                (sum_y / count as f64).clamp(0.0, 1.0),
+            )
+        })
+        .collect();
+    Ok(knots)
+}
+
+/// Fit dual thresholds `(t_low, t_high)` on calibrated top-1 probabilities.
+pub fn fit_dual_thresholds(
+    confidence: &[f64],
+    correct: &[bool],
+    target_accept_precision: f64,
+    max_reject_error: f64,
+) -> Result<(f64, f64)> {
+    ensure!(
+        !confidence.is_empty(),
+        "fit_dual_thresholds requires at least one row"
+    );
+    ensure!(
+        confidence.len() == correct.len(),
+        "confidence/correct length mismatch"
+    );
+    ensure!(
+        confidence
+            .iter()
+            .all(|c| c.is_finite() && (0.0..=1.0).contains(c)),
+        "confidence values must be finite and in [0, 1]"
+    );
+    ensure!(
+        target_accept_precision > 0.0 && target_accept_precision <= 1.0,
+        "target_accept_precision must be in (0, 1]"
+    );
+    ensure!(
+        (0.0..=1.0).contains(&max_reject_error),
+        "max_reject_error must be in [0, 1]"
+    );
+
+    let t_high = fit_noul_margin(confidence, correct, target_accept_precision)?.min(1.0);
+
+    let mut order: Vec<usize> = (0..confidence.len()).collect();
+    order.sort_by(|a, b| confidence[*a].total_cmp(&confidence[*b]));
+    let mut t_low = 0.0_f64;
+    let mut seen = 0usize;
+    let mut false_rejects = 0usize;
+    let mut i = 0usize;
+    while i < order.len() {
+        let thr = confidence[order[i]];
+        if thr > t_high {
+            break;
+        }
+        while i < order.len() && confidence[order[i]] == thr {
+            seen += 1;
+            false_rejects += usize::from(correct[order[i]]);
+            i += 1;
+        }
+        let err = false_rejects as f64 / seen as f64;
+        if err <= max_reject_error {
+            t_low = thr;
+        }
+    }
+    Ok((t_low.min(t_high), t_high))
+}
+
+/// Fit per-class operating thresholds matching `qd-train/src/posting_head/metrics.rs::class_threshold`
+/// and `qd-heads/src/metrics.rs::point`.
+pub fn fit_class_thresholds(
+    probs: &[Vec<f64>],
+    gold: &[usize],
+    num_classes: usize,
+    target_precision: f64,
+    min_positives: usize,
+) -> Result<BTreeMap<usize, f64>> {
+    ensure!(
+        probs.len() == gold.len(),
+        "probs/gold length mismatch: {} vs {}",
+        probs.len(),
+        gold.len()
+    );
+    ensure!(
+        target_precision > 0.0 && target_precision <= 1.0,
+        "target_precision must be in (0, 1]"
+    );
+    let top: Vec<(usize, f64)> = probs
+        .iter()
+        .map(|p| {
+            let mut best = 0usize;
+            for (i, &v) in p.iter().enumerate().skip(1) {
+                if v > p[best] {
+                    best = i;
+                }
+            }
+            (best, p[best])
+        })
+        .collect();
+
+    let mut out = BTreeMap::new();
+    for class_idx in 0..num_classes {
+        let positives = gold.iter().filter(|&&g| g == class_idx).count();
+        if positives < min_positives {
+            continue;
+        }
+        let mut cands: Vec<f64> = top
+            .iter()
+            .filter(|(o, _)| *o == class_idx)
+            .map(|(_, p)| *p)
+            .collect();
+        cands.sort_by(f64::total_cmp);
+        cands.dedup();
+        let mut best: Option<(f64, f64)> = None;
+        for &t in &cands {
+            let mut answered = 0usize;
+            let mut correct = 0usize;
+            for ((o, p), &g) in top.iter().zip(gold) {
+                if *o == class_idx && *p >= t {
+                    answered += 1;
+                    correct += usize::from(g == class_idx);
+                }
+            }
+            if answered == 0 {
+                continue;
+            }
+            let precision = correct as f64 / answered as f64;
+            let recall = correct as f64 / positives as f64;
+            if precision >= target_precision {
+                best = match best {
+                    Some((br, bt)) if br > recall || (br == recall && bt >= t) => Some((br, bt)),
+                    _ => Some((recall, t)),
+                };
+            }
+        }
+        if let Some((_, thr)) = best {
+            out.insert(class_idx, thr);
+        }
+    }
+    Ok(out)
+}
+
+/// Covariate-shift-weighted split-conformal nonconformity quantile (Tibshirani et al. 2019).
+///
+/// Returns `(q_hat_w, ess, max_weight)`.
+pub fn weighted_split_conformal_nonconformity(
+    p_gold: &[f64],
+    weights: &[f64],
+    alpha: f64,
+) -> Result<(f64, f64, f64)> {
+    ensure!(
+        !p_gold.is_empty(),
+        "weighted conformal requires at least one row"
+    );
+    ensure!(
+        p_gold.len() == weights.len(),
+        "p_gold/weights length mismatch: {} vs {}",
+        p_gold.len(),
+        weights.len()
+    );
+    ensure!(
+        p_gold.iter().all(|p| p.is_finite()),
+        "non-finite probability in weighted conformal"
+    );
+    ensure!(
+        weights.iter().all(|w| w.is_finite() && *w > 0.0),
+        "importance weights must be finite and > 0"
+    );
+    ensure!(
+        alpha > 0.0 && alpha < 1.0,
+        "alpha must be in (0, 1), got {alpha}"
+    );
+
+    let sum_w: f64 = pairwise_sum(weights);
+    let sum_w2: f64 = pairwise_sum(&weights.iter().map(|w| w * w).collect::<Vec<_>>());
+    let max_w = weights.iter().copied().fold(0.0_f64, f64::max);
+    let ess = (sum_w * sum_w) / sum_w2;
+    let denom = sum_w + max_w;
+
+    let mut pairs: Vec<(f64, f64)> = p_gold
+        .iter()
+        .zip(weights)
+        .map(|(&p, &w)| ((1.0 - p).clamp(0.0, 1.0), w / denom))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let target = 1.0 - alpha;
+    let mut cum = 0.0;
+    for (score, pw) in pairs {
+        cum += pw;
+        if cum >= target {
+            return Ok((score, ess, max_w));
+        }
+    }
+    Ok((1.0, ess, max_w))
+}
+
+/// Adaptive Prediction Sets (APS, Romano et al. 2020) nonconformity quantile.
+pub fn adaptive_conformal_nonconformity(
+    probs: &[Vec<f64>],
+    gold: &[usize],
+    alpha: f64,
+) -> Result<f64> {
+    ensure!(
+        !probs.is_empty(),
+        "adaptive conformal requires at least one row"
+    );
+    ensure!(
+        probs.len() == gold.len(),
+        "probs/gold length mismatch: {} vs {}",
+        probs.len(),
+        gold.len()
+    );
+    ensure!(
+        alpha > 0.0 && alpha < 1.0,
+        "alpha must be in (0, 1), got {alpha}"
+    );
+    let mut scores = Vec::with_capacity(probs.len());
+    for (p, &g) in probs.iter().zip(gold) {
+        ensure!(g < p.len(), "gold index {g} out of range {}", p.len());
+        let mut order: Vec<usize> = (0..p.len()).collect();
+        order.sort_by(|a, b| p[*b].total_cmp(&p[*a]).then_with(|| a.cmp(b)));
+        let mut acc = 0.0;
+        for idx in order {
+            acc += p[idx];
+            if idx == g {
+                break;
+            }
+        }
+        scores.push(acc.clamp(0.0, 1.0));
+    }
+    scores.sort_by(f64::total_cmp);
+    let n = scores.len();
+    let q = (((n + 1) as f64 * (1.0 - alpha)).ceil() / n as f64).min(1.0);
+    let index = ((n - 1) as f64 * q).ceil() as usize;
+    ensure!(index < n, "quantile index {index} is outside {n} scores");
+    Ok(scores[index])
+}
+
+/// Fit an entry with configurable calibrator mode, dual thresholds, per-class operating
+/// thresholds, and shift-aware conformal mode.
+pub fn fit_entry_with_options(
+    rows: &LetterRows,
+    alpha: f64,
+    target_precision: f64,
+    opts: &FitOptions,
+) -> Result<ExtendedEntryFit> {
+    if opts.calibrator == CalibratorKind::Temperature
+        && opts.conformal == ConformalKind::Split
+        && !opts.fit_dual_thresholds
+        && opts.class_precision_target.is_none()
+    {
+        let base = fit_entry(rows, alpha, target_precision)?;
+        let entry = base.entry();
+        return Ok(ExtendedEntryFit { base, entry });
+    }
+    let temperature = fit_temperature(rows)?;
+    let calibrator = match opts.calibrator {
+        CalibratorKind::Temperature => EntryCalibrator::Temperature,
+        CalibratorKind::Platt => {
+            let (slope, intercept) = fit_letter_platt(rows)?;
+            EntryCalibrator::Platt { slope, intercept }
+        }
+        CalibratorKind::IsotonicPava => {
+            let base_scored = score_rows(rows, &temperature_only(temperature.temperature))?;
+            let conf: Vec<f64> = base_scored.iter().map(|s| s.confidence).collect();
+            let corr: Vec<bool> = base_scored.iter().map(|s| s.correct).collect();
+            let knots = fit_isotonic_pava(&conf, &corr)?;
+            EntryCalibrator::IsotonicPava { knots }
+        }
+    };
+
+    let base_temp = match opts.calibrator {
+        CalibratorKind::Platt => 1.0,
+        CalibratorKind::Temperature | CalibratorKind::IsotonicPava => temperature.temperature,
+    };
+    let cal_only = CalibrationEntry {
+        temperature: base_temp,
+        conformal_quantile: 1.0,
+        noul_margin: 0.0,
+        calibrator: calibrator.clone(),
+        ..CalibrationEntry::default()
+    };
+
+    let mut probs_rows = Vec::with_capacity(rows.len());
+    let mut gold_rows = Vec::with_capacity(rows.len());
+    let mut margins = Vec::with_capacity(rows.len());
+    let mut confidences = Vec::with_capacity(rows.len());
+    let mut correct = Vec::with_capacity(rows.len());
+    let mut p_gold = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let g = rows.gold(i);
+        let c = calibrate("calibration-fit", rows.row(i), &cal_only).map_err(|e| e.to_string())?;
+        margins.push(c.margin);
+        confidences.push(c.probs[c.top]);
+        correct.push(c.top == g);
+        p_gold.push(c.probs[g]);
+        probs_rows.push(c.probs);
+        gold_rows.push(g);
+    }
+
+    let noul_margin = fit_noul_margin(&margins, &correct, target_precision)?;
+    let (nonconformity_quantile, conformal_quantile, conformal_mode) = match opts.conformal {
+        ConformalKind::Split => {
+            let q = split_conformal_nonconformity(&p_gold, alpha)?;
+            let cut = probability_cutoff_from_nonconformity(q)?;
+            (q, cut, ConformalMode::Split)
+        }
+        ConformalKind::Weighted => {
+            let default_w;
+            let weights = match &opts.weights {
+                Some(w) => w.as_slice(),
+                None => {
+                    default_w = vec![1.0; p_gold.len()];
+                    &default_w
+                }
+            };
+            let (q, ess, max_weight) =
+                weighted_split_conformal_nonconformity(&p_gold, weights, alpha)?;
+            let cut = probability_cutoff_from_nonconformity(q)?;
+            (q, cut, ConformalMode::Weighted { ess, max_weight })
+        }
+        ConformalKind::Adaptive => {
+            let aps_q = adaptive_conformal_nonconformity(&probs_rows, &gold_rows, alpha)?;
+            let cut = probability_cutoff_from_nonconformity(aps_q)?;
+            (
+                aps_q,
+                cut,
+                ConformalMode::Adaptive {
+                    aps_quantile: aps_q,
+                },
+            )
+        }
+    };
+
+    let (t_low, t_high) = if opts.fit_dual_thresholds {
+        let (lo, hi) = fit_dual_thresholds(
+            &confidences,
+            &correct,
+            target_precision,
+            opts.dual_reject_error_cap,
+        )?;
+        (Some(lo), Some(hi))
+    } else {
+        (None, None)
+    };
+
+    let class_thresholds = match opts.class_precision_target {
+        Some(target) => fit_class_thresholds(
+            &probs_rows,
+            &gold_rows,
+            rows.width(),
+            target,
+            opts.class_min_positives,
+        )?,
+        None => BTreeMap::new(),
+    };
+
+    let base = entry_fit(
+        rows.len(),
+        rows.len(),
+        rows.len(),
+        rows.len(),
+        TemperatureFit {
+            temperature: base_temp,
+            ..temperature
+        },
+        nonconformity_quantile,
+        conformal_quantile,
+        noul_margin,
+    )?;
+    let entry = CalibrationEntry {
+        temperature: base_temp,
+        conformal_quantile,
+        noul_margin,
+        calibrator,
+        t_low,
+        t_high,
+        class_thresholds,
+        conformal_mode,
+    };
+    Ok(ExtendedEntryFit { base, entry })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1488,7 +2082,7 @@ mod tests {
         let scored: Vec<_> = score_span_rows(&rows, &entry)
             .unwrap()
             .into_iter()
-            .map(|s| Some((s, entry)))
+            .map(|s| Some((s, entry.clone())))
             .collect();
         let summary = summarise_spans(&scored, "in_sample").unwrap();
         assert_eq!(summary["ece_after"]["state"], "ran");
@@ -1581,6 +2175,84 @@ mod tests {
             );
         }
         assert!((0.0..=1.0).contains(&fit.conformal_quantile));
+    }
+
+    #[test]
+    fn platt_isotonic_dual_class_and_shift_conformal_fitting() {
+        let r = synthetic(600, 4, 0.75, 2.5, 42);
+
+        // Platt scaling
+        let platt_opts = FitOptions {
+            calibrator: CalibratorKind::Platt,
+            conformal: ConformalKind::Adaptive,
+            fit_dual_thresholds: true,
+            class_precision_target: Some(0.80),
+            class_min_positives: 5,
+            ..FitOptions::default()
+        };
+        let p_fit = fit_entry_with_options(&r, 0.1, 0.90, &platt_opts).unwrap();
+        assert!(matches!(
+            p_fit.entry.calibrator,
+            EntryCalibrator::Platt { .. }
+        ));
+        assert!(matches!(
+            p_fit.entry.conformal_mode,
+            ConformalMode::Adaptive { .. }
+        ));
+        let (t_lo, t_hi) = (p_fit.entry.t_low.unwrap(), p_fit.entry.t_high.unwrap());
+        assert!(t_lo <= t_hi && (0.0..=1.0).contains(&t_lo) && (0.0..=1.0).contains(&t_hi));
+        let p_scored = score_rows(&r, &p_fit.entry).unwrap();
+        let aps_cov = p_scored.iter().filter(|s| s.gold_in_set).count() as f64 / r.len() as f64;
+        assert!(
+            aps_cov >= 0.90,
+            "APS conformal coverage {aps_cov} below 0.90"
+        );
+        assert!(p_scored.iter().all(|s| s.set_size >= 1));
+
+        // Isotonic PAVA + covariate-shift-weighted conformal
+        let weights: Vec<f64> = (0..r.len())
+            .map(|i| if i % 3 == 0 { 2.5 } else { 1.0 })
+            .collect();
+        let iso_opts = FitOptions {
+            calibrator: CalibratorKind::IsotonicPava,
+            conformal: ConformalKind::Weighted,
+            fit_dual_thresholds: true,
+            class_precision_target: Some(0.85),
+            class_min_positives: 5,
+            weights: Some(weights),
+            ..FitOptions::default()
+        };
+        let i_fit = fit_entry_with_options(&r, 0.1, 0.90, &iso_opts).unwrap();
+        match &i_fit.entry.calibrator {
+            EntryCalibrator::IsotonicPava { knots } => {
+                assert!(!knots.is_empty());
+                for w in knots.windows(2) {
+                    assert!(w[0].0 <= w[1].0 && w[0].1 <= w[1].1);
+                }
+            }
+            other => panic!("expected IsotonicPava, got {other:?}"),
+        }
+        match i_fit.entry.conformal_mode {
+            ConformalMode::Weighted { ess, max_weight } => {
+                assert!(ess > 0.0 && ess < r.len() as f64);
+                assert!((max_weight - 2.5).abs() < 1e-12);
+            }
+            other => panic!("expected Weighted, got {other:?}"),
+        }
+        let i_scored = score_rows(&r, &i_fit.entry).unwrap();
+        assert!(i_scored.iter().all(|s| s.set_size >= 1));
+    }
+
+    #[test]
+    fn pava_merges_adjacent_violators_into_monotonic_knots() {
+        let conf = [0.1, 0.3, 0.5, 0.7, 0.9];
+        let corr = [true, false, true, false, true];
+        let knots = fit_isotonic_pava(&conf, &corr).unwrap();
+        assert!(!knots.is_empty());
+        for w in knots.windows(2) {
+            assert!(w[0].0 <= w[1].0, "x not monotonic: {knots:?}");
+            assert!(w[0].1 <= w[1].1, "y not monotonic: {knots:?}");
+        }
     }
 
     #[test]
