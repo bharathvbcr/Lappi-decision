@@ -2,12 +2,12 @@
 //!
 //! `qd-train` owns the objective, the ledger row and the export; the loop, the schedule and the
 //! optimizer recipe are ojas-train's (`qd_train::trainer` and friends re-export
-//! `ojas_train::lappi`). This crate adds the one thing that knows a GPU: [`provider`], which opens
+//! `ojas_train::lappi`). This crate adds the one thing that knows a GPU: `provider`, which opens
 //! ojas-model's `TapeStepProvider` (a Qwen3.5 text tower on ojas's Tape over canonical tessl's
 //! Metal kernels) for a LoRA run or a full fine-tune. The provider implements the loop's
 //! `StepProvider` itself, so nothing here adapts a call. ojas never depends on Lappi.
 //!
-//! [`run`] wires one run end to end: the train shard set through the held-out door, the
+//! `run` wires one run end to end: the train shard set through the held-out door, the
 //! identity-remap check ([`remap`]), the span head from its initial-weights file, the D17 readout
 //! (LoRA), the loop under the recipe's optimizer table, the scorer's Metal export (full fine-tune
 //! only), a per-step loss log, and a `ledger/mac-ojas-*.jsonl` row, always `quick`. [`args`] is
@@ -15,7 +15,7 @@
 //! opened.
 //!
 //! **What runs where.** [`args`], [`dtype_map`] and [`remap`] are portable and tested on any host
-//! by `cargo test`. [`provider`] and [`run`] are macOS-only, because tessl is. `cargo test` never
+//! by `cargo test`. `provider` and `run` are macOS-only, because tessl is. `cargo test` never
 //! touches the GPU.
 //!
 //! **History.** Until ojas f678ba7 the provider was ojas-qwen35's whole-step shell
