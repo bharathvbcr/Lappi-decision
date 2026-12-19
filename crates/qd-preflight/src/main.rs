@@ -36,8 +36,8 @@
 //! fail-open shape the plan's log-grep had: a check that passes without establishing
 //! the thing it is supposed to establish.
 
-mod artifacts;
-mod cuda;
+use qd_preflight::artifacts;
+use qd_preflight::cuda;
 
 use std::path::PathBuf;
 
