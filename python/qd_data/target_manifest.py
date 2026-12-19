@@ -59,6 +59,7 @@ EXTRACTION_PROFILES: Final[frozenset[str]] = frozenset({
 
 _TARGET_NAME_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 _SHA256_RE: Final[re.Pattern[str]] = re.compile(r"^[0-9a-f]{64}$")
+ZERO_SHA256: Final[str] = "0" * 64
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +97,8 @@ class TargetManifest:
 def validate_sha256_hex(value: str, *, where: str) -> str:
     if not isinstance(value, str) or not _SHA256_RE.match(value):
         raise ValueError(f"{where}: sha256 must be 64 lowercase hex characters, got {value!r}")
+    if value == ZERO_SHA256:
+        raise ValueError(f"{where}: sha256 must not be the all-zero placeholder hash")
     return value
 
 

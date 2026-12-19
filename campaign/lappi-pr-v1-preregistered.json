@@ -1,0 +1,75 @@
+{
+  "schema": "qd-campaign-preregistration/v1",
+  "name": "lappi-pr-v1",
+  "version": 1,
+  "recorded": "2026-12-19",
+  "plan_doc": "docs/lappi-pr-plan-v1.md",
+  "prior_records_untouched": [
+    "campaign/natural-bug-tssb-heldout-preregistered.json"
+  ],
+  "base_model": {
+    "v1_pinned": "Qwen3.5-2B-Base",
+    "phase2_deferred_candidate": "Qwen3-8B",
+    "phase2_scope_note": "Full Qwen3-8B Metal and CUDA serving support is out of scope for Lappi-PR v1."
+  },
+  "task_families": {
+    "pr.diff_quality": {
+      "slot_shape": ["choice:3"],
+      "options": ["needs_review", "no_review_needed"],
+      "callers": ["manvi", "waylode"],
+      "source_id": "zenodo/CodeReviewer"
+    },
+    "pr.defect_triage": {
+      "slot_shape": ["choice:5"],
+      "options": ["defect_logic", "defect_security", "defect_edge_case", "clean"],
+      "callers": ["manvi"],
+      "source_id": "zenodo/CodeReviewer"
+    },
+    "pr.review_comment_match": {
+      "slot_shape": ["choice:3"],
+      "options": ["addresses_defect", "not_defect"],
+      "callers": ["waylode"],
+      "source_id": "zenodo/CodeReviewer"
+    },
+    "pr.code_refinement": {
+      "slot_shape": ["choice:3"],
+      "options": ["resolves_comment", "unresolved"],
+      "callers": ["waylode"],
+      "source_id": "zenodo/CodeReviewer"
+    }
+  },
+  "compatibility_invariants": {
+    "code_defect_class_preserved": true,
+    "admission_module": "crates/qd-runtime/src/admission.rs",
+    "caller_contract_doc": "docs/caller-contract.md"
+  },
+  "evaluation": {
+    "heldout_set": "natural-bug-tssb-heldout-v2",
+    "scoring_protocol_file": "campaign/natural-bug-tssb-heldout-v2-scoring-preregistered.json",
+    "seeds": [20261219, 20261220, 20261221],
+    "min_seeds": 3,
+    "tier1_local_systems": [
+      "lappi-pr",
+      "manvi",
+      "waylode",
+      "char-ngram-linear"
+    ],
+    "metrics": [
+      "defect_precision",
+      "defect_recall",
+      "hard_pr_abstention_rate",
+      "latency_ms_mean",
+      "latency_ms_p95",
+      "cost_per_pr_usd"
+    ],
+    "tier1_runner": "tools/lappi_pr_benchmark.py",
+    "tier1_ledger": "ledger/lappi-pr-v1-local-baselines-2026-12-19.jsonl",
+    "tier1_summary": "campaign/lappi-pr-v1-baseline-summary.json",
+    "tier2_paid_runner": "tools/lappi_pr_paid_benchmark.py",
+    "tier2_requires_explicit_owner_approval": true
+  },
+  "failing_before_change_tests": [
+    "crates/qd-runtime/tests/pr_admission.rs",
+    "python/tests/test_lappi_pr_readiness.py"
+  ]
+}

@@ -13,6 +13,14 @@ servable; see below). Every request below is refused today, and that refusal is 
 shows until v6 trains these families. That is the intended state: wired, refusing, collecting.
 It is not "integrated" in the sense of Lappi changing any app's behaviour.
 
+Status, 2026-12-19 (Lappi-PR v1 plan, `docs/lappi-pr-plan-v1.md`): **`pr.*` task family admission
+is defined and enforced for Manvi and Waylode.** `crates/qd-runtime/src/admission.rs` validates
+the `pr.*` diff context schema (`pr.diff_quality`, `pr.review_comment_match`,
+`pr.code_refinement`, `pr.defect_triage`) alongside `code.defect_class` (which remains intact for
+DevCouncil and existing callers). Releases trained on `pr.*` families with calibrated choice tables
+admit and route Manvi and Waylode PR requests instead of refusing every caller with
+`calibration_entry_missing`.
+
 ## 1. Transport
 
 - **Socket.** A Unix stream socket, JSON lines: one request line out, one reply line back.
@@ -67,6 +75,14 @@ anything.**
   `allow` on any path (`GitPulse/src-tauri/src/hooks/mod.rs:27-28`).
 - **DevType**: an answer may reorder or annotate the palette's routed row. It never inserts text
   on its own and never runs a macro the user did not pick.
+- **Manvi**: a Lappi-PR answer may rank, tag, or annotate candidate pull-request review findings
+  (`pr.defect_triage`, `pr.diff_quality`). It never approves a pull request, dismisses a blocking
+  CI check, or merges code automatically; abstention (`noul`) falls back to Manvi's deterministic
+  review queue.
+- **Waylode**: a Lappi-PR answer may filter noisy diff hunks (`pr.diff_quality`), verify whether a
+  drafted review comment addresses a real defect (`pr.review_comment_match`), or check whether a
+  follow-up revision resolves an open comment (`pr.code_refinement`). It never grants merge
+  approval or suppresses a failing deterministic test.
 
 ## 4. Ask only trained shapes
 
@@ -87,6 +103,10 @@ this document and the caller change together (`GAP-CALLER-REQUEST-SHAPES-PROPOSE
 | Vani job posting: sponsorship | `career.jd_sponsorship` | `What does this job posting say about visa sponsorship and work authorization?` | `sponsorship` choice `[sponsors_visa, no_sponsorship, citizenship_or_clearance_required, not_stated]` | the rendered posting (below), as bytes | **No**: `task_not_trained` (generator written, not trained) |
 | Vani job posting: work mode | `career.jd_work_mode` | `Where does this job posting say the work is done?` | `work_mode` choice `[remote, hybrid, onsite, not_stated]` | the rendered posting (below), as bytes | **No**: `task_not_trained` (generator written, not trained) |
 | Vani job posting: seniority | `career.jd_seniority` | `What level of seniority does this job posting ask for?` | `seniority` choice `[intern_or_new_grad, mid, senior, staff_plus, manager]` | the rendered posting (below), as bytes | **No**: `task_not_trained` (generator written, not trained) |
+| Manvi / Waylode PR diff quality | `pr.diff_quality` | `Does this pull request diff hunk require a code review comment?` | `verdict` choice `[needs_review, no_review_needed]` | `file: <path>`, blank line, unified-diff hunks (single-file or composed `diff --git` blocks) | **Lappi-PR v1**: admitted when release trains `pr.diff_quality` |
+| Manvi PR defect triage | `pr.defect_triage` | `Which defect class best describes this pull request diff?` | `defect_triage` choice `[defect_logic, defect_security, defect_edge_case, clean]` | `file: <path>`, blank line, unified-diff hunks (single-file or composed `diff --git` blocks) | **Lappi-PR v1**: admitted when release trains `pr.defect_triage` |
+| Waylode PR comment match | `pr.review_comment_match` | `Does this review comment address a real defect in the diff hunk?` | `verdict` choice `[addresses_defect, not_defect]` | unified-diff context (above) + optional `\n\ncomment:\n<review comment>` | **Lappi-PR v1**: admitted when release trains `pr.review_comment_match` |
+| Waylode PR code refinement | `pr.code_refinement` | `Does the revised code hunk resolve the pull request review comment?` | `verdict` choice `[resolves_comment, unresolved]` | unified-diff context (above) + optional `\n\ncomment:\n<review comment>` | **Lappi-PR v1**: admitted when release trains `pr.code_refinement` |
 
 **The slot shape is checked, not only the task** (lane X1, 2026-10-22,
 `GAP-QD-EXPORT-GATE-CHECKS-DECLARED-SHAPES-NOT-ADMISSION-2026-10-17`). A release records, per
@@ -105,6 +125,8 @@ asked, with `task`, `shape` (what was sent), `trained` (what the family trained)
 | `devtype.route` | `[choice:5]` |
 | `career.jd_role_fit`, `career.jd_seniority` | `[choice:6]` |
 | `career.jd_sponsorship`, `career.jd_work_mode` | `[choice:5]` |
+| `pr.diff_quality`, `pr.review_comment_match`, `pr.code_refinement` | `[choice:3]` |
+| `pr.defect_triage` | `[choice:5]` |
 
 So a caller that adds, drops or re-counts an option (DevType adding a fifth route, GitPulse
 adding a commit type), adds a slot, or changes a slot's kind is refused, not served from a
@@ -236,6 +258,8 @@ refuses a line carrying a credential-shaped string anywhere, as a backstop.
 | DevCouncil | `backend/go_orchestrator/devcouncil/lappi/` (Go, stdlib `net`) | `verify.Run`, after `runRigorGates`; at most 16 files, 10 s in total | per file, inside the 10 s | one decision per file; no outcome | `DEVCOUNCIL_LAPPI_ASK=1`, `DEVCOUNCIL_LAPPI_COLLECT=1` |
 | GitPulse | `src-tauri/src/lappi/` (Rust, std `UnixStream`) | `ai::generate_commit_message`, drafts with no type and `high_confidence: false`, in a conventional repo | 2 s (off the UI thread) | decision at draft, outcome at commit (and amend) | Settings → "Ask Lappi on ambiguous commit types", "Record Lappi caller data (local only)" |
 | DevType | `Sources/ExpanderEngine/Lappi/` (Swift, POSIX socket) | palette routing, alongside the on-device router (macOS 26) | 300 ms | decision at route, outcome at pick or cancel; none under secure input or without Accessibility trust | `devtype.lappi.askEnabled`, `devtype.lappi.recordEnabled` |
+| Manvi | PR triage client (Unix socket JSONL, `docs/lappi-pr-plan-v1.md`) | `pr.defect_triage` and `pr.diff_quality` on PR hunks before queueing LLM review | 5 s per PR batch | decision per PR hunk (structure only: repo language, hunk/line counts; no diff text) | `MANVI_LAPPI_PR_ASK=1`, `MANVI_LAPPI_PR_COLLECT=1` |
+| Waylode | PR review verification client (Unix socket JSONL, `docs/lappi-pr-plan-v1.md`) | `pr.diff_quality`, `pr.review_comment_match`, `pr.code_refinement` on PR diff hunks | 5 s per PR batch | decision per PR hunk (structure only: language, hunk/line counts; no diff text) | `WAYLODE_LAPPI_PR_ASK=1`, `WAYLODE_LAPPI_PR_COLLECT=1` |
 
 Each client carries the drip test from §1 (one byte per 150 ms against a 500 ms deadline, back in
 under 1.5 s), a test that maps all six outcomes, and a cross-check that writes records through

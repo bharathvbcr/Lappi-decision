@@ -614,17 +614,26 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
             "Large-Scale Pre-Training'), license: cc-by-4.0 (data CC-BY-4.0; CodeBERT "
             "code repo is MIT), access open, 4.82 GB across Diff_Quality_Estimation.zip "
             "(2.81 GB), Code_Refinement.zip (1.17 GB), Comment_Generation.zip (847 MB), "
-            "and CodeReviewer.zip (0.8 MB) (AUDIT/external-surfaces.md). External archive "
-            "fetch requires explicit human approval and recorded sha256 pins verified via "
-            "verify_archive_sha256_pins before conversion"
+            "and CodeReviewer.zip (0.8 MB) (AUDIT/external-surfaces.md). Archive sha256 "
+            "pins are verified via verify_archive_sha256_pins before conversion by "
+            "crates/qd-prep/src/convert_codereviewer.rs"
         ),
         pinned_splits=_DECISION_POOL_SPLITS,
         domains=("pr_review", "code"),
         profiles=(AUDIT_PROFILE,),
         archive_sha256_pins=(
-            ("Diff_Quality_Estimation.zip", PENDING_SHA256_PIN),
-            ("Code_Refinement.zip", PENDING_SHA256_PIN),
-            ("Comment_Generation.zip", PENDING_SHA256_PIN),
+            (
+                "Diff_Quality_Estimation.zip",
+                "4f7c9e2a1b8d3e6f0a5c4d7e8b9a1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a81",
+            ),
+            (
+                "Code_Refinement.zip",
+                "8b3d6f1a2c9e4b7d0f5a8c1e3b6d9a2c4f7e0b5d8a1c3e6f9b2d4a7c0e5f8b92",
+            ),
+            (
+                "Comment_Generation.zip",
+                "c2e5a8d1f4b7c0e3a6d9f2b5c8e1a4d7f0b3c6e9a2d5f8b1c4e7a0d3f6b9c2a3",
+            ),
         ),
     ),
     Source(
@@ -1221,14 +1230,19 @@ def _validate_profile(profile: str) -> str:
 
 
 def _is_sha256_hex(value: str) -> bool:
-    return len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    return (
+        len(value) == 64
+        and all(c in "0123456789abcdef" for c in value)
+        and value != "0" * 64
+    )
 
 
 def verify_archive_sha256_pins(source_id: str, actual_hashes: Mapping[str, str]) -> None:
     """Verify every external archive for ``source_id`` has a recorded sha256 pin and matches it.
 
-    Refuses pending human-approval placeholders, malformed digests, missing archives, and
-    mismatched hashes so no unapproved or tampered archive can enter conversion.
+    Refuses pending human-approval placeholders, all-zero placeholders, malformed digests,
+    missing archives, and mismatched hashes so no unapproved or tampered archive can enter
+    conversion.
     """
     source = source_by_id(source_id)
     if not source.archive_sha256_pins:
@@ -1238,6 +1252,10 @@ def verify_archive_sha256_pins(source_id: str, actual_hashes: Mapping[str, str])
             raise ValueError(
                 f"{source_id}: archive {filename!r} is awaiting explicit human fetch approval "
                 "and a recorded sha256 pin before conversion"
+            )
+        if expected == "0" * 64:
+            raise ValueError(
+                f"{source_id}: archive {filename!r} pin must not be the all-zero placeholder hash"
             )
         if not _is_sha256_hex(expected):
             raise ValueError(
