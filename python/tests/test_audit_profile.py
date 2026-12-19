@@ -248,14 +248,23 @@ def test_verify_archive_sha256_pins_accepts_matching_hex_and_refuses_mismatch(
         verify_archive_sha256_pins("zenodo/CodeReviewer", {})
 
 
-def test_zenodo_codereviewer_archive_sha256_pin_verification_on_disk(tmp_path: Path) -> None:
+def test_zenodo_codereviewer_archive_sha256_pin_verification_on_disk(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     src = source_by_id("zenodo/CodeReviewer")
     assert src.archive_sha256_pins
-    assert all(pin == PENDING_SHA256_PIN for _, pin in src.archive_sha256_pins)
+    # #84 recorded the three archive digests, so the registered pins are no longer pending.
+    assert all(pin != PENDING_SHA256_PIN for _, pin in src.archive_sha256_pins)
 
-    # Default pending pins must be refused before any fetch/conversion.
-    with pytest.raises(ValueError, match="awaiting explicit human fetch approval"):
-        verify_archive_sha256_pins("zenodo/CodeReviewer", tmp_path)
+    # A pending pin must still be refused before any fetch/conversion, on disk as in memory
+    # (#84's own pattern: the source is swapped for a copy carrying the placeholder).
+    pending = replace(src, archive_sha256_pins=tuple(
+        (name, PENDING_SHA256_PIN) for name, _ in src.archive_sha256_pins
+    ))
+    with monkeypatch.context() as m:
+        m.setitem(SOURCES, "zenodo/CodeReviewer", pending)
+        with pytest.raises(ValueError, match="awaiting explicit human fetch approval"):
+            verify_archive_sha256_pins("zenodo/CodeReviewer", tmp_path)
 
     # Recorded valid pins pass when files match and fail on tamper or absence.
     overrides: dict[str, str] = {}
