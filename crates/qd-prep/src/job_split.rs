@@ -489,7 +489,17 @@ fn is_tracking_param(key: &str) -> bool {
     k.starts_with("utm_")
         || matches!(
             k.as_str(),
-            "fbclid" | "gclid" | "ref" | "source" | "gh_src" | "lever-source"
+            "fbclid"
+                | "gclid"
+                | "ref"
+                | "source"
+                | "gh_src"
+                | "lever-source"
+                | "trk"
+                | "refid"
+                | "trackingid"
+                | "li_fat_id"
+                | "src"
         )
 }
 
