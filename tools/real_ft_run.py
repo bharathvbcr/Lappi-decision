@@ -7331,6 +7331,7 @@ def score_ood(
         ),
     ))
     metrics.update(selective_risk_metrics(scored, indist))
+    metrics.update(selective_prediction_metrics(scored, indist))
     gate = ood_gate(
         ood_abstained=sum(ood.values()), ood_total=len(ood),
         in_abstained=in_k, in_total=len(indist),
@@ -7531,6 +7532,120 @@ def selective_risk_metrics(
         _curve_metrics(f"selective_risk.family.{family}", answered_rows, family, in_bound)
     if by_family:
         _curve_metrics("selective_risk.pooled", pooled_answered, "pooled", len(indist))
+    return out
+
+
+def selective_prediction_metrics(
+    scored: Mapping[str, object], indist: Mapping[str, bool],
+) -> dict[str, TriState]:
+    """REPORT-ONLY: full risk-coverage curve, AURC, E-AURC, and hard-PR abstention concentration.
+
+    Emitted alongside :func:`selective_risk_metrics` (which preserves the four fixed
+    :data:`SELECTIVE_RISK_GRID` cutoffs) and verified by ``qd-gate-report`` to within ``1e-6``.
+    """
+    from qd_train.eval_harness import (
+        compute_aurc_and_e_aurc,
+        compute_hard_pr_abstention_concentration,
+    )
+
+    rows: dict[str, tuple[object, float, float, bool, bool | None]] = {}
+    for v in scored["verdicts"]:  # type: ignore[union-attr]
+        if v["kind"] != "choice" or bool(v["expected_abstain"]):
+            continue
+        z = np.asarray(v["row_logits"], dtype=np.float64)
+        z = np.exp(z - z.max())
+        probs = z / z.sum()
+        p_top = float(probs[int(v["top"])])  # type: ignore[call-overload]
+        if len(probs) >= 2:
+            top2 = np.partition(probs, -2)[-2:]
+            margin = float(max(0.0, top2[1] - top2[0]))
+        else:
+            margin = float(max(0.0, probs[0]))
+        explicit_hard: bool | None = None
+        if "is_hard" in v and v["is_hard"] is not None:
+            explicit_hard = bool(v["is_hard"])
+        elif "difficulty" in v and isinstance(v["difficulty"], str):
+            explicit_hard = v["difficulty"].lower() == "hard"
+        rows[str(v["row_id"])] = (
+            v.get("family_id"), p_top, margin, bool(v["correct"]), explicit_hard,
+        )
+
+    unknown = [r for r in indist if r not in rows]
+    if unknown:
+        raise SystemExit(f"{len(unknown)} in-distribution row(s) have no first-pass verdict, "
+                         f"e.g. {unknown[0]}")
+
+    def _emit_scope(
+        prefix: str, item_ids: list[str],
+    ) -> dict[str, TriState]:
+        if not item_ids:
+            reason = f"no in-distribution choice rows in {prefix}"
+            return {
+                f"{prefix}.aurc": NotRun(reason=reason),
+                f"{prefix}.e_aurc": NotRun(reason=reason),
+                f"{prefix}.risk_coverage_curve": NotRun(reason=reason),
+                f"{prefix}.hard_pr_abstention_concentration": NotRun(reason=reason),
+            }
+        confs = [rows[r][1] for r in item_ids]
+        margins = [rows[r][2] for r in item_ids]
+        correct = [rows[r][3] for r in item_ids]
+        abstained = [bool(indist[r]) for r in item_ids]
+        hard_flags = [rows[r][4] for r in item_ids]
+        explicit = (
+            [bool(h) for h in hard_flags]
+            if all(h is not None for h in hard_flags)
+            else None
+        )
+        sp = compute_aurc_and_e_aurc(confs, correct)
+        strat = compute_hard_pr_abstention_concentration(
+            margins, abstained, explicit_hard=explicit,
+        )
+        n = len(item_ids)
+        conc_state: TriState = (
+            Ran(
+                passed=True,
+                value=float(strat["concentration"]),
+                n=int(strat["hard_abstained"]),
+                n_total=int(strat["total_abstained"]),
+                detail=(
+                    f"hard-PR abstention concentration {strat['concentration']:.4f} "
+                    f"(source={strat['stratification_source']}; report-only)"
+                ),
+            )
+            if strat["concentration"] is not None
+            else NotRun(
+                reason=(
+                    "cannot compute hard-PR abstention concentration "
+                    f"(abstained={strat['total_abstained']}, hard={strat['hard_count']})"
+                )
+            )
+        )
+        return {
+            f"{prefix}.aurc": Ran(
+                passed=True, value=float(sp["aurc"]), n=n, n_total=n,
+                detail=f"AURC {sp['aurc']:.6f} (report-only)",
+            ),
+            f"{prefix}.e_aurc": Ran(
+                passed=True, value=float(sp["e_aurc"]), n=n, n_total=n,
+                detail=f"E-AURC {sp['e_aurc']:.6f} (oracle {sp['oracle_aurc']:.6f}; report-only)",
+            ),
+            f"{prefix}.risk_coverage_curve": Ran(
+                passed=True, value=sp["risk_coverage_curve"],
+                n=len(sp["risk_coverage_curve"]), n_total=n,
+                detail="full tie-grouped risk-coverage curve (report-only)",
+            ),
+            f"{prefix}.hard_pr_abstention_concentration": conc_state,
+        }
+
+    all_ids = sorted(indist)
+    out = _emit_scope("selective_prediction", all_ids)
+    by_family: dict[str, list[str]] = {}
+    for r in all_ids:
+        fam = rows[r][0]
+        if isinstance(fam, str):
+            by_family.setdefault(fam, []).append(r)
+    for fam, fam_ids in sorted(by_family.items()):
+        out.update(_emit_scope(f"selective_prediction.family.{fam}", fam_ids))
     return out
 
 

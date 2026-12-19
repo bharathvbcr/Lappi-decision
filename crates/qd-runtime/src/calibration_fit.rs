@@ -1084,6 +1084,237 @@ pub fn fit_span_entry(rows: &SpanRows, alpha: f64, target_precision: f64) -> Res
     )
 }
 
+/// Full selective-prediction summary built from [`RiskCoveragePoint`] operating points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectivePredictionSummary {
+    /// Area Under the Risk-Coverage curve (lower is better; in `[0.0, 1.0]`).
+    pub aurc: f64,
+    /// Optimal (oracle) AURC for a model with the same overall error rate.
+    pub oracle_aurc: f64,
+    /// Excess AURC (`aurc - oracle_aurc`; `0.0` for a perfect confidence ranking).
+    pub e_aurc: f64,
+    /// Tie-grouped risk-coverage operating points in descending confidence order.
+    pub curve: Vec<RiskCoveragePoint>,
+}
+
+/// Difficulty stratification and abstention concentration summary on hard vs easy PRs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HardPrStratification {
+    /// Enrichment ratio `(hard_abstained / total_abstained) / (hard_count / total_count)`.
+    /// `None` when `total_abstained == 0` or `hard_count == 0`.
+    pub concentration: Option<f64>,
+    /// Share of all abstentions that fell on hard PRs (`hard_abstained / total_abstained`).
+    pub hard_abstention_share: Option<f64>,
+    /// Fraction of all evaluated PRs stratified as hard (`hard_count / total_count`).
+    pub hard_base_rate: f64,
+    /// Abstention rate among hard PRs (`hard_abstained / hard_count`).
+    pub hard_abstention_rate: Option<f64>,
+    /// Abstention rate among easy PRs (`easy_abstained / easy_count`).
+    pub easy_abstention_rate: Option<f64>,
+    /// Overall abstention rate (`total_abstained / total_count`).
+    pub overall_abstention_rate: f64,
+    /// Number of PRs stratified as hard.
+    pub hard_count: usize,
+    /// Number of PRs stratified as easy.
+    pub easy_count: usize,
+    /// Number of hard PRs that abstained.
+    pub hard_abstained: usize,
+    /// Number of easy PRs that abstained.
+    pub easy_abstained: usize,
+    /// Total abstained PRs (`hard_abstained + easy_abstained`).
+    pub total_abstained: usize,
+    /// Total evaluated PRs (`hard_count + easy_count`).
+    pub total_count: usize,
+    /// How difficulty strata were assigned (`"explicit"` or `"margin_quartile"`).
+    pub stratification_source: &'static str,
+}
+
+#[inline]
+fn canonical_zero(x: f64) -> f64 {
+    if x == 0.0 { 0.0 } else { x }
+}
+
+/// Build the canonical, permutation-invariant risk-coverage curve as [`RiskCoveragePoint`]s.
+///
+/// Samples are sorted descending by confidence and aggregated by exact score tie groups so
+/// results are bit-identical regardless of input row order.
+pub fn risk_coverage_curve(
+    confidences: &[f64],
+    correct: &[bool],
+) -> Result<Vec<RiskCoveragePoint>> {
+    ensure!(!confidences.is_empty(), "confidences must be non-empty");
+    ensure!(
+        confidences.len() == correct.len(),
+        "confidences length ({}) != correct length ({})",
+        confidences.len(),
+        correct.len()
+    );
+    let mut pairs: Vec<(f64, bool)> = Vec::with_capacity(confidences.len());
+    for (&raw_c, &ok) in confidences.iter().zip(correct.iter()) {
+        ensure!(
+            raw_c.is_finite(),
+            "confidences must all be finite, got {raw_c}"
+        );
+        pairs.push((canonical_zero(raw_c), ok));
+    }
+    pairs.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+
+    let n = pairs.len();
+    let mut curve = Vec::new();
+    let mut cum_accepted = 0usize;
+    let mut cum_errors = 0usize;
+    let mut idx = 0usize;
+    while idx < n {
+        let tau = pairs[idx].0;
+        let tau_bits = tau.to_bits();
+        while idx < n && pairs[idx].0.to_bits() == tau_bits {
+            cum_accepted += 1;
+            if !pairs[idx].1 {
+                cum_errors += 1;
+            }
+            idx += 1;
+        }
+        let coverage = cum_accepted as f64 / n as f64;
+        let abstained_count = n - cum_accepted;
+        let abstention_rate = abstained_count as f64 / n as f64;
+        let selective_risk = cum_errors as f64 / cum_accepted as f64;
+        let weighted_cost = cum_errors as f64 / n as f64;
+        curve.push(RiskCoveragePoint {
+            t_low: tau,
+            t_high: tau,
+            coverage,
+            abstention_rate,
+            selective_risk,
+            weighted_cost,
+            accepted_count: cum_accepted,
+            abstained_count,
+            true_positives: cum_accepted - cum_errors,
+            true_negatives: 0,
+            false_positives: cum_errors,
+            false_negatives: 0,
+        });
+    }
+    Ok(curve)
+}
+
+/// Compute the full risk-coverage curve, AURC, oracle AURC, and E-AURC.
+///
+/// AURC uses step integration `sum_m (coverage_m - coverage_{m-1}) * selective_risk_m`, which
+/// reduces to the exact discrete Geifman & El-Yaniv (2017) sum `(1/N) * sum_{k=1..N} errors(k)/k`
+/// when confidences are distinct and remains permutation-invariant under ties.
+pub fn selective_prediction_summary(
+    confidences: &[f64],
+    correct: &[bool],
+) -> Result<SelectivePredictionSummary> {
+    let curve = risk_coverage_curve(confidences, correct)?;
+    let n = confidences.len();
+    let mut aurc = 0.0f64;
+    let mut prev_cov = 0.0f64;
+    for pt in &curve {
+        let dc = pt.coverage - prev_cov;
+        aurc += dc * pt.selective_risk;
+        prev_cov = pt.coverage;
+    }
+
+    let total_errors = correct.iter().filter(|ok| !**ok).count();
+    let n_correct = n - total_errors;
+    let mut oracle_sum = 0.0f64;
+    for k in (n_correct + 1)..=n {
+        oracle_sum += (k - n_correct) as f64 / k as f64;
+    }
+    let oracle_aurc = oracle_sum / n as f64;
+    let e_aurc = aurc - oracle_aurc;
+
+    Ok(SelectivePredictionSummary {
+        aurc,
+        oracle_aurc,
+        e_aurc,
+        curve,
+    })
+}
+
+/// Stratify examples into hard vs easy PRs and compute hard-PR abstention concentration.
+///
+/// When `explicit_hard` is `Some`, uses those labels directly (`stratification_source = "explicit"`).
+/// Otherwise, stratifies examples in the bottom quartile of top-2 probability margin
+/// (`margin <= sorted_margins[(n - 1) / 4]`, `stratification_source = "margin_quartile"`).
+pub fn hard_pr_abstention_concentration(
+    margins: &[f64],
+    abstained: &[bool],
+    explicit_hard: Option<&[bool]>,
+) -> Result<HardPrStratification> {
+    ensure!(!margins.is_empty(), "margins must be non-empty");
+    ensure!(
+        margins.len() == abstained.len(),
+        "margins length ({}) != abstained length ({})",
+        margins.len(),
+        abstained.len()
+    );
+    for &m in margins {
+        ensure!(m.is_finite(), "margins must all be finite, got {m}");
+    }
+    let n = margins.len();
+    let (hard_flags, source): (Vec<bool>, &'static str) = match explicit_hard {
+        Some(flags) => {
+            ensure!(
+                flags.len() == n,
+                "explicit_hard length ({}) != margins length ({n})",
+                flags.len()
+            );
+            (flags.to_vec(), "explicit")
+        }
+        None => {
+            let mut sorted: Vec<f64> = margins.iter().map(|&m| canonical_zero(m)).collect();
+            sorted.sort_unstable_by(f64::total_cmp);
+            let q25 = sorted[(n - 1) / 4];
+            let flags = margins.iter().map(|&m| canonical_zero(m) <= q25).collect();
+            (flags, "margin_quartile")
+        }
+    };
+
+    let mut hard_count = 0usize;
+    let mut hard_abstained = 0usize;
+    let mut easy_abstained = 0usize;
+    for (&is_hard, &is_abs) in hard_flags.iter().zip(abstained.iter()) {
+        if is_hard {
+            hard_count += 1;
+            if is_abs {
+                hard_abstained += 1;
+            }
+        } else if is_abs {
+            easy_abstained += 1;
+        }
+    }
+    let easy_count = n - hard_count;
+    let total_abstained = hard_abstained + easy_abstained;
+    let hard_base_rate = hard_count as f64 / n as f64;
+    let overall_abstention_rate = total_abstained as f64 / n as f64;
+    let hard_abstention_rate = (hard_count > 0).then(|| hard_abstained as f64 / hard_count as f64);
+    let easy_abstention_rate = (easy_count > 0).then(|| easy_abstained as f64 / easy_count as f64);
+    let hard_abstention_share =
+        (total_abstained > 0).then(|| hard_abstained as f64 / total_abstained as f64);
+    let concentration = match (hard_abstention_share, hard_count > 0) {
+        (Some(share), true) => Some(share / hard_base_rate),
+        _ => None,
+    };
+
+    Ok(HardPrStratification {
+        concentration,
+        hard_abstention_share,
+        hard_base_rate,
+        hard_abstention_rate,
+        easy_abstention_rate,
+        overall_abstention_rate,
+        hard_count,
+        easy_count,
+        hard_abstained,
+        easy_abstained,
+        total_abstained,
+        total_count: n,
+        stratification_source: source,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
