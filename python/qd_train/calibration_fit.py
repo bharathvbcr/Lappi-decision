@@ -187,8 +187,6 @@ def calibrate_coral(
         if i != top and p > second:
             second = p
     members = [i for i, p in enumerate(probs) if p >= conformal_quantile]
-    if top not in members:
-        members = sorted([*members, top])
     return probs, top, probs[top] - second, members
 
 
@@ -479,6 +477,9 @@ class CalibrationEntryFit:
     temperature: float
     conformal_quantile: float
     noul_margin: float
+    t_low: float | None = None
+    t_high: float | None = None
+    per_class_thresholds: dict[str, dict[str, float]] | None = None
 
     def __post_init__(self) -> None:
         if not (math.isfinite(self.temperature) and self.temperature > 0.0):
@@ -489,13 +490,40 @@ class CalibrationEntryFit:
             )
         if not (math.isfinite(self.noul_margin) and self.noul_margin >= 0.0):
             raise ValueError(f"noul_margin must be finite and >= 0, got {self.noul_margin}")
+        if self.t_low is not None and not (math.isfinite(self.t_low) and self.t_low >= 0.0):
+            raise ValueError(f"t_low must be finite and >= 0, got {self.t_low}")
+        if self.t_high is not None and not (math.isfinite(self.t_high) and self.t_high >= 0.0):
+            raise ValueError(f"t_high must be finite and >= 0, got {self.t_high}")
+        if self.t_low is not None and self.t_high is not None and self.t_low > self.t_high:
+            raise ValueError(f"t_low ({self.t_low}) must be <= t_high ({self.t_high})")
+        if self.per_class_thresholds is not None:
+            for label, pair in self.per_class_thresholds.items():
+                if not label:
+                    raise ValueError("per_class_thresholds key must be non-empty")
+                lo = pair.get("t_low", self.t_low)
+                hi = pair.get("t_high", self.t_high)
+                if lo is not None and not (math.isfinite(lo) and lo >= 0.0):
+                    raise ValueError(f"per_class_thresholds[{label!r}].t_low invalid: {lo}")
+                if hi is not None and not (math.isfinite(hi) and hi >= 0.0):
+                    raise ValueError(f"per_class_thresholds[{label!r}].t_high invalid: {hi}")
+                if lo is not None and hi is not None and lo > hi:
+                    raise ValueError(
+                        f"per_class_thresholds[{label!r}]: t_low ({lo}) must be <= t_high ({hi})"
+                    )
 
-    def to_json(self) -> dict[str, float]:
-        return {
+    def to_json(self) -> dict[str, object]:
+        out: dict[str, object] = {
             "temperature": self.temperature,
             "conformal_quantile": self.conformal_quantile,
             "noul_margin": self.noul_margin,
         }
+        if self.t_low is not None:
+            out["t_low"] = self.t_low
+        if self.t_high is not None:
+            out["t_high"] = self.t_high
+        if self.per_class_thresholds:
+            out["per_class_thresholds"] = dict(sorted(self.per_class_thresholds.items()))
+        return out
 
 
 def fit_entry(

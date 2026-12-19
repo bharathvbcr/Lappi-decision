@@ -182,11 +182,7 @@ fn refusal_kind(response: &Response) -> Option<&'static str> {
 #[test]
 fn a_fitted_number_survives_the_trip_through_json_bit_for_bit() {
     let x = f64::from_bits(0x3fef_f2fa_0476_b9d0);
-    let entry = CalibrationEntry {
-        temperature: 1.0,
-        conformal_quantile: x,
-        noul_margin: 0.0,
-    };
+    let entry = CalibrationEntry::new(1.0, x, 0.0);
     let table = CalibrationTable::new("ulp").with_letters(SlotKind::Choice, 5, entry);
     let bytes = serde_json::to_vec(&table).expect("serializes");
     let back: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");

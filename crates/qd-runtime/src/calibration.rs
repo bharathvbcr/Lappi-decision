@@ -28,8 +28,41 @@ use serde::{Deserialize, Serialize};
 use crate::refusal::{BackendError, Refusal};
 use crate::schema::{MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind};
 
+/// Optional asymmetric dual thresholds (`t_low`, `t_high`) for selective abstention.
+///
+/// Scores strictly below `t_low` or in the uncertain band `[t_low, t_high)` abstain; scores at or
+/// above `t_high` (and `noul_margin`) pass.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct DualThreshold {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_low: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_high: Option<f64>,
+}
+
+impl DualThreshold {
+    fn validate(&self, key: &str) -> Result<(), String> {
+        if let Some(lo) = self.t_low
+            && !(lo.is_finite() && lo >= 0.0)
+        {
+            return Err(format!("{key}: t_low must be finite and >= 0"));
+        }
+        if let Some(hi) = self.t_high
+            && !(hi.is_finite() && hi >= 0.0)
+        {
+            return Err(format!("{key}: t_high must be finite and >= 0"));
+        }
+        if let (Some(lo), Some(hi)) = (self.t_low, self.t_high)
+            && lo > hi
+        {
+            return Err(format!("{key}: t_low ({lo}) must be <= t_high ({hi})"));
+        }
+        Ok(())
+    }
+}
+
 /// One fitted entry.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalibrationEntry {
     /// Temperature for the scaling step. `1.0` means the logits were already calibrated.
     pub temperature: f64,
@@ -38,9 +71,82 @@ pub struct CalibrationEntry {
     /// Below this margin the answer abstains. This is the runtime half of the abstain rule; the
     /// other half is the permuted second pass.
     pub noul_margin: f64,
+    /// Optional lower confidence threshold for dual-threshold abstention.
+    /// Omitted from serialization when `None` so legacy tables retain byte-identical hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_low: Option<f64>,
+    /// Optional upper confidence threshold for dual-threshold abstention. Scores strictly below
+    /// `t_high` (including borderline scores between `t_low` and `t_high`) abstain.
+    /// Omitted from serialization when `None` so legacy tables retain byte-identical hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_high: Option<f64>,
+    /// Optional per-class `(t_low, t_high)` overrides keyed by predicted class label.
+    /// Omitted from serialization when empty so legacy tables retain byte-identical hashes.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub per_class_thresholds: BTreeMap<String, DualThreshold>,
 }
 
 impl CalibrationEntry {
+    /// Construct a single-threshold calibration entry with no dual-threshold overrides.
+    pub fn new(temperature: f64, conformal_quantile: f64, noul_margin: f64) -> Self {
+        Self {
+            temperature,
+            conformal_quantile,
+            noul_margin,
+            t_low: None,
+            t_high: None,
+            per_class_thresholds: BTreeMap::new(),
+        }
+    }
+
+    /// Attach entry-level dual thresholds (`t_low`, `t_high`).
+    pub fn with_dual_thresholds(mut self, t_low: Option<f64>, t_high: Option<f64>) -> Self {
+        self.t_low = t_low;
+        self.t_high = t_high;
+        self
+    }
+
+    /// Attach a per-class dual-threshold override for `class_label`.
+    pub fn with_class_threshold(
+        mut self,
+        class_label: impl Into<String>,
+        threshold: DualThreshold,
+    ) -> Self {
+        self.per_class_thresholds
+            .insert(class_label.into(), threshold);
+        self
+    }
+
+    /// Resolve effective `(t_low, t_high)` for `class_label`, applying any per-class override on
+    /// top of the entry-level defaults.
+    pub fn effective_dual_threshold(&self, class_label: Option<&str>) -> DualThreshold {
+        let class_override = class_label.and_then(|label| self.per_class_thresholds.get(label));
+        DualThreshold {
+            t_low: class_override.and_then(|c| c.t_low).or(self.t_low),
+            t_high: class_override.and_then(|c| c.t_high).or(self.t_high),
+        }
+    }
+
+    /// True iff `score` must abstain under `noul_margin` and any configured dual / per-class
+    /// thresholds (`score < t_low` or `t_low <= score < t_high`).
+    pub fn should_abstain_score(&self, score: f64, class_label: Option<&str>) -> bool {
+        if score < self.noul_margin {
+            return true;
+        }
+        let dual = self.effective_dual_threshold(class_label);
+        if let Some(lo) = dual.t_low
+            && score < lo
+        {
+            return true;
+        }
+        if let Some(hi) = dual.t_high
+            && score < hi
+        {
+            return true;
+        }
+        false
+    }
+
     fn validate(&self, key: &str) -> Result<(), String> {
         if !(self.temperature.is_finite() && self.temperature > 0.0) {
             return Err(format!("{key}: temperature must be finite and > 0"));
@@ -51,6 +157,20 @@ impl CalibrationEntry {
         }
         if !(self.noul_margin.is_finite() && self.noul_margin >= 0.0) {
             return Err(format!("{key}: noul_margin must be finite and >= 0"));
+        }
+        DualThreshold {
+            t_low: self.t_low,
+            t_high: self.t_high,
+        }
+        .validate(key)?;
+        for (class_label, threshold) in &self.per_class_thresholds {
+            if class_label.trim().is_empty() {
+                return Err(format!("{key}: per_class_thresholds key must be non-empty"));
+            }
+            let subkey = format!("{key}.per_class_thresholds[{class_label}]");
+            threshold.validate(&subkey)?;
+            self.effective_dual_threshold(Some(class_label))
+                .validate(&subkey)?;
         }
         Ok(())
     }
@@ -545,22 +665,14 @@ impl CalibrationTable {
         let hi = MAX_OPTIONS.max(MAX_BINS as usize);
         for named in lo..=hi {
             let rows = named + RESERVED_NOUL_ROWS;
-            let entry = CalibrationEntry {
-                temperature: 1.0,
-                // A set that would otherwise admit every row on a flat distribution is not a set;
-                // scaling the quantile with the row count keeps it informative at every k.
-                conformal_quantile: 0.5 / rows as f64,
-                noul_margin: 0.02,
-            };
+            // A set that would otherwise admit every row on a flat distribution is not a set;
+            // scaling the quantile with the row count keeps it informative at every k.
+            let entry = CalibrationEntry::new(1.0, 0.5 / rows as f64, 0.02);
             table = table
-                .with_letters(SlotKind::Choice, rows, entry)
+                .with_letters(SlotKind::Choice, rows, entry.clone())
                 .with_letters(SlotKind::Score, rows, entry);
         }
-        table.with_span(CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.0,
-            noul_margin: 0.0,
-        })
+        table.with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
     }
 }
 
@@ -712,16 +824,12 @@ pub fn calibrate_coral(
         .fold(0.0f64, f64::max);
     let margin = probs[top] - second;
 
-    let mut set: Vec<usize> = probs
+    let set: Vec<usize> = probs
         .iter()
         .enumerate()
         .filter(|(_, p)| **p >= entry.conformal_quantile)
         .map(|(i, _)| i)
         .collect();
-    if !set.contains(&top) {
-        set.push(top);
-        set.sort_unstable();
-    }
 
     Ok(Calibrated {
         probs,
@@ -736,18 +844,14 @@ mod tests {
     use super::*;
 
     fn entry(temperature: f64) -> CalibrationEntry {
-        CalibrationEntry {
-            temperature,
-            conformal_quantile: 0.2,
-            noul_margin: 0.1,
-        }
+        CalibrationEntry::new(temperature, 0.2, 0.1)
     }
 
     #[test]
     fn role_fit_and_seniority_do_not_share_an_entry() {
         let shared = entry(9.0);
         let table = CalibrationTable::new("job")
-            .with_letters(SlotKind::Choice, 6, shared)
+            .with_letters(SlotKind::Choice, 6, shared.clone())
             .with_slot("role_fit", entry(1.5))
             .with_slot("seniority", entry(0.7));
         let role = table.lookup_named_slot("role_fit", 6).unwrap();
@@ -814,18 +918,15 @@ mod tests {
 
     #[test]
     fn noul_margin_accepts_abstain_all_sentinel_and_rejects_invalid_values() {
-        let ok = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.5,
-            noul_margin: 2.0,
-        };
-        let table = CalibrationTable::new("abstain-all").with_letters(SlotKind::Choice, 5, ok);
+        let ok = CalibrationEntry::new(1.0, 0.5, 2.0);
+        let table =
+            CalibrationTable::new("abstain-all").with_letters(SlotKind::Choice, 5, ok.clone());
         assert!(table.validate().is_ok());
 
         for bad_margin in [-0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let bad = CalibrationEntry {
                 noul_margin: bad_margin,
-                ..ok
+                ..ok.clone()
             };
             let t = CalibrationTable::new("bad").with_letters(SlotKind::Choice, 5, bad);
             assert!(
@@ -837,11 +938,7 @@ mod tests {
 
     #[test]
     fn calibrate_coral_decodes_cumulative_ordinal_probabilities() {
-        let e = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.25,
-            noul_margin: 0.05,
-        };
+        let e = CalibrationEntry::new(1.0, 0.25, 0.05);
         // 5 bins + noul: strongly predicts bin 3 (index 2: y >= 0, 1, 2 true; y >= 3, 4 false; noul false).
         let cal = calibrate_coral("severity", &[6.0, 5.0, 4.0, -5.0, -6.0, -6.0], &e).unwrap();
         assert_eq!(cal.top, 2);
@@ -866,11 +963,7 @@ mod tests {
 
     #[test]
     fn conformal_set_is_empty_when_no_row_clears_quantile() {
-        let entry = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.9,
-            noul_margin: 0.05,
-        };
+        let entry = CalibrationEntry::new(1.0, 0.9, 0.05);
         let cal = calibrate("verdict", &[0.5, 0.2, 0.0], &entry).unwrap();
         assert_eq!(cal.top, 0);
         assert!(cal.probs[cal.top] < entry.conformal_quantile);
@@ -883,13 +976,106 @@ mod tests {
 
     #[test]
     fn conformal_set_contains_rows_clearing_quantile_in_ascending_order() {
-        let entry = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.3,
-            noul_margin: 0.05,
-        };
+        let entry = CalibrationEntry::new(1.0, 0.3, 0.05);
         let cal = calibrate("verdict", &[0.0, 1.0, 1.2], &entry).unwrap();
         assert_eq!(cal.top, 2);
         assert_eq!(cal.set, vec![1, 2]);
+    }
+
+    #[test]
+    fn calibrate_coral_returns_empty_set_when_no_row_clears_quantile() {
+        let e = CalibrationEntry::new(1.0, 0.9, 0.05);
+        let cal = calibrate_coral("severity", &[0.1, 0.0, -0.1, -0.2, -0.3], &e).unwrap();
+        assert!(cal.probs[cal.top] < e.conformal_quantile);
+        assert!(
+            cal.set.is_empty(),
+            "no CORAL row cleared conformal_quantile, so set must be empty: {:?}",
+            cal.set
+        );
+    }
+
+    #[test]
+    fn dual_thresholds_preserve_legacy_json_and_abstain_in_uncertain_band() {
+        // Legacy JSON (no t_low / t_high / per_class_thresholds) deserializes with None/empty defaults
+        // and re-serializes without emitting new keys, preserving CalibrationTable::hash().
+        let legacy_json = r#"{"temperature":1.2,"conformal_quantile":0.3,"noul_margin":0.15}"#;
+        let legacy: CalibrationEntry = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.t_low, None);
+        assert_eq!(legacy.t_high, None);
+        assert!(legacy.per_class_thresholds.is_empty());
+        let reserialized = serde_json::to_string(&legacy).unwrap();
+        assert!(!reserialized.contains("t_low"));
+        assert!(!reserialized.contains("t_high"));
+        assert!(!reserialized.contains("per_class_thresholds"));
+
+        let legacy_table = CalibrationTable::new("legacy-compat").with_letters(
+            SlotKind::Choice,
+            4,
+            legacy.clone(),
+        );
+        let new_default_table = CalibrationTable::new("legacy-compat").with_letters(
+            SlotKind::Choice,
+            4,
+            CalibrationEntry::new(1.2, 0.3, 0.15),
+        );
+        assert_eq!(legacy_table.hash(), new_default_table.hash());
+
+        // Dual thresholds: abstain below t_low, abstain between t_low and t_high, answer at/above t_high.
+        let dual = CalibrationEntry::new(1.0, 0.1, 0.05)
+            .with_dual_thresholds(Some(0.25), Some(0.75))
+            .with_class_threshold(
+                "strict_class",
+                DualThreshold {
+                    t_low: Some(0.4),
+                    t_high: Some(0.9),
+                },
+            );
+        let dual_table =
+            CalibrationTable::new("dual-v1").with_letters(SlotKind::Choice, 4, dual.clone());
+        dual_table.validate().unwrap();
+        let bytes = serde_json::to_vec(&dual_table).unwrap();
+        let decoded: CalibrationTable = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(decoded, dual_table);
+
+        // Default class uses entry's (0.25, 0.75).
+        assert!(dual.should_abstain_score(0.10, Some("normal")));
+        assert!(dual.should_abstain_score(0.50, Some("normal")));
+        assert!(!dual.should_abstain_score(0.75, Some("normal")));
+        assert!(!dual.should_abstain_score(0.90, Some("normal")));
+
+        // Per-class override uses (0.4, 0.9).
+        assert!(dual.should_abstain_score(0.80, Some("strict_class")));
+        assert!(!dual.should_abstain_score(0.92, Some("strict_class")));
+
+        // Invalid dual thresholds fail validation.
+        let bad_order =
+            CalibrationEntry::new(1.0, 0.1, 0.05).with_dual_thresholds(Some(0.8), Some(0.4));
+        assert!(
+            CalibrationTable::new("bad-order")
+                .with_letters(SlotKind::Choice, 4, bad_order)
+                .validate()
+                .is_err()
+        );
+        let bad_range =
+            CalibrationEntry::new(1.0, 0.1, 0.05).with_dual_thresholds(Some(-0.1), Some(0.5));
+        assert!(
+            CalibrationTable::new("bad-range")
+                .with_letters(SlotKind::Choice, 4, bad_range)
+                .validate()
+                .is_err()
+        );
+        let bad_class_key = CalibrationEntry::new(1.0, 0.1, 0.05).with_class_threshold(
+            "   ",
+            DualThreshold {
+                t_low: Some(0.2),
+                t_high: Some(0.6),
+            },
+        );
+        assert!(
+            CalibrationTable::new("bad-class")
+                .with_letters(SlotKind::Choice, 4, bad_class_key)
+                .validate()
+                .is_err()
+        );
     }
 }

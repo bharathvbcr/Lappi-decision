@@ -43,7 +43,9 @@ use crate::backend::{
     DecisionBackend, DecodeMode, Logits, QueryKind, SlotIsolationCheck, SlotQuery, StateSnapshot,
     validate_logits,
 };
-use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
+use crate::calibration::{
+    CalibrationEntry, CalibrationTable, FeatureOodDetector, calibrate, calibrate_coral,
+};
 use crate::choice_head::{SLOTS, SlotScore};
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
@@ -240,9 +242,10 @@ pub fn answer(
             }
             .into());
         }
-        let entry = *ctx
+        let entry = ctx
             .calibration
-            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
+            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?
+            .clone();
         plans.push(SlotPlan {
             spec,
             render: slot_render,
@@ -283,13 +286,17 @@ pub fn answer(
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
-        if let Some(answer) = job_choice_answer(plan, job_scores.as_deref())? {
+        if let Some(answer) =
+            job_choice_answer(plan, job_scores.as_deref(), ctx.calibration.feature_ood())?
+        {
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
         }
         let (answer, isolation) = match (head, pooled.as_deref()) {
             (Some(head), Some(features)) => {
-                let registered = answer_registered(plan, head, features)?;
+                let hidden = (!features.is_empty()).then_some(features);
+                let registered =
+                    answer_registered(plan, head, features, hidden, ctx.calibration.feature_ood())?;
                 (registered, None)
             }
             _ => {
@@ -322,6 +329,55 @@ pub fn answer(
     })
 }
 
+/// Inputs to the shared fail-closed runtime abstention gate.
+struct AbstentionGateInput<'a> {
+    score: f64,
+    entry: &'a CalibrationEntry,
+    feature_ood: Option<&'a FeatureOodDetector>,
+    final_hidden_row: Option<&'a [f32]>,
+    top_is_noul: bool,
+    conformal_set_empty: bool,
+    extra_abstain: bool,
+    class_label: Option<&'a str>,
+}
+
+/// Shared fail-closed abstention gate called by every runtime route (`Choice`, `Score`, `Span`,
+/// `answer_registered`, and `job_choice_answer`).
+///
+/// Abstains with `SlotAnswer::abstained(input.score, false)` when:
+/// 1. The reserved `noul` row won (`top_is_noul`),
+/// 2. The split-conformal set is empty (`conformal_set_empty`),
+/// 3. A route-specific invariant failed (`extra_abstain`, e.g., permuted choice disagreement or a
+///    backwards span),
+/// 4. A `feature_ood` detector is configured and either `final_hidden_row` is `None` (fail closed)
+///    or `detector.is_ood(hidden)?` returns `true`, or
+/// 5. `score` fails `entry.should_abstain_score(score, class_label)` (`noul_margin` or dual
+///    `t_low`/`t_high` / per-class thresholds).
+fn evaluate_abstention_gate(
+    input: &AbstentionGateInput<'_>,
+) -> Result<Option<SlotAnswer>, BackendError> {
+    if input.top_is_noul || input.conformal_set_empty || input.extra_abstain {
+        return Ok(Some(SlotAnswer::abstained(input.score, false)));
+    }
+    if let Some(detector) = input.feature_ood {
+        match input.final_hidden_row {
+            None => return Ok(Some(SlotAnswer::abstained(input.score, false))),
+            Some(hidden) => {
+                if detector.is_ood(hidden)? {
+                    return Ok(Some(SlotAnswer::abstained(input.score, false)));
+                }
+            }
+        }
+    }
+    if input
+        .entry
+        .should_abstain_score(input.score, input.class_label)
+    {
+        return Ok(Some(SlotAnswer::abstained(input.score, false)));
+    }
+    Ok(None)
+}
+
 /// One job-choice slot from the posting-vector heads.
 ///
 /// The question is baked into the head, so there is no permuted letter pass. The logits
@@ -331,6 +387,7 @@ pub fn answer(
 fn job_choice_answer(
     plan: &SlotPlan<'_>,
     scores: Option<&[SlotScore]>,
+    feature_ood: Option<&FeatureOodDetector>,
 ) -> Result<Option<SlotAnswer>, QdError> {
     let Some(scores) = scores else {
         return Ok(None);
@@ -373,16 +430,34 @@ fn job_choice_answer(
     }
     let cal = calibrate(name, &score.logits, &plan.entry)?;
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
-        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    let top_is_noul = cal.top == noul_row;
+    let conformal_set_empty = cal.set.is_empty();
+    let value = if top_is_noul || conformal_set_empty {
+        None
+    } else {
+        Some(
+            options
+                .get(cal.top)
+                .ok_or_else(|| BackendError::LogitShapeMismatch {
+                    slot: name.to_string(),
+                    expected: plan.rows,
+                    actual: cal.top,
+                })?,
+        )
+    };
+    if let Some(abstained) = evaluate_abstention_gate(&AbstentionGateInput {
+        score: cal.margin,
+        entry: &plan.entry,
+        feature_ood,
+        final_hidden_row: score.final_hidden_row.as_deref(),
+        top_is_noul,
+        conformal_set_empty,
+        extra_abstain: false,
+        class_label: value.map(String::as_str),
+    })? {
+        return Ok(Some(abstained));
     }
-    let value = options
-        .get(cal.top)
-        .ok_or_else(|| BackendError::LogitShapeMismatch {
-            slot: name.to_string(),
-            expected: plan.rows,
-            actual: cal.top,
-        })?;
+    let value = value.expect("non-abstained job choice has a winning option");
     let set: Vec<String> = cal
         .set
         .iter()
@@ -434,36 +509,41 @@ fn answer_generic(
             let checks = vec![check];
 
             let score = cal.margin.min(cal2.margin);
+            let top_is_noul = cal.top == noul_row || cal2.top == noul_row;
+            let conformal_set_empty = cal.set.is_empty() || cal2.set.is_empty();
 
-            if cal.top == noul_row
-                || cal2.top == noul_row
-                || cal.set.is_empty()
-                || cal2.set.is_empty()
-            {
-                return Ok((SlotAnswer::abstained(score, false), checks));
-            }
-            if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = first.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
-            {
-                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
-            }
             // Map both winners back to the option they name. The second pass rendered option
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which
             // is the whole point: letter-position bias shows up here as disagreement.
-            let first_value = options.get(cal.top);
-            let second_value = perm.get(cal2.top).and_then(|i| options.get(*i));
-            let (Some(first_value), Some(second_value)) = (first_value, second_value) else {
-                return Err(BackendError::LogitShapeMismatch {
-                    slot: name.to_string(),
-                    expected: plan.rows,
-                    actual: plan.rows,
-                }
-                .into());
+            let (first_value, disagreed) = if top_is_noul || conformal_set_empty {
+                (None, false)
+            } else {
+                let first_value = options.get(cal.top);
+                let second_value = perm.get(cal2.top).and_then(|i| options.get(*i));
+                let (Some(first_value), Some(second_value)) = (first_value, second_value) else {
+                    return Err(BackendError::LogitShapeMismatch {
+                        slot: name.to_string(),
+                        expected: plan.rows,
+                        actual: plan.rows,
+                    }
+                    .into());
+                };
+                (Some(first_value), first_value != second_value)
             };
-            if first_value != second_value || score < plan.entry.noul_margin {
-                return Ok((SlotAnswer::abstained(score, false), checks));
+
+            if let Some(abstained) = evaluate_abstention_gate(&AbstentionGateInput {
+                score,
+                entry: &plan.entry,
+                feature_ood: ctx.calibration.feature_ood(),
+                final_hidden_row: first.final_hidden_row.as_deref(),
+                top_is_noul,
+                conformal_set_empty,
+                extra_abstain: disagreed,
+                class_label: first_value.map(String::as_str),
+            })? {
+                return Ok((abstained, checks));
             }
+            let first_value = first_value.expect("non-abstained choice has a winning option");
 
             let set: Vec<String> = cal
                 .set
@@ -492,22 +572,33 @@ fn answer_generic(
             let cal = calibrate_coral(name, &logits.values, &plan.entry)?;
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-            if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
-                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            let top_is_noul = cal.top == noul_row;
+            let conformal_set_empty = cal.set.is_empty();
+            let bin = if top_is_noul || conformal_set_empty {
+                None
+            } else {
+                Some(bin_for_row(plan.render, cal.top).ok_or_else(|| {
+                    BackendError::LogitShapeMismatch {
+                        slot: name.to_string(),
+                        expected: *bins as usize + RESERVED_NOUL_ROWS,
+                        actual: plan.rows,
+                    }
+                })?)
+            };
+            let class_label = bin.map(|b| b.to_string());
+            if let Some(abstained) = evaluate_abstention_gate(&AbstentionGateInput {
+                score: cal.margin,
+                entry: &plan.entry,
+                feature_ood: ctx.calibration.feature_ood(),
+                final_hidden_row: logits.final_hidden_row.as_deref(),
+                top_is_noul,
+                conformal_set_empty,
+                extra_abstain: false,
+                class_label: class_label.as_deref(),
+            })? {
+                return Ok((abstained, checks));
             }
-            if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = logits.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
-            {
-                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
-            }
-            let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {
-                BackendError::LogitShapeMismatch {
-                    slot: name.to_string(),
-                    expected: *bins as usize + RESERVED_NOUL_ROWS,
-                    actual: plan.rows,
-                }
-            })?;
+            let bin = bin.expect("non-abstained score has a winning bin");
             let set: Vec<u32> = cal
                 .set
                 .iter()
@@ -551,13 +642,25 @@ fn answer_generic(
             // The weaker pointer bounds the span's confidence: a span is only as good as its less
             // certain end.
             let score = start.margin.min(end.margin);
-            if start.top == noul_row || end.top == noul_row || end.top < start.top {
-                // A span that runs backwards is not a low-confidence span, it is not a span. It
-                // abstains rather than being silently reordered into a plausible-looking answer.
-                return Ok((SlotAnswer::abstained(score, false), checks));
-            }
-            if score < plan.entry.noul_margin {
-                return Ok((SlotAnswer::abstained(score, false), checks));
+            let top_is_noul = start.top == noul_row || end.top == noul_row;
+            // A span that runs backwards is not a low-confidence span, it is not a span. It
+            // abstains rather than being silently reordered into a plausible-looking answer.
+            let backwards = end.top < start.top;
+            let hidden = start_logits
+                .final_hidden_row
+                .as_deref()
+                .or(end_logits.final_hidden_row.as_deref());
+            if let Some(abstained) = evaluate_abstention_gate(&AbstentionGateInput {
+                score,
+                entry: &plan.entry,
+                feature_ood: ctx.calibration.feature_ood(),
+                final_hidden_row: hidden,
+                top_is_noul,
+                conformal_set_empty: false,
+                extra_abstain: backwards,
+                class_label: None,
+            })? {
+                return Ok((abstained, checks));
             }
             Ok((
                 SlotAnswer::answered(
@@ -581,6 +684,8 @@ fn answer_registered(
     plan: &SlotPlan<'_>,
     head: &RegisteredHead,
     features: &[f32],
+    final_hidden_row: Option<&[f32]>,
+    feature_ood: Option<&FeatureOodDetector>,
 ) -> Result<SlotAnswer, QdError> {
     let name = plan.spec.name();
     let matrix = head
@@ -603,7 +708,7 @@ fn answer_registered(
     let logits = Logits {
         kind: QueryKind::Letters,
         values,
-        final_hidden_row: None,
+        final_hidden_row: final_hidden_row.map(|h| h.to_vec()),
     };
     let query = SlotQuery {
         slot_name: name,
@@ -619,8 +724,28 @@ fn answer_registered(
         calibrate(name, &logits.values, &plan.entry)?
     };
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
-        return Ok(SlotAnswer::abstained(cal.margin, false));
+    let top_is_noul = cal.top == noul_row;
+    let conformal_set_empty = cal.set.is_empty();
+    let class_label: Option<String> = if top_is_noul || conformal_set_empty {
+        None
+    } else {
+        match plan.spec {
+            SlotSpec::Choice { options, .. } => options.get(cal.top).cloned(),
+            SlotSpec::Score { .. } => bin_for_row(plan.render, cal.top).map(|b| b.to_string()),
+            SlotSpec::Span { .. } => None,
+        }
+    };
+    if let Some(abstained) = evaluate_abstention_gate(&AbstentionGateInput {
+        score: cal.margin,
+        entry: &plan.entry,
+        feature_ood,
+        final_hidden_row: logits.final_hidden_row.as_deref(),
+        top_is_noul,
+        conformal_set_empty,
+        extra_abstain: false,
+        class_label: class_label.as_deref(),
+    })? {
+        return Ok(abstained);
     }
     match plan.spec {
         SlotSpec::Choice { options, .. } => {
@@ -815,5 +940,82 @@ fn check_deadline(deadline: Option<Deadline>) -> Result<(), BackendError> {
             limit_ms: d.limit_ms,
         }),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calibration::PrecisionMatrix;
+    use crate::registry::{HeadMatrix, RegisteredHead};
+    use crate::render::{RenderCaps, render};
+    use crate::schema::{DecisionRequest, HashExpectation, Route};
+
+    #[test]
+    fn answer_registered_fails_closed_when_feature_ood_configured_and_hidden_is_none() {
+        let req = DecisionRequest {
+            schema_version: 1,
+            task: "openjev.nli".to_string(),
+            route: Route::Registered,
+            context: crate::context::Context::from_bytes(b"Premise: ice melts at 0C.".to_vec()),
+            question: "Verdict?".to_string(),
+            slots: vec![SlotSpec::Choice {
+                name: "verdict".to_string(),
+                options: vec!["yes".to_string(), "no".to_string()],
+            }],
+            expect: HashExpectation::default(),
+        };
+        let rendered = render(&req, &RenderCaps::default()).unwrap();
+        let entry = CalibrationEntry::new(1.0, 0.1, 0.05);
+        let plan = SlotPlan {
+            spec: &req.slots[0],
+            render: &rendered.slots[0],
+            entry,
+            rows: 3,
+        };
+        let mut head_slots = BTreeMap::new();
+        head_slots.insert(
+            "verdict".to_string(),
+            HeadMatrix {
+                // Strongly predicts row 0 ("yes") for features [1.0, 0.0, 0.0, 0.0].
+                rows: vec![
+                    vec![10.0, 0.0, 0.0, 0.0],  // row 0
+                    vec![-10.0, 0.0, 0.0, 0.0], // row 1
+                    vec![-10.0, 0.0, 0.0, 0.0], // noul
+                ],
+            },
+        );
+        let head = RegisteredHead {
+            task: "openjev.nli".to_string(),
+            head_hash: "headdeadbeef".to_string(),
+            backbone_hash: "deadbeef".to_string(),
+            feature_dim: 4,
+            slots: head_slots,
+        };
+        let detector = FeatureOodDetector::RelativeMahalanobis {
+            dim: 4,
+            mean: vec![1.0, 0.0, 0.0, 0.0],
+            precision: PrecisionMatrix::Diagonal { diag: vec![1.0; 4] },
+            background_mean: None,
+            background_precision: None,
+            conformal_threshold: 2.0,
+            conformal_alpha: 0.05,
+            calibration_n: 100,
+        };
+        let features = [1.0f32, 0.0, 0.0, 0.0];
+
+        // With Some(id_hidden) -> answers "yes".
+        let answered =
+            answer_registered(&plan, &head, &features, Some(&features), Some(&detector)).unwrap();
+        assert!(!answered.noul);
+        assert_eq!(answered.value, Some(SlotValue::Choice("yes".to_string())));
+
+        // With None hidden row and feature_ood configured -> fails closed (abstains).
+        let abstained = answer_registered(&plan, &head, &features, None, Some(&detector)).unwrap();
+        assert!(
+            abstained.noul,
+            "answer_registered must fail closed when feature_ood is configured and final_hidden_row is None"
+        );
+        assert!(abstained.value.is_none());
     }
 }

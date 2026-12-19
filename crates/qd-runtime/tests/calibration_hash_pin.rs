@@ -22,11 +22,7 @@ fn fitted() -> CalibrationTable {
     CalibrationTable::new("fitted-under-test").with_letters(
         SlotKind::Choice,
         5,
-        CalibrationEntry {
-            temperature: 1.37,
-            conformal_quantile: 0.11,
-            noul_margin: 0.03,
-        },
+        CalibrationEntry::new(1.37, 0.11, 0.03),
     )
 }
 
