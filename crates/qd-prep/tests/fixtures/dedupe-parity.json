@@ -917,6 +917,7 @@
       "rows": 8,
       "min_agreement_permille": 0,
       "keep_rule": 0,
+      "dedupe_within_repo": false,
       "max_pairs": 5000000,
       "expect": {
         "truncated": false,
@@ -965,6 +966,7 @@
       "rows": 8,
       "min_agreement_permille": 650,
       "keep_rule": 1,
+      "dedupe_within_repo": true,
       "max_pairs": 5000000,
       "expect": {
         "truncated": false,
@@ -987,6 +989,13 @@
               "org/f-train::a.py|c1c09ae8935787f8b3383bb3516f6c28"
             ],
             "min_edge_jaccard_bits": 4606489557318883486
+          },
+          {
+            "kept": "org/g::x.py|8d8a60940817036adaf95ada2b0df11d",
+            "dropped": [
+              "org/g::y.py|8d8a60940817036adaf95ada2b0df11d"
+            ],
+            "min_edge_jaccard_bits": 4607182418800017408
           },
           {
             "kept": "org/i-train::a.py|623b1ffb92d89664c7542cfa3d14f4cb",
@@ -1013,6 +1022,7 @@
       "rows": 8,
       "min_agreement_permille": 650,
       "keep_rule": 1,
+      "dedupe_within_repo": true,
       "max_pairs": 2,
       "expect": {
         "truncated": true,

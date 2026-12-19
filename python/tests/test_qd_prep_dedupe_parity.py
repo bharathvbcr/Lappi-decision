@@ -44,9 +44,9 @@ from qd_train.tristate import NotRun
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "crates" / "qd-prep" / "tests" / "fixtures" / "dedupe-parity.json"
-REQUEST_MAGIC = b"QDPDDIN2"
-LEGACY_REQUEST_MAGIC_V1 = b"QDPDDIN1"
-REPLY_MAGIC = b"QDPDDOK2"
+REQUEST_MAGIC = b"QDPDDIN3"
+LEGACY_REQUEST_MAGICS = (b"QDPDDIN1", b"QDPDDIN2")
+REPLY_MAGIC = b"QDPDDOK3"
 MINHASH_MAGIC = b"QDPMHIN1"
 KEEP_CODES = {"lexical": 0, DEDUPE_KEEP_SPLIT_PRIORITY: 1}
 
@@ -159,6 +159,7 @@ def _case(name: str, rows: list[DataRow], config: DataConfig, max_pairs: int) ->
         "rows": banding.rows,
         "min_agreement_permille": banding.min_agreement_permille,
         "keep_rule": KEEP_CODES[config.dedupe_keep_rule],
+        "dedupe_within_repo": config.dedupe_within_repo,
         "max_pairs": max_pairs,
         "expect": _expect(dedupe(rows, config=config, max_candidate_pairs=max_pairs)),
     }
@@ -183,7 +184,7 @@ def build_fixture() -> dict[str, Any]:
 
 def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
                    case: dict[str, Any]) -> bytes:
-    """A ``QDPDDIN2`` request (``crates/qd-prep/src/dedupe.rs``)."""
+    """A ``QDPDDIN3`` request (``crates/qd-prep/src/dedupe.rs``)."""
     keys = [u["key"].encode("utf-8", "surrogatepass") for u in units]
     repos = [u["repo"].encode("utf-8", "surrogatepass") for u in units]
     label_map = {
@@ -193,10 +194,14 @@ def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
     n = len(units)
     key = bytes.fromhex(family["key_hex"])
     k = len(family["a"])
+    within = case["dedupe_within_repo"]
+    if not isinstance(within, bool):
+        raise TypeError(f"dedupe_within_repo must be bool, got {within!r}")
     parts = [
         REQUEST_MAGIC,
-        struct.pack("<dIIIIQQ", case["threshold"], case["bands"], case["rows"],
-                    case["min_agreement_permille"], case["keep_rule"], case["max_pairs"], n),
+        struct.pack("<dIIIIBQQ", case["threshold"], case["bands"], case["rows"],
+                    case["min_agreement_permille"], case["keep_rule"], within,
+                    case["max_pairs"], n),
         struct.pack(f"<{n}I", *map(len, keys)), b"".join(keys),
         struct.pack(f"<{n}I", *map(len, repos)), b"".join(repos),
         bytes(u["split_rank"] for u in units),
@@ -263,14 +268,14 @@ def test_the_committed_fixture_is_the_references_answer() -> None:
 def test_the_fixture_separates_the_rules() -> None:
     """Vacuity guard: the two keep rules disagree on every agreeing cross-split component, the
     conflicting-gold component drops all members under both rules, the truncated case truncates,
-    and the within-repo pair is counted, not merged."""
+    and the within-repo pair is counted in both and merged only in v6."""
     cases = {c["name"]: c["expect"] for c in build_fixture()["cases"]}
     v5, v6 = cases["v5-lexical"], cases["v6-split-priority-prefiltered"]
     v5_kept = [c["kept"] for c in v5["clusters"] if c["kept"] is not None]
     v6_kept = [c["kept"] for c in v6["clusters"] if c["kept"] is not None]
     assert v5_kept != v6_kept
     assert {k.split("::")[0] for k in v6_kept} == {
-        "org/b-val", "org/d-heldout", "org/i-train"
+        "org/b-val", "org/d-heldout", "org/g", "org/i-train"
     }
     assert all(k.split("::")[0].endswith("-train") for k in v5_kept)
     v5_conflicts = [c for c in v5["clusters"] if c["kept"] is None]
@@ -293,16 +298,19 @@ def test_qd_prep_dedupe_reproduces_every_fixture_case(qd_prep_bin: Path, tmp_pat
         assert decode_reply(reply, keys) == case["expect"], case["name"]
 
 
-def test_qd_prep_dedupe_rejects_legacy_qdpddin1_requests(qd_prep_bin: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy", LEGACY_REQUEST_MAGICS)
+def test_qd_prep_dedupe_rejects_legacy_requests(
+    qd_prep_bin: Path, tmp_path: Path, legacy: bytes
+) -> None:
     import subprocess
 
     src, out = tmp_path / "legacy.req", tmp_path / "legacy.reply"
-    src.write_bytes(LEGACY_REQUEST_MAGIC_V1 + b"\x00" * 64)
+    src.write_bytes(legacy + b"\x00" * 64)
     done = subprocess.run([str(qd_prep_bin), "dedupe", "--input", str(src), "--output", str(out)],
                           capture_output=True, text=True, timeout=60, check=False)
     assert done.returncode != 0
     assert not out.exists()
-    assert "QDPDDIN1" in done.stderr and "QDPDDIN2" in done.stderr
+    assert legacy.decode() in done.stderr and "QDPDDIN3" in done.stderr
 
 
 def test_qd_prep_dedupe_reproduces_conflicting_and_agreeing_clusters_on_mixture(
