@@ -990,3 +990,62 @@ fn canonical_url_clusters_reposted_variants_in_exact_mode_and_preserves_legacy_v
     assert_eq!(v0.placements[1].split, "test_time");
     assert_eq!(v0.report.url_links, 0);
 }
+
+#[test]
+fn canonical_url_strips_board_tracking_params_in_v2_and_preserves_legacy_v0() {
+    assert_eq!(
+        canonicalize_url(
+            "https://www.linkedin.com/jobs/view/987654/?trk=public_jobs_topcard&refId=abc123&trackingId=xyz789&li_fat_id=fat1&src=feed&dept=ml"
+        ),
+        "https://www.linkedin.com/jobs/view/987654?dept=ml"
+    );
+    assert_eq!(
+        canonicalize_url(
+            "https://jobs.example.com/roles/55?TRK=1&REFID=2&TRACKINGID=3&LI_FAT_ID=4&SRC=5"
+        ),
+        "https://jobs.example.com/roles/55"
+    );
+
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let company = employer_with_bucket(&loaded.salt, 2);
+    let owners = HashSet::new();
+
+    let mut early = posting(
+        "early-board-url",
+        &company,
+        "2026-10-01",
+        &words("boardfirst", 14),
+    );
+    early.url =
+        "https://www.linkedin.com/jobs/view/987654?trk=feed_1&refId=r1&trackingId=t1&li_fat_id=f1&src=email"
+            .into();
+    let mut late = posting(
+        "late-board-url",
+        &company,
+        "2026-11-05",
+        &words("boardsecond", 14),
+    );
+    late.url =
+        "https://www.linkedin.com/jobs/view/987654?trk=feed_2&refId=r2&trackingId=t2&li_fat_id=f2&src=alert"
+            .into();
+
+    let v2 = assign(&freeze, 20260919, &owners, &[early.clone(), late.clone()]).unwrap();
+    assert_eq!(v2.cluster[0], v2.cluster[1]);
+    assert_eq!(v2.placements[0].split, "test_time");
+    assert_eq!(v2.placements[1].split, "test_time");
+    assert_eq!(v2.report.url_links, 1);
+
+    let v0 = assign_with_mode(
+        &freeze,
+        20260919,
+        &owners,
+        &[early, late],
+        DedupeMode::LegacyV0,
+    )
+    .unwrap();
+    assert_ne!(v0.cluster[0], v0.cluster[1]);
+    assert_eq!(v0.placements[0].split, "train");
+    assert_eq!(v0.placements[1].split, "test_time");
+    assert_eq!(v0.report.url_links, 0);
+}
