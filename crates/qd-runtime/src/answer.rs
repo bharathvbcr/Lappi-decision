@@ -44,8 +44,9 @@ use crate::backend::{
     validate_logits,
 };
 use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
-use crate::choice_head::{SLOTS, SlotScore};
+use crate::choice_head::SlotScore;
 use crate::context::Context;
+use crate::kb_match::{KB_MATCH_SLOT, KB_MATCH_TASK, admit_kb_match_request};
 use crate::refusal::{BackendError, QdError, Refusal};
 use crate::registry::{HeadRegistry, RegisteredHead, gemv};
 use crate::render::{
@@ -55,6 +56,7 @@ use crate::schema::{
     AnswerEnvelope, ConformalSet, DecisionRequest, RESERVED_NOUL_ROWS, Route, SlotAnswer, SlotKind,
     SlotSpec, SlotValue, SpanValue,
 };
+use crate::slot_contract::is_registered_slot;
 
 /// How many rows a `span` slot's pointer head ranges over: one per line start in *this* context,
 /// plus the reserved `noul` row.
@@ -198,6 +200,12 @@ pub fn answer(
     let identity = ctx.backend.identity();
 
     // -- resolve every refusal before the first backend call --------------------------------
+    let kb_binding = if request.task == KB_MATCH_TASK {
+        Some(admit_kb_match_request(request)?)
+    } else {
+        None
+    };
+
     let head: Option<&RegisteredHead> = match request.route {
         Route::Generic => None,
         Route::Registered => Some(ctx.registry.resolve(&request.task, identity)?),
@@ -257,11 +265,28 @@ pub fn answer(
     check_deadline(ctx.deadline)?;
     let mut snapshot = ctx.backend.snapshot(&handle)?;
 
-    // The four job slots are the heads on the posting vector, not letter rows. A backend that
-    // has not loaded those heads returns `Unavailable` and the letter path below is unchanged.
-    let job_scores = if head.is_none() && plans.iter().any(|p| SLOTS.contains(&p.spec.name())) {
+    // Job-choice slots (from any registered SlotContract: v1-4slot or v2-5slot) and career.kb_match
+    // are scored through full-precision heads on the posting vector when the backend carries them.
+    // A backend that has not loaded those heads returns `Unavailable` and the letter path below is
+    // unchanged.
+    let job_scores = if head.is_none() && plans.iter().any(|p| is_registered_slot(p.spec.name())) {
         match ctx.backend.score_job_slots(&snapshot) {
             Ok(scores) => Some(scores),
+            Err(BackendError::Unavailable { .. }) => None,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        None
+    };
+
+    let kb_score = if head.is_none()
+        && let Some(binding) = &kb_binding
+    {
+        match ctx
+            .backend
+            .score_kb_match(&snapshot, &binding.digest_sha256)
+        {
+            Ok(score) => Some(score),
             Err(BackendError::Unavailable { .. }) => None,
             Err(e) => return Err(e.into()),
         }
@@ -283,6 +308,13 @@ pub fn answer(
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
+        if plan.spec.name() == KB_MATCH_SLOT
+            && let Some(score) = kb_score.as_ref()
+            && let Some(answer) = choice_head_answer(plan, score)?
+        {
+            slots.insert(plan.spec.name().to_string(), answer);
+            continue;
+        }
         if let Some(answer) = job_choice_answer(plan, job_scores.as_deref())? {
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
@@ -327,7 +359,8 @@ pub fn answer(
 /// The question is baked into the head, so there is no permuted letter pass. The logits
 /// [`DecisionBackend::score_job_slots`] returns are raw unscaled logits; [`calibrate`] scales them
 /// once by the slot's calibration entry temperature and computes the margin and conformal set.
-/// `Ok(None)` means this slot is not one of those four, or the backend has no such heads.
+/// `Ok(None)` means this slot is not in a registered slot contract, or the backend has no such
+/// heads.
 fn job_choice_answer(
     plan: &SlotPlan<'_>,
     scores: Option<&[SlotScore]>,
@@ -336,24 +369,31 @@ fn job_choice_answer(
         return Ok(None);
     };
     let name = plan.spec.name();
-    if !SLOTS.contains(&name) {
+    if !is_registered_slot(name) {
         return Ok(None);
     }
-    let SlotSpec::Choice { options, .. } = plan.spec else {
-        return Err(BackendError::DecodeFailed {
-            detail: format!(
-                "slot `{name}` is served by a job-choice head and is not a choice slot"
-            ),
-        }
-        .into());
-    };
     let score =
         scores
             .iter()
             .find(|s| s.slot == name)
             .ok_or_else(|| BackendError::DecodeFailed {
-                detail: format!("the four job-choice heads returned no score for {name}"),
+                detail: format!("the job-choice heads returned no score for {name}"),
             })?;
+    choice_head_answer(plan, score)
+}
+
+/// Calibrate one raw posting-vector [`SlotScore`] into a [`SlotAnswer`].
+fn choice_head_answer(
+    plan: &SlotPlan<'_>,
+    score: &SlotScore,
+) -> Result<Option<SlotAnswer>, QdError> {
+    let name = plan.spec.name();
+    let SlotSpec::Choice { options, .. } = plan.spec else {
+        return Err(BackendError::DecodeFailed {
+            detail: format!("slot `{name}` is served by a choice head and is not a choice slot"),
+        }
+        .into());
+    };
     if score.temperature != plan.entry.temperature {
         return Err(BackendError::DecodeFailed {
             detail: format!(

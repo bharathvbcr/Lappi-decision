@@ -265,6 +265,87 @@ pub fn require_qwen35_config_json(text: &str) -> Result<()> {
     }
     Ok(())
 }
+
+fn check_dense_qwen_scope(obj: &serde_json::Map<String, Value>, scope: &str) -> Result<()> {
+    for key in MOE_NUMERIC_KEYS {
+        if let Some(val) = obj.get(key) {
+            let is_absent_or_zero = matches!(val, Value::Null)
+                || matches!(val, Value::Number(n) if n.as_u64() == Some(0));
+            if !is_absent_or_zero {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}{key}={val}): native Rust \
+                     Metal export and serving support only dense Qwen3 / Qwen3.5 checkpoints, \
+                     not MoE or sparse models"
+                )));
+            }
+        }
+    }
+    if let Some(mt) = obj.get("model_type") {
+        match mt.as_str() {
+            Some("qwen3" | "qwen3_5" | "qwen3_5_text") => {}
+            Some(other) => {
+                let moe_note = if has_moe_marker(other) {
+                    " (MoE or sparse models are refused)"
+                } else {
+                    ""
+                };
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}model_type={other:?}): native \
+                     Rust Metal export and serving support only dense Qwen3 / Qwen3.5 checkpoints \
+                     (qwen3 / qwen3_5 / qwen3_5_text){moe_note}"
+                )));
+            }
+            None => {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}model_type={mt}): expected \
+                     qwen3, qwen3_5, or qwen3_5_text"
+                )));
+            }
+        }
+    }
+    if let Some(archs) = obj.get("architectures") {
+        let items = archs.as_array().ok_or_else(|| {
+            config_err(format!(
+                "unsupported model architecture family ({scope}architectures={archs} is not an array)"
+            ))
+        })?;
+        for (i, item) in items.iter().enumerate() {
+            let name = item.as_str().ok_or_else(|| {
+                config_err(format!(
+                    "unsupported model architecture family ({scope}architectures[{i}]={item} is not a string)"
+                ))
+            })?;
+            let is_dense_qwen3 = name.starts_with("Qwen3For") || name.starts_with("Qwen3_5");
+            if has_moe_marker(name) || !is_dense_qwen3 {
+                return Err(config_err(format!(
+                    "unsupported model architecture family ({scope}architectures[{i}]={name:?}): \
+                     native Rust Metal export and serving support only dense Qwen3 / Qwen3.5 \
+                     checkpoints, not MoE or sparse models"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Verify that `config.json` describes a dense Qwen3 or Qwen3.5 checkpoint (refusing MoE,
+/// sparse, and other unsupported model families with an explicit message).
+pub fn require_dense_qwen_config_json(text: &str) -> Result<()> {
+    let root: Value = serde_json::from_str(text)
+        .map_err(|e| config_err(format!("config.json is not JSON: {e}")))?;
+    let tc = root.get("text_config").unwrap_or(&root);
+    let Some(root_obj) = root.as_object() else {
+        return Err(config_err("text_config is not an object"));
+    };
+    let Some(tc_obj) = tc.as_object() else {
+        return Err(config_err("text_config is not an object"));
+    };
+    check_dense_qwen_scope(root_obj, "")?;
+    if !std::ptr::eq(root_obj, tc_obj) {
+        check_dense_qwen_scope(tc_obj, "text_config.")?;
+    }
+    Ok(())
+}
 fn positive(tc: &Value, key: &str) -> Result<usize> {
     let v = tc
         .get(key)
@@ -745,7 +826,7 @@ pub(crate) mod tests {
     fn require_qwen35_config_json_refuses_qwen3_and_moe() {
         assert!(require_qwen35_config_json(QWEN35_2B).is_ok());
         let cases: Vec<(String, &str)> = vec![
-            (QWEN3_8B.to_string(), "supports only Qwen3.5"),
+            (QWEN3_8B.to_string(), "support only Qwen3.5"),
             (
                 serde_json::json!({
                     "architectures": ["Qwen3MoeForCausalLM"],
@@ -765,6 +846,54 @@ pub(crate) mod tests {
         ];
         for (json, needle) in cases {
             let err = require_qwen35_config_json(&json).unwrap_err();
+            assert_eq!(err.kind, RefusalKind::Config);
+            assert!(
+                err.detail.contains(needle),
+                "expected {needle:?} in {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn require_dense_qwen_config_json_allows_dense_qwen3_and_refuses_moe() {
+        assert!(require_dense_qwen_config_json(QWEN35_2B).is_ok());
+        assert!(require_dense_qwen_config_json(QWEN3_8B).is_ok());
+        let layout = Layout::from_config_json(QWEN3_8B).unwrap();
+        assert!(layout.is_pure_dense());
+        assert!(!layout.attn_output_gate);
+        assert!(!layout.zero_centered_rmsnorm);
+
+        let moe_cases: Vec<(String, &str)> = vec![
+            (
+                serde_json::json!({
+                    "architectures": ["Qwen3MoeForCausalLM"],
+                    "model_type": "qwen3_moe",
+                    "num_experts": 128,
+                    "num_experts_per_tok": 8
+                })
+                .to_string(),
+                "MoE",
+            ),
+            (
+                serde_json::json!({
+                    "architectures": ["Qwen3ForCausalLM"],
+                    "model_type": "qwen3",
+                    "num_experts": 64
+                })
+                .to_string(),
+                "MoE",
+            ),
+            (
+                serde_json::json!({
+                    "architectures": ["LlamaForCausalLM"],
+                    "model_type": "llama"
+                })
+                .to_string(),
+                "dense Qwen3 / Qwen3.5",
+            ),
+        ];
+        for (json, needle) in moe_cases {
+            let err = require_dense_qwen_config_json(&json).unwrap_err();
             assert_eq!(err.kind, RefusalKind::Config);
             assert!(
                 err.detail.contains(needle),

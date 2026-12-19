@@ -253,3 +253,120 @@ fn a_count_that_disagrees_with_the_report_or_an_unpinned_input_is_refused() {
     assert!(!h.root.join("heldout").join("dec").exists());
     assert!(!h.root.join("plain-out").exists());
 }
+
+#[test]
+fn kb_match_promotion_gate_blocks_until_local_synthetic_augmentation_reaches_min_positives() {
+    // Reproduce the ledger/job-model-j3-2026-11-12.jsonl undecidable counts:
+    // test_employer: core=2, unrelated=43; test_time: core=14, unrelated=411.
+    let mut kb_te = Vec::new();
+    for _ in 0..2 {
+        kb_te.push(line(
+            KB_TASK,
+            "test_employer",
+            Some((KB_SLOT, "core")),
+            (false, true),
+            json!({"production_eligible": true}),
+        ));
+    }
+    for _ in 0..43 {
+        kb_te.push(line(
+            KB_TASK,
+            "test_employer",
+            Some((KB_SLOT, "unrelated")),
+            (false, true),
+            json!({"production_eligible": false}),
+        ));
+    }
+    let mut kb_tt = Vec::new();
+    for _ in 0..14 {
+        kb_tt.push(line(
+            KB_TASK,
+            "test_time",
+            Some((KB_SLOT, "core")),
+            (false, true),
+            json!({"production_eligible": true}),
+        ));
+    }
+    for _ in 0..411 {
+        kb_tt.push(line(
+            KB_TASK,
+            "test_time",
+            Some((KB_SLOT, "unrelated")),
+            (false, true),
+            json!({"production_eligible": false}),
+        ));
+    }
+
+    let before_files = vec![
+        ("test_time.jsonl", vec![]),
+        ("test_employer.jsonl", vec![]),
+        ("kb_match/test_time.jsonl", kb_tt.clone()),
+        ("kb_match/test_employer.jsonl", kb_te.clone()),
+    ];
+    let h_before = Held::new("kb-gate-before", &before_files, false);
+    let (res_before, out_before) = h_before.run("heldout/dec", &h_before.pin);
+    res_before.unwrap();
+    let rep_before: Value =
+        serde_json::from_str(&std::fs::read_to_string(out_before.join("report.json")).unwrap())
+            .unwrap();
+    assert_eq!(rep_before["kb_match_promotion"]["promotable"], false);
+    let err = check_kb_match_promotion_gate(&rep_before["declarations"]).unwrap_err();
+    assert!(err.contains("test_employer kb_match:core: n=2"), "{err}");
+    assert!(
+        err.contains("test_employer kb_match:unrelated: n=43"),
+        "{err}"
+    );
+    assert!(err.contains("test_time kb_match:core: n=14"), "{err}");
+
+    // Apply deterministic local/synthetic augmentation (zero paid cloud API calls).
+    let added_te = augment_kb_match_strata(&mut kb_te, "test_employer", MIN_POSITIVES).unwrap();
+    let added_tt = augment_kb_match_strata(&mut kb_tt, "test_time", MIN_POSITIVES).unwrap();
+    assert_eq!(added_te.len(), (100 - 2) + (100 - 43));
+    assert_eq!(added_tt.len(), 100 - 14);
+    assert!(added_te.iter().all(|r| {
+        r["synthetic_augmentation"] == true
+            && r["augmentation_cost_usd"] == 0.0
+            && r["employer_key"]
+                .as_str()
+                .unwrap()
+                .starts_with("synth-heldout-employer-")
+    }));
+    assert!(added_tt.iter().all(|r| {
+        r["synthetic_augmentation"] == true
+            && r["augmentation_cost_usd"] == 0.0
+            && r["observed_at"].as_str().unwrap().starts_with("2027-01-")
+    }));
+
+    let after_files = vec![
+        ("test_time.jsonl", vec![]),
+        ("test_employer.jsonl", vec![]),
+        ("kb_match/test_time.jsonl", kb_tt),
+        ("kb_match/test_employer.jsonl", kb_te),
+    ];
+    let h_after = Held::new("kb-gate-after", &after_files, false);
+    let (res_after, out_after) = h_after.run("heldout/dec", &h_after.pin);
+    res_after.unwrap();
+    let rep_after: Value =
+        serde_json::from_str(&std::fs::read_to_string(out_after.join("report.json")).unwrap())
+            .unwrap();
+    assert_eq!(rep_after["kb_match_promotion"]["promotable"], true);
+    assert_eq!(
+        rep_after["declarations"][KB_TASK]["test_employer"]["kb_match:core"],
+        json!({"n": 100, "decidable": true})
+    );
+    assert_eq!(
+        rep_after["declarations"][KB_TASK]["test_employer"]["kb_match:unrelated"],
+        json!({"n": 100, "decidable": true})
+    );
+    assert_eq!(
+        rep_after["declarations"][KB_TASK]["test_time"]["kb_match:core"],
+        json!({"n": 100, "decidable": true})
+    );
+    assert_eq!(
+        rep_after["declarations"][KB_TASK]["test_time"]["kb_match:unrelated"],
+        json!({"n": 411, "decidable": true})
+    );
+    let gate = check_kb_match_promotion_gate(&rep_after["declarations"]).unwrap();
+    assert!(gate.promotable);
+    assert!(gate.blocking_reasons.is_empty());
+}

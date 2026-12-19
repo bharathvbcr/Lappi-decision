@@ -168,6 +168,10 @@ impl ModelConfig {
                 256,
                 "the prefill and decode attention kernels used here are the h256 variants",
             )?;
+        } else if !matches!(head_dim, 64 | 128 | 256) {
+            return Err(MetalError::Config(format!(
+                "text_config.head_dim is {head_dim}; ungated dense Qwen3 flash_attn_rows supports 64, 128, or 256"
+            )));
         }
 
         let rope = tc.get("rope_parameters");
@@ -252,6 +256,27 @@ impl ModelConfig {
 
     pub fn n_attention(&self) -> usize {
         self.n_layers() - self.n_gdn()
+    }
+
+    /// True when this checkpoint is a pure dense decoder (`qwen3`: no GDN, no attention output
+    /// gate, and standard non-zero-centered RMSNorm).
+    pub fn is_pure_dense(&self) -> bool {
+        self.n_gdn() == 0 && !self.attn_output_gate && !self.zero_centered_rmsnorm
+    }
+
+    /// Total fused input-projection width for each attention layer.
+    pub fn attn_proj_width(&self) -> Result<u32> {
+        if self.attn_output_gate {
+            Ok(self.attn_layout()?.width())
+        } else {
+            self.kv_heads
+                .checked_mul(2)
+                .and_then(|kv2| self.q_heads.checked_add(kv2))
+                .and_then(|heads| heads.checked_mul(self.head_dim))
+                .ok_or_else(|| {
+                    MetalError::Config("attention projection width overflows u32".into())
+                })
+        }
     }
 
     pub fn gdn_layout(&self) -> Result<tessl::qwen35::GdnProjLayout> {
