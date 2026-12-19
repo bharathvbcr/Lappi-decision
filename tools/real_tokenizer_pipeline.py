@@ -125,6 +125,7 @@ from qd_train.contrast import ContrastRecord, apply_contrast
 from qd_train.exclusions import (
     ATTESTATION_NAME,
     SAME_FAMILY_SCOPE_KEY,
+    ExclusionRefusal,
     Exclusions,
     apply_exclusions,
     drop_before_dedupe,
@@ -1725,18 +1726,25 @@ class GeneralLoad:
     refused_reads: dict[str, str]
 
 
-def fetch_record_entries(record: Path) -> tuple[bytes, list[dict[str, Any]]]:
+def fetch_record_entries(
+    record: Path,
+    *,
+    allowed_datasets: frozenset[str] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]:
     """``(raw bytes, entries)`` of a fetch record, bounded and shape-checked, nothing read.
 
-    Every entry must be an object naming one of :data:`GENERAL_DATASETS` or
-    ``qd_data.sources.BENCHMARK_TARGET_SPLITS``. The one parser of the record's outer shape:
-    :func:`general_rows` reads the caches through it, ``containment_scan.benchmark_target_sets``
-    reads benchmark target splits through it, and ``real_ft_run`` asks it which datasets a
-    record supplies before a rebuild starts.
+    Every entry must be an object naming one of ``allowed_datasets`` (defaults to
+    :data:`GENERAL_DATASETS` union ``qd_data.sources.BENCHMARK_TARGET_SPLITS``). The one
+    parser of the record's outer shape: :func:`general_rows` reads the caches through it,
+    ``containment_scan.benchmark_target_sets`` reads benchmark target splits through it, and
+    ``real_ft_run`` asks it which datasets a record supplies before a rebuild starts.
     """
-    from qd_data.sources import BENCHMARK_TARGET_SPLITS
+    if allowed_datasets is None:
+        from qd_data.sources import BENCHMARK_TARGET_SPLITS
 
-    allowed = set(GENERAL_DATASETS) | set(BENCHMARK_TARGET_SPLITS)
+        allowed: frozenset[str] = frozenset(GENERAL_DATASETS) | frozenset(BENCHMARK_TARGET_SPLITS)
+    else:
+        allowed = allowed_datasets
     raw_bytes = record.read_bytes()
     if len(raw_bytes) > MAX_FETCH_RECORD_BYTES:
         raise SystemExit(f"{record}: {len(raw_bytes)} bytes is not a fetch record")
@@ -4190,6 +4198,11 @@ def run(
         # Verified now, before minutes of building: the same check runs again where it is
         # applied, after the split.
         read_exclusions(exclude_identity_keys, corpus=containment)
+    elif purpose != "parity":
+        raise ExclusionRefusal(
+            f"fail-closed decontamination: --exclude-identity-keys is required for purpose="
+            f"{purpose!r} builds (bypass is allowed only for explicit --purpose parity builds)"
+        )
     if pre_dedupe_drops is not None:
         # The list's own form, now; its keys are checked against the rows where it applies.
         read_pre_dedupe_drops(pre_dedupe_drops)
