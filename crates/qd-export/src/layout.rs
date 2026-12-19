@@ -26,9 +26,15 @@ use serde_json::Value;
 
 use crate::refusal::{Refusal, RefusalKind, Result};
 
-/// The loader's prefix for the text tower (`qd-metal/src/weights.rs:26`; the real checkpoint's
-/// name, `python/qd_train/backbone.py:139`).
+/// The loader's prefix for a wrapped Qwen 3.5 text tower (`qd-metal/src/weights.rs`;
+/// `python/qd_train/backbone.py`).
 pub const TEXT_PREFIX: &str = "model.language_model.";
+/// The loader's prefix for a flat text-only checkpoint (`"qwen3"` dense or flat `"qwen3_5_text"`).
+pub const FLAT_TEXT_PREFIX: &str = "model.";
+/// Root untied language-modeling head tensor name (`tie_word_embeddings = false`).
+pub const LM_HEAD_TENSOR: &str = "lm_head.weight";
+/// Upper bound on `num_hidden_layers` to prevent unbounded allocation on untrusted configs.
+pub const QWEN_MAX_HIDDEN_LAYERS: usize = 1024;
 /// The averaged checkpoint's prefix for the tower (`tools/ckpt_average.py:56`, `:168`).
 pub const TOWER_PREFIX: &str = "tower.";
 /// The averaged checkpoint's prefix for the span pointer head.
@@ -43,6 +49,86 @@ pub const D17_TENSOR: &str = "delta";
 /// `qd_runtime::render::OPTION_LETTERS` plus `NOUL_LETTER` (AUDIT/lora-2b-2026-10-09, D2).
 pub const D17_ROWS: usize = 17;
 
+/// Root keys of a wrapped `Qwen3_5ForConditionalGeneration` config (shared across all 6 parsers).
+pub const QWEN_ROOT_READ: &[&str] = &[
+    "image_token_id",
+    "model_type",
+    "text_config",
+    "tie_word_embeddings",
+    "video_token_id",
+    "vision_end_token_id",
+    "vision_start_token_id",
+];
+
+/// Inert root keys of a wrapped `Qwen3_5ForConditionalGeneration` config.
+pub const QWEN_ROOT_INERT: &[&str] = &[
+    "architectures",
+    "dtype",
+    "torch_dtype",
+    "transformers_version",
+    "vision_config",
+];
+
+/// Text-config keys read or validated (shared across all 6 parsers; excludes sparse MoE keys).
+pub const QWEN_TEXT_READ: &[&str] = &[
+    "attention_bias",
+    "attention_dropout",
+    "attn_output_gate",
+    "full_attention_interval",
+    "head_dim",
+    "hidden_act",
+    "hidden_size",
+    "intermediate_size",
+    "layer_types",
+    "linear_conv_kernel_dim",
+    "linear_key_head_dim",
+    "linear_num_key_heads",
+    "linear_num_value_heads",
+    "linear_value_head_dim",
+    "mamba_ssm_dtype",
+    "max_position_embeddings",
+    "mlp_only_layers",
+    "model_type",
+    "num_attention_heads",
+    "num_hidden_layers",
+    "num_key_value_heads",
+    "partial_rotary_factor",
+    "rms_norm_eps",
+    "rope_parameters",
+    "rope_scaling",
+    "rope_theta",
+    "rope_type",
+    "sliding_window",
+    "tie_word_embeddings",
+    "use_sliding_window",
+    "vocab_size",
+];
+
+/// Inert text-config keys (shared across all 6 parsers).
+pub const QWEN_TEXT_INERT: &[&str] = &[
+    "architectures",
+    "bos_token_id",
+    "dtype",
+    "eos_token_id",
+    "initializer_range",
+    "max_window_layers",
+    "mtp_num_hidden_layers",
+    "mtp_use_dedicated_embeddings",
+    "pad_token_id",
+    "torch_dtype",
+    "transformers_version",
+    "use_cache",
+];
+
+/// Allowed keys inside `rope_parameters`.
+pub const QWEN_ROPE_KEYS: &[&str] = &[
+    "mrope_interleaved",
+    "mrope_section",
+    "partial_rotary_factor",
+    "rope_theta",
+    "rope_type",
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerKind {
     /// `linear_attention`: the gated delta net.
@@ -51,13 +137,18 @@ pub enum LayerKind {
     Attention,
 }
 
-/// The shapes the config implies.
+/// The shapes and capability flags the config implies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Layout {
+    pub model_type: String,
+    pub tower_prefix: String,
     pub hidden: usize,
     pub intermediate: usize,
     pub vocab: usize,
     pub layer_kinds: Vec<LayerKind>,
+    pub attn_output_gate: bool,
+    pub tie_word_embeddings: bool,
+    pub zero_centered_rmsnorm: bool,
     pub gdn_k_heads: usize,
     pub gdn_v_heads: usize,
     pub gdn_k_dim: usize,
@@ -70,6 +161,22 @@ pub struct Layout {
 
 fn config_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalKind::Config, msg)
+}
+
+fn refuse_unknown_keys(
+    obj: &serde_json::Map<String, Value>,
+    read: &[&str],
+    inert: &[&str],
+    where_: &str,
+) -> Result<()> {
+    for key in obj.keys() {
+        if !read.contains(&key.as_str()) && !inert.contains(&key.as_str()) {
+            return Err(config_err(format!(
+                "{where_}.{key} is not a supported key; refusing rather than ignoring it"
+            )));
+        }
+    }
+    Ok(())
 }
 
 const MOE_NUMERIC_KEYS: [&str; 5] = [
@@ -158,7 +265,6 @@ pub fn require_qwen35_config_json(text: &str) -> Result<()> {
     }
     Ok(())
 }
-
 fn positive(tc: &Value, key: &str) -> Result<usize> {
     let v = tc
         .get(key)
@@ -173,78 +279,113 @@ fn positive(tc: &Value, key: &str) -> Result<usize> {
     Ok(v)
 }
 
-fn require_bool(v: Option<&Value>, key: &str, want: bool, why: &str) -> Result<()> {
-    match v.and_then(Value::as_bool) {
-        Some(b) if b == want => Ok(()),
-        other => Err(config_err(format!(
-            "{key} is {other:?}; the loader's layout needs {want} ({why})"
-        ))),
-    }
-}
-
 fn mul(a: usize, b: usize, what: &str) -> Result<usize> {
     a.checked_mul(b)
         .ok_or_else(|| config_err(format!("{what} overflows usize")))
 }
 
 impl Layout {
-    /// Parse and validate. The top level may be the conditional-generation config (with a
-    /// `text_config`) or a text config itself, as qd-metal accepts (`config.rs:94-102`).
+    /// True if at least one layer uses Gated Delta Net (`linear_attention`).
+    pub fn has_gdn(&self) -> bool {
+        self.layer_kinds.contains(&LayerKind::Gdn)
+    }
+
+    /// True if this is a pure dense attention decoder (`qwen3`: no GDN, no output gate, plain RMSNorm).
+    pub fn is_pure_dense(&self) -> bool {
+        !self.has_gdn() && !self.attn_output_gate && !self.zero_centered_rmsnorm
+    }
+
+    /// Parse and validate under the shared fail-closed Qwen 3 / 3.5 allowlist.
+    ///
+    /// Supports both wrapped Qwen 3.5 (`model_type: "qwen3_5"` with `text_config`), flat
+    /// Qwen 3.5 (`model_type: "qwen3_5_text"`), and flat Qwen 3 dense (`model_type: "qwen3"`).
+    /// Any unknown key — including sparse MoE keys (`num_experts`, `moe_intermediate_size`,
+    /// `decoder_sparse_step`, `num_experts_per_tok`) — is refused by name.
     pub fn from_config_json(text: &str) -> Result<Self> {
         let root: Value = serde_json::from_str(text)
             .map_err(|e| config_err(format!("config.json is not JSON: {e}")))?;
-        let tc = root.get("text_config").unwrap_or(&root);
-        if !tc.is_object() {
-            return Err(config_err("text_config is not an object"));
+        let root_obj = root
+            .as_object()
+            .ok_or_else(|| config_err("config.json root is not an object"))?;
+
+        let has_wrapper = root_obj.contains_key("text_config");
+        let (tc, tc_obj, tower_prefix, where_) = if has_wrapper {
+            refuse_unknown_keys(root_obj, QWEN_ROOT_READ, QWEN_ROOT_INERT, "config")?;
+            if let Some(mt) = root_obj.get("model_type")
+                && mt.as_str() != Some("qwen3_5")
+            {
+                return Err(config_err(format!(
+                    "config.model_type is {mt}; expected \"qwen3_5\" with a text_config"
+                )));
+            }
+            let tc = &root_obj["text_config"];
+            let tc_obj = tc
+                .as_object()
+                .ok_or_else(|| config_err("text_config is not an object"))?;
+            (tc, tc_obj, TEXT_PREFIX.to_string(), "text_config")
+        } else {
+            (&root, root_obj, FLAT_TEXT_PREFIX.to_string(), "config")
+        };
+
+        refuse_unknown_keys(tc_obj, QWEN_TEXT_READ, QWEN_TEXT_INERT, where_)?;
+
+        if let Some(rope) = tc_obj.get("rope_parameters") {
+            let rope_obj = rope
+                .as_object()
+                .ok_or_else(|| config_err(format!("{where_}.rope_parameters is not an object")))?;
+            refuse_unknown_keys(rope_obj, QWEN_ROPE_KEYS, &[], "rope_parameters")?;
         }
-        require_qwen35_config_json(text)?;
-        let hidden = positive(tc, "hidden_size")?;
-        let intermediate = positive(tc, "intermediate_size")?;
-        let vocab = positive(tc, "vocab_size")?;
-        let n_layers = positive(tc, "num_hidden_layers")?;
-        let types = tc
-            .get("layer_types")
-            .ok_or_else(|| config_err("text_config.layer_types is missing"))?
-            .as_array()
-            .ok_or_else(|| config_err("text_config.layer_types is not an array"))?;
-        if types.len() != n_layers {
+
+        let (model_type, is_qwen3_dense) = match tc_obj.get("model_type").and_then(Value::as_str) {
+            Some("qwen3") => {
+                if has_wrapper {
+                    return Err(config_err(
+                        "text_config.model_type \"qwen3\" cannot be wrapped in qwen3_5",
+                    ));
+                }
+                ("qwen3".to_string(), true)
+            }
+            Some("qwen3_5_text") => ("qwen3_5_text".to_string(), false),
+            None if has_wrapper => ("qwen3_5_text".to_string(), false),
+            other => {
+                return Err(config_err(format!(
+                    "{where_}.model_type is {other:?}; expected \"qwen3\" or \"qwen3_5_text\""
+                )));
+            }
+        };
+
+        // Fixed semantic checks
+        if let Some(bias) = tc_obj.get("attention_bias")
+            && bias.as_bool() != Some(false)
+        {
             return Err(config_err(format!(
-                "text_config.layer_types has {} entries for {n_layers} layers",
-                types.len()
+                "text_config.attention_bias is {bias}; the loader's layout needs false (no bias tensors)"
             )));
         }
-        let layer_kinds = types
-            .iter()
-            .enumerate()
-            .map(|(i, t)| match t.as_str() {
-                Some("linear_attention") => Ok(LayerKind::Gdn),
-                Some("full_attention") => Ok(LayerKind::Attention),
-                other => Err(config_err(format!(
-                    "text_config.layer_types[{i}] is {other:?}, not linear_attention/full_attention"
-                ))),
-            })
-            .collect::<Result<Vec<_>>>()?;
-
-        require_bool(
-            root.get("tie_word_embeddings")
-                .or_else(|| tc.get("tie_word_embeddings")),
-            "tie_word_embeddings",
-            true,
-            "the head is embed_tokens; there is no lm_head tensor to write",
-        )?;
-        require_bool(
-            tc.get("attention_bias"),
-            "text_config.attention_bias",
-            false,
-            "no bias tensors",
-        )?;
-        require_bool(
-            tc.get("attn_output_gate"),
-            "text_config.attn_output_gate",
-            true,
-            "q_proj carries the output gate, 2 x num_attention_heads x head_dim rows",
-        )?;
-        let mlp_only = tc
+        if let Some(sw) = tc_obj.get("use_sliding_window")
+            && sw.as_bool() != Some(false)
+        {
+            return Err(config_err(format!(
+                "{where_}.use_sliding_window is {sw}; sliding window attention is not implemented"
+            )));
+        }
+        if let Some(sw) = tc_obj.get("sliding_window") {
+            let allowed_inert = is_qwen3_dense
+                && tc_obj.get("use_sliding_window").and_then(Value::as_bool) == Some(false);
+            if !sw.is_null() && !allowed_inert {
+                return Err(config_err(format!(
+                    "{where_}.sliding_window is {sw}; sliding window attention is not implemented"
+                )));
+            }
+        }
+        if let Some(rs) = tc_obj.get("rope_scaling")
+            && !rs.is_null()
+        {
+            return Err(config_err(format!(
+                "{where_}.rope_scaling is {rs}; only plain RoPE is implemented"
+            )));
+        }
+        let mlp_only = tc_obj
             .get("mlp_only_layers")
             .map(|v| v.as_array().map(Vec::len));
         match mlp_only {
@@ -256,10 +397,127 @@ impl Layout {
             }
         }
 
+        let attn_output_gate = match tc_obj.get("attn_output_gate") {
+            Some(v) => match v.as_bool() {
+                Some(b) if !is_qwen3_dense && !b => {
+                    return Err(config_err(
+                        "text_config.attn_output_gate is false; qwen3_5 requires true (q_proj carries the output gate)",
+                    ));
+                }
+                Some(b) if is_qwen3_dense && b => {
+                    return Err(config_err(
+                        "text_config.attn_output_gate is true; qwen3 dense requires false (no output gate)",
+                    ));
+                }
+                Some(b) => b,
+                None => {
+                    return Err(config_err(format!(
+                        "text_config.attn_output_gate is {v}; expected a bool"
+                    )));
+                }
+            },
+            None => !is_qwen3_dense,
+        };
+        let zero_centered_rmsnorm = !is_qwen3_dense;
+
+        let tie_root = if has_wrapper {
+            root_obj.get("tie_word_embeddings")
+        } else {
+            None
+        };
+        let tie_tc = tc_obj.get("tie_word_embeddings");
+        let tie_word_embeddings = match (tie_root, tie_tc) {
+            (Some(a), Some(b)) => match (a.as_bool(), b.as_bool()) {
+                (Some(ra), Some(rb)) => {
+                    if !is_qwen3_dense && (!ra || !rb) {
+                        return Err(config_err(
+                            "tie_word_embeddings is false; qwen3_5 requires tied embed_tokens",
+                        ));
+                    }
+                    if ra != rb {
+                        return Err(config_err(format!(
+                            "config.tie_word_embeddings ({ra}) disagrees with text_config.tie_word_embeddings ({rb})"
+                        )));
+                    }
+                    ra
+                }
+                _ => {
+                    return Err(config_err("tie_word_embeddings must be a bool"));
+                }
+            },
+            (Some(v), None) | (None, Some(v)) => match v.as_bool() {
+                Some(b) => {
+                    if !is_qwen3_dense && !b {
+                        return Err(config_err(
+                            "tie_word_embeddings is false; qwen3_5 requires tied embed_tokens",
+                        ));
+                    }
+                    b
+                }
+                None => {
+                    return Err(config_err(format!(
+                        "tie_word_embeddings is {v}; expected a bool"
+                    )));
+                }
+            },
+            (None, None) => !is_qwen3_dense,
+        };
+
+        let hidden = positive(tc, "hidden_size")?;
+        let intermediate = positive(tc, "intermediate_size")?;
+        let vocab = positive(tc, "vocab_size")?;
+        let n_layers = positive(tc, "num_hidden_layers")?;
+        if n_layers > QWEN_MAX_HIDDEN_LAYERS {
+            return Err(config_err(format!(
+                "text_config.num_hidden_layers {n_layers} exceeds maximum {QWEN_MAX_HIDDEN_LAYERS}"
+            )));
+        }
+
+        let layer_kinds = match tc_obj.get("layer_types") {
+            Some(raw) => {
+                let types = raw
+                    .as_array()
+                    .ok_or_else(|| config_err("text_config.layer_types is not an array"))?;
+                if types.len() != n_layers {
+                    return Err(config_err(format!(
+                        "text_config.layer_types has {} entries for {n_layers} layers",
+                        types.len()
+                    )));
+                }
+                types
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| match t.as_str() {
+                        Some("linear_attention") => Ok(LayerKind::Gdn),
+                        Some("full_attention") => Ok(LayerKind::Attention),
+                        other => Err(config_err(format!(
+                            "text_config.layer_types[{i}] is {other:?}, not linear_attention/full_attention"
+                        ))),
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            }
+            None if is_qwen3_dense => vec![LayerKind::Attention; n_layers],
+            None => {
+                let interval = positive(tc, "full_attention_interval")?;
+                (0..n_layers)
+                    .map(|i| {
+                        if (i + 1) % interval == 0 {
+                            LayerKind::Attention
+                        } else {
+                            LayerKind::Gdn
+                        }
+                    })
+                    .collect()
+            }
+        };
+
         let n_gdn = layer_kinds.iter().filter(|k| **k == LayerKind::Gdn).count();
+        if is_qwen3_dense && n_gdn > 0 {
+            return Err(config_err(
+                "model_type \"qwen3\" cannot declare linear_attention layers",
+            ));
+        }
         let n_attn = layer_kinds.len() - n_gdn;
-        // Mixer fields are required only when some layer uses that mixer: the loader reads them
-        // for every config, but a layout field nothing is shaped by cannot be wrong.
         let (gdn_k_heads, gdn_v_heads, gdn_k_dim, gdn_v_dim, conv_kernel) = if n_gdn > 0 {
             (
                 positive(tc, "linear_num_key_heads")?,
@@ -272,19 +530,29 @@ impl Layout {
             (0, 0, 0, 0, 0)
         };
         let (q_heads, kv_heads, head_dim) = if n_attn > 0 {
-            (
-                positive(tc, "num_attention_heads")?,
-                positive(tc, "num_key_value_heads")?,
-                positive(tc, "head_dim")?,
-            )
+            let qh = positive(tc, "num_attention_heads")?;
+            let kvh = positive(tc, "num_key_value_heads")?;
+            let hd = if tc_obj.contains_key("head_dim") {
+                positive(tc, "head_dim")?
+            } else if is_qwen3_dense && hidden % qh == 0 {
+                hidden / qh
+            } else {
+                return Err(config_err("text_config.head_dim is missing"));
+            };
+            (qh, kvh, hd)
         } else {
             (0, 0, 0)
         };
         let layout = Self {
+            model_type,
+            tower_prefix,
             hidden,
             intermediate,
             vocab,
             layer_kinds,
+            attn_output_gate,
+            tie_word_embeddings,
+            zero_centered_rmsnorm,
             gdn_k_heads,
             gdn_v_heads,
             gdn_k_dim,
@@ -299,11 +567,16 @@ impl Layout {
         Ok(layout)
     }
 
-    /// Every text tensor the loader reads, **without** [`TEXT_PREFIX`], with its shape.
+    /// Root `lm_head.weight` shape when `tie_word_embeddings` is false; `None` when tied.
+    pub fn lm_head_tensor(&self) -> Option<(String, Vec<usize>)> {
+        (!self.tie_word_embeddings)
+            .then(|| (LM_HEAD_TENSOR.to_string(), vec![self.vocab, self.hidden]))
+    }
+
+    /// Every text tensor the loader reads, **without** `tower_prefix`, with its shape.
     ///
-    /// The arithmetic is `weights.rs:143-186` and `model.rs:328-341`: a GDN layer's conv runs
-    /// over `q | k | v` (`2 * key + value` channels, tessl `GdnProjLayout::conv_dim`), and an
-    /// attention layer's `q_proj` holds a query and a gate per head.
+    /// Branches on `self.attn_output_gate`: when true (`qwen3_5`), `q_proj.weight` is
+    /// `[2 * q_heads * head_dim, hidden]`; when false (`qwen3` dense), `[q_heads * head_dim, hidden]`.
     pub fn text_tensors(&self) -> Result<BTreeMap<String, Vec<usize>>> {
         let (h, i) = (self.hidden, self.intermediate);
         let mut out = BTreeMap::new();
@@ -337,12 +610,14 @@ impl Layout {
                 }
                 LayerKind::Attention => {
                     let q = mul(self.q_heads, self.head_dim, "attention width")?;
+                    let q_rows = if self.attn_output_gate {
+                        mul(2, q, "q_proj rows")?
+                    } else {
+                        q
+                    };
                     let kv = mul(self.kv_heads, self.head_dim, "attention kv width")?;
                     let m = format!("{p}self_attn.");
-                    out.insert(
-                        format!("{m}q_proj.weight"),
-                        vec![mul(2, q, "q_proj rows")?, h],
-                    );
+                    out.insert(format!("{m}q_proj.weight"), vec![q_rows, h]);
                     out.insert(format!("{m}k_proj.weight"), vec![kv, h]);
                     out.insert(format!("{m}v_proj.weight"), vec![kv, h]);
                     out.insert(format!("{m}o_proj.weight"), vec![h, q]);
@@ -455,22 +730,22 @@ pub(crate) mod tests {
             ),
             ("[]".to_string(), "not an object"),
             ("{".to_string(), "not JSON"),
-            (
-                serde_json::json!({
-                    "architectures": ["Qwen3ForCausalLM"],
-                    "model_type": "qwen3",
-                    "hidden_size": 4096,
-                    "intermediate_size": 12288,
-                    "num_hidden_layers": 36,
-                    "num_attention_heads": 32,
-                    "num_key_value_heads": 8,
-                    "head_dim": 128,
-                    "vocab_size": 151_936,
-                    "tie_word_embeddings": false
-                })
-                .to_string(),
-                "supports only Qwen3.5",
-            ),
+        ];
+        for (json, needle) in cases {
+            let err = Layout::from_config_json(&json).unwrap_err();
+            assert_eq!(err.kind, RefusalKind::Config);
+            assert!(
+                err.detail.contains(needle),
+                "expected {needle:?} in {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn require_qwen35_config_json_refuses_qwen3_and_moe() {
+        assert!(require_qwen35_config_json(QWEN35_2B).is_ok());
+        let cases: Vec<(String, &str)> = vec![
+            (QWEN3_8B.to_string(), "supports only Qwen3.5"),
             (
                 serde_json::json!({
                     "architectures": ["Qwen3MoeForCausalLM"],
@@ -489,11 +764,98 @@ pub(crate) mod tests {
             ),
         ];
         for (json, needle) in cases {
-            let err = Layout::from_config_json(&json).unwrap_err();
+            let err = require_qwen35_config_json(&json).unwrap_err();
             assert_eq!(err.kind, RefusalKind::Config);
             assert!(
                 err.detail.contains(needle),
                 "expected {needle:?} in {err:?}"
+            );
+        }
+    }
+
+    const QWEN3_8B: &str = r#"{
+      "architectures": ["Qwen3ForCausalLM"],
+      "attention_bias": false,
+      "attention_dropout": 0.0,
+      "bos_token_id": 151643,
+      "eos_token_id": 151645,
+      "head_dim": 128,
+      "hidden_act": "silu",
+      "hidden_size": 4096,
+      "initializer_range": 0.02,
+      "intermediate_size": 12288,
+      "max_position_embeddings": 40960,
+      "max_window_layers": 36,
+      "model_type": "qwen3",
+      "num_attention_heads": 32,
+      "num_hidden_layers": 36,
+      "num_key_value_heads": 8,
+      "rms_norm_eps": 1e-06,
+      "rope_scaling": null,
+      "rope_theta": 1000000,
+      "sliding_window": null,
+      "tie_word_embeddings": false,
+      "torch_dtype": "bfloat16",
+      "transformers_version": "4.51.0",
+      "use_cache": true,
+      "use_sliding_window": false,
+      "vocab_size": 151936
+    }"#;
+
+    #[test]
+    fn parses_qwen3_8b_dense_config_and_layout() {
+        let l = Layout::from_config_json(QWEN3_8B).unwrap();
+        assert_eq!(l.model_type, "qwen3");
+        assert_eq!(l.tower_prefix, FLAT_TEXT_PREFIX);
+        assert!(!l.attn_output_gate);
+        assert!(!l.tie_word_embeddings);
+        assert!(!l.zero_centered_rmsnorm);
+        assert!(!l.has_gdn());
+        assert!(l.is_pure_dense());
+        assert_eq!(l.layer_kinds.len(), 36);
+        assert_eq!(
+            l.lm_head_tensor(),
+            Some((LM_HEAD_TENSOR.to_string(), vec![151_936, 4096]))
+        );
+
+        let t = l.text_tensors().unwrap();
+        // 2 + 36 * (5 + 6) = 398 tower tensors (no GDN, no doubled q_proj).
+        assert_eq!(t.len(), 398);
+        assert_eq!(t["embed_tokens.weight"], [151_936, 4096]);
+        // Qwen 3 dense: q_proj is [32 * 128, 4096] = [4096, 4096] (not doubled).
+        assert_eq!(t["layers.0.self_attn.q_proj.weight"], [4096, 4096]);
+        assert_eq!(t["layers.0.self_attn.k_proj.weight"], [1024, 4096]);
+        assert_eq!(t["layers.0.self_attn.v_proj.weight"], [1024, 4096]);
+        assert_eq!(t["layers.0.self_attn.o_proj.weight"], [4096, 4096]);
+        assert_eq!(t["layers.0.self_attn.q_norm.weight"], [128]);
+        assert_eq!(t["layers.0.self_attn.k_norm.weight"], [128]);
+    }
+
+    #[test]
+    fn refuses_sparse_moe_and_unknown_keys_fail_closed() {
+        for key in [
+            "num_experts",
+            "moe_intermediate_size",
+            "decoder_sparse_step",
+            "num_experts_per_tok",
+            "unknown_future_knob",
+        ] {
+            let mut v: Value = serde_json::from_str(QWEN3_8B).unwrap();
+            v[key] = serde_json::json!(8);
+            let err = Layout::from_config_json(&v.to_string()).unwrap_err();
+            assert_eq!(err.kind, RefusalKind::Config);
+            assert!(
+                err.detail.contains(key),
+                "expected {key:?} in refusal {err:?}"
+            );
+
+            let mut v2: Value = serde_json::from_str(QWEN35_2B).unwrap();
+            v2["text_config"][key] = serde_json::json!(8);
+            let err2 = Layout::from_config_json(&v2.to_string()).unwrap_err();
+            assert_eq!(err2.kind, RefusalKind::Config);
+            assert!(
+                err2.detail.contains(key),
+                "expected {key:?} in refusal {err2:?}"
             );
         }
     }

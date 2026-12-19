@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "python"))
 
 import real_ft_run as rft  # noqa: E402
+from trainer_gates import clean_exclusions, use_passing_preflight  # noqa: E402
 
 from qd_data.config import DataConfig  # noqa: E402
 
@@ -381,9 +382,10 @@ def _spy_main(tmp_path, monkeypatch, *extra: str) -> tuple[list[dict], object, o
     )
     monkeypatch.setattr(rft, "check_defect_source", lambda out, *, defect_class, config: None)
     monkeypatch.setattr(rft, "corpus_facts", lambda out, **kw: rft.CorpusFacts(None, {}))
+    gate = use_passing_preflight(tmp_path / "preflight", monkeypatch)
     with pytest.raises(_Stop) as got:
         rft.main(["--out", str(tmp_path), "--wall-clock-cap-s", "1800",
-                  "--max-pairs", "7", "--rev", rev, *extra])
+                  "--max-pairs", "7", "--rev", rev, *gate.argv, *extra])
     return calls, got.value.args[0], sentinel_train
 
 
@@ -432,7 +434,11 @@ def test_ft_split_rows_is_the_rebuild_main_used_to_inline(tmp_path):
         config=config,
     )
     report = split(dedupe(list(mixture.rows), config=config), config=config)
-    train, val = rft.ft_split_rows(commitpackft=None, max_pairs=20, rev=rev, config=config)
+    # What main rebuilds with since PR #59: a training rebuild names its exclusion list. A clean
+    # scan's empty list removes nothing, so the rows are still the inline block's.
+    listed = clean_exclusions(tmp_path / "scan", config=config, rev=rev, max_pairs=20)
+    train, val = rft.ft_split_rows(commitpackft=None, max_pairs=20, rev=rev, config=config,
+                                   exclude_identity_keys=listed)
     assert [r.row_id for r in train] == [r.row_id for r in report.rows_by_split["train"]]
     assert [r.row_id for r in val] == [r.row_id for r in report.rows_by_split["val"]]
     assert train and val

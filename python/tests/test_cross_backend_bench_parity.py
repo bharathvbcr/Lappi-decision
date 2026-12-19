@@ -1,0 +1,344 @@
+"""Tests for the unified cross-backend benchmark and numerical parity suite."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from qd_train.bench_parity import (
+    DEFAULT_BENCH_REPS,
+    DEFAULT_BENCH_WARMUP,
+    PINNED_CUDA_TORCH_VERSION,
+    ParityBudgets,
+    calibrate_logits,
+    compute_latency_stats,
+    cuda_preflight_gate,
+    evaluate_cross_backend_parity,
+    evaluate_two_pass_decision,
+    load_prompt_suite,
+    measure_noise_floor,
+    metal_exact_numerics_metadata,
+)
+from qd_train.ledger import Ledger
+from qd_train.tristate import NotRun, Ran
+
+REPO = Path(__file__).resolve().parents[2]
+
+
+def _load_tool(name: str):
+    path = REPO / "tools" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(f"qd_tool_{name}", path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[f"qd_tool_{name}"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_latency_stats_and_bootstrap_ci_are_deterministic_and_complete():
+    samples = [
+        12.1, 11.8, 12.4, 12.0, 12.9, 11.9, 12.2, 12.5,
+        11.7, 13.4, 12.3, 12.1, 12.0, 12.6, 12.2,
+    ]
+    s1 = compute_latency_stats(samples, bootstrap_iters=1000, seed=7)
+    s2 = compute_latency_stats(samples, bootstrap_iters=1000, seed=7)
+    assert s1 == s2
+    assert s1["n"] == 15
+    assert s1["min"] <= s1["median"] <= s1["p95"]
+    assert s1["iqr"] >= 0.0
+    assert s1["min"] <= s1["ci95_low"] <= s1["median"] <= s1["ci95_high"] <= s1["p95"]
+    assert DEFAULT_BENCH_REPS > 7
+    assert DEFAULT_BENCH_WARMUP >= 3
+
+    with pytest.raises(ValueError):
+        compute_latency_stats([])
+    with pytest.raises(ValueError):
+        compute_latency_stats([1.0, float("nan")])
+
+
+def test_noise_floor_measurement_is_non_negative_and_ordered():
+    nf = measure_noise_floor(samples=15, target_sleep_ms=0.01)
+    assert nf["samples"] == 15
+    assert 0.0 <= nf["min_ms"] <= nf["median_ms"] <= nf["p95_ms"]
+    assert nf["iqr_ms"] >= 0.0
+
+
+def test_calibrate_and_two_pass_abstention_match_qd_runtime_contract():
+    # Option 0 clearly wins on pass 0; permutation swaps options 0 and 1 on pass 1.
+    p0 = [4.0, 0.5, 0.2, -1.0, -2.0]  # row 4 is NOUL
+    p1_agree = [0.5, 4.0, 0.2, -1.0, -2.0]
+    p1_disagree = [4.0, 0.5, 0.2, -1.0, -2.0]
+    perm = [1, 0, 2, 3]
+
+    cal = calibrate_logits(p0, temperature=1.0, noul_margin=0.10)
+    assert cal.top == 0
+    assert not cal.abstained
+    assert cal.margin > 0.8
+
+    agree, abstained, choice = evaluate_two_pass_decision(
+        p0, p1_agree, perm, temperature=1.0, noul_margin=0.10
+    )
+    assert agree is True
+    assert abstained is False
+    assert choice == 0
+
+    agree_bad, abstained_bad, choice_bad = evaluate_two_pass_decision(
+        p0, p1_disagree, perm, temperature=1.0, noul_margin=0.10
+    )
+    assert agree_bad is False
+    assert abstained_bad is True
+    assert choice_bad is None
+
+    # Tight margin below noul_margin must abstain even when passes agree.
+    tight_p0 = [1.05, 1.00, 0.0, 0.0, -5.0]
+    tight_p1 = [1.00, 1.05, 0.0, 0.0, -5.0]
+    agree_t, abstained_t, choice_t = evaluate_two_pass_decision(
+        tight_p0, tight_p1, perm, temperature=1.0, noul_margin=0.20
+    )
+    assert agree_t is True
+    assert abstained_t is True
+    assert choice_t is None
+
+
+def test_cross_backend_parity_passes_aligned_fails_drifted_and_not_runs_without_ref():
+    perm = [1, 0, 2, 3]
+    ref = {
+        "row-1": {
+            "letter_logits": [3.5, 0.4, 0.1, -0.5, -2.0],
+            "pass1_letter_logits": [0.4, 3.5, 0.1, -0.5, -2.0],
+            "permutation": perm,
+        },
+        "row-2": {
+            "letter_logits": [0.2, 3.0, 0.1, -0.2, -1.5],
+            "pass1_letter_logits": [3.0, 0.2, 0.1, -0.2, -1.5],
+            "permutation": perm,
+        },
+    }
+    aligned = {
+        "row-1": {
+            "letter_logits": [3.505, 0.398, 0.102, -0.501, -2.002],
+            "pass1_letter_logits": [0.398, 3.505, 0.102, -0.501, -2.002],
+            "permutation": perm,
+        },
+        "row-2": {
+            "letter_logits": [0.201, 2.996, 0.101, -0.201, -1.498],
+            "pass1_letter_logits": [2.996, 0.201, 0.101, -0.201, -1.498],
+            "permutation": perm,
+        },
+    }
+    gates_ok = evaluate_cross_backend_parity(
+        aligned, ref, noul_margin=0.10, metal_exact_involved=True
+    )
+    assert isinstance(gates_ok["parity.max_abs_logsoftmax_diff"], Ran)
+    assert gates_ok["parity.max_abs_logsoftmax_diff"].passed is True
+    assert gates_ok["parity.argmax_agreement"].passed is True
+    assert gates_ok["parity.two_pass_permutation_agreement"].passed is True
+    assert gates_ok["parity.noul_margin_abstention_flip_rate"].passed is True
+    assert gates_ok["parity.subnormal_sensitivity"].value["metal_exact_involved"] is True
+
+    # Drifted leg (simulating 4-bit quantization drift flipping argmax and abstention).
+    drifted = {
+        "row-1": {
+            "letter_logits": [1.0, 2.5, 0.1, -0.5, -2.0],
+            "pass1_letter_logits": [1.0, 2.5, 0.1, -0.5, -2.0],
+            "permutation": perm,
+        },
+        "row-2": {
+            "letter_logits": [0.2, 3.0, 0.1, -0.2, -1.5],
+            "pass1_letter_logits": [3.0, 0.2, 0.1, -0.2, -1.5],
+            "permutation": perm,
+        },
+    }
+    gates_bad = evaluate_cross_backend_parity(
+        drifted, ref, noul_margin=0.10, budgets=ParityBudgets()
+    )
+    assert isinstance(gates_bad["parity.argmax_agreement"], Ran)
+    assert gates_bad["parity.argmax_agreement"].passed is False
+    assert gates_bad["parity.noul_margin_abstention_flip_rate"].passed is False
+
+    # Missing reference leg must return NotRun for every gate, never a pass.
+    gates_missing = evaluate_cross_backend_parity(aligned, None, noul_margin=0.10)
+    assert all(isinstance(v, NotRun) for v in gates_missing.values())
+
+
+def test_metal_exact_numerics_metadata_records_subnormal_ftz_and_exact_ops():
+    meta = metal_exact_numerics_metadata()
+    assert meta["subnormal_mode"] == "flush_to_zero"
+    assert meta["subnormals_flushed_to_zero"] is True
+    assert "linear_forward" in meta["exact_ops"]
+    assert "conv2d_forward" in meta["exact_ops"]
+    assert "subnormal" in meta["caveat"].lower()
+
+
+def test_cuda_preflight_gate_fails_closed_on_unpinned_torch_and_missing_gdn():
+    # Unpinned torch (Colab audit 2.14.1+cu130 vs repo pin 2.11.0+cu128) must fail closed.
+    ok, checks, err = cuda_preflight_gate(
+        expected_torch_version=PINNED_CUDA_TORCH_VERSION,
+        torch_version_fn=lambda: "2.14.1+cu130",
+        verify_fast_path_fn=lambda **_: Ran(passed=True, value=24, detail="fast path confirmed"),
+    )
+    assert ok is False
+    assert "2.14.1+cu130" in err
+    assert isinstance(checks["preflight.torch_pin"], Ran)
+    assert checks["preflight.torch_pin"].passed is False
+
+    # Missing GDN fast path (NotRun) must fail closed even when torch matches.
+    ok2, checks2, err2 = cuda_preflight_gate(
+        expected_torch_version=PINNED_CUDA_TORCH_VERSION,
+        torch_version_fn=lambda: PINNED_CUDA_TORCH_VERSION,
+        verify_fast_path_fn=lambda **_: NotRun(reason="chunk_gated_delta_rule: MISSING"),
+    )
+    assert ok2 is False
+    assert "NotRun" in err2
+    assert isinstance(checks2["preflight.gdn_fast_path"], NotRun)
+
+    # Both pinned torch and confirmed fast path pass.
+    ok3, checks3, err3 = cuda_preflight_gate(
+        expected_torch_version=PINNED_CUDA_TORCH_VERSION,
+        torch_version_fn=lambda: PINNED_CUDA_TORCH_VERSION,
+        verify_fast_path_fn=lambda **_: Ran(passed=True, value=24, detail="fast path confirmed"),
+    )
+    assert ok3 is True
+    assert err3 == ""
+    assert checks3["preflight.torch_pin"].passed is True
+    assert checks3["preflight.gdn_fast_path"].passed is True
+
+
+def test_unified_runner_end_to_end_and_refuses_random_tokens_or_bad_preflight(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+
+    # 1. Refuses random token streams.
+    bad_prompts = tmp_path / "random.jsonl"
+    bad_row = {
+        "row_id": "r0",
+        "prompt_ids": [1, 2],
+        "letter_ids": [10, 11],
+        "random_tokens": True,
+    }
+    bad_prompts.write_text(json.dumps(bad_row) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="random token streams are refused"):
+        load_prompt_suite(bad_prompts)
+
+    # 2. Fixed deterministic prompt suite across qd-metal, ojas-cuda, and mlx legs.
+    perm = [1, 0, 2]
+    prompts_file = tmp_path / "prompts.jsonl"
+    prompts_data = [
+        {
+            "row_id": "p1",
+            "prompt_ids": [10, 20, 30],
+            "letter_ids": [100, 101, 102, 103],
+            "permutation": perm,
+        },
+        {
+            "row_id": "p2",
+            "prompt_ids": [11, 21, 31],
+            "letter_ids": [100, 101, 102, 103],
+            "permutation": perm,
+        },
+    ]
+    prompts_file.write_text(
+        "\n".join(json.dumps(x) for x in prompts_data) + "\n", encoding="utf-8"
+    )
+    prompts = load_prompt_suite(prompts_file)
+
+    def _write_leg(name: str, delta: float, base_ms: float) -> Path:
+        p = tmp_path / f"{name}.json"
+        leg = {
+            "backend": name,
+            "weight_digest": f"sha256-{name}-fixed",
+            "items": [
+                {
+                    "row_id": "p1",
+                    "letter_logits": [3.0 + delta, 0.2, 0.1, -2.0],
+                    "pass1_letter_logits": [0.2, 3.0 + delta, 0.1, -2.0],
+                    "permutation": perm,
+                },
+                {
+                    "row_id": "p2",
+                    "letter_logits": [0.1, 2.8 + delta, 0.0, -1.8],
+                    "pass1_letter_logits": [2.8 + delta, 0.1, 0.0, -1.8],
+                    "permutation": perm,
+                },
+            ],
+            "stage_samples_ms": {
+                "total_ms": [base_ms + 0.1 * i for i in range(15)],
+                "prefill_ms": [base_ms * 0.7 + 0.05 * i for i in range(15)],
+                "decode_ms": [base_ms * 0.25 + 0.03 * i for i in range(15)],
+                "digest_ms": [base_ms * 0.05 + 0.01 * i for i in range(15)],
+            },
+        }
+        p.write_text(json.dumps(leg), encoding="utf-8")
+        return p
+
+    legs = {
+        "qd-metal": _write_leg("qd-metal", 0.002, 14.0),
+        "ojas-cuda": _write_leg("ojas-cuda", 0.0, 9.0),
+        "mlx": _write_leg("mlx", -0.003, 16.0),
+    }
+
+    # 3. Live CUDA preflight refusal writes NO ledger row.
+    refused_ledger = tmp_path / "refused.jsonl"
+    rc_pf, rep_pf = runner.run_benchmark(
+        prompts=prompts,
+        backends=["pytorch-cuda"],
+        leg_files={},
+        reference_name=None,
+        reference_file=None,
+        ledger_path=refused_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=None,
+        weight_digest="w0",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        torch_version_fn=lambda: "2.14.1+cu130",
+        verify_fast_path_fn=lambda **_: NotRun(reason="missing GDN"),
+    )
+    assert rc_pf == 2
+    assert rep_pf["ledger_written"] is False
+    assert not refused_ledger.exists()
+
+    # 4. Full cross-backend run produces one comparable report + verified ledger row.
+    ledger_path = tmp_path / "unified.jsonl"
+    report_path = tmp_path / "report.json"
+    rc, report = runner.run_benchmark(
+        prompts=prompts,
+        backends=["qd-metal", "ojas-cuda", "mlx"],
+        leg_files=legs,
+        reference_name="ojas-cuda",
+        reference_file=None,
+        ledger_path=ledger_path,
+        report_out=report_path,
+        header_path=None,
+        model_path=None,
+        weight_digest="w0",
+        tokenizer_hash="tok-fixed",
+        backbone_commit="rev:vocab248320",
+        noise_floor_samples=10,
+    )
+    assert rc == 0
+    assert report["status"] == "completed"
+    assert report_path.exists()
+    assert set(report["backends"].keys()) == {"qd-metal", "ojas-cuda", "mlx"}
+    for b in ("qd-metal", "ojas-cuda", "mlx"):
+        tot = report["backends"][b]["latency_ms"]["total_ms"]
+        assert {"min", "median", "p95", "iqr", "ci95_low", "ci95_high"}.issubset(tot.keys())
+        assert report["backends"][b]["parity"]["parity.argmax_agreement"]["passed"] is True
+        assert (
+            report["backends"][b]["parity"]["parity.noul_margin_abstention_flip_rate"]["passed"]
+            is True
+        )
+
+    # Ledger chain verification succeeds (raises on broken chain).
+    Ledger(ledger_path).verify_chain()
+    assert len(Ledger(ledger_path).rows()) == 1
+
+    # Historical ledger row remains parseable (backward compatibility).
+    hist = REPO / "ledger" / "mac-teacher-4bit-vs-bf16-2026-09-30.jsonl"
+    hist_rows = Ledger(hist).rows()
+    assert len(hist_rows) == 1
+    assert hist_rows[0].row_id == "6248e98d-0a27-4dcf-9208-51f477478a77"

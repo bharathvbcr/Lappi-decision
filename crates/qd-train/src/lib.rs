@@ -43,4 +43,18 @@ pub mod tristate;
 // fecfd5d); re-exported under the paths Lappi code and tests always used, so there is one
 // definition of each and no copy here to drift. `pyjson` is a Lappi adapter over ojas's: see
 // its module doc.
-pub use ojas_train::lappi::{adamw, mock, recipe, run_control, schedule, step, trainer};
+pub use ojas_train::lappi::{adamw, mock, recipe, run_control, schedule};
+
+/// Re-export of `ojas_train::lappi::step`, keeping the `AdamWHyper` alias after upstream
+/// renamed `AdamWHyper` to `AdamWConfig`.
+pub mod step {
+    pub use ojas_train::lappi::step::*;
+    pub type AdamWHyper = ojas_train::lappi::step::AdamWConfig;
+}
+
+/// Re-export of `ojas_train::lappi::trainer`, keeping the `TrainConfig` alias after upstream
+/// renamed `TrainConfig` to `LappiTrainConfig`.
+pub mod trainer {
+    pub use ojas_train::lappi::trainer::*;
+    pub type TrainConfig = ojas_train::lappi::trainer::LappiTrainConfig;
+}

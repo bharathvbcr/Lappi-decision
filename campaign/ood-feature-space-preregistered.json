@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "recorded": "2026-12-18, pre-registered before any gate read on the 180 OOD gate rows or held-out families.",
+  "gap_id": "GAP-OOD-ABSTAIN-HAS-NO-FEATURE-SPACE-SCORE-2026-10-06",
+  "source_handoff": "HANDOFF/ood-feature-space-feasibility-2026-10-12.md",
+  "status": "pre-registered. Gate thresholds (OOD Wilson lower >= 0.90, ID Wilson upper <= 0.05) are read-only (rule 2). Held-out families are never read (rule 3). Any new runtime abstention reason is a serving-contract change requiring human sign-off.",
+  "detector": {
+    "primary": "relative_mahalanobis",
+    "secondary_comparison": "knn_cosine",
+    "shrinkage_lambda": 0.01,
+    "knn_k": 10,
+    "precision_mode": "diagonal_or_full_regularized"
+  },
+  "feature_extraction": {
+    "layer": "final_norm",
+    "tensor_name": "last_hidden_state",
+    "token_position": "choice_slot_query_token",
+    "hidden_width": 2048,
+    "dtype_parity": "bf16_round_after_f32_rmsnorm",
+    "rust_reference": "crates/qd-metal/src/span.rs::final_hidden_row",
+    "python_reference": "python/qd_train/backbone.py::QwenDecisionStep.hidden",
+    "mac_runner": "tools/mac_heavy.sh"
+  },
+  "conformal_thresholding": {
+    "method": "split_conformal_p_value",
+    "alpha": 0.05,
+    "quantile_index_rule": "ceil((n + 1) * (1 - alpha)) - 1",
+    "score_direction": "higher_is_more_ood",
+    "abstain_when": "score > conformal_threshold"
+  },
+  "splits": {
+    "id_fit_sample_size": {
+      "min": 5000,
+      "max": 10000,
+      "default": 8000
+    },
+    "id_fit_source": "v5 train choice shards (features only, never labels)",
+    "two_fold_split_rule": "sha256(split_key || 0x00 || row_id)[0] % 2 == 0",
+    "split_key": "ood-feature-space-v1",
+    "id_calibration_split": "disjoint fold from fit split (or val choice fold separated from shipped calibration fit)",
+    "dev_ood_set": "disjoint synthetic dev OOD set (kotlin, elixir, ocaml, zig; disjoint prose and scrambled code) used to validate separation before any gate read",
+    "gate_read_policy": "read once after pre-registration fixes detector, layer, token position, and conformal alpha; never used for selection or tuning",
+    "held_out_families_read": false
+  },
+  "gates": {
+    "ood_wilson_lower_floor": 0.90,
+    "id_wilson_upper_cap": 0.05,
+    "report_pre_and_post_admission_separately": true,
+    "served_general_choice_families_count": 21
+  }
+}

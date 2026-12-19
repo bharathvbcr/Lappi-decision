@@ -108,6 +108,7 @@ impl DecisionBackend for FixedBackend {
                     Ok(Logits {
                         kind: QueryKind::Letters,
                         values,
+                        final_hidden_row: None,
                     })
                 } else {
                     let mut values = vec![self.other_logit; query.rows];
@@ -119,6 +120,7 @@ impl DecisionBackend for FixedBackend {
                     Ok(Logits {
                         kind: QueryKind::Letters,
                         values,
+                        final_hidden_row: None,
                     })
                 }
             }
@@ -166,7 +168,7 @@ fn legacy_table_json_deserializes_and_preserves_sha256_hash() {
     parsed.validate().expect("legacy table validates");
 
     let entry = parsed
-        .lookup("sponsorship", SlotKind::Choice, 4)
+        .lookup(None, "sponsorship", SlotKind::Choice, 4)
         .expect("entry exists");
     assert_eq!(entry.t_low, None);
     assert_eq!(entry.t_high, None);
@@ -206,7 +208,9 @@ fn dual_thresholds_and_class_thresholds_json_roundtrip_bit_exact() {
     assert_eq!(table, back);
     assert_eq!(table.hash(), back.hash());
 
-    let back_entry = back.lookup("sponsorship", SlotKind::Choice, 5).unwrap();
+    let back_entry = back
+        .lookup(None, "sponsorship", SlotKind::Choice, 5)
+        .unwrap();
     assert_eq!(back_entry.t_low.unwrap().to_bits(), 0.45f64.to_bits());
     assert_eq!(back_entry.t_high.unwrap().to_bits(), 0.85f64.to_bits());
     assert_eq!(
@@ -345,14 +349,15 @@ fn score_route_enforces_dual_thresholds_and_index_keyed_class_thresholds() {
     let table = CalibrationTable::new("score-dual").with_letters(SlotKind::Score, 4, entry);
     let req = score_request(3);
 
-    // Bin 2 with p_cal ~ 0.88: passes t_high=0.8 but fails class_thresholds["2"]=0.92 -> abstains.
+    // Cumulative CORAL logits for bin 2 with p_cal ~ 0.88: passes t_high=0.8 but fails
+    // class_thresholds["2"]=0.92 -> abstains.
     let rt_mid = Runtime::with_backend(
         Arc::new(FixedBackend::new(
             table.hash(),
             BTreeMap::new(),
-            -5.0,
-            -5.0,
-            vec![-5.0, 0.0, 2.0, -5.0],
+            -6.0,
+            -6.0,
+            vec![6.0, 6.0, 2.0, -6.0],
         )),
         table.clone(),
         HeadRegistry::new(),
@@ -361,14 +366,15 @@ fn score_route_enforces_dual_thresholds_and_index_keyed_class_thresholds() {
     .expect("assembles");
     assert_eq!(answer_of(&rt_mid, &req, "fit_score").value, None);
 
-    // Bin 2 with p_cal ~ 0.95: passes both t_high=0.8 and class_thresholds["2"]=0.92 -> answers.
+    // Cumulative CORAL logits for bin 2 with p_cal ~ 0.95: passes both t_high=0.8 and
+    // class_thresholds["2"]=0.92 -> answers.
     let rt_high = Runtime::with_backend(
         Arc::new(FixedBackend::new(
             table.hash(),
             BTreeMap::new(),
-            -5.0,
-            -5.0,
-            vec![-5.0, 0.0, 3.0, -5.0],
+            -6.0,
+            -6.0,
+            vec![6.0, 6.0, 3.0, -6.0],
         )),
         table,
         HeadRegistry::new(),

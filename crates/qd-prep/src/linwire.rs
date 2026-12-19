@@ -722,16 +722,36 @@ mod tests {
         digest.iter().map(|b| format!("{b:02x}")).collect()
     }
 
+    /// The digest of the documents request's reply from the binary built at 88373b8, on this
+    /// platform. The fit's `exp`, `ln` and `powf` are the platform libm's (the module
+    /// doc of `crate::linfit`), so the reply is the same bits only on the same platform: the Mac
+    /// pin was taken on the owner's Mac; the Linux x86_64 pin is the reply that 88373b8's own
+    /// `qd-prep linfit --threads 2`, built on the Linux VM (glibc), wrote for this request on
+    /// 2026-12-19. Elsewhere there is no pin to check against, and the test refuses rather than
+    /// passing unchecked.
+    fn documents_reply_pin() -> &'static str {
+        if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "2e19eaef34b741ea34967bf1edc6f44a119b8b497a7f52eb64326f048a6937d4"
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            "463ec69b79a1d55adf62112585074b1d7c900359f43426817731b840041b8eaf"
+        } else {
+            panic!(
+                "no 88373b8 reply pin for this platform: build 88373b8's qd-prep here, run \
+                 `qd-prep linfit --threads 2` on this test's documents request and pin \
+                 hashlib.blake2b(reply, digest_size=32)"
+            )
+        }
+    }
+
     #[test]
     fn documents_and_rows_requests_reply_exactly_as_before_option_pairs_existed() {
         // The digests of the replies the binary built at 88373b8 (before features 3) wrote for
-        // these two requests, on 2 threads: hashlib.blake2b(reply, digest_size=32).
+        // these two requests, on 2 threads: hashlib.blake2b(reply, digest_size=32). The rows
+        // request's reply is the same bits on the Mac and on Linux x86_64 (both measured); the
+        // documents request's is not ([`documents_reply_pin`]).
         let tag1 = linfit_request(&DOCS, &[0, 1, 0, 1, 1, 0], &[5, 4, 3, 2, 1, 0], 1);
         let (reply, _) = run_linfit(&tag1, 2).expect("fits");
-        assert_eq!(
-            blake2b_256_hex(&reply),
-            "2e19eaef34b741ea34967bf1edc6f44a119b8b497a7f52eb64326f048a6937d4"
-        );
+        assert_eq!(blake2b_256_hex(&reply), documents_reply_pin());
         let (reply, _) = run_linfit(&rows_request(), 2).expect("fits");
         assert_eq!(
             blake2b_256_hex(&reply),

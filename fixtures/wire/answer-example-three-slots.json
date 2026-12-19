@@ -14,10 +14,9 @@
     "severity": {
       "value": 1,
       "conformal_set": [
-        1,
-        5
+        1
       ],
-      "score": 0.5984734296209133,
+      "score": 0.9839844063488207,
       "noul": false,
       "degraded": true
     },
@@ -26,7 +25,7 @@
       "conformal_set": [
         "cosmetic"
       ],
-      "score": 0.9345157871497498,
+      "score": 0.6209751179667026,
       "noul": false,
       "degraded": true
     }

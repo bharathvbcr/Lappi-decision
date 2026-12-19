@@ -1,7 +1,26 @@
 //! Prediction, val macro-F1, temperature and thresholds (`head_recipe.prediction_and_ties`,
 //! `.val_macro_f1`, `amendment_2026_11_14_j4_head_trainer.temperature` and `.thresholds`).
+//!
+//! Post-hoc probability calibration and dual-threshold abstain policies delegate directly to
+//! `ojas-calibrate` so training, head fitting, and runtime serving share one deterministic math
+//! engine.
+
+pub use ojas_calibrate::{
+    BinningStrategy, CalibrationReport, Calibrator, DecisionOutcome, DualThresholdObjective,
+    DualThresholdPolicy, DualThresholdSolution, DualThresholdSolver, IsotonicCalibrator,
+    PlattConfig, PlattScaler, ReliabilityBin, RiskCoveragePoint, TemperatureConfig,
+    TemperatureScaler,
+};
+use ojas_core::Budget;
 
 use super::mlp::Real;
+
+fn calibration_budget(elements: usize) -> Budget {
+    let bytes = (elements.saturating_mul(std::mem::size_of::<f64>()))
+        .saturating_mul(16)
+        .saturating_add(1 << 20);
+    Budget::new(bytes as u64)
+}
 
 /// The first index of the largest value (fixture order breaks a tie).
 pub fn argmax<F: Real>(z: &[F]) -> usize {
@@ -69,25 +88,26 @@ pub struct Temperature {
     pub excluded: usize,
 }
 
-/// Mean NLL of `softmax(beta z)` at each row's reference output.
-fn nll(logits: &[Vec<f64>], refs: &[usize], beta: f64) -> f64 {
-    let mut s = 0.0;
-    for (z, &r) in logits.iter().zip(refs) {
-        let m = z.iter().fold(f64::NEG_INFINITY, |a, &v| a.max(beta * v));
-        let lse = m + z.iter().map(|&v| (beta * v - m).exp()).sum::<f64>().ln();
-        s += lse - beta * z[r];
-    }
-    s / logits.len() as f64
-}
-
-/// Golden-section search for `beta = 1/T` in `[0.05, 20]` to an interval of width 1e-6.
-/// `refs[i]` is the row's output, or `None` when its option has no output (left out, counted).
+/// Fit inverse temperature `beta = 1/T` in `[BETA_LO, BETA_HI]` via `ojas-calibrate`'s
+/// deterministic damped-Newton [`TemperatureScaler`]. `refs[i]` is the row's output, or `None`
+/// when its option has no output (left out, counted).
 pub fn fit_temperature(logits: &[Vec<f64>], refs: &[Option<usize>]) -> Result<Temperature, String> {
-    let mut z = Vec::new();
     let mut r = Vec::new();
+    let mut num_classes: Option<usize> = None;
+    let mut flat = Vec::new();
     for (l, o) in logits.iter().zip(refs) {
         if let Some(o) = o {
-            z.push(l.clone());
+            match num_classes {
+                None => num_classes = Some(l.len()),
+                Some(k) if k != l.len() => {
+                    return Err(format!(
+                        "inconsistent logit width: expected {k}, got {}",
+                        l.len()
+                    ));
+                }
+                _ => {}
+            }
+            flat.extend_from_slice(l);
             r.push(*o);
         }
     }
@@ -95,37 +115,114 @@ pub fn fit_temperature(logits: &[Vec<f64>], refs: &[Option<usize>]) -> Result<Te
     if r.is_empty() {
         return Err("no val row for this slot: no temperature can be fit".into());
     }
-    let inv_phi = (5.0f64.sqrt() - 1.0) / 2.0;
-    let (mut a, mut b) = (BETA_LO, BETA_HI);
-    while b - a > BETA_WIDTH {
-        let c = b - inv_phi * (b - a);
-        let d = a + inv_phi * (b - a);
-        if nll(&z, &r, c) < nll(&z, &r, d) {
-            b = d;
-        } else {
-            a = c;
-        }
+    let k = num_classes.unwrap_or(0);
+    if k < 2 {
+        return Ok(Temperature {
+            beta: 1.0,
+            t: 1.0,
+            at_bound: false,
+            rows: r.len(),
+            excluded,
+        });
     }
-    let beta = 0.5 * (a + b);
+    let cfg = TemperatureConfig {
+        min_temperature: 1.0 / BETA_HI,
+        max_temperature: 1.0 / BETA_LO,
+        ..TemperatureConfig::default()
+    };
+    let budget = calibration_budget(flat.len() + k);
+    let scaler = TemperatureScaler::fit_multiclass(&flat, k, &r, &cfg, &budget)
+        .map_err(|e| format!("ojas-calibrate TemperatureScaler::fit_multiclass: {e}"))?;
+    let t = scaler.temperature();
+    let beta = 1.0 / t;
     Ok(Temperature {
         beta,
-        t: 1.0 / beta,
+        t,
         at_bound: beta - BETA_LO <= BETA_BOUND_FLAG || BETA_HI - beta <= BETA_BOUND_FLAG,
         rows: r.len(),
         excluded,
     })
 }
 
-/// Probabilities over fixture options under temperature `beta`; options without an output get 0.
+/// Probabilities over fixture options under inverse temperature `beta`, computed via
+/// `ojas-calibrate`'s [`TemperatureScaler`]; options without an output get 0.
 pub fn option_probs(z: &[f64], beta: f64, options: &[usize], n_options: usize) -> Vec<f64> {
-    let m = z.iter().fold(f64::NEG_INFINITY, |a, &v| a.max(beta * v));
-    let e: Vec<f64> = z.iter().map(|&v| (beta * v - m).exp()).collect();
-    let s: f64 = e.iter().sum();
     let mut p = vec![0.0; n_options];
-    for (&o, v) in options.iter().zip(&e) {
-        p[o] = v / s;
+    if z.is_empty() {
+        return p;
+    }
+    if z.len() == 1 {
+        if let Some(&o) = options.first() {
+            p[o] = 1.0;
+        }
+        return p;
+    }
+    let scaler = TemperatureScaler::new(1.0 / beta).expect("option_probs requires positive beta");
+    let budget = calibration_budget(z.len());
+    let probs = scaler
+        .calibrate_multiclass(z, z.len(), &budget)
+        .expect("option_probs requires finite logits");
+    for (&o, v) in options.iter().zip(probs) {
+        p[o] = v;
     }
     p
+}
+
+/// Fit a binary Platt logistic calibrator through `ojas-calibrate`.
+pub fn fit_platt(
+    logits: &[f64],
+    labels: &[bool],
+    config: &PlattConfig,
+) -> Result<PlattScaler, String> {
+    let budget = calibration_budget(logits.len());
+    PlattScaler::fit(logits, labels, config, &budget)
+        .map_err(|e| format!("ojas-calibrate PlattScaler::fit: {e}"))
+}
+
+/// Fit a non-parametric PAVA isotonic calibrator through `ojas-calibrate`.
+pub fn fit_isotonic(scores: &[f64], labels: &[bool]) -> Result<IsotonicCalibrator, String> {
+    let budget = calibration_budget(scores.len() * 4);
+    IsotonicCalibrator::fit(scores, labels, &budget)
+        .map_err(|e| format!("ojas-calibrate IsotonicCalibrator::fit: {e}"))
+}
+
+/// Compute a multiclass [`CalibrationReport`] (ECE, MCE, Brier score, NLL, reliability bins)
+/// through `ojas-calibrate`.
+pub fn multiclass_calibration_report(
+    probs: &[Vec<f64>],
+    refs: &[usize],
+    num_bins: usize,
+    strategy: BinningStrategy,
+) -> Result<CalibrationReport, String> {
+    if probs.is_empty() {
+        return Err("probs must be non-empty".into());
+    }
+    let k = probs[0].len();
+    let mut flat = Vec::with_capacity(probs.len() * k);
+    for row in probs {
+        if row.len() != k {
+            return Err(format!(
+                "inconsistent prob width: expected {k}, got {}",
+                row.len()
+            ));
+        }
+        flat.extend_from_slice(row);
+    }
+    let budget = calibration_budget(flat.len() + probs.len() * 2 + num_bins);
+    CalibrationReport::multiclass(&flat, k, refs, num_bins, strategy, &budget)
+        .map_err(|e| format!("ojas-calibrate CalibrationReport::multiclass: {e}"))
+}
+
+/// Solve an optimal `(t_low, t_high)` selective-classification abstain band through
+/// `ojas-calibrate`'s [`DualThresholdSolver`].
+pub fn solve_dual_threshold(
+    probs: &[f64],
+    labels: &[bool],
+    objective: &DualThresholdObjective,
+) -> Result<DualThresholdSolution, String> {
+    let budget = calibration_budget(probs.len() * 8 + objective.max_candidates * 4);
+    DualThresholdSolver::solve(probs, labels, objective, &budget)
+        .map_err(|e| format!("ojas-calibrate DualThresholdSolver::solve: {e}"))
 }
 
 /// Val positives a class needs before a threshold is fit (`metrics.decidability`).
@@ -149,8 +246,9 @@ pub struct ClassThreshold {
     pub highest_precision: Option<(f64, usize)>,
 }
 
-/// The threshold rule for one class at one target precision. `probs[i]` are row i's
-/// probabilities over fixture options, `refs[i]` its reference option.
+/// The threshold rule for one class at one target precision, evaluated through `ojas-calibrate`'s
+/// [`DualThresholdPolicy`]. `probs[i]` are row i's probabilities over fixture options, `refs[i]`
+/// its reference option.
 pub fn class_threshold(
     probs: &[Vec<f64>],
     refs: &[usize],
@@ -169,40 +267,38 @@ pub fn class_threshold_with_min_positives(
     target: f64,
     min_val_positives: usize,
 ) -> ClassThreshold {
-    let top: Vec<(usize, f64)> = probs
-        .iter()
-        .map(|p| {
-            let mut best = 0;
-            for (i, &v) in p.iter().enumerate().skip(1) {
-                if v > p[best] {
-                    best = i;
-                }
-            }
-            (best, p[best])
-        })
-        .collect();
     let positives = refs.iter().filter(|&&r| r == option).count();
-    let mut cands: Vec<f64> = top
-        .iter()
-        .filter(|(o, _)| *o == option)
-        .map(|(_, p)| *p)
-        .collect();
+    let mut cand_probs = Vec::new();
+    let mut cand_labels = Vec::new();
+    for (p, &r) in probs.iter().zip(refs) {
+        let mut best = 0;
+        for (i, &v) in p.iter().enumerate().skip(1) {
+            if v > p[best] {
+                best = i;
+            }
+        }
+        if best == option {
+            cand_probs.push(p[best]);
+            cand_labels.push(r == option);
+        }
+    }
+    let mut cands = cand_probs.clone();
     cands.sort_by(f64::total_cmp);
     cands.dedup();
     let mut highest: Option<(f64, usize)> = None;
     let mut best: Option<OperatingPoint> = None;
     for &t in &cands {
-        let mut answered = 0usize;
-        let mut correct = 0usize;
-        for ((o, p), &r) in top.iter().zip(refs) {
-            if *o == option && *p >= t {
-                answered += 1;
-                correct += usize::from(r == option);
-            }
-        }
+        let Ok(policy) = DualThresholdPolicy::new(0.0, t) else {
+            continue;
+        };
+        let Ok(pt) = policy.evaluate(&cand_probs, &cand_labels) else {
+            continue;
+        };
+        let answered = pt.accepted_count;
         if answered == 0 {
             continue;
         }
+        let correct = answered - pt.false_positives;
         let precision = correct as f64 / answered as f64;
         let recall = if positives == 0 {
             0.0
@@ -260,6 +356,7 @@ pub fn export_class_thresholds(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ojas_calibrate::Calibrator;
 
     #[test]
     fn export_class_thresholds_maps_attainable_classes_only() {
@@ -307,5 +404,49 @@ mod tests {
         assert_eq!(indexed.len(), 2);
         assert_eq!(indexed["0"], 0.82);
         assert_eq!(indexed["2"], 0.91);
+    }
+
+    #[test]
+    fn ojas_calibrate_helpers_round_trip() {
+        let budget = calibration_budget(64);
+        // PlattScaler
+        let logits = [-3.0, -2.0, -1.0, -0.5, 0.5, 1.0, 2.0, 3.0];
+        let labels = [false, false, false, false, true, true, true, true];
+        let platt = fit_platt(&logits, &labels, &PlattConfig::default()).unwrap();
+        let probs_platt = platt.calibrate(&[-2.0, 2.0], &budget).unwrap();
+        assert!(
+            probs_platt[0] < probs_platt[1]
+                && (0.0..=1.0).contains(&probs_platt[0])
+                && (0.0..=1.0).contains(&probs_platt[1])
+        );
+        let wrapped = Calibrator::Platt(platt);
+        let json = wrapped.to_json();
+        let restored = Calibrator::from_json(&json).unwrap();
+        assert_eq!(restored, wrapped);
+
+        // IsotonicCalibrator
+        let scores = [0.1, 0.2, 0.35, 0.4, 0.6, 0.7, 0.85, 0.95];
+        let iso = fit_isotonic(&scores, &labels).unwrap();
+        let probs_iso = iso.calibrate(&[0.1, 0.95], &budget).unwrap();
+        assert!(probs_iso[0] <= probs_iso[1]);
+
+        // Multiclass CalibrationReport
+        let probs = vec![
+            vec![0.85, 0.15],
+            vec![0.10, 0.90],
+            vec![0.80, 0.20],
+            vec![0.20, 0.80],
+        ];
+        let refs = [0usize, 1, 0, 1];
+        let report =
+            multiclass_calibration_report(&probs, &refs, 10, BinningStrategy::FixedWidth).unwrap();
+        assert!(report.ece.is_finite() && report.ece >= 0.0);
+        assert!(report.brier_score.is_finite() && report.brier_score >= 0.0);
+
+        // DualThresholdSolver
+        let sol =
+            solve_dual_threshold(&scores, &labels, &DualThresholdObjective::default()).unwrap();
+        assert!(sol.policy.t_low() <= sol.policy.t_high());
+        assert!(sol.selected.coverage >= 0.0 && sol.selected.coverage <= 1.0);
     }
 }

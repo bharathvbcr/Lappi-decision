@@ -1083,10 +1083,51 @@ fn a_prior_source_record_last_in_the_pool_still_refuses_the_whole_run_with_no_ou
 
 /// Pinned from the binary built at main@94b9d0d, before `--single-version-records` existed: the
 /// commit-pool path (prior_source present, no flag) must compose these exact bytes.
+///
+/// The manifest names the pool by its absolute path (`pool.path`), and the fixture's pool sits
+/// under `std::env::temp_dir()`, so the manifest's bytes differ from host to host. The pin was
+/// taken on a Mac whose temp dir made that path [`COMMIT_PATH_PIN_POOL_PATH`]; the test puts
+/// that path back in place of this host's before it hashes, so the pin holds on every host.
+/// (Before this, the test passed only on the pin host: on the Linux VM the manifest hashed to
+/// a94a52c5... with `/tmp/...` in that one field and to the pinned c5643532... with this path.)
 const COMMIT_PATH_EXAMPLES_SHA256: &str =
     "547c92c79c5e1b15324a0cef09184e013181acd4aad3d7c1f7db2d26789cc246";
 const COMMIT_PATH_MANIFEST_SHA256: &str =
     "c56435327bbe801ef86db56ad84f4da283491ab44d0ee76084f33053b68441f0";
+/// The fixture pool's path on the host the manifest pin was taken on.
+const COMMIT_PATH_PIN_POOL_PATH: &str =
+    "/var/folders/wl/qc_0nnp91cd5kfy179krkjxr0000gn/T/qd-mutate-compose-commit-path-pin/pool.jsonl";
+
+/// Replace the manifest's one mention of `pool` (as a JSON string) with the pin host's path.
+/// Panics unless the path is named exactly once, so nothing else in the manifest is touched.
+fn with_pin_host_pool_path(manifest: &str, pool: &Path) -> String {
+    let here = serde_json::to_string(s(pool)).expect("a JSON string");
+    let pinned = serde_json::to_string(COMMIT_PATH_PIN_POOL_PATH).expect("a JSON string");
+    assert_eq!(
+        manifest.matches(&here).count(),
+        1,
+        "the manifest does not name the pool {here} exactly once"
+    );
+    manifest.replace(&here, &pinned)
+}
+
+#[test]
+fn the_pool_path_substitution_touches_only_the_pool_path() {
+    let pool = Path::new("/elsewhere/qd-mutate-compose-commit-path-pin/pool.jsonl");
+    let manifest = "{\n  \"pool\": {\n    \"path\": \"/elsewhere/qd-mutate-compose-commit-path-pin/pool.jsonl\",\n    \"records\": 480\n  }\n}";
+    let out = with_pin_host_pool_path(manifest, pool);
+    assert_eq!(
+        out,
+        format!(
+            "{{\n  \"pool\": {{\n    \"path\": \"{COMMIT_PATH_PIN_POOL_PATH}\",\n    \"records\": 480\n  }}\n}}"
+        )
+    );
+    // The pin host's own manifest is unchanged by the substitution.
+    assert_eq!(
+        with_pin_host_pool_path(&out, Path::new(COMMIT_PATH_PIN_POOL_PATH)),
+        out
+    );
+}
 
 #[test]
 fn the_commit_pool_compose_path_is_byte_identical_to_the_pre_change_binary() {
@@ -1125,6 +1166,7 @@ fn the_commit_pool_compose_path_is_byte_identical_to_the_pre_change_binary() {
         assert!(manifest.contains(&now), "the manifest does not name {now}");
         manifest = manifest.replace(&now, &sha256_hex(stripped.as_bytes()));
     }
+    let manifest = with_pin_host_pool_path(&manifest, &f.pool);
     assert_eq!(sha256_hex(manifest.as_bytes()), COMMIT_PATH_MANIFEST_SHA256);
 }
 
