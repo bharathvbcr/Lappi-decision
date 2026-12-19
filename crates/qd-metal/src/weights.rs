@@ -19,7 +19,7 @@ use tessl::qwen35::{AttnProjLayout, GdnProjLayout, pack_linear_weights_bf16};
 
 use crate::config::{LayerKind, ModelConfig};
 use crate::error::{MetalError, Result};
-use crate::safetensors::{Dtype, SafeTensors};
+use crate::safetensors::{Dtype, SafeTensors, TensorArchive};
 
 /// Prefix of the text tower's tensors in the conditional-generation checkpoint. The `visual.` and
 /// `mtp.` tensors are never read.
@@ -67,13 +67,13 @@ pub struct HostLayer {
 }
 
 /// Reads tensors and records each one's digest.
-struct Reader<'a> {
-    st: &'a SafeTensors,
+struct Reader<'a, A: TensorArchive> {
+    st: &'a A,
     prefix: &'a str,
     digests: Vec<TensorDigest>,
 }
 
-impl Reader<'_> {
+impl<A: TensorArchive> Reader<'_, A> {
     fn raw(&mut self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<(Dtype, Vec<u8>)> {
         let full = format!("{}{name}", self.prefix);
         let info = self.st.expect(&full, shape, dtypes)?.clone();
@@ -129,8 +129,12 @@ pub fn pack_attn_in(
     pack_linear_weights_bf16(&[q, k, v], &layout.part_widths(), hidden).map_err(MetalError::Weights)
 }
 
-/// Read and lay out one decoder layer.
-pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Result<HostLayer> {
+/// Read and lay out one decoder layer from a single-file or multi-shard archive.
+pub fn prepare_layer<A: TensorArchive>(
+    st: &A,
+    cfg: &ModelConfig,
+    index: usize,
+) -> Result<HostLayer> {
     let (h, inter) = (cfg.hidden, cfg.intermediate);
     let mut r = Reader {
         st,
@@ -142,12 +146,17 @@ pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Resul
         .layer_kinds
         .get(index)
         .ok_or_else(|| MetalError::Weights(format!("layer {index} is past the config's layers")))?;
-    let raw_in = r.f32(&format!("{p}input_layernorm.weight"), &[h])?;
-    let raw_post = r.f32(&format!("{p}post_attention_layernorm.weight"), &[h])?;
-    let (in_norm, post_norm) = if cfg.zero_centered_rmsnorm {
-        (offset_norm(&raw_in), offset_norm(&raw_post))
+    let raw_in_norm = r.f32(&format!("{p}input_layernorm.weight"), &[h])?;
+    let raw_post_norm = r.f32(&format!("{p}post_attention_layernorm.weight"), &[h])?;
+    let in_norm = if cfg.zero_centered_rmsnorm {
+        offset_norm(&raw_in_norm)
     } else {
-        (raw_in, raw_post)
+        raw_in_norm
+    };
+    let post_norm = if cfg.zero_centered_rmsnorm {
+        offset_norm(&raw_post_norm)
+    } else {
+        raw_post_norm
     };
     let mixer = match kind {
         LayerKind::Gdn => {
@@ -171,28 +180,18 @@ pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Resul
             }
         }
         LayerKind::Attention => {
+            let widths = cfg.attn_proj_widths();
+            let [qw, kd, vd] = widths;
             let m = format!("{p}self_attn.");
+            let q = r.bf16(&format!("{m}q_proj.weight"), &[qw, h])?;
+            let k = r.bf16(&format!("{m}k_proj.weight"), &[kd, h])?;
+            let v = r.bf16(&format!("{m}v_proj.weight"), &[vd, h])?;
             let attn_out = (cfg.q_heads * cfg.head_dim) as usize;
-            let kd = (cfg.kv_heads * cfg.head_dim) as usize;
-            let vd = kd;
-            let w_in = if cfg.attn_output_gate {
-                let l = cfg.attn_layout()?;
-                let [qg, kd_l, vd_l] = l.part_widths();
-                let q = r.bf16(&format!("{m}q_proj.weight"), &[qg, h])?;
-                let k = r.bf16(&format!("{m}k_proj.weight"), &[kd_l, h])?;
-                let v = r.bf16(&format!("{m}v_proj.weight"), &[vd_l, h])?;
-                pack_attn_in(&l, h, &q, &k, &v)?
-            } else {
-                let q = r.bf16(&format!("{m}q_proj.weight"), &[attn_out, h])?;
-                let k = r.bf16(&format!("{m}k_proj.weight"), &[kd, h])?;
-                let v = r.bf16(&format!("{m}v_proj.weight"), &[vd, h])?;
-                pack_linear_weights_bf16(&[&q, &k, &v], &[attn_out, kd, vd], h)
-                    .map_err(MetalError::Weights)?
-            };
             let o = r.bf16(&format!("{m}o_proj.weight"), &[h, attn_out])?;
             let hd = cfg.head_dim as usize;
             HostMixer::Attn {
-                w_in,
+                w_in: pack_linear_weights_bf16(&[&q, &k, &v], &widths, h)
+                    .map_err(MetalError::Weights)?,
                 w_out: transpose_linear(&o, h, attn_out)?,
                 q_norm: r.f32(&format!("{m}q_norm.weight"), &[hd])?,
                 k_norm: r.f32(&format!("{m}k_norm.weight"), &[hd])?,
@@ -212,6 +211,12 @@ pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Resul
         w_down: transpose_linear(&down, h, inter)?,
         digests: r.digests,
     })
+}
+
+/// Whether `name` belongs to the text tower (or untied `lm_head.weight`) for `cfg`.
+pub fn is_text_tensor(cfg: &ModelConfig, name: &str) -> bool {
+    name.starts_with(&cfg.tower_prefix)
+        || (!cfg.tie_word_embeddings && name == qd_export::layout::LM_HEAD_TENSOR)
 }
 
 /// Every text tensor the forward pass reads, so a checkpoint with extra or missing text tensors
@@ -264,15 +269,12 @@ pub fn expected_text_tensors(cfg: &ModelConfig) -> Vec<String> {
 }
 
 /// The checkpoint's text tensors must be exactly [`expected_text_tensors`].
-pub fn check_text_tensor_set(st: &SafeTensors, cfg: &ModelConfig) -> Result<()> {
+pub fn check_text_tensor_set<A: TensorArchive>(st: &A, cfg: &ModelConfig) -> Result<()> {
     let want = expected_text_tensors(cfg);
-    let prefix = &cfg.tower_prefix;
     let have: Vec<String> = st
-        .names()
-        .filter(|n| {
-            n.starts_with(prefix.as_str())
-                || (!cfg.tie_word_embeddings && *n == qd_export::layout::LM_HEAD_TENSOR)
-        })
+        .tensor_names()
+        .into_iter()
+        .filter(|n| is_text_tensor(cfg, n))
         .map(str::to_string)
         .collect();
     let missing: Vec<&String> = want.iter().filter(|n| !have.contains(n)).collect();
@@ -558,5 +560,29 @@ mod tests {
         let cfg = ModelConfig::from_json(crate::config::tests_support::QWEN35_2B).unwrap();
         // 2 + 24 * 5 + 18 * 9 + 6 * 6 = 320, the count qd_train.backbone measured.
         assert_eq!(expected_text_tensors(&cfg).len(), 320);
+    }
+
+    #[test]
+    fn qwen3_8b_reads_exactly_its_399_text_tensors() {
+        let cfg = ModelConfig::from_json(crate::config::tests_support::QWEN3_8B).unwrap();
+        // embed_tokens + norm + untied lm_head + 36 * (5 common + 6 attn) = 399.
+        let tensors = expected_text_tensors(&cfg);
+        assert_eq!(tensors.len(), 399);
+        assert!(tensors.iter().any(|n| n == "model.embed_tokens.weight"));
+        assert!(
+            tensors
+                .iter()
+                .any(|n| n == qd_export::layout::LM_HEAD_TENSOR)
+        );
+        assert!(
+            tensors
+                .iter()
+                .any(|n| n == "model.layers.0.self_attn.q_norm.weight")
+        );
+        assert!(
+            tensors
+                .iter()
+                .any(|n| n == "model.layers.35.self_attn.k_norm.weight")
+        );
     }
 }
