@@ -111,6 +111,34 @@ pub const CONTRACT_SHAPES_SECTION: &str =
 /// (`python/qd_data/mixture.py::_request`, `task=family_id`).
 pub const DEFECT_CLASS_TASK: &str = "code.defect_class";
 
+/// Prefix for pull-request review task families (`docs/lappi-pr-plan-v1.md`,
+/// `docs/caller-contract.md` section 4).
+pub const PR_TASK_PREFIX: &str = "pr.";
+/// Binary PR diff quality decision: whether a diff hunk requires a code review comment.
+pub const PR_DIFF_QUALITY_TASK: &str = "pr.diff_quality";
+/// Binary PR comment verification: whether a review comment addresses a real defect.
+pub const PR_REVIEW_COMMENT_MATCH_TASK: &str = "pr.review_comment_match";
+/// Binary PR refinement check: whether a revised hunk resolves a review comment.
+pub const PR_CODE_REFINEMENT_TASK: &str = "pr.code_refinement";
+/// Multi-class PR defect triage for Manvi and Waylode callers.
+pub const PR_DEFECT_TRIAGE_TASK: &str = "pr.defect_triage";
+/// All registered `pr.*` task family identifiers for Lappi-PR v1.
+pub const PR_TASKS: [&str; 4] = [
+    PR_DIFF_QUALITY_TASK,
+    PR_REVIEW_COMMENT_MATCH_TASK,
+    PR_CODE_REFINEMENT_TASK,
+    PR_DEFECT_TRIAGE_TASK,
+];
+
+/// Whether `task` belongs to the `pr.*` pull-request review family.
+pub fn is_pr_task(task: &str) -> bool {
+    task.starts_with(PR_TASK_PREFIX)
+}
+
+/// Optional trailing review-comment delimiter for `pr.review_comment_match` and
+/// `pr.code_refinement` contexts.
+const PR_COMMENT_MARKER: &[u8] = b"\n\ncomment:\n";
+
 /// The first line's prefix.
 const FILE_HEADER: &[u8] = b"file: ";
 /// The line that opens a composed context's file block, before `a/<p> b/<p>`.
@@ -202,6 +230,8 @@ pub fn admit(
         admit_defect_context(&request.context)
     } else if request.task == crate::kb_match::KB_MATCH_TASK {
         crate::kb_match::admit_kb_match_request(request).map(|_| ())
+    } else if is_pr_task(&request.task) {
+        admit_pr_context(&request.task, &request.context)
     } else {
         Ok(())
     }
@@ -374,6 +404,48 @@ pub fn admit_defect_context(context: &Context) -> Result<(), Refusal> {
     }
     admit_language(path)?;
     admit_hunks(&mut lines, 2, false).map(|_| ())
+}
+
+/// Find the first byte offset of `needle` in `haystack`.
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// The trained `pr.*` pull-request diff context shape (`docs/lappi-pr-plan-v1.md`,
+/// `docs/caller-contract.md` section 4).
+///
+/// Every `pr.*` request must carry a valid single-file (`file: <path>\n\n<hunks>`) or composed
+/// (`file: <repo>\n\ndiff --git ...`) unified diff in an admitted pool language. For
+/// [`PR_REVIEW_COMMENT_MATCH_TASK`] and [`PR_CODE_REFINEMENT_TASK`], an optional trailing
+/// `\n\ncomment:\n<text>` block is permitted and must contain non-empty UTF-8 review text.
+pub fn admit_pr_context(task: &str, context: &Context) -> Result<(), Refusal> {
+    let allows_comment = matches!(task, PR_REVIEW_COMMENT_MATCH_TASK | PR_CODE_REFINEMENT_TASK);
+    let bytes = context.as_bytes();
+    if allows_comment && let Some(pos) = find_subslice(bytes, PR_COMMENT_MARKER) {
+        let diff_part = &bytes[..pos];
+        let comment_part = &bytes[pos + PR_COMMENT_MARKER.len()..];
+        admit_defect_context(&Context::from_bytes(diff_part.to_vec()))?;
+        let comment_line = diff_part.iter().filter(|&&b| b == b'\n').count() + 3;
+        let comment_str = std::str::from_utf8(comment_part).map_err(|_| {
+            not_diff(
+                comment_line,
+                "a non-empty UTF-8 review comment after `comment:`",
+                comment_part,
+            )
+        })?;
+        if crate::is_blank(comment_str) {
+            return Err(not_diff(
+                comment_line,
+                "a non-empty UTF-8 review comment after `comment:`",
+                comment_part,
+            ));
+        }
+        return Ok(());
+    }
+    admit_defect_context(context)
 }
 
 /// Refuse `path` unless its language, read through the pool's own map, is one the pool held.
