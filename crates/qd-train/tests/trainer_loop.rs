@@ -94,22 +94,13 @@ fn batches(n: u64, seed: u64) -> Vec<Result<ToyBatch, TrainError>> {
 }
 
 fn config(total: u64) -> LappiTrainConfig {
-    LappiTrainConfig {
-        schedule: LrSchedule::real_ft(LR, total).unwrap(),
-        cap: WallClockCap::new(3600.0).unwrap(),
-        grad_accum: 1,
-        optimizer: OptimizerRecipe {
-            lr: LR,
-            beta2: recipe::DEFAULT_BETA2,
-            lower_layers: None,
-        },
-        max_grad_norm: recipe::MAX_GRAD_NORM,
-        epoch: 0,
-        epochs: 1,
-        seed: 7,
-        checkpoint: None,
-        eta: None,
-    }
+    LappiTrainConfig::new(
+        LrSchedule::real_ft(LR, total).unwrap(),
+        OptimizerRecipe::adamw(LR).with_beta2(recipe::DEFAULT_BETA2),
+        WallClockCap::new(3600.0).unwrap(),
+    )
+    .with_max_grad_norm(recipe::MAX_GRAD_NORM)
+    .with_seed(7)
 }
 
 fn fresh() -> (ToyProvider, Obj) {

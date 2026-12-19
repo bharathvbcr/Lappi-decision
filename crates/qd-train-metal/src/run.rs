@@ -244,25 +244,21 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         None => LrSchedule::real_ft(a.lr, total_steps),
     }
     .map_err(failed("the schedule"))?;
-    let train_cfg = LappiTrainConfig {
+    let train_cfg = LappiTrainConfig::new(
         schedule,
-        cap: WallClockCap::new(a.cap_s).map_err(failed("the cap"))?,
-        grad_accum: 1,
-        optimizer: OptimizerRecipe {
-            lr: a.lr,
-            beta2: recipe::DEFAULT_BETA2,
-            lower_layers: a.lower_layers,
-        },
-        max_grad_norm: recipe::MAX_GRAD_NORM,
-        epoch: 0,
-        epochs: a.epochs,
-        seed: a.seed,
-        checkpoint: a.checkpoint_every.map(|every| CheckpointPolicy {
-            dir: a.out.join("checkpoints"),
-            every,
-        }),
-        eta: a.eta,
-    };
+        OptimizerRecipe::adamw(a.lr)
+            .with_beta2(recipe::DEFAULT_BETA2)
+            .with_lower_layers(a.lower_layers),
+        WallClockCap::new(a.cap_s).map_err(failed("the cap"))?,
+    )
+    .with_max_grad_norm(recipe::MAX_GRAD_NORM)
+    .with_epochs(a.epochs)
+    .with_seed(a.seed)
+    .with_checkpoint(a.checkpoint_every.map(|every| CheckpointPolicy {
+        dir: a.out.join("checkpoints"),
+        every,
+    }))
+    .with_eta(a.eta);
     let resume = match &a.resume {
         Some(dir) => {
             let recipe_path = dir
