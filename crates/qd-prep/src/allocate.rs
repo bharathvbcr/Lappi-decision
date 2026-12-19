@@ -322,12 +322,17 @@ impl Interner {
 /// differently, is refused rather than altered on the way through.
 fn candidate(v: &Value, what: &str, interner: &Interner) -> Result<Candidate, String> {
     let s = |key: &str| decisions::get_str(v, key, what);
+    let family_id = s("family_id")?.to_owned();
     let rendered = s("context")?;
-    // `example_json` writes `question + "\n\n" + context`; splitting at the first blank line
-    // gives back a pair that renders the same string, whatever the question held.
-    let (question, context) = rendered
-        .split_once("\n\n")
-        .ok_or_else(|| format!("{what}: context has no question paragraph"))?;
+    // `example_json` writes `question + "\n\n" + context` except for bare-context families
+    // (`BARE_CONTEXT_FAMILIES`), which carry no question prefix at all.
+    let (question, context) = if decisions::BARE_CONTEXT_FAMILIES.contains(&family_id.as_str()) {
+        ("", rendered)
+    } else {
+        rendered
+            .split_once("\n\n")
+            .ok_or_else(|| format!("{what}: context has no question paragraph"))?
+    };
     let options = decisions::get(v, "options", what)?
         .as_array()
         .ok_or_else(|| format!("{what}: \"options\" is not a list"))?

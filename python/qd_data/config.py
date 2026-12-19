@@ -146,6 +146,11 @@ class DataConfig:
     #: split-aware rule by default. In :meth:`fingerprint` only when it is not v5's, so a
     #: :meth:`legacy_v5` config hashes as v5's pinned manifests recorded it.
     dedupe_keep_rule: str = DEDUPE_KEEP_SPLIT_PRIORITY
+    #: Merge confirmed within-repo near-duplicate MinHash pairs (in addition to cross-repo
+    #: pairs). On by default in v6 to remove within-repo boilerplate; ``False`` in
+    #: :meth:`legacy_v5` to preserve historical v5 deduplication and pinned v5 manifests.
+    #: In :meth:`fingerprint` only when enabled, so :meth:`legacy_v5` fingerprints unchanged.
+    dedupe_within_repo: bool = True
     #: The LSH agreement prefilter, per mille of the banded signature; v6's by default, 0 is
     #: v5's (none). In :meth:`fingerprint` only when set: it can drop a confirmed pair whose
     #: estimate fell under it, so unlike the bound it can change the data.
@@ -261,6 +266,11 @@ class DataConfig:
             raise ValueError(
                 f"dedupe_keep_rule is {self.dedupe_keep_rule!r}; known: {DEDUPE_KEEP_RULES}"
             )
+        if not isinstance(self.dedupe_within_repo, bool):
+            raise TypeError(
+                "dedupe_within_repo must be bool, got "
+                f"{type(self.dedupe_within_repo).__name__}"
+            )
         permille = self.lsh_min_agreement_permille
         if not isinstance(permille, int) or isinstance(permille, bool) or not 0 <= permille <= 1000:
             raise ValueError(
@@ -329,6 +339,8 @@ class DataConfig:
             body["profile"] = self.profile
         if self.dedupe_keep_rule != DEDUPE_KEEP_LEXICAL:
             body["dedupe_keep_rule"] = self.dedupe_keep_rule
+        if self.dedupe_within_repo:
+            body["dedupe_within_repo"] = True
         if self.lsh_min_agreement_permille:
             body["lsh_min_agreement_permille"] = self.lsh_min_agreement_permille
         if self.benchmark_eval_splits_are_targets:
@@ -349,6 +361,7 @@ class DataConfig:
             return replace(
                 self,
                 dedupe_keep_rule=DEDUPE_KEEP_SPLIT_PRIORITY,
+                dedupe_within_repo=True,
                 lsh_min_agreement_permille=V6_LSH_MIN_AGREEMENT_PERMILLE,
                 benchmark_eval_splits_are_targets=True,
                 pairwise_length_band=V6_PAIRWISE_LENGTH_BAND,
@@ -358,6 +371,7 @@ class DataConfig:
         return replace(
             self,
             dedupe_keep_rule=DEDUPE_KEEP_LEXICAL,
+            dedupe_within_repo=False,
             lsh_min_agreement_permille=0,
             benchmark_eval_splits_are_targets=False,
             pairwise_length_band=None,
