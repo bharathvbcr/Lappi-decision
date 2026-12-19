@@ -217,6 +217,57 @@ pub enum Restrict {
     HaikuCovered,
 }
 
+/// Minimum recommended cluster count for 80% power at two-sided alpha=0.05 on a 0.13 macro-F1
+/// minimum detectable effect (`HANDOFF/job-model-lora-quick2-2026-11-19.md`).
+pub const DEFAULT_MIN_CLUSTERS_FOR_POWER: usize = 30;
+
+/// Cluster-level statistical power diagnostic for a held-out evaluation cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusterPowerDiagnostic {
+    pub cell: String,
+    pub clusters: usize,
+    pub min_required: usize,
+    pub adequately_powered: bool,
+    pub power_ratio: f64,
+    pub minimum_detectable_effect_95: f64,
+}
+
+/// Required independent clusters for two-sided 80% power at alpha=0.05 given `target_mde` and
+/// cluster-level outcome std `sigma`.
+pub fn required_clusters_for_mde(target_mde: f64, sigma: f64) -> usize {
+    if !(target_mde.is_finite() && target_mde > 0.0 && sigma.is_finite() && sigma > 0.0) {
+        return DEFAULT_MIN_CLUSTERS_FOR_POWER;
+    }
+    // z_{0.975} + z_{0.80} = 1.95996 + 0.84162 = 2.80158
+    let z = 2.801_58_f64;
+    ((z * sigma / target_mde).powi(2)).ceil() as usize
+}
+
+/// Evaluate cluster statistical power for `cell` with `clusters` independent clusters.
+pub fn evaluate_cluster_power(
+    cell: &str,
+    clusters: usize,
+    min_required: usize,
+) -> ClusterPowerDiagnostic {
+    let min_req = min_required.max(1);
+    let adequately_powered = clusters >= min_req;
+    let power_ratio = (clusters as f64 / min_req as f64).min(1.0);
+    // Conservative cluster-level std sigma=0.25 (worst-case binary/F1 variance upper bound).
+    let minimum_detectable_effect_95 = if clusters == 0 {
+        f64::INFINITY
+    } else {
+        2.801_58 * 0.25 / (clusters as f64).sqrt()
+    };
+    ClusterPowerDiagnostic {
+        cell: cell.to_owned(),
+        clusters,
+        min_required: min_req,
+        adequately_powered,
+        power_ratio,
+        minimum_detectable_effect_95,
+    }
+}
+
 /// The cell's clusters and draws, and a lazy cache of seed-mean series.
 pub struct Engine<'w> {
     pub w: &'w World,
@@ -1071,10 +1122,26 @@ pub fn evaluate(w: &World) -> Result<(Value, Vec<Value>, Value), String> {
     } else {
         "2b"
     };
+    let cluster_power: Vec<Value> = CELLS
+        .iter()
+        .zip(&e.cluster_ids)
+        .map(|(c, &n)| {
+            let diag = evaluate_cluster_power(c.0, n, DEFAULT_MIN_CLUSTERS_FOR_POWER);
+            json!({
+                "cell": diag.cell,
+                "clusters": diag.clusters,
+                "min_required": diag.min_required,
+                "adequately_powered": diag.adequately_powered,
+                "power_ratio": diag.power_ratio,
+                "minimum_detectable_effect_95": diag.minimum_detectable_effect_95,
+            })
+        })
+        .collect();
     let report = json!({"format": REPORT_FORMAT, "cells": cells, "decisions": decisions,
         "size_pick_overall": overall, "flags_for_owner": flags,
         "encoder_signal": "not_run (arm b not_run)",
         "cluster_counts": CELLS.iter().zip(&e.cluster_ids).map(|(c, n)| json!({"cell": c.0, "clusters": n})).collect::<Vec<_>>(),
+        "cluster_power": cluster_power,
         "provenance": w.provenance,
         "rules": ["amendment_2026_11_15_j4_step_11", "amendment_2026_11_15_j4_decisions",
                   "amendment_2026_11_15_j4_decisions_addendum",
