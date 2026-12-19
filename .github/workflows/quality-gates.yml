@@ -58,6 +58,10 @@ jobs:
         run: |
           cargo run --manifest-path Cargo.toml -p qd-preflight --bin qd-gate-run -- --profile ci
 
+      - name: Check workspace rustdoc (broken intra-doc links)
+        run: |
+          RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --workspace --no-deps
+
   msrv:
     name: MSRV (the rust-version Cargo.toml declares)
     runs-on: ubuntu-latest

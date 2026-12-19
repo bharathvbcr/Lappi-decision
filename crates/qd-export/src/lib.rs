@@ -22,7 +22,7 @@
 //! | [`safetensors`] | reader and streaming writer, by hand |
 //! | [`bf16`] | the one cast: round to nearest, ties to even |
 //! | [`layout`] | `config.json` -> the tensor set and shapes the loader reads |
-//! | [`export`] | the refusals, the staging directory, the manifest |
+//! | [`mod@export`] | the refusals, the staging directory, the manifest |
 //! | [`ensemble`] | N released towers and the ensemble's table -> one `qd-ensemble.v1` directory |
 //! | [`checkpoint_export`] | a trainer checkpoint's LoRA factors and D17 -> the one adapter file `qd-merge-lora` reads, and its manifest (`qd-export-checkpoint`) |
 //! | [`lora_merge`] | a base snapshot plus one LoRA adapter -> a snapshot with the adapter folded into its target linears (`qd-merge-lora`) |

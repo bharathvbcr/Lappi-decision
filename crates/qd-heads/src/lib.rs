@@ -1,27 +1,27 @@
 //! `qd-heads`: J4's step-6 head trainer (`amendment_2026_11_14_j4_head_trainer`,
 //! `AUDIT/job-model-2026-11-09/fable-ruling-2026-11-14-j4-head-trainer.md`).
 //!
-//! * [`gate`]: [`gate::admit`] runs every registered refusal on layouts, reports, ledgers and the
-//!   pre-registration, and returns the [`gate::Admitted`] token.
-//! * [`load`]: with that token, the only code that opens vectors, rows and labels.
-//! * [`run`]: the per-slot grid, extension, selection, temperature, thresholds, head files and
+//! * `gate`: `gate::admit` runs every registered refusal on layouts, reports, ledgers and the
+//!   pre-registration, and returns the `gate::Admitted` token.
+//! * `load`: with that token, the only code that opens vectors, rows and labels.
+//! * `run`: the per-slot grid, extension, selection, temperature, thresholds, head files and
 //!   ledger rows, over `qd_train::posting_head`.
 //!
-//! * [`zero_shot`] and [`arm_d`]: arm d (`amendment_2026_11_14_j4_arm_d_context`), zero-shot
+//! * `zero_shot` and `arm_d`: arm d (`amendment_2026_11_14_j4_arm_d_context`), zero-shot
 //!   first-letter option logits on Qwen3.5-2B-Base, its bridge and its frozen row.
-//! * [`floors`]: arm a (`amendment_2026_11_15_j4_arm_a`), the agreed pool's majority floor; the
+//! * `floors`: arm a (`amendment_2026_11_15_j4_arm_a`), the agreed pool's majority floor; the
 //!   regex floor is not_run.
-//! * [`heldout`], [`head_apply`] and [`score`]: step 11 (`amendment_2026_11_15_j4_step_11`), the
+//! * `heldout`, `head_apply` and `score`: step 11 (`amendment_2026_11_15_j4_step_11`), the
 //!   step-3 build's bridge, the head freeze and its val proof, the manifest, held-out features and
 //!   the read-once scorer.
 //!
-//! * [`j5_export`]: the J5 quick LoRA arm's `qd-j5-colab-rows.v1` export, the one entry through which
+//! * `j5_export`: the J5 quick LoRA arm's `qd-j5-colab-rows.v1` export, the one entry through which
 //!   train rows leave the Mac (`EXC-2026-11-19-J5-COLAB-TRAIN-ROWS`).
 //!
-//! * [`r1_export`]: registration 1's training rows as text (`qd-r1-text-rows.v1`) for the window
-//!   pre-pass; Mac-local, no exception, the same row selection as [`j5_export`].
+//! * `r1_export`: registration 1's training rows as text (`qd-r1-text-rows.v1`) for the window
+//!   pre-pass; Mac-local, no exception, the same row selection as `j5_export`.
 //!
-//! * [`quick2_score`]: the job-model-lora-quick2 arm's Mac-side scorer wrapper: label-free eval rows,
+//! * `quick2_score`: the job-model-lora-quick2 arm's Mac-side scorer wrapper: label-free eval rows,
 //!   selection and freeze, the held-out door, the join and the report (the forward itself is
 //!   `tools/job_lora_score.py`).
 //!

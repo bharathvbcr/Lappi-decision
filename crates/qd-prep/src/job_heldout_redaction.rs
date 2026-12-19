@@ -8,9 +8,9 @@
 //! `val.jsonl` from the train-side pairs directory and `test_time.jsonl`, `test_employer.jsonl`
 //! and `heldout_owner.jsonl` from the held-out one. Each report must hash to its pinned sha256
 //! and each file to what its report records. Every line goes through the pools' own text screen
-//! ([`vani_pool::text_screen`]: redaction, the emptied check, and the residual and secret screens
+//! ([`crate::vani_pool::text_screen`]: redaction, the emptied check, and the residual and secret screens
 //! on the redacted description and the key) and their title/location screen
-//! ([`job_pool::screen_title_location`]), with no door: these lines are held out by design.
+//! ([`crate::job_pool::screen_title_location`]), with no door: these lines are held out by design.
 //!
 //! Counts per cell: lines, lines redaction changed (an email, phone or name span removed, the
 //! pools' `redaction_changed` rule), spans removed by kind, lines the text screen would refuse
