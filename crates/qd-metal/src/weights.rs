@@ -19,7 +19,7 @@ use tessl::qwen35::{AttnProjLayout, GdnProjLayout, pack_linear_weights_bf16};
 
 use crate::config::{LayerKind, ModelConfig};
 use crate::error::{MetalError, Result};
-use crate::safetensors::{Dtype, SafeTensors};
+use crate::safetensors::{Dtype, SafeTensors, TensorArchive};
 
 /// Prefix of the text tower's tensors in the conditional-generation checkpoint. The `visual.` and
 /// `mtp.` tensors are never read.
@@ -67,13 +67,13 @@ pub struct HostLayer {
 }
 
 /// Reads tensors and records each one's digest.
-struct Reader<'a> {
-    st: &'a SafeTensors,
+struct Reader<'a, A: TensorArchive + ?Sized> {
+    st: &'a A,
     prefix: &'a str,
     digests: Vec<TensorDigest>,
 }
 
-impl Reader<'_> {
+impl<A: TensorArchive + ?Sized> Reader<'_, A> {
     fn raw(&mut self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<(Dtype, Vec<u8>)> {
         let full = format!("{}{name}", self.prefix);
         let info = self.st.expect(&full, shape, dtypes)?.clone();
@@ -130,7 +130,11 @@ pub fn pack_attn_in(
 }
 
 /// Read and lay out one decoder layer.
-pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Result<HostLayer> {
+pub fn prepare_layer<A: TensorArchive + ?Sized>(
+    st: &A,
+    cfg: &ModelConfig,
+    index: usize,
+) -> Result<HostLayer> {
     let (h, inter) = (cfg.hidden, cfg.intermediate);
     let mut r = Reader {
         st,
@@ -263,16 +267,19 @@ pub fn expected_text_tensors(cfg: &ModelConfig) -> Vec<String> {
     names
 }
 
+/// Whether `name` belongs to the text tower (including untied `lm_head.weight` when applicable).
+pub fn is_text_tensor(name: &str, cfg: &ModelConfig) -> bool {
+    name.starts_with(cfg.tower_prefix.as_str())
+        || (!cfg.tie_word_embeddings && name == qd_export::layout::LM_HEAD_TENSOR)
+}
+
 /// The checkpoint's text tensors must be exactly [`expected_text_tensors`].
-pub fn check_text_tensor_set(st: &SafeTensors, cfg: &ModelConfig) -> Result<()> {
+pub fn check_text_tensor_set<A: TensorArchive + ?Sized>(st: &A, cfg: &ModelConfig) -> Result<()> {
     let want = expected_text_tensors(cfg);
-    let prefix = &cfg.tower_prefix;
     let have: Vec<String> = st
         .names()
-        .filter(|n| {
-            n.starts_with(prefix.as_str())
-                || (!cfg.tie_word_embeddings && *n == qd_export::layout::LM_HEAD_TENSOR)
-        })
+        .into_iter()
+        .filter(|n| is_text_tensor(n, cfg))
         .map(str::to_string)
         .collect();
     let missing: Vec<&String> = want.iter().filter(|n| !have.contains(n)).collect();
@@ -558,5 +565,20 @@ mod tests {
         let cfg = ModelConfig::from_json(crate::config::tests_support::QWEN35_2B).unwrap();
         // 2 + 24 * 5 + 18 * 9 + 6 * 6 = 320, the count qd_train.backbone measured.
         assert_eq!(expected_text_tensors(&cfg).len(), 320);
+    }
+
+    #[test]
+    fn qwen3_8b_reads_exactly_its_399_text_tensors() {
+        let cfg = ModelConfig::from_json(crate::config::tests_support::QWEN3_8B).unwrap();
+        // embed_tokens + norm + lm_head + 36 * (5 common + 6 attn) = 3 + 396 = 399.
+        let names = expected_text_tensors(&cfg);
+        assert_eq!(names.len(), 399);
+        assert!(names.iter().any(|n| n == "lm_head.weight"));
+        assert!(names.iter().any(|n| n == "model.embed_tokens.weight"));
+        assert!(
+            names
+                .iter()
+                .any(|n| n == "model.layers.35.self_attn.q_norm.weight")
+        );
     }
 }

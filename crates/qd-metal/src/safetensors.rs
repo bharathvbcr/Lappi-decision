@@ -180,6 +180,135 @@ impl SafeTensors {
     }
 }
 
+/// Common read interface over a single [`SafeTensors`] file or a sharded [`SafeTensorsSet`].
+pub trait TensorArchive {
+    fn names(&self) -> Vec<&str>;
+    fn expect(&self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<&TensorInfo>;
+    fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()>;
+}
+
+impl TensorArchive for SafeTensors {
+    fn names(&self) -> Vec<&str> {
+        SafeTensors::names(self).collect()
+    }
+
+    fn expect(&self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<&TensorInfo> {
+        SafeTensors::expect(self, name, shape, dtypes)
+    }
+
+    fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()> {
+        SafeTensors::read_into(self, name, dst)
+    }
+}
+
+/// A snapshot's safetensors weights: either a single `model.safetensors` or a sharded
+/// `model.safetensors.index.json` set (as Qwen3-8B ships).
+pub struct SafeTensorsSet {
+    root: PathBuf,
+    shards: Vec<SafeTensors>,
+    index: BTreeMap<String, usize>,
+}
+
+impl SafeTensorsSet {
+    /// Open `model.safetensors.index.json` (if present) or `model.safetensors` under `snapshot`.
+    pub fn open_snapshot(snapshot: &Path) -> Result<Self> {
+        let index_path = snapshot.join("model.safetensors.index.json");
+        if index_path.is_file() {
+            let text = std::fs::read_to_string(&index_path)
+                .map_err(|e| bad(&index_path, format!("{e}")))?;
+            let v: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| bad(&index_path, format!("invalid JSON: {e}")))?;
+            let map = v
+                .get("weight_map")
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| bad(&index_path, "missing weight_map object"))?;
+            let mut shard_names: Vec<&str> = Vec::new();
+            for (tensor, file_val) in map {
+                let fname = file_val.as_str().ok_or_else(|| {
+                    bad(
+                        &index_path,
+                        format!("weight_map[{tensor:?}] is not a string"),
+                    )
+                })?;
+                if fname.is_empty()
+                    || fname.contains('/')
+                    || fname.contains('\\')
+                    || fname == "."
+                    || fname == ".."
+                {
+                    return Err(bad(
+                        &index_path,
+                        format!("weight_map[{tensor:?}] names invalid shard {fname:?}"),
+                    ));
+                }
+                shard_names.push(fname);
+            }
+            shard_names.sort_unstable();
+            shard_names.dedup();
+            if shard_names.is_empty() {
+                return Err(bad(&index_path, "weight_map is empty"));
+            }
+            let mut shard_by_name: BTreeMap<&str, usize> = BTreeMap::new();
+            let mut shards = Vec::with_capacity(shard_names.len());
+            for (idx, fname) in shard_names.iter().enumerate() {
+                let st = SafeTensors::open(&snapshot.join(fname))?;
+                shard_by_name.insert(*fname, idx);
+                shards.push(st);
+            }
+            let mut index = BTreeMap::new();
+            for (tensor, file_val) in map {
+                let fname = file_val.as_str().expect("checked above");
+                let shard_idx = shard_by_name[fname];
+                shards[shard_idx].info(tensor)?;
+                index.insert(tensor.clone(), shard_idx);
+            }
+            return Ok(Self {
+                root: snapshot.to_path_buf(),
+                shards,
+                index,
+            });
+        }
+
+        let single = snapshot.join("model.safetensors");
+        if single.is_file() {
+            let st = SafeTensors::open(&single)?;
+            let index = st.names().map(|n| (n.to_string(), 0usize)).collect();
+            return Ok(Self {
+                root: snapshot.to_path_buf(),
+                shards: vec![st],
+                index,
+            });
+        }
+
+        Err(bad(
+            snapshot,
+            "no model.safetensors.index.json or model.safetensors",
+        ))
+    }
+
+    fn shard_for(&self, name: &str) -> Result<&SafeTensors> {
+        let &idx = self
+            .index
+            .get(name)
+            .ok_or_else(|| bad(&self.root, format!("no tensor named {name}")))?;
+        Ok(&self.shards[idx])
+    }
+}
+
+impl TensorArchive for SafeTensorsSet {
+    fn names(&self) -> Vec<&str> {
+        self.index.keys().map(String::as_str).collect()
+    }
+
+    fn expect(&self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<&TensorInfo> {
+        self.shard_for(name)?.expect(name, shape, dtypes)
+    }
+
+    fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()> {
+        self.shard_for(name)?.read_into(name, dst)
+    }
+}
+
 /// Little-endian 16-bit words.
 pub fn u16_words(bytes: &[u8]) -> Vec<u16> {
     bytes
@@ -363,5 +492,56 @@ pub(crate) mod tests {
                 .to_string()
                 .contains("runs past")
         );
+    }
+
+    #[test]
+    fn opens_sharded_snapshot_and_refuses_traversal() {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("qd-metal-set-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write_shard = |fname: &str, header: &str, data: &[u8]| {
+            let mut f = File::create(dir.join(fname)).unwrap();
+            f.write_all(&(header.len() as u64).to_le_bytes()).unwrap();
+            f.write_all(header.as_bytes()).unwrap();
+            f.write_all(data).unwrap();
+        };
+        write_shard(
+            "model-00001-of-00002.safetensors",
+            r#"{"a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#,
+            &[1.0f32, 2.0f32]
+                .into_iter()
+                .flat_map(f32::to_le_bytes)
+                .collect::<Vec<_>>(),
+        );
+        write_shard(
+            "model-00002-of-00002.safetensors",
+            r#"{"b":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#,
+            &3.5f32.to_le_bytes(),
+        );
+        std::fs::write(
+            dir.join("model.safetensors.index.json"),
+            r#"{"weight_map":{"a":"model-00001-of-00002.safetensors","b":"model-00002-of-00002.safetensors"}}"#,
+        )
+        .unwrap();
+
+        let set = SafeTensorsSet::open_snapshot(&dir).unwrap();
+        assert_eq!(set.names(), vec!["a", "b"]);
+        let mut buf = [0u8; 4];
+        set.read_into("b", &mut buf).unwrap();
+        assert_eq!(f32::from_le_bytes(buf), 3.5);
+
+        std::fs::write(
+            dir.join("model.safetensors.index.json"),
+            r#"{"weight_map":{"a":"../escape.safetensors"}}"#,
+        )
+        .unwrap();
+        assert!(
+            SafeTensorsSet::open_snapshot(&dir)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("invalid shard")
+        );
+        let _ignored = std::fs::remove_dir_all(&dir);
     }
 }
