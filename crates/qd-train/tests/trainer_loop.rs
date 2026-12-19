@@ -8,7 +8,14 @@
 //! * two runs are the same bits; a resume of 6 + 6 steps is the uninterrupted 12;
 //! * a non-finite loss or gradient stops the run before any moment moves;
 //! * the wall-clock cap stops only between groups; a partial group, a backwards index, a
-//!   layer-wise rate on a provider without one, a different source on resume are refused.
+//!   layer-wise rate on a provider without one, another seed or shard digest on resume are
+//!   refused.
+//!
+//! The consumed digest is ojas's cursor digest (ojas-train/src/lappi/run_control.rs:475,
+//! `cursor_digest(epoch_link, shard_digest, seed, epoch, consumed_in_epoch)`, taken at
+//! trainer.rs:1262-1270): it binds where the run is, not what the batches held, and a resume
+//! checks that cursor (trainer.rs:1274-1283) and then skips to its index without reading the
+//! skipped batches (trainer.rs:1284-1323). The tests below pin it against that function.
 
 mod common;
 
@@ -20,15 +27,14 @@ use qd_train::adamw::{Moments, adamw_update};
 use qd_train::mock::{SplitMix, ToyProvider};
 use qd_train::objective::{LetterSpanObjective, LetterTarget};
 use qd_train::recipe::{self, LowerLayers, OptimizerRecipe};
-use qd_train::run_control::{Clock, MonotonicClock, WallClockCap};
+use qd_train::run_control::{Clock, MonotonicClock, WallClockCap, cursor_digest};
 use qd_train::schedule::LrSchedule;
 use qd_train::step::{
     AdamWConfig, BankMode, HiddenGrad, RowTargets, SequenceJob, StepError, StepProvider,
 };
 use qd_train::trainer::{
-    CheckpointPolicy, ConsumedBatch, EpochSource, EtaRule, Hooks, LappiTrainConfig, MicroLoss,
-    Objective, ResumeState, Termination, TrainError, TrainResult, parameters_digest, train,
-    train_epochs,
+    CheckpointPolicy, EpochSource, EtaRule, Hooks, LappiTrainConfig, MicroLoss, Objective,
+    ResumeState, Termination, TrainError, TrainResult, parameters_digest, train, train_epochs,
 };
 
 const V: usize = 13;
@@ -645,10 +651,37 @@ fn two_runs_are_the_same_bits() {
     };
     let a = digest();
     assert_eq!(a, digest());
-    // And the data matters: another seed's batches are another run.
+    // The consumed digest is the cursor over (no epoch link, the shard digest, the seed, epoch 0,
+    // nine batches) and nothing else (ojas run_control.rs:475, trainer.rs:1262-1270).
+    let cfg = config(9);
+    assert_eq!(
+        a.1,
+        cursor_digest(None, Some(TOY_SHARD_DIGEST), cfg.seed, 0, 9)
+    );
+    // Each input of the cursor is its own run: another seed, shard digest, epoch or count.
+    let others = [
+        cursor_digest(None, Some(TOY_SHARD_DIGEST), cfg.seed + 1, 0, 9),
+        cursor_digest(None, Some(&"6b".repeat(32)), cfg.seed, 0, 9),
+        cursor_digest(None, None, cfg.seed, 0, 9),
+        cursor_digest(None, Some(TOY_SHARD_DIGEST), cfg.seed, 1, 9),
+        cursor_digest(None, Some(TOY_SHARD_DIGEST), cfg.seed, 0, 8),
+        cursor_digest(Some((&a.1, 9)), Some(TOY_SHARD_DIGEST), cfg.seed, 0, 9),
+    ];
+    for d in &others {
+        assert_ne!(d, &a.1);
+    }
+    let mut reseeded = config(9);
+    reseeded.seed += 1;
+    let (mut p, mut o) = fresh();
+    let r = run(&mut p, &mut o, batches(9, 1), &reseeded).unwrap();
+    assert_eq!(r.consumed_digest, others[0]);
+    // And the data matters to the run: another seed's batches train another model. The cursor
+    // digest does not see batch contents, so this is carried by the loss log and the
+    // parameters, not by `consumed_digest`.
     let (mut p, mut o) = fresh();
     let other = run(&mut p, &mut o, batches(9, 2), &config(9)).unwrap();
-    assert_ne!(other.consumed_digest, a.1);
+    assert_ne!(other.loss_log_digest().unwrap(), a.0);
+    assert_ne!(parameters_digest(&mut p, o.host_ref()).unwrap(), a.2);
 }
 
 #[test]
@@ -700,17 +733,32 @@ fn a_resume_of_six_and_six_is_the_uninterrupted_twelve() {
         full.0.loss_log_digest().unwrap()
     );
     assert_eq!(second.consumed_digest, full.0.consumed_digest);
+    assert_eq!(
+        second.consumed_digest,
+        cursor_digest(None, Some(TOY_SHARD_DIGEST), cfg2.seed, 0, 12)
+    );
     assert_eq!(parameters_digest(&mut p, o.host_ref()).unwrap(), full.1);
+    // The checkpoint recorded the cursor at its own position, six batches in.
+    assert_eq!(
+        ResumeState::read(&ckpt).unwrap().consumed_digest,
+        cursor_digest(None, Some(TOY_SHARD_DIGEST), cfg2.seed, 0, 6)
+    );
 
-    // A different source before the resume point is refused, though the indices line up.
+    // What a resume proves is the cursor: the seed and the shard digest it was taken under
+    // (ojas trainer.rs:1171-1184) and the cursor digest recomputed from them (trainer.rs:1274-1283).
+    // A different batch before the resume point, at the same index, is no longer detected: the
+    // resume skips to its index without reading what it skips (trainer.rs:1284-1323), so the
+    // source's contents are bound only through the shard digest.
+    // A different shard digest is refused before a step.
     let state = ResumeState::read(&ckpt).unwrap();
-    let (mut p, mut o) = fresh();
-    let mut other = batches(12, 3);
-    other[2] = Ok(batch(2, 99));
+    let (mut p, _) = fresh();
+    let mut o = LetterSpanObjective::new(ToySpanHead::new(H), 0.75)
+        .unwrap()
+        .with_shard_digest("6b".repeat(32));
     let err = train(
         &mut p,
         &mut o,
-        other,
+        batches(12, 3),
         &cfg2,
         &MonotonicClock::new(),
         Some(state),
@@ -718,25 +766,47 @@ fn a_resume_of_six_and_six_is_the_uninterrupted_twelve() {
     )
     .unwrap_err();
     assert!(
-        matches!(&err, TrainError::Refused(m) if m.contains("different batches")),
+        matches!(&err, TrainError::Refused(m) if m.contains("different token shard")),
         "{err}"
     );
+    assert_eq!(p.step_count(), 0, "a refused resume trained");
     // A different seed is refused.
     let state = ResumeState::read(&ckpt).unwrap();
     let (mut p, mut o) = fresh();
     let mut cfg3 = cfg2.clone();
     cfg3.seed = 8;
+    let err = train(
+        &mut p,
+        &mut o,
+        batches(12, 3),
+        &cfg3,
+        &MonotonicClock::new(),
+        Some(state),
+        &mut Hooks::default(),
+    )
+    .unwrap_err();
     assert!(
-        train(
-            &mut p,
-            &mut o,
-            batches(12, 3),
-            &cfg3,
-            &MonotonicClock::new(),
-            Some(state),
-            &mut Hooks::default()
-        )
-        .is_err()
+        matches!(&err, TrainError::Refused(m) if m.contains("the batch order is a function of the seed")),
+        "{err}"
+    );
+    // A position moved off the one its cursor digest was taken at is refused (the cursor check,
+    // trainer.rs:1274-1283): the digest recorded at index 6 is not the cursor at index 5.
+    let mut state = ResumeState::read(&ckpt).unwrap();
+    state.next_index = 5;
+    let (mut p, mut o) = fresh();
+    let err = train(
+        &mut p,
+        &mut o,
+        batches(12, 3),
+        &cfg2,
+        &MonotonicClock::new(),
+        Some(state),
+        &mut Hooks::default(),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(&err, TrainError::Refused(m) if m.contains("the cursor digest at index 5")),
+        "{err}"
     );
     // A tampered checkpoint is refused on read.
     let host = ckpt.join("host.f32");
@@ -1261,6 +1331,20 @@ fn checkpoint_bytes(ckpt: &Path) -> Vec<(String, Vec<u8>)> {
     out
 }
 
+/// Copy a checkpoint directory, file for file, to `to` (created).
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let path = e.unwrap().path();
+        let dest = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy_dir(&path, &dest);
+        } else {
+            std::fs::copy(&path, &dest).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_call_for_epoch_one_from_epoch_zeros_checkpoint_is_refused_by_train_itself() {
     // Characterization of the refusal that stays: `train` never changes epoch on its own.
@@ -1346,16 +1430,23 @@ fn a_second_epoch_continues_the_run_it_does_not_restart_it() {
     );
     assert_eq!(r1.steps, continuous.0.steps);
 
-    // The consumed-batch digest is chained, not reset: epoch 1 folds onto epoch 0's digest.
-    let mut chained = qd_train::run_control::ConsumedPrefix::continuing(&r0.consumed_digest, 6);
-    let mut alone = qd_train::run_control::ConsumedPrefix::new();
-    for b in epoch_data(1) {
-        let b = b.unwrap();
-        b.fold_into(&mut chained).unwrap();
-        b.fold_into(&mut alone).unwrap();
-    }
-    assert_eq!(r1.consumed_digest, chained.hexdigest());
-    assert_ne!(r1.consumed_digest, alone.hexdigest(), "a reset digest");
+    // The consumed digest is chained, not reset: epoch 1's cursor carries epoch 0's digest and
+    // count as its link (ojas trainer.rs:2543-2559, run_control.rs:475).
+    let shard = Some(TOY_SHARD_DIGEST);
+    assert_eq!(
+        r0.consumed_digest,
+        cursor_digest(None, shard, DATA_SEED, 0, EPOCH_LEN)
+    );
+    let chained = cursor_digest(
+        Some((&r0.consumed_digest, EPOCH_LEN)),
+        shard,
+        DATA_SEED,
+        1,
+        EPOCH_LEN,
+    );
+    let alone = cursor_digest(None, shard, DATA_SEED, 1, EPOCH_LEN);
+    assert_eq!(r1.consumed_digest, chained);
+    assert_ne!(r1.consumed_digest, alone, "a reset digest");
     assert_ne!(r1.consumed_digest, r0.consumed_digest);
     assert_eq!(r1.consumed_n, 12);
     // Epoch 1's order is its own: a function of (seed, epoch).
@@ -1403,6 +1494,13 @@ fn a_kill_inside_the_second_epoch_resumes_to_the_uninterrupted_two_epoch_bytes()
     assert_eq!(killed.optimizer_steps, EPOCH_LEN + 3);
     let mid = ResumeState::read(killed.final_checkpoint.as_ref().unwrap()).unwrap();
     assert_eq!((mid.epoch, mid.next_index, mid.optimizer_step), (1, 3, 9));
+    // The resume below removes the checkpoint it resumed from once its own is durable (one
+    // resume point per policy directory, ojas trainer.rs:2234-2253), so the refusals at the end
+    // read a copy kept outside the policy directory, which no run deletes.
+    let ckpt_in_policy = killed.final_checkpoint.clone().unwrap();
+    let archive = temp_dir("epoch-torn-archive");
+    let ckpt_mid = archive.join("ckpt-00000009");
+    copy_dir(&ckpt_in_policy, &ckpt_mid);
 
     let (mut p, mut o) = fresh();
     let resumed = train_epoch(&mut p, &mut o, 1, epoch_data(1), Some(&torn), Some(mid)).unwrap();
@@ -1418,24 +1516,17 @@ fn a_kill_inside_the_second_epoch_resumes_to_the_uninterrupted_two_epoch_bytes()
     let got = checkpoint_bytes(resumed.final_checkpoint.as_ref().unwrap());
     assert!(!want.is_empty());
     assert_eq!(got, want, "the final checkpoints differ byte for byte");
-
-    // The resume proves it is the same data: another epoch-1 order is refused, and so is a
-    // chain whose epoch-0 link was edited.
-    let ckpt_mid = killed.final_checkpoint.clone().unwrap();
-    let wrong_order = epoch_data(0);
-    let (mut p, mut o) = fresh();
-    let err = train_epoch(
-        &mut p,
-        &mut o,
-        1,
-        wrong_order,
-        None,
-        Some(ResumeState::read(&ckpt_mid).unwrap()),
-    );
     assert!(
-        matches!(&err, Err(TrainError::Refused(m)) if m.contains("different batches")),
-        "{err:?}"
+        !ckpt_in_policy.exists(),
+        "the resumed-from checkpoint was kept"
     );
+    assert!(!checkpoint_bytes(&ckpt_mid).is_empty());
+
+    // The resume proves its cursor, chain included: a chain whose epoch-0 link was edited
+    // recomputes to another cursor digest than the one recorded and is refused
+    // (trainer.rs:1262-1283). Another epoch-1 order at the same indices is no longer refused:
+    // the cursor digest does not see batch contents (run_control.rs:475) and the resume skips
+    // to its index without reading the skipped batches (trainer.rs:1284-1323).
     let body = ckpt_mid.join("trainer.json");
     let text = std::fs::read_to_string(&body).unwrap();
     assert!(text.contains("\"epoch_link\""));
@@ -1453,11 +1544,13 @@ fn a_kill_inside_the_second_epoch_resumes_to_the_uninterrupted_two_epoch_bytes()
         Some(ResumeState::read(&ckpt_mid).unwrap()),
     );
     assert!(
-        matches!(&err, Err(TrainError::Refused(m)) if m.contains("different batches")),
+        matches!(&err, Err(TrainError::Refused(m))
+            if m.contains("the cursor digest at index 3") && m.contains("mismatched shard digest")),
         "{err:?}"
     );
     std::fs::remove_dir_all(&whole).unwrap();
     std::fs::remove_dir_all(&torn).unwrap();
+    std::fs::remove_dir_all(&archive).unwrap();
 }
 
 #[test]
@@ -1690,10 +1783,20 @@ fn three_epochs_through_the_driver_are_three_epochs_chained_by_hand_to_the_byte(
         "the final checkpoints differ byte for byte"
     );
     // The checkpoint root holds one resume point: the epoch-end checkpoints the next epoch
-    // superseded are gone (the by-hand chain keeps all of them).
-    let kept = |d: &Path| std::fs::read_dir(d).unwrap().count();
-    assert_eq!(kept(&driven), 1);
-    assert!(kept(&hand) > 1);
+    // superseded are gone. The by-hand chain keeps one too: each `train` that resumes from a
+    // checkpoint in its own policy directory removes it once its own is durable (ojas
+    // trainer.rs:2234-2253), so both roots hold only the final checkpoint.
+    let kept = |d: &Path| -> Vec<std::ffi::OsString> {
+        let mut names: Vec<_> = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let last = format!("ckpt-{:08}", RUN_EPOCHS * EPOCH_LEN);
+    assert_eq!(kept(&driven), vec![std::ffi::OsString::from(&last)]);
+    assert_eq!(kept(&hand), vec![std::ffi::OsString::from(&last)]);
     std::fs::remove_dir_all(&hand).unwrap();
     std::fs::remove_dir_all(&driven).unwrap();
 }
@@ -1912,10 +2015,6 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
         );
         assert_eq!(p.step_count(), 0, "a refused resume trained");
     }
-    // ... and the count the checkpoint recorded resumes.
-    let (mut p, mut o) = fresh();
-    drive(&mut p, &mut o, &cfg3, Some(state())).unwrap();
-
     // Bodies no run wrote are refused at read: an `epochs` of 0 or 1 (a one-epoch run records
     // none), and an epoch past the recorded count.
     let body = ckpt.join("trainer.json");
@@ -1952,6 +2051,13 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
         last.advance_to_epoch(RUN_EPOCHS, EPOCH_LEN),
         Err(TrainError::Refused(m)) if m.contains("past its last")
     ));
+    // ... and the count the checkpoint recorded resumes. Last, because that resume removes the
+    // checkpoint it started from once its own is durable (one resume point per policy
+    // directory, ojas trainer.rs:2234-2253).
+    let (mut p, mut o) = fresh();
+    let resumed = drive(&mut p, &mut o, &cfg3, Some(state())).unwrap();
+    assert_eq!(resumed.optimizer_steps, RUN_EPOCHS * EPOCH_LEN);
+    assert!(!ckpt.exists(), "the resumed-from checkpoint was kept");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
