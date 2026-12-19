@@ -65,6 +65,7 @@ no such row takes exactly the path above and reports exactly what it reported be
 from __future__ import annotations
 
 import hashlib
+import struct
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
@@ -88,6 +89,7 @@ from .minhash import (
     shingle,
 )
 from .rows import DataRow
+from .schema import canonical_json
 
 __all__ = [
     "DEFAULT_MAX_CANDIDATE_PAIRS",
@@ -101,9 +103,12 @@ __all__ = [
     "band_config_for",
     "content_unit_key",
     "dedupe",
+    "has_gold_conflict",
     "lsh_prefilter_note",
     "near_duplicate_policy",
+    "serialize_unit_label_digests",
     "text_digest",
+    "unit_label_digests",
     "unit_split_ranks",
 ]
 
@@ -188,7 +193,9 @@ class ContentUnit:
 class DuplicateCluster:
     """One connected component of the cross-repo near-duplicate graph."""
 
-    kept_unit_key: str
+    #: Surviving unit key, or ``None`` when the component had conflicting gold labels for a
+    #: shared ``(family_id, slot_name)`` and all members were dropped.
+    kept_unit_key: str | None
     dropped_unit_keys: tuple[str, ...]
     #: Repos the component spans. Always more than one: same-repo edges are not
     #: unioned, so a single-repo component cannot exist here.
@@ -272,6 +279,11 @@ class DedupeReport:
     max_candidate_pairs: int = DEFAULT_MAX_CANDIDATE_PAIRS
     #: ``config.dedupe_keep_rule``. Reported only when it is not v5's, as the bound is.
     keep_rule: str = DEDUPE_KEEP_LEXICAL
+    #: Clusters (MinHash or exact-content) dropped whole because member units disagreed on gold
+    #: labels for a shared ``(family_id, slot_name)``.
+    n_conflicting_gold_clusters: int = 0
+    n_conflicting_gold_dropped_units: int = 0
+    n_conflicting_gold_dropped_rows: int = 0
 
     @property
     def n_exact_content_rows(self) -> int:
@@ -325,6 +337,9 @@ class DedupeReport:
             "n_kept_rows": len(self.kept),
             "n_dropped_rows": self.n_dropped_rows,
             "n_dropped_units": self.n_dropped_units,
+            "n_conflicting_gold_clusters": self.n_conflicting_gold_clusters,
+            "n_conflicting_gold_dropped_units": self.n_conflicting_gold_dropped_units,
+            "n_conflicting_gold_dropped_rows": self.n_conflicting_gold_dropped_rows,
             "n_cross_repo_pairs": self.n_cross_repo_pairs,
             "n_within_repo_pairs": self.n_within_repo_pairs,
             "n_truncated_for_shingling": self.n_truncated_for_shingling,
@@ -398,6 +413,71 @@ def _keeper(members: list[str], ranks: dict[str, int] | None) -> str:
     if ranks is None:
         return members[0]
     return min(members, key=lambda k: (-ranks[k], k))
+
+
+def unit_label_digests(
+    rows: Sequence[DataRow], units: dict[str, ContentUnit]
+) -> dict[str, tuple[tuple[bytes, bytes], ...]]:
+    """Per-unit sorted unique ``(task_digest, gold_digest)`` 32-byte SHA-256 pairs.
+
+    ``task_digest`` hashes length-prefixed ``(family_id, slot_name)`` so labels are compared only
+    within matching tasks and distinct tasks sharing one source file remain valid. ``gold_digest``
+    hashes the canonical JSON of ``(is_noul, value)`` for each :class:`GoldAnswer`.
+    """
+    by_id = {r.row_id: r for r in rows}
+    digests: dict[str, tuple[tuple[bytes, bytes], ...]] = {}
+    for key, unit in units.items():
+        entries: set[tuple[bytes, bytes]] = set()
+        for rid in unit.row_ids:
+            row = by_id[rid]
+            fam_b = row.family_id.encode("utf-8")
+            for g in row.gold:
+                slot_b = g.slot_name.encode("utf-8")
+                task_digest = hashlib.sha256(
+                    struct.pack("<Q", len(fam_b))
+                    + fam_b
+                    + struct.pack("<Q", len(slot_b))
+                    + slot_b
+                ).digest()
+                val: Any = list(g.value) if isinstance(g.value, tuple) else g.value
+                gold_digest = hashlib.sha256(
+                    canonical_json({"is_noul": g.is_noul, "value": val}).encode("utf-8")
+                ).digest()
+                entries.add((task_digest, gold_digest))
+        digests[key] = tuple(sorted(entries))
+    return digests
+
+
+def has_gold_conflict(
+    members: Sequence[str],
+    label_digests: dict[str, tuple[tuple[bytes, bytes], ...]],
+) -> bool:
+    """True iff any shared ``(family_id, slot_name)`` task digest across ``members`` maps to more
+    than one distinct gold digest."""
+    seen: dict[bytes, bytes] = {}
+    for key in members:
+        for task_digest, gold_digest in label_digests.get(key, ()):
+            prev = seen.get(task_digest)
+            if prev is None:
+                seen[task_digest] = gold_digest
+            elif prev != gold_digest:
+                return True
+    return False
+
+
+def serialize_unit_label_digests(
+    unit_keys: Sequence[str],
+    label_digests: dict[str, tuple[tuple[bytes, bytes], ...]],
+) -> bytes:
+    """Serialize per-unit label digests for ``qd-prep dedupe``'s ``QDPDDIN2`` wire format:
+    ``n_units x u32`` counts followed by each unit's ``(task_digest[32] | gold_digest[32])``."""
+    per_unit = [label_digests.get(k, ()) for k in unit_keys]
+    parts = [struct.pack(f"<{len(per_unit)}I", *(len(entries) for entries in per_unit))]
+    for entries in per_unit:
+        for task_digest, gold_digest in entries:
+            parts.append(task_digest)
+            parts.append(gold_digest)
+    return b"".join(parts)
 
 
 def _build_units(rows: tuple[DataRow, ...]) -> dict[str, ContentUnit]:
@@ -482,6 +562,7 @@ def dedupe(
         if config.dedupe_keep_rule == DEDUPE_KEEP_SPLIT_PRIORITY
         else None
     )
+    label_digests = unit_label_digests(rows, units)
 
     hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
     shingled: dict[str, frozenset[bytes]] = {}
@@ -524,11 +605,21 @@ def dedupe(
     clusters: list[DuplicateCluster] = []
     dropped_units: set[str] = set()
     dropped_rows: set[str] = set()
+    conflicting_clusters = 0
+    conflicting_units: set[str] = set()
+    conflicting_rows: set[str] = set()
     for members in (sorted(v) for _, v in sorted(components.items())):
         if len(members) < 2:
             continue
-        keep = _keeper(members, ranks)
-        drop = tuple(k for k in members if k != keep)
+        if has_gold_conflict(members, label_digests):
+            keep: str | None = None
+            drop = tuple(members)
+            conflicting_clusters += 1
+            conflicting_units.update(drop)
+            conflicting_rows.update(rid for k in drop for rid in units[k].row_ids)
+        else:
+            keep = _keeper(members, ranks)
+            drop = tuple(k for k in members if k != keep)
         member_set = set(members)
         edges = [j for (a, b), j in edge_j.items() if a in member_set and b in member_set]
         rows_dropped = [rid for k in drop for rid in units[k].row_ids]
@@ -547,11 +638,19 @@ def dedupe(
     # The MinHash path's own counts, before the exact path adds to the sets: its detail below
     # states what MinHash did, and the scope note states the rest.
     n_minhash_dropped_rows, n_minhash_dropped_units = len(dropped_rows), len(dropped_units)
-    exact_clusters, exact_units_dropped, exact_rows_dropped = _exact_content_clusters(
-        units, exact_keys, ranks
-    )
+    (
+        exact_clusters,
+        exact_units_dropped,
+        exact_rows_dropped,
+        exact_conflicting_clusters,
+        exact_conflicting_units,
+        exact_conflicting_rows,
+    ) = _exact_content_clusters(units, exact_keys, ranks, label_digests)
     dropped_units.update(exact_units_dropped)
     dropped_rows.update(exact_rows_dropped)
+    conflicting_clusters += exact_conflicting_clusters
+    conflicting_units.update(exact_conflicting_units)
+    conflicting_rows.update(exact_conflicting_rows)
     exact_by_family = tuple(
         sorted(Counter(r.family_id for r in rows if policies[r.row_id] == EXACT_CONTENT).items())
     )
@@ -635,12 +734,18 @@ def dedupe(
         exact_content_rows_by_family=exact_by_family,
         exact_content_clusters=tuple(exact_clusters),
         keep_rule=config.dedupe_keep_rule,
+        n_conflicting_gold_clusters=conflicting_clusters,
+        n_conflicting_gold_dropped_units=len(conflicting_units),
+        n_conflicting_gold_dropped_rows=len(conflicting_rows),
     )
 
 
 def _exact_content_clusters(
-    units: dict[str, ContentUnit], exact_keys: set[str], ranks: dict[str, int] | None
-) -> tuple[list[ExactContentCluster], set[str], set[str]]:
+    units: dict[str, ContentUnit],
+    exact_keys: set[str],
+    ranks: dict[str, int] | None,
+    label_digests: dict[str, tuple[tuple[bytes, bytes], ...]],
+) -> tuple[list[ExactContentCluster], set[str], set[str], int, set[str], set[str]]:
     """The exact-content path: scoped units grouped by the digest of their text alone.
 
     In each group the keep rule's unit survives (as in the MinHash path, so the survivor does
@@ -649,6 +754,10 @@ def _exact_content_clusters(
     a text it searched. Under the v6 rule (``ranks``) that owner is the most protected searched
     unit of the text, and a scoped unit that outranks it is refused: keeping it would mean
     dropping a unit the MinHash path already decided, after the fact.
+
+    Whenever any shared ``(family_id, slot_name)`` disagrees on gold labels across the group
+    (including any searched unit with the same text), the entire group is dropped with no
+    survivor.
     """
     by_digest: dict[str, list[str]] = {}
     for key in sorted(exact_keys):
@@ -661,29 +770,41 @@ def _exact_content_clusters(
     clusters: list[ExactContentCluster] = []
     dropped_units: set[str] = set()
     dropped_rows: set[str] = set()
+    conflicting_clusters = 0
+    conflicting_units: set[str] = set()
+    conflicting_rows: set[str] = set()
     for digest, members in sorted(by_digest.items()):
         owner = searched_owner.get(digest)
         if owner is None and len(members) < 2:
             continue
-        if owner is not None and ranks is not None:
-            outranking = [m for m in members if ranks[m] > ranks[owner]]
-            if outranking:
-                raise ValueError(
-                    f"exact-content unit {outranking[0]!r} (split rank {ranks[outranking[0]]}) "
-                    f"has the text of searched unit {owner!r} (split rank {ranks[owner]}): the "
-                    "v6 keep rule would keep the scoped unit and drop a unit the MinHash path "
-                    "already decided, which this dedupe does not do; refused rather than "
-                    "dropping the more protected copy"
-                )
-        keep = None if owner is not None else _keeper(members, ranks)
-        drop = tuple(members) if owner is not None else tuple(m for m in members if m != keep)
-        rows_dropped = [rid for k in drop for rid in units[k].row_ids]
         involved = [*members, *([owner] if owner is not None else [])]
+        if has_gold_conflict(involved, label_digests):
+            keep: str | None = None
+            minhash_owner: str | None = None
+            drop = tuple(sorted(involved))
+            conflicting_clusters += 1
+            conflicting_units.update(drop)
+            conflicting_rows.update(rid for k in drop for rid in units[k].row_ids)
+        else:
+            if owner is not None and ranks is not None:
+                outranking = [m for m in members if ranks[m] > ranks[owner]]
+                if outranking:
+                    raise ValueError(
+                        f"exact-content unit {outranking[0]!r} (split rank {ranks[outranking[0]]}) "
+                        f"has the text of searched unit {owner!r} (split rank {ranks[owner]}): the "
+                        "v6 keep rule would keep the scoped unit and drop a unit the MinHash path "
+                        "already decided, which this dedupe does not do; refused rather than "
+                        "dropping the more protected copy"
+                    )
+            keep = None if owner is not None else _keeper(members, ranks)
+            minhash_owner = owner
+            drop = tuple(members) if owner is not None else tuple(m for m in members if m != keep)
+        rows_dropped = [rid for k in drop for rid in units[k].row_ids]
         clusters.append(
             ExactContentCluster(
                 digest=digest,
                 kept_unit_key=keep,
-                minhash_unit_key=owner,
+                minhash_unit_key=minhash_owner,
                 dropped_unit_keys=drop,
                 repo_keys=tuple(sorted({units[k].repo_key for k in involved})),
                 n_rows_dropped=len(rows_dropped),
@@ -691,4 +812,11 @@ def _exact_content_clusters(
         )
         dropped_units.update(drop)
         dropped_rows.update(rows_dropped)
-    return clusters, dropped_units, dropped_rows
+    return (
+        clusters,
+        dropped_units,
+        dropped_rows,
+        conflicting_clusters,
+        conflicting_units,
+        conflicting_rows,
+    )

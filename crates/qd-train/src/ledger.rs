@@ -773,9 +773,11 @@ pub struct RunFacts<'a> {
 }
 
 /// The training metrics `trainer._train_loop` records, from a [`TrainResult`], plus what a
-/// Rust run adds: the consumed-batch digest, the provider that ran, the head-init digest and
-/// the ETA projection. A run that did not end by running out of work says so with
-/// `train.termination` `passed=false` (a capped run, and an `eta_rule` stop).
+/// Rust run adds: the consumed digest (ojas's cursor digest over the epoch link, the shard
+/// digest, the seed, the epoch and the batch count, not a fold of batch contents), the
+/// provider that ran, the head-init digest and the ETA projection. A run that did not end by
+/// running out of work says so with `train.termination` `passed=false` (a capped run, and an
+/// `eta_rule` stop).
 pub fn ft_metrics(
     result: &TrainResult,
     facts: &RunFacts<'_>,
@@ -858,7 +860,8 @@ pub fn ft_metrics(
     m.insert(
         "train.consumed_digest".to_string(),
         TriState::ran(true, result.consumed_digest.as_str()).with_detail(format!(
-            "ConsumedPrefix over the {} batch(es) this run consumed",
+            "ojas cursor digest over the epoch link, shard digest, seed, epoch and batch count \
+             ({} batch(es) consumed); batch contents are not folded",
             result.consumed_n
         )),
     );

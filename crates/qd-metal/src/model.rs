@@ -470,11 +470,18 @@ impl Model {
             ));
         }
         let cfg = ModelConfig::load(snapshot)?;
-        let st = SafeTensors::open(&weights_file(snapshot)?)?;
+        if !cfg.attn_output_gate {
+            return Err(MetalError::Config(
+                "qd-metal's fused attention kernel requires attn_output_gate=true; \
+                 use ojas-model or ojas-infer for ungated dense Qwen 3"
+                    .into(),
+            ));
+        }
+        let st = SafeTensors::open(&weights_file_for_prefix(snapshot, &cfg.tower_prefix)?)?;
         weights::check_text_tensor_set(&st, &cfg)?;
         let (h, v) = (cfg.hidden, cfg.vocab);
 
-        let embed_name = format!("{TEXT_PREFIX}embed_tokens.weight");
+        let embed_name = format!("{}embed_tokens.weight", cfg.tower_prefix);
         st.expect(&embed_name, &[v, h], &[crate::safetensors::Dtype::Bf16])?;
         let embed = rt.alloc_tensor_bf16_hot(&[v, h]).gpu("embed")?;
         let embed_digest = {
@@ -485,7 +492,7 @@ impl Model {
         };
         let mut digests: Vec<TensorDigest> = vec![(embed_name, embed_digest)];
 
-        let norm_name = format!("{TEXT_PREFIX}norm.weight");
+        let norm_name = format!("{}norm.weight", cfg.tower_prefix);
         let final_norm_host = {
             let info = st
                 .expect(
@@ -1222,7 +1229,11 @@ impl Model {
             &slots,
             n_slots,
             &self.final_norm,
-            1.0,
+            if self.cfg.zero_centered_rmsnorm {
+                1.0
+            } else {
+                0.0
+            },
             self.cfg.rms_eps,
             LmHead {
                 weight: &head,
@@ -1290,6 +1301,11 @@ impl Model {
 /// The single safetensors file holding the text tower. A multi-file checkpoint is refused: this
 /// loader reads one file, and a text tower split across several is not what it was built for.
 pub fn weights_file(snapshot: &Path) -> Result<std::path::PathBuf> {
+    weights_file_for_prefix(snapshot, TEXT_PREFIX)
+}
+
+/// Like [`weights_file`], filtering `model.safetensors.index.json` by an explicit tower prefix.
+pub fn weights_file_for_prefix(snapshot: &Path, tower_prefix: &str) -> Result<std::path::PathBuf> {
     let index = snapshot.join("model.safetensors.index.json");
     if index.is_file() {
         let text = std::fs::read_to_string(&index)
@@ -1302,7 +1318,7 @@ pub fn weights_file(snapshot: &Path) -> Result<std::path::PathBuf> {
             .ok_or_else(|| MetalError::Weights(format!("{}: no weight_map", index.display())))?;
         let mut files: Vec<&str> = map
             .iter()
-            .filter(|(k, _)| k.starts_with(TEXT_PREFIX))
+            .filter(|(k, _)| k.starts_with(tower_prefix))
             .filter_map(|(_, f)| f.as_str())
             .collect();
         files.sort_unstable();

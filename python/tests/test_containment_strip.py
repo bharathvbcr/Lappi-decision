@@ -567,10 +567,16 @@ def test_the_stripped_pair_list_is_the_oracles_bit_for_bit(qd_prep_bin: Path,
     plain, _ = scan_sets(report, config=CONFIG, template_strip=False)
     unstripped = (_scan(qd_prep_bin, tmp_path, plain, runnable_scans(plain), name="plain")
                   / PAIRS_NAME).read_text(encoding="utf-8")
-    template_pair = {line.split("\t")[1] for line in unstripped.splitlines()[1:]} - {
-        line.split("\t")[1] for line in want.splitlines()[1:]
-    }
+    # Compared as (source row, target row) pairs: a source row can keep another pair after the
+    # strip (the CLINC row that really contains the val utterance does), and since #59 the
+    # lex-norm tier pairs the near-identical defect rows with or without the strip, so source
+    # keys alone no longer show what the strip removed.
+    def pair_keys(text: str) -> set[tuple[str, str]]:
+        return {(f[1], f[5]) for f in (line.split("\t") for line in text.splitlines()[1:])}
+
+    template_pair = pair_keys(unstripped) - pair_keys(want)
     assert template_pair, "the unstripped scan found no pair the strip removed"
+    assert any(src.startswith("clinc:") for src, _ in template_pair), template_pair
 
 
 def _full_scan(binary: Path, report: SplitReport, out: Path, *, strip: bool) -> dict:

@@ -72,6 +72,7 @@ pub mod runtime;
 pub mod schema;
 pub mod serve;
 pub mod service;
+pub mod slot_contract;
 pub mod window;
 pub mod wire;
 

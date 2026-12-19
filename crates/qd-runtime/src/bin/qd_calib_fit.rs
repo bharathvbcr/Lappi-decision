@@ -36,7 +36,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Parser, ValueEnum};
-use qd_runtime::calibration::{CalibrationEntry, CalibrationTable};
+use qd_runtime::calibration::{CalibrationEntry, CalibrationTable, family_letters_key};
 use qd_runtime::calibration_fit::{
     DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION, ECE_BINS, ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit,
     LetterRows, RowScore, SpanRows, SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO,
@@ -120,6 +120,7 @@ struct LetterLine {
     eval_row_id: String,
     row_id: String,
     slot_name: String,
+    family_id: Option<String>,
     kind: SlotKind,
     rows: usize,
     gold: usize,
@@ -159,6 +160,7 @@ struct InputSummary {
 /// The rows of one table entry, in file order, with what identifies each.
 #[derive(Debug, Clone)]
 struct Group {
+    family_id: Option<String>,
     kind: SlotKind,
     rows: LetterRows,
     lines: Vec<LetterLine>,
@@ -166,7 +168,10 @@ struct Group {
 
 impl Group {
     fn key(&self) -> String {
-        format!("{}:{}", self.kind.as_str(), self.rows.width())
+        match &self.family_id {
+            Some(fam) => family_letters_key(fam, self.kind, self.rows.width()),
+            None => format!("{}:{}", self.kind.as_str(), self.rows.width()),
+        }
     }
 }
 
@@ -267,10 +272,16 @@ fn letter_line(line: &Value, kind: SlotKind, at: &str) -> Result<LetterLine> {
         ));
     }
     let logits = scores(line, "row_logits", rows, at)?;
+    let family_id = line
+        .get("family_id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
     Ok(LetterLine {
         eval_row_id: str_field(line, "eval_row_id", at)?.to_string(),
         row_id: str_field(line, "row_id", at)?.to_string(),
         slot_name: str_field(line, "slot_name", at)?.to_string(),
+        family_id,
         kind,
         rows,
         gold,
@@ -476,14 +487,15 @@ fn read_inputs(paths: &[PathBuf]) -> Result<Inputs> {
     })
 }
 
-/// Group letter lines by table key, keeping file order inside each group.
+/// Group letter lines by `(family_id, kind, rows)`, keeping file order inside each group.
 fn group(letters: Vec<LetterLine>) -> Result<Vec<Group>> {
-    let mut groups: BTreeMap<(&'static str, usize), Group> = BTreeMap::new();
+    let mut groups: BTreeMap<(Option<String>, &'static str, usize), Group> = BTreeMap::new();
     for line in letters {
-        let key = (line.kind.as_str(), line.rows);
+        let key = (line.family_id.clone(), line.kind.as_str(), line.rows);
         let group = match groups.entry(key) {
             std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
             std::collections::btree_map::Entry::Vacant(e) => e.insert(Group {
+                family_id: line.family_id.clone(),
                 kind: line.kind,
                 rows: LetterRows::new(line.rows)?,
                 lines: Vec::new(),
@@ -501,6 +513,9 @@ fn group(letters: Vec<LetterLine>) -> Result<Vec<Group>> {
 fn fit_json(fit: &EntryFit) -> Value {
     json!({
         "n": fit.n,
+        "n_temp": fit.n_temp,
+        "n_margin": fit.n_margin,
+        "n_conformal": fit.n_conformal,
         "temperature": fit.temperature.temperature,
         "temperature_at_lower_bound": fit.temperature.at_lower_bound,
         "temperature_at_upper_bound": fit.temperature.at_upper_bound,
@@ -531,7 +546,7 @@ fn summarise(
         .count();
     let retained: Vec<&&(RowScore, CalibrationEntry)> = rows
         .iter()
-        .filter(|(s, e)| s.margin >= e.noul_margin)
+        .filter(|(s, e)| s.top != noul_row && s.margin >= e.noul_margin)
         .collect();
     let retained_correct = retained.iter().filter(|(s, _)| s.correct).count();
     let covered = rows.iter().filter(|(s, _)| s.gold_in_set).count();
@@ -692,11 +707,11 @@ fn fit_spans(
             let mut folds_json = serde_json::Map::new();
             for fold in [Fold::A, Fold::B] {
                 let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
-                let entry = if idx.is_empty() {
+                let entry = if idx.len() < 3 {
                     folds_json.insert(
                         fold.as_str().to_string(),
-                        json!({"n": 0, "fitted": false,
-                               "reason": format!("fold {} holds no span row", fold.as_str())}),
+                        json!({"n": idx.len(), "fitted": false,
+                               "reason": format!("fold {} holds {} span row(s); need at least 3 for disjoint splits", fold.as_str(), idx.len())}),
                     );
                     None
                 } else {
@@ -889,6 +904,9 @@ fn run(args: &Args) -> Result<Outputs> {
             "verdict_top_disagreements": disagreements,
             "ece_before": ece_before.to_json(),
         });
+        if let Some(fam) = &g.family_id {
+            entry["family_id"] = json!(fam);
+        }
 
         let mut scored: Vec<Option<(RowScore, CalibrationEntry)>> = vec![None; g.rows.len()];
         match split_key {
@@ -896,7 +914,10 @@ fn run(args: &Args) -> Result<Outputs> {
                 let fit = fit_entry(&g.rows, args.alpha, args.target_precision)
                     .map_err(|e| format!("{key}: {e}"))?;
                 let e = fit.entry();
-                table_all = table_all.with_letters(g.kind, width, e);
+                table_all = match &g.family_id {
+                    Some(fam) => table_all.with_family_letters(fam, g.kind, width, e),
+                    None => table_all.with_letters(g.kind, width, e),
+                };
                 fitted_keys.entry("all").or_default().push(key.clone());
                 for (i, s) in score_rows(&g.rows, &e)?.into_iter().enumerate() {
                     scored[i] = Some((s, e));
@@ -919,11 +940,11 @@ fn run(args: &Args) -> Result<Outputs> {
                         Fold::A => fold_rows_a += idx.len(),
                         Fold::B => fold_rows_b += idx.len(),
                     }
-                    let fit = if idx.is_empty() {
+                    let fit = if idx.len() < 3 {
                         folds_json.insert(
                             fold.as_str().to_string(),
-                            json!({"n": 0, "fitted": false,
-                                   "reason": format!("fold {} holds no row of {key}", fold.as_str())}),
+                            json!({"n": idx.len(), "fitted": false,
+                                   "reason": format!("fold {} holds {} row(s) of {key}; need at least 3 for disjoint splits", fold.as_str(), idx.len())}),
                         );
                         None
                     } else {
@@ -937,11 +958,11 @@ fn run(args: &Args) -> Result<Outputs> {
                             Fold::A => (&mut table_a, "fold-a"),
                             Fold::B => (&mut table_b, "fold-b"),
                         };
-                        *table = std::mem::replace(table, CalibrationTable::new("")).with_letters(
-                            g.kind,
-                            width,
-                            fit.entry(),
-                        );
+                        let owned = std::mem::replace(table, CalibrationTable::new(""));
+                        *table = match &g.family_id {
+                            Some(fam) => owned.with_family_letters(fam, g.kind, width, fit.entry()),
+                            None => owned.with_letters(g.kind, width, fit.entry()),
+                        };
                         fitted_keys.entry(name).or_default().push(key.clone());
                         Some(fit)
                     };

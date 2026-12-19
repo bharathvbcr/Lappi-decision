@@ -1003,7 +1003,14 @@ impl Worker {
             match served.slot_logits(&posting, slot, rows) {
                 Ok(Some(values)) => {
                     refuse_prefill_handle(is_prefill)?;
-                    return Ok((Logits { kind, values }, snapshot));
+                    return Ok((
+                        Logits {
+                            kind,
+                            values,
+                            final_hidden_row: Some(posting.to_vec()),
+                        },
+                        snapshot,
+                    ));
                 }
                 Ok(None) => {}
                 Err(e) => return Err(decode_failed(e)),
@@ -1080,23 +1087,24 @@ impl Worker {
         };
         let seq = u32::try_from(cont.len()).map_err(decode_failed)?;
         let keep = mode == DecodeMode::WriteBack;
-        let result = (|| -> Result<(Vec<f32>, Option<PrefixState>, [u8; 32])> {
+        let result = (|| -> Result<ContinuationOutput> {
             let mut out = self
                 .tower
                 .as_mut()
                 .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
                 .model
                 .run(&cont, 1, seq, Some(&state), keep, None)?;
+            // The query is the last token of the suffix: the position the letters and span head
+            // both read. Extract the post-final-norm hidden vector (width 2048) alongside logits.
+            let query_hidden = self
+                .tower
+                .as_mut()
+                .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                .model
+                .final_hidden(&out, &[seq - 1])?;
             let values = match (candidates, &self.span) {
                 (Some(c), SpanServing::Ready(head)) => {
-                    // The query is the last token of the suffix: the position the letters read.
-                    let query = self
-                        .tower
-                        .as_mut()
-                        .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
-                        .model
-                        .final_hidden(&out, &[seq - 1])?;
-                    let scores = head.scores(&c.hidden, c.tokens.len(), &query)?;
+                    let scores = head.scores(&c.hidden, c.tokens.len(), &query_hidden)?;
                     if kind == QueryKind::PointerStart {
                         scores.start
                     } else {
@@ -1118,9 +1126,9 @@ impl Worker {
                 Some(s) => s.digest()?,
                 None => state.digest()?,
             };
-            Ok((values, new_state, digest))
+            Ok((values, query_hidden, new_state, digest))
         })();
-        let (values, new_state, digest) = match result {
+        let (values, query_hidden, new_state, digest) = match result {
             Ok(v) => v,
             Err(e) => {
                 self.note(&e);
@@ -1146,7 +1154,14 @@ impl Worker {
         };
         snapshot.token_count = e.tokens as usize;
         snapshot.state = StateBuffer::from_bytes(rec.to_bytes());
-        Ok((Logits { kind, values }, snapshot))
+        Ok((
+            Logits {
+                kind,
+                values,
+                final_hidden_row: Some(query_hidden),
+            },
+            snapshot,
+        ))
     }
 
     /// Two read-only letter queries. Equal suffix lengths are one forward; anything else is two
@@ -1234,7 +1249,7 @@ impl Worker {
                 "batched continuation of {seq} tokens has no in-range score row"
             )));
         };
-        let result = (|| -> Result<(Vec<f32>, [u8; 32])> {
+        let result = (|| -> Result<BatchedContinuationOutput> {
             // Read-only: keep_state is batch 1, and `batchable` has already refused write-back.
             let model = &mut self
                 .tower
@@ -1250,10 +1265,19 @@ impl Worker {
                     answers.len() * 2
                 )));
             }
+            let hidden = model.final_hidden(&out, &score_at)?;
+            let hidden_dim = model.config().hidden;
+            if hidden.len() != hidden_dim * 2 {
+                return Err(MetalError::Gpu(format!(
+                    "batched decode returned {} hidden values, want {}",
+                    hidden.len(),
+                    hidden_dim * 2
+                )));
+            }
             let digest = state.digest()?;
-            Ok((scores.logits, digest))
+            Ok((scores.logits, hidden, hidden_dim, digest))
         })();
-        let (values, digest) = match result {
+        let (values, hidden, hidden_dim, digest) = match result {
             Ok(v) => v,
             Err(e) => {
                 self.note(&e);
@@ -1278,10 +1302,12 @@ impl Worker {
             Logits {
                 kind: queries[0].kind,
                 values: values[..n].to_vec(),
+                final_hidden_row: Some(hidden[..hidden_dim].to_vec()),
             },
             Logits {
                 kind: queries[1].kind,
                 values: values[n..].to_vec(),
+                final_hidden_row: Some(hidden[hidden_dim..].to_vec()),
             },
         ];
         Ok((logits, snapshot))
@@ -1421,6 +1447,12 @@ pub(crate) fn continuation_ids(
 /// Spawn the real [`Worker::serve`] loop with no GPU tower. Prefill stores `posting` in the field
 /// a GPU prefill fills from `final_hidden`. `pooled_features` and `score_job_slots` are the
 /// production methods: the worker handles `Job::Pooled` and `Job::ScoreChoices`.
+/// One continuation's letter logits, final hidden row, kept prefix state (write-back only) and
+/// state digest.
+type ContinuationOutput = (Vec<f32>, Vec<f32>, Option<PrefixState>, [u8; 32]);
+/// One batched continuation's letter logits, final hidden row, score row and state digest.
+type BatchedContinuationOutput = (Vec<f32>, Vec<f32>, usize, [u8; 32]);
+
 #[cfg(test)]
 pub(crate) fn start_choice_host(served: ServedChoices, posting: Vec<f32>) -> Result<MetalBackend> {
     if posting.is_empty() {

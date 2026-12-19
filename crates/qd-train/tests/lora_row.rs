@@ -399,6 +399,12 @@ fn f32_row() -> FtRow {
 /// Characterization, taken on the code before the lora label guard existed: the line a non-LoRA
 /// run appends is byte-for-byte what it was. A change to this digest is a change to every Mac
 /// full-FT row and must be argued, not adjusted.
+///
+/// Moved once, by the `train.consumed_digest` detail alone: ojas's consumed digest became a cursor
+/// digest (ojas-train/src/lappi/run_control.rs:475), so the detail stopped calling it a
+/// `ConsumedPrefix` fold. The previous digest,
+/// 8251ace8f7fa095517096e2abdc29fce7bf97722a4fdc3ebd92dbb052446110e (4357 bytes), is exactly this line with the new detail replaced by the old text
+/// ("ConsumedPrefix over the 60 batch(es) this run consumed"); no other byte moved.
 #[test]
 fn a_non_lora_row_is_appended_byte_for_byte_as_before() {
     use sha2::{Digest, Sha256};
@@ -418,7 +424,7 @@ fn a_non_lora_row_is_appended_byte_for_byte_as_before() {
         .collect();
     assert_eq!(
         digest,
-        "8251ace8f7fa095517096e2abdc29fce7bf97722a4fdc3ebd92dbb052446110e",
+        "b7f02e2da95629f6d1a430724e6849df9518a6e147aa897d32859a6ac7198dbd",
         "an f32 row's appended bytes ({} bytes) changed",
         bytes.len()
     );

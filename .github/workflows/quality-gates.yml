@@ -18,6 +18,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Checkout pinned sibling ojas monorepo
+        # Workspace crates (including portable qd-runtime via ojas-calibrate/ojas-core and
+        # monorepo extension paths under ../ojas/extensions/tessl) resolve path dependencies
+        # against a sibling ../ojas checkout. Fetch the exact commit pinned in upstream.lock.json
+        # before Swatinem/rust-cache@v2 runs `cargo metadata`.
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          ojas_dir="$parent/ojas"
+          ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
+          ojas_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["revision"])')"
+          rm -rf "$ojas_dir"
+          git init "$ojas_dir"
+          git -C "$ojas_dir" remote add origin "$ojas_url"
+          git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
+          git -C "$ojas_dir" checkout --detach FETCH_HEAD
+
       - name: Install Rust toolchain (rustfmt + clippy)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -33,21 +50,6 @@ jobs:
 
       - name: Sync Python dev dependencies
         run: uv sync --extra dev
-
-      - name: Checkout pinned sibling ojas repository from upstream.lock.json
-        # Workspace crates (qd-export, qd-train, qd-preflight, qd-metal, etc.) declare path
-        # dependencies on ../ojas/* and ../ojas/extensions/tessl. Checking out the exact
-        # revision pinned in upstream.lock.json into the parent directory lets Cargo resolve
-        # and compile the workspace cleanly without modifying Cargo.toml or Cargo.lock.
-        run: |
-          parent="$(dirname "$GITHUB_WORKSPACE")"
-          ojas_url="$(python3 -c "import json; print(json.load(open('upstream.lock.json'))['ojas']['url'])")"
-          ojas_rev="$(python3 -c "import json; print(json.load(open('upstream.lock.json'))['ojas']['revision'])")"
-          rm -rf "$parent/ojas"
-          git init "$parent/ojas"
-          git -C "$parent/ojas" remote add origin "$ojas_url"
-          git -C "$parent/ojas" fetch --depth 1 origin "$ojas_rev"
-          git -C "$parent/ojas" checkout --detach FETCH_HEAD
 
       - name: Run portable quality gates via qd-gate-run (--profile ci)
         # Preserves native tri-state exit codes: 0 PASS, 1 FAILED, 3 NotRun.

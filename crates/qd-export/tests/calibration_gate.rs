@@ -320,7 +320,7 @@ fn a_shape_spelled_so_the_runtimes_lookup_misses_it_is_refused() {
     c.table_sha = qd_runtime::hex(&qd_runtime::sha256(&std::fs::read(&c.table).unwrap()));
     // The runtime really does miss it.
     let read: CalibrationTable = serde_json::from_value(doc).unwrap();
-    assert!(read.lookup("slot", SlotKind::Choice, 5).is_err());
+    assert!(read.lookup(None, "slot", SlotKind::Choice, 5).is_err());
     let r = report(
         &c.table_sha,
         &[("choice:05", ran(0.01)), ("choice:16", ran(0.02))],
@@ -349,7 +349,7 @@ fn a_shape_no_request_can_produce_is_refused_though_the_table_has_the_entry() {
     c.table_sha = qd_runtime::hex(&qd_runtime::sha256(&std::fs::read(&c.table).unwrap()));
     // The runtime's lookup really does find it: only the shape rule can stop this.
     let read: CalibrationTable = serde_json::from_value(doc).unwrap();
-    assert!(read.lookup("slot", SlotKind::Choice, 0).is_ok());
+    assert!(read.lookup(None, "slot", SlotKind::Choice, 0).is_ok());
     assert!(!qd_runtime::release::is_slot_key("choice:0"));
     let r = report(
         &c.table_sha,

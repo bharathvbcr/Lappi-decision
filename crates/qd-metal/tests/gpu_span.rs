@@ -14,6 +14,8 @@
 //! largest score, and the convention test shows they separate the final-norm hidden state from the
 //! pre-norm residual stream by a wide margin.
 
+#![cfg(target_os = "macos")]
+
 mod common;
 
 use common::{
