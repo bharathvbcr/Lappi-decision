@@ -64,6 +64,12 @@ jobs:
       - name: Sync Python dev dependencies
         run: uv sync --extra dev
 
+      - name: Build portable qd-prep binary for code-screen tests
+        # python/tests/test_data_access.py and python/tests/test_shards.py delegate secret/PII
+        # screening to `qd-prep screen` via qd_data.code_screen (fail-closed if missing).
+        # Cargo.toml already sets opt-level = 3 for qd-prep in the dev profile.
+        run: cargo build --manifest-path Cargo.toml -p qd-prep --bin qd-prep
+
       - name: Run portable quality gates via qd-gate-run (--profile ci)
         # Preserves native tri-state exit codes: 0 PASS, 1 FAILED, 3 NotRun.
         # Any non-zero exit (both FAILED and NotRun) fails the CI job.
