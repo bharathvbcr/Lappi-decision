@@ -38,15 +38,15 @@ pytest.importorskip("safetensors", reason="the span-head file is a safetensors")
 
 import real_ft_run as rft  # noqa: E402
 import real_tokenizer_pipeline as pipeline  # noqa: E402
-from test_contrast_rows import _composite, _crafted_exclusions, _csqa  # noqa: E402
+from test_contrast_rows import _composite, _csqa  # noqa: E402
+from trainer_gates import attested_exclusions  # noqa: E402
 
 from qd_data.config import DataConfig  # noqa: E402
 from qd_data.dedupe import dedupe  # noqa: E402
 from qd_data.general import CSQA_FAMILY, MMLU_FAMILY, rewrite_csqa  # noqa: E402
 from qd_data.split import split  # noqa: E402
 from qd_train import exclusions  # noqa: E402
-from qd_train.containment_strip import STRIP_RULE, STRIP_VERSION  # noqa: E402
-from qd_train.exclusions import ATTESTATION_NAME, ExclusionRefusal  # noqa: E402
+from qd_train.exclusions import ExclusionRefusal  # noqa: E402
 
 V5 = DataConfig.legacy_v5()
 V6 = pipeline.data_rules(V5, v6=True)
@@ -105,7 +105,8 @@ class _Reached(Exception):
 
 @pytest.mark.parametrize(("extra", "want"), [([], V6), (["--legacy-v5-data-rules"], V5)])
 def test_the_flag_reaches_the_corpus_check_and_the_rebuild(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: list[str], want: DataConfig
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, extra: list[str], want: DataConfig,
+    passing_preflight,
 ) -> None:
     seen: dict[str, Any] = {}
 
@@ -122,7 +123,7 @@ def test_the_flag_reaches_the_corpus_check_and_the_rebuild(
     with pytest.raises(_Reached):
         rft.main(["--out", str(tmp_path), "--wall-clock-cap-s", "1800",
                   "--rev", "a" * 40, "--devices", "cpu",
-                  "--seeds", "0", *extra])
+                  "--seeds", "0", *passing_preflight.argv, *extra])
     assert seen["config"] == want
 
 
@@ -130,15 +131,10 @@ def test_the_flag_reaches_the_corpus_check_and_the_rebuild(
 
 
 def _listed(tmp: Path, key: str, corpus: dict[str, object]) -> Path:
-    tmp.mkdir()
-    listed = _crafted_exclusions(tmp, [key], corpus)
-    att_path = listed.parent / ATTESTATION_NAME
-    att = json.loads(att_path.read_text(encoding="utf-8"))
-    att["export"] = {
-        "template_strip": {"applied": True, "rule": STRIP_RULE, "version": STRIP_VERSION}
-    }
-    att_path.write_text(json.dumps(att), encoding="utf-8")
-    return listed
+    """A list naming ``key``, attested as a clean scan of ``corpus`` attests it: for a v6 corpus
+    that includes every registered benchmark target set at zero hits, which PR #59's
+    ``read_exclusions`` requires (a list that does not cover them is refused)."""
+    return attested_exclusions(tmp / "scan", [key], corpus)
 
 
 @pytest.mark.usefixtures("qd_prep")

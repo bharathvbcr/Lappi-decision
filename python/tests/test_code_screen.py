@@ -1,7 +1,9 @@
-"""Shared parity oracle and Python ingestion tests for reject-on-match secret and PII screening.
+"""Shared parity oracle and Python ingestion tests for unified Rust ``qd-prep screen``.
 
 The oracle is ``fixtures/caller/code-screen-cases.json``. Rust's
-``crates/qd-prep/src/code_screen.rs`` runs the exact same cases and must agree on every verdict.
+``crates/qd-prep/src/code_screen.rs`` runs the exact same cases in-process, and Python's
+``python/qd_data/code_screen.py`` delegates every call to ``qd-prep screen`` with zero
+duplicated prefix lists or detector parsers.
 """
 
 from __future__ import annotations
@@ -18,8 +20,29 @@ sys.path.insert(0, str(REPO / "tools"))
 
 import build_commitpackft_pool as cp_builder  # noqa: E402
 
-from qd_data.code_screen import SECRET_PREFIXES, screen_code, screen_code_fields  # noqa: E402
+import qd_data.code_screen as code_screen_mod  # noqa: E402
+from qd_data.code_screen import (  # noqa: E402
+    PREP_BIN_ENV,
+    CodeScreenUnavailable,
+    screen_batch,
+    screen_code,
+    screen_code_fields,
+    secret_like_prefix,
+)
+from qd_data.config import DataConfig  # noqa: E402
+from qd_data.dedupe import dedupe  # noqa: E402
+from qd_data.general import MMLU_FAMILY, rewrite_mmlu  # noqa: E402
+from qd_data.loaders import MmluRow, read_jsonl  # noqa: E402
+from qd_data.manifest import build_manifests  # noqa: E402
+from qd_data.mixture import MixtureResult, RowRefused, _request, build_mixture  # noqa: E402
 from qd_data.pool_builder import build_pool  # noqa: E402
+from qd_data.rows import DataRow, GoldAnswer  # noqa: E402
+from qd_data.schema import ChoiceSlot, Request  # noqa: E402
+from qd_data.split import HELD_OUT, split  # noqa: E402
+from qd_train.artifacts import ShardContractViolation  # noqa: E402
+from qd_train.remap import RemapTable  # noqa: E402
+from qd_train.shards import write_shards  # noqa: E402
+from qd_train.tristate import Ran  # noqa: E402
 
 ORACLE = json.loads((REPO / "fixtures/caller/code-screen-cases.json").read_text(encoding="utf-8"))
 
@@ -32,22 +55,61 @@ def _case_text(case: dict[str, object]) -> str:
     return "".join(str(p) for p in parts)
 
 
-@pytest.mark.parametrize("case", ORACLE["cases"], ids=[c["name"] for c in ORACLE["cases"]])
-def test_every_oracle_case_matches_its_verdict(case: dict[str, object]) -> None:
-    text = _case_text(case)
-    got = screen_code(text) or "clean"
-    assert got == case["expect"], f"case={case['name']!r} text={text!r}"
+@pytest.mark.usefixtures("qd_prep")
+def test_every_oracle_case_matches_its_verdict_in_batch() -> None:
+    cases = ORACLE["cases"]
+    texts = [_case_text(c) for c in cases]
+    verdicts = screen_batch([(t,) for t in texts])
+    for case, text, verdict in zip(cases, texts, verdicts, strict=True):
+        got = verdict or "clean"
+        assert got == case["expect"], f"case={case['name']!r} text={text!r}"
 
 
-def test_oracle_covers_all_twelve_secret_prefixes_and_code_decorators() -> None:
-    assembled = [_case_text(c) for c in ORACLE["cases"]]
-    for prefix in SECRET_PREFIXES:
-        assert any(prefix in t for t in assembled), f"missing prefix {prefix!r} in oracle"
-    joined = "\n".join(assembled)
-    assert "@MainActor" in joined
-    assert "@dataclass" in joined
+@pytest.mark.usefixtures("qd_prep")
+def test_no_duplicate_prefix_list_and_all_six_missed_classes_caught() -> None:
+    assert not hasattr(code_screen_mod, "SECRET_PREFIXES")
+    source_text = (REPO / "python/qd_data/code_screen.py").read_text(encoding="utf-8")
+    for forbidden_literal in ("sk-ant-", "ghp_", "AKIA", "sk_live_", "eyJ"):
+        assert forbidden_literal not in source_text
+
+    previously_missed = [
+        ("stripe_live", "key = '" + "sk_li" + "ve_0123456789abcdef'"),
+        ("huggingface", "token = '" + "hf_" + "0123456789abcdef'"),
+        (
+            "jwt",
+            "eyJ"
+            + "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+            + "eyJzdWIiOiIxMjM0NTY3ODkwIn0."
+            + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c",
+        ),
+        ("bearer", "Authorization: Bear" + "er a1b2c3d4e5f6g7h8i9j0"),
+        ("db_url_cred", "postg" + "res://admin:s3cr3tP4ss!@db.prod.internal:5432/app"),
+        ("kv_secret", "api_key = '" + "super_secr" + "et_prod_value_99'"),
+        ("high_entropy", "val = '" + "k9P3mX7qL2vN8wR4" + "tY6zB1cD5fG0hJ8kM2nQ'"),
+    ]
+    for label, text in previously_missed:
+        assert screen_code(text) == "secret_like", f"missed {label}"
+        assert secret_like_prefix(text) is not None, f"missing detail for {label}"
 
 
+def test_wrapper_fails_closed_when_qd_prep_is_missing_or_outdated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing = tmp_path / "does-not-exist-qd-prep"
+    monkeypatch.setenv(PREP_BIN_ENV, str(missing))
+    with pytest.raises(CodeScreenUnavailable):
+        screen_code("fn clean() {}")
+
+    # Simulate an outdated binary that exits non-zero on `screen`.
+    outdated = tmp_path / "outdated-qd-prep"
+    outdated.write_text("#!/bin/sh\necho 'error: unrecognized subcommand screen' >&2\nexit 2\n")
+    outdated.chmod(0o755)
+    monkeypatch.setenv(PREP_BIN_ENV, str(outdated))
+    with pytest.raises(CodeScreenUnavailable, match="exited 2"):
+        screen_batch([("fn clean() {}",)])
+
+
+@pytest.mark.usefixtures("qd_prep")
 def test_pool_builder_drops_secrets_and_pii_and_keeps_clean_code_byte_identical(
     tmp_path: Path,
 ) -> None:
@@ -69,6 +131,15 @@ def test_pool_builder_drops_secrets_and_pii_and_keeps_clean_code_byte_identical(
     assert report.skipped["pii_phone"] == 1
 
 
+def test_pool_builder_fails_closed_without_qd_prep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / "clean.py").write_text("x = 1\n", encoding="utf-8")
+    monkeypatch.setenv(PREP_BIN_ENV, str(tmp_path / "missing-qd-prep"))
+    with pytest.raises(CodeScreenUnavailable):
+        build_pool(tmp_path, repo="demo/repo", licence="MIT")
+
+
 def _cp_row(commit: str, old_contents: str, new_contents: str) -> dict[str, str]:
     return {
         "commit": commit,
@@ -84,6 +155,7 @@ def _cp_row(commit: str, old_contents: str, new_contents: str) -> dict[str, str]
     }
 
 
+@pytest.mark.usefixtures("qd_prep")
 def test_build_commitpackft_pool_screens_both_old_and_new_contents(tmp_path: Path) -> None:
     src_dir = tmp_path / "src"
     src_dir.mkdir()
@@ -119,6 +191,242 @@ def test_build_commitpackft_pool_screens_both_old_and_new_contents(tmp_path: Pat
     assert emitted[0]["hunks"] == [{"start_line": 3, "end_line": 3}]
 
 
+def test_build_commitpackft_pool_fails_closed_without_qd_prep(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    (src_dir / "python.jsonl").write_text(
+        json.dumps(_cp_row("c1", "x = 1\n", "x = 2\n")) + "\n", encoding="utf-8"
+    )
+    monkeypatch.setenv(PREP_BIN_ENV, str(tmp_path / "missing-qd-prep"))
+    with pytest.raises(CodeScreenUnavailable):
+        cp_builder.build(src_dir, tmp_path / "pool.jsonl", max_records=None)
+
+
+@pytest.mark.usefixtures("qd_prep")
 def test_screen_code_fields_checks_all_arguments() -> None:
     assert screen_code_fields("clean", "alice@example.com") == "pii_email"
     assert screen_code_fields("clean", "@MainActor\nfunc a() {}") is None
+
+
+@pytest.mark.usefixtures("qd_prep")
+def test_loaders_read_jsonl_rejects_tainted_rows_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "rows.jsonl"
+    rows = [
+        {"id": "1", "text": "clean question about physics"},
+        {"id": "2", "text": "leak " + "sk_li" + "ve_0123456789abcdef"},
+        {"id": "3", "nested": {"contact": "alice@example.com"}},
+        {"id": "4", "list": ["ok", "call 415-555-1234"]},
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+
+    loaded, capped = read_jsonl(path, limit=100, max_row_bytes=4096)
+    assert not capped
+    assert [r["id"] for r in loaded] == ["1"]
+
+    monkeypatch.setenv(PREP_BIN_ENV, str(tmp_path / "missing-qd-prep"))
+    with pytest.raises(CodeScreenUnavailable):
+        read_jsonl(path, limit=100, max_row_bytes=4096)
+
+
+@pytest.mark.usefixtures("qd_prep")
+def test_mixture_and_general_reject_tainted_rows_and_fail_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = DataConfig.legacy_v5()
+    clean_row = MmluRow(
+        question="What is 2 + 2?",
+        subject="elementary_mathematics",
+        choices=("3", "4", "5", "6"),
+        answer_index=1,
+        upstream_split="dev",
+    )
+    secret_row = MmluRow(
+        question="Use token " + "ghp_" + "0123456789abcdef to authenticate",
+        subject="computer_security",
+        choices=("yes", "no", "maybe", "skip"),
+        answer_index=0,
+        upstream_split="dev",
+    )
+    email_row = MmluRow(
+        question="Who is alice@example.com?",
+        subject="computer_security",
+        choices=("a", "b", "c", "d"),
+        answer_index=0,
+        upstream_split="dev",
+    )
+    phone_row = MmluRow(
+        question="Which number is formatted?",
+        subject="computer_security",
+        choices=("(415) 555-1234", "none", "other", "unknown"),
+        answer_index=0,
+        upstream_split="dev",
+    )
+
+    # Direct general.rewrite_mmlu -> mixture._request refuses tainted rows.
+    with pytest.raises(RowRefused) as exc_info:
+        rewrite_mmlu(secret_row, index=0, config=cfg, family_id=MMLU_FAMILY)
+    assert exc_info.value.reason_code == "secret_like"
+
+    with pytest.raises(RowRefused) as exc_info:
+        _request(
+            family_id=MMLU_FAMILY,
+            context="Contact bob@company.org",
+            slots=(ChoiceSlot(name="answer", options=("a", "b")),),
+            example_id="ex1",
+        )
+    assert exc_info.value.reason_code == "pii_email"
+
+    # Batched build_mixture drops tainted rows and counts exact refusals.
+    result = build_mixture(
+        {"cais/mmlu": [clean_row, secret_row, email_row, phone_row]},
+        config=cfg,
+        families=(MMLU_FAMILY,),
+    )
+    assert len(result.rows) == 1
+    assert result.refusals["cais/mmlu"]["secret_like"] == 1
+    assert result.refusals["cais/mmlu"]["pii_email"] == 1
+    assert result.refusals["cais/mmlu"]["pii_phone"] == 1
+
+    # Missing qd-prep fails closed in both direct _request and build_mixture.
+    monkeypatch.setenv(PREP_BIN_ENV, str(tmp_path / "missing-qd-prep"))
+    with pytest.raises(CodeScreenUnavailable):
+        rewrite_mmlu(clean_row, index=0, config=cfg, family_id=MMLU_FAMILY)
+    with pytest.raises(CodeScreenUnavailable):
+        build_mixture(
+            {"cais/mmlu": [clean_row]},
+            config=cfg,
+            families=(MMLU_FAMILY,),
+        )
+
+
+@pytest.mark.usefixtures("qd_prep")
+def test_write_shards_blocks_tainted_rows_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import numpy as np
+
+    cfg = DataConfig.legacy_v5()
+    # Construct a tainted DataRow directly (bypassing mixture._request) to verify the final
+    # write_shards fail-closed guard.
+    tainted_row = DataRow(
+        row_id="tainted-1",
+        source_id="cais/mmlu",
+        host="huggingface",
+        family_id=MMLU_FAMILY,
+        repo_key="subj/security",
+        identity_key="id-1",
+        licence_id="mit",
+        obligations=(),
+        request=Request(
+            task=MMLU_FAMILY,
+            context=("Secret: " + "sk_li" + "ve_0123456789abcdef").encode("utf-8"),
+            question="Choose the right answer.",
+            slots=(ChoiceSlot(name="answer", options=("a", "b")),),
+            route="generic",
+            example_id="tainted-1",
+        ),
+        gold=(GoldAnswer(slot_name="answer", value="a"),),
+        dedupe_text="secret row",
+        metadata={},
+    )
+    clean_row = DataRow(
+        row_id="clean-1",
+        source_id="cais/mmlu",
+        host="huggingface",
+        family_id=MMLU_FAMILY,
+        repo_key="subj/math",
+        identity_key="id-2",
+        licence_id="mit",
+        obligations=(),
+        request=Request(
+            task=MMLU_FAMILY,
+            context=b"What is 2 + 2?",
+            question="Choose the right answer.",
+            slots=(ChoiceSlot(name="answer", options=("3", "4")),),
+            route="generic",
+            example_id="clean-1",
+        ),
+        gold=(GoldAnswer(slot_name="answer", value="4"),),
+        dedupe_text="clean row",
+        metadata={},
+    )
+
+    all_rows = (tainted_row, clean_row)
+    fake_mixture = MixtureResult(
+        rows=all_rows,
+        n_input={"cais/mmlu": 2},
+        refusals={"cais/mmlu": {}},
+        refused_sources={},
+        licence_histogram={"mit": 2},
+        obligations={"mit": ()},
+        host_histogram={"huggingface": 2},
+        family_coverage={
+            MMLU_FAMILY: Ran(passed=True, value=2, n=2, n_total=2, detail="synthetic")
+        },
+        prompt_consistency=Ran(passed=True, value=0, n=2, n_total=2, detail="ok"),
+        contradictions=(),
+        abstention={},
+        status=Ran(passed=True, value=2, n=2, n_total=2, detail="synthetic"),
+    )
+    dedupe_report = dedupe(list(all_rows), config=cfg)
+    split_report = split(dedupe_report, config=cfg)
+    manifests = build_manifests(
+        config=cfg,
+        mixture=fake_mixture,
+        dedupe_report=dedupe_report,
+        split_report=split_report,
+    )
+    paths: dict[str, Path] = {}
+    for name, manifest in manifests.items():
+        directory = tmp_path / "data" / (HELD_OUT if name == HELD_OUT else "pool")
+        path = directory / f"{name}.json"
+        manifest.write(path, allow_not_run=True)
+        paths[name] = path
+
+    tainted_split = next(
+        name
+        for name, srows in split_report.rows_by_split.items()
+        if any(r.row_id == "tainted-1" for r in srows)
+    )
+    manifest_path = paths[tainted_split]
+    split_rows = list(split_report.rows_by_split[tainted_split])
+
+    def _tokenize(text: str) -> list[int]:
+        return list(text.encode("utf-8"))
+
+    old_to_new = np.arange(256, dtype=np.int32)
+    remap = RemapTable(
+        old_to_new=old_to_new,
+        new_to_old=old_to_new.copy(),
+        tokenizer_hash="test-tok-hash",
+        special_ids=(),
+    )
+
+    with pytest.raises(ShardContractViolation, match="secret/PII screen refused"):
+        write_shards(
+            manifest_path,
+            split_rows,
+            out_dir=tmp_path / "shards-tainted",
+            remap=remap,
+            tokenize=_tokenize,
+            config=cfg,
+            repo_root=tmp_path,
+            allow_not_run_snapshot=True,
+        )
+
+    monkeypatch.setenv(PREP_BIN_ENV, str(tmp_path / "missing-qd-prep"))
+    with pytest.raises(CodeScreenUnavailable):
+        write_shards(
+            manifest_path,
+            split_rows,
+            out_dir=tmp_path / "shards-missing-bin",
+            remap=remap,
+            tokenize=_tokenize,
+            config=cfg,
+            repo_root=tmp_path,
+            allow_not_run_snapshot=True,
+        )

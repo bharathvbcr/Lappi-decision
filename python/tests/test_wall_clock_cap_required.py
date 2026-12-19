@@ -104,14 +104,17 @@ def test_a_training_run_without_a_cap_or_quick_is_refused_at_argv(tmp_path: Path
     assert "--wall-clock-cap-s" in str(refused.value)
 
 
-def test_quick_gets_the_quick_cap_and_a_named_cap_needs_no_quick(tmp_path: Path) -> None:
+def test_quick_gets_the_quick_cap_and_a_named_cap_needs_no_quick(
+    tmp_path: Path, passing_preflight
+) -> None:
     pytest.importorskip("torch", reason=TORCH_REASON)
     import real_ft_run
 
     for argv in (["--quick"], ["--wall-clock-cap-s", "32400"]):
-        # Past every argv check, the first thing the run reads is the (absent) shard set.
+        # Past every argv check and the shared preflight (PR #55), the first thing the run
+        # reads is the (absent) shard set.
         with pytest.raises(FileNotFoundError, match=r"header\.json"):
-            real_ft_run.main(["--out", str(tmp_path), "--epoch", *argv])
+            real_ft_run.main(["--out", str(tmp_path), "--epoch", *passing_preflight.argv, *argv])
 
 
 def test_a_declared_quick_run_is_marked_quick() -> None:

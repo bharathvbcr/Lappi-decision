@@ -28,10 +28,34 @@ pub const VARIANTS: [&str; 7] = [
 /// Index of the primary `V2_T5` variant in [`VARIANTS`] and [`variant_edges`].
 pub const V2_PRIMARY_INDEX: usize = 2 + PRIMARY_T;
 
-/// Normalizes an employer name per `campaign/job-data-v2-dedupe-audit-prereg.json`: trimmed and
-/// lower-cased.
+/// Common trailing legal suffixes stripped by [`normalize_employer`] when at least one base
+/// token remains.
+const LEGAL_SUFFIXES: [&str; 11] = [
+    "inc",
+    "llc",
+    "ltd",
+    "corp",
+    "corporation",
+    "co",
+    "company",
+    "plc",
+    "gmbh",
+    "lp",
+    "llp",
+];
+
+/// Normalizes an employer name: lowercases, trims, strips punctuation, collapses internal
+/// whitespace, and removes common trailing legal suffixes while preserving single-token names.
 pub fn normalize_employer(company: &str) -> String {
-    company.trim().to_lowercase()
+    let lower = company.to_lowercase();
+    let mut tokens: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|t| !t.is_empty())
+        .collect();
+    while tokens.len() > 1 && tokens.last().is_some_and(|t| LEGAL_SUFFIXES.contains(t)) {
+        tokens.pop();
+    }
+    tokens.join(" ")
 }
 
 /// The number of thresholds in [`BOILERPLATE_T`] that `df` reaches. A gram is non-boilerplate at
@@ -204,6 +228,44 @@ pub fn v2_primary_hit(a: &Grams, b: &Grams, candidate_kind: Hit) -> Option<Hit> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn normalize_employer_collapses_variants_without_collapsing_empty_or_distinct_names() {
+        assert_eq!(normalize_employer("Acme, Inc."), "acme");
+        assert_eq!(normalize_employer("acme inc"), "acme");
+        assert_eq!(normalize_employer("  ACME  LLC "), "acme");
+        assert_eq!(normalize_employer("Acme Corp., Ltd."), "acme");
+        assert_eq!(normalize_employer("Acme Corporation"), "acme");
+        assert_eq!(normalize_employer("Acme Co."), "acme");
+        assert_eq!(normalize_employer("Acme Company"), "acme");
+        assert_eq!(normalize_employer("Acme PLC"), "acme");
+        assert_eq!(normalize_employer("Acme GmbH"), "acme");
+        assert_eq!(normalize_employer("Acme LP"), "acme");
+        assert_eq!(normalize_employer("Acme LLP"), "acme");
+        assert_eq!(
+            normalize_employer("  Acme   Systems,  Inc. "),
+            "acme systems"
+        );
+
+        // Empty / whitespace / punctuation-only stay empty.
+        assert_eq!(normalize_employer(""), "");
+        assert_eq!(normalize_employer("   "), "");
+        assert_eq!(normalize_employer(".,-"), "");
+
+        // Single-token legal-suffix names do not collapse to empty.
+        assert_eq!(normalize_employer("Inc."), "inc");
+        assert_eq!(normalize_employer("LLC"), "llc");
+
+        // Distinct names stay distinct.
+        assert_ne!(
+            normalize_employer("Acme, Inc."),
+            normalize_employer("Beta, Inc.")
+        );
+        assert_ne!(
+            normalize_employer("Acme, Inc."),
+            normalize_employer("Acme Labs, Inc.")
+        );
+    }
 
     #[test]
     fn employer_df_normalizes_case_and_whitespace_and_counts_distinct_employers() {

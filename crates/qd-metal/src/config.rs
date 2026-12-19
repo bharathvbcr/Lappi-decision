@@ -10,15 +10,6 @@ use serde_json::Value;
 
 use crate::error::{MetalError, Result};
 
-/// Which model family `config.json` describes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModelFamily {
-    /// Hybrid GDN + gated full-attention Qwen3.5 (`Qwen3_5ForConditionalGeneration`).
-    Qwen35Gdn,
-    /// Dense full-attention Qwen 3 (`model_type = "qwen3"`, QK-Norm, standard RMSNorm).
-    Qwen3Dense,
-}
-
 /// Which mixer a decoder layer uses (`text_config.layer_types`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayerKind {
@@ -28,20 +19,21 @@ pub enum LayerKind {
     Attention,
 }
 
-/// The text tower's shapes. Built only by [`ModelConfig::from_json`], which validates them.
+/// The text tower's shapes and capability flags. Built only by [`ModelConfig::from_json`],
+/// which validates them under the shared fail-closed Qwen 3 / 3.5 allowlist.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ModelConfig {
-    pub family: ModelFamily,
+    pub model_type: String,
+    pub tower_prefix: String,
     pub hidden: usize,
     pub intermediate: usize,
     pub vocab: usize,
     pub layer_kinds: Vec<LayerKind>,
     pub rms_eps: f32,
-    pub tie_word_embeddings: bool,
     pub attn_output_gate: bool,
-    pub zero_centered_rms_norm: bool,
-    pub text_prefix: String,
-    // GDN (zeroed for dense models where n_gdn() == 0)
+    pub tie_word_embeddings: bool,
+    pub zero_centered_rmsnorm: bool,
+    // GDN (0 when pure dense)
     pub gdn_k_heads: u32,
     pub gdn_v_heads: u32,
     pub gdn_k_dim: u32,
@@ -58,23 +50,6 @@ pub struct ModelConfig {
 fn field<'a>(obj: &'a Value, key: &str) -> Result<&'a Value> {
     obj.get(key)
         .ok_or_else(|| MetalError::Config(format!("text_config.{key} is missing")))
-}
-
-fn usize_field(obj: &Value, key: &str) -> Result<usize> {
-    let v = field(obj, key)?.as_u64().ok_or_else(|| {
-        MetalError::Config(format!("text_config.{key} is not a non-negative integer"))
-    })?;
-    let v = usize::try_from(v)
-        .map_err(|_| MetalError::Config(format!("text_config.{key} = {v} overflows usize")))?;
-    if v == 0 {
-        return Err(MetalError::Config(format!("text_config.{key} is zero")));
-    }
-    Ok(v)
-}
-
-fn u32_field(obj: &Value, key: &str) -> Result<u32> {
-    let v = usize_field(obj, key)?;
-    u32::try_from(v).map_err(|_| MetalError::Config(format!("text_config.{key} = {v} exceeds u32")))
 }
 
 fn f64_field(obj: &Value, key: &str) -> Result<f64> {
@@ -107,67 +82,23 @@ impl ModelConfig {
         Self::from_json(&text)
     }
 
-    /// Parse and validate. The top-level object may be the conditional-generation config (with a
-    /// `text_config`) or a text config itself.
+    /// Parse and validate under the shared fail-closed Qwen 3 / 3.5 allowlist.
     pub fn from_json(text: &str) -> Result<Self> {
+        // First enforce the shared fail-closed allowlist and capability IR in qd-export.
+        let layout = qd_export::layout::Layout::from_config_json(text)
+            .map_err(|e| MetalError::Config(e.detail))?;
         let root: Value = serde_json::from_str(text)
             .map_err(|e| MetalError::Config(format!("config.json is not JSON: {e}")))?;
         let tc = root.get("text_config").unwrap_or(&root);
-        if !tc.is_object() {
-            return Err(MetalError::Config("text_config is not an object".into()));
-        }
 
-        // Reject quantized checkpoints fail-closed across all model families.
-        if root
-            .get("quantization_config")
-            .or_else(|| tc.get("quantization_config"))
-            .is_some_and(|v| !v.is_null())
-        {
-            return Err(MetalError::Config(
-                "quantization_config is not supported by qd-metal".into(),
-            ));
-        }
-
-        let model_type = tc
-            .get("model_type")
-            .or_else(|| root.get("model_type"))
-            .and_then(Value::as_str);
-
-        if model_type == Some("qwen3") {
-            return Self::from_qwen3_json(&root, tc);
-        }
-        if let Some(mt) = model_type
-            && !matches!(mt, "qwen3_5" | "qwen3_5_text")
-        {
-            return Err(MetalError::Config(format!(
-                "unsupported model_type {mt:?}; expected qwen3 or qwen3_5"
-            )));
-        }
-
-        let hidden = usize_field(tc, "hidden_size")?;
-        let intermediate = usize_field(tc, "intermediate_size")?;
-        let vocab = usize_field(tc, "vocab_size")?;
-        let n_layers = usize_field(tc, "num_hidden_layers")?;
-        let types = field(tc, "layer_types")?
-            .as_array()
-            .ok_or_else(|| MetalError::Config("text_config.layer_types is not an array".into()))?;
-        if types.len() != n_layers {
-            return Err(MetalError::Config(format!(
-                "text_config.layer_types has {} entries for {n_layers} layers",
-                types.len()
-            )));
-        }
-        let layer_kinds = types
+        let layer_kinds: Vec<LayerKind> = layout
+            .layer_kinds
             .iter()
-            .enumerate()
-            .map(|(i, t)| match t.as_str() {
-                Some("linear_attention") => Ok(LayerKind::Gdn),
-                Some("full_attention") => Ok(LayerKind::Attention),
-                other => Err(MetalError::Config(format!(
-                    "text_config.layer_types[{i}] is {other:?}, not linear_attention/full_attention"
-                ))),
+            .map(|k| match k {
+                qd_export::layout::LayerKind::Gdn => LayerKind::Gdn,
+                qd_export::layout::LayerKind::Attention => LayerKind::Attention,
             })
-            .collect::<Result<Vec<_>>>()?;
+            .collect();
 
         let eps = f64_field(tc, "rms_norm_eps")?;
         if eps <= 0.0 {
@@ -176,297 +107,103 @@ impl ModelConfig {
             ));
         }
 
-        // Semantics the kernels hard-code. Each is a property of the forward pass, so a
-        // checkpoint that differs is a different model, not a different size.
-        require_eq(
-            "hidden_act",
-            field(tc, "hidden_act")?.as_str(),
-            Some("silu"),
-            "the MLP is nn::mlp_silu",
-        )?;
-        require_eq(
-            "attn_output_gate",
-            field(tc, "attn_output_gate")?.as_bool(),
-            Some(true),
-            "the attention output is qwen35::attn_output_gate",
-        )?;
-        require_eq(
-            "attention_bias",
-            field(tc, "attention_bias")?.as_bool(),
-            Some(false),
-            "the fused projection has no bias",
-        )?;
-        require_eq(
-            "tie_word_embeddings",
-            root.get("tie_word_embeddings")
-                .or_else(|| tc.get("tie_word_embeddings"))
-                .and_then(Value::as_bool),
-            Some(true),
-            "the answer rows are scored against embed_tokens",
-        )?;
-        let mlp_only = tc
-            .get("mlp_only_layers")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        require_eq(
-            "mlp_only_layers (length)",
-            mlp_only,
-            0,
-            "every layer has a mixer",
-        )?;
-
-        let gdn_k_dim = u32_field(tc, "linear_key_head_dim")?;
-        require_eq(
-            "linear_key_head_dim",
-            gdn_k_dim,
-            tessl::qwen35::GDN_KEY_DIM,
-            "the GDN kernels are compiled for this key dim",
-        )?;
-        let gdn_k_heads = u32_field(tc, "linear_num_key_heads")?;
-        let gdn_v_heads = u32_field(tc, "linear_num_value_heads")?;
-        let gdn_v_dim = u32_field(tc, "linear_value_head_dim")?;
-        let conv_kernel = u32_field(tc, "linear_conv_kernel_dim")?;
-        // GdnProjLayout::new is the canonical validation of the GDN shape.
-        tessl::qwen35::GdnProjLayout::new(gdn_k_heads, gdn_v_heads, gdn_v_dim)
-            .map_err(|e| MetalError::Config(format!("GDN shape: {e}")))?;
-        if !(2..=8).contains(&conv_kernel) {
-            return Err(MetalError::Config(format!(
-                "text_config.linear_conv_kernel_dim = {conv_kernel}; conv1d_silu supports 2..=8"
-            )));
-        }
-
-        let q_heads = u32_field(tc, "num_attention_heads")?;
-        let kv_heads = u32_field(tc, "num_key_value_heads")?;
-        let head_dim = u32_field(tc, "head_dim")?;
-        if q_heads % kv_heads != 0 {
-            return Err(MetalError::Config(format!(
-                "num_attention_heads {q_heads} is not a multiple of num_key_value_heads {kv_heads}"
-            )));
-        }
-        tessl::qwen35::AttnProjLayout::new(q_heads, kv_heads, head_dim)
-            .map_err(|e| MetalError::Config(format!("attention shape: {e}")))?;
-        require_eq(
-            "head_dim",
-            head_dim,
-            256,
-            "the prefill and decode attention kernels used here are the h256 variants",
-        )?;
-
-        let rope = field(tc, "rope_parameters")?;
-        require_eq(
-            "rope_parameters.rope_type",
-            rope.get("rope_type").and_then(Value::as_str),
-            Some("default"),
-            "plain (text-only mRoPE) rotary",
-        )?;
-        let theta = f64_field(rope, "rope_theta")?;
-        let factor = f64_field(rope, "partial_rotary_factor")?;
-        let rotary = f64::from(head_dim) * factor;
-        if theta <= 0.0 || rotary.fract() != 0.0 || rotary <= 0.0 || rotary > f64::from(head_dim) {
-            return Err(MetalError::Config(format!(
-                "rope: theta {theta}, head_dim {head_dim} x partial_rotary_factor {factor} = \
-                 {rotary} is not a positive whole number of dims"
-            )));
-        }
-        // `rotary` is a whole number in (0, head_dim], so it fits u32.
-        let rotary_dim = rotary as u32;
-        if !rotary_dim.is_multiple_of(2) {
-            return Err(MetalError::Config(format!(
-                "rotary dim {rotary_dim} is odd"
-            )));
-        }
-
-        Ok(Self {
-            family: ModelFamily::Qwen35Gdn,
-            hidden,
-            intermediate,
-            vocab,
-            layer_kinds,
-            rms_eps: eps as f32,
-            tie_word_embeddings: true,
-            attn_output_gate: true,
-            zero_centered_rms_norm: true,
-            text_prefix: crate::weights::TEXT_PREFIX.to_string(),
-            gdn_k_heads,
-            gdn_v_heads,
-            gdn_k_dim,
-            gdn_v_dim,
-            conv_kernel,
-            q_heads,
-            kv_heads,
-            head_dim,
-            rotary_dim,
-            rope_theta: theta as f32,
-        })
-    }
-
-    fn from_qwen3_json(root: &Value, tc: &Value) -> Result<Self> {
-        let hidden = usize_field(tc, "hidden_size")?;
-        let intermediate = usize_field(tc, "intermediate_size")?;
-        let vocab = usize_field(tc, "vocab_size")?;
-        let n_layers = usize_field(tc, "num_hidden_layers")?;
-
-        let layer_kinds = if let Some(types_val) = tc.get("layer_types") {
-            let types = types_val.as_array().ok_or_else(|| {
-                MetalError::Config("text_config.layer_types is not an array".into())
-            })?;
-            if types.len() != n_layers {
-                return Err(MetalError::Config(format!(
-                    "text_config.layer_types has {} entries for {n_layers} layers",
-                    types.len()
-                )));
-            }
-            types
-                .iter()
-                .enumerate()
-                .map(|(i, t)| match t.as_str() {
-                    Some("full_attention") => Ok(LayerKind::Attention),
-                    other => Err(MetalError::Config(format!(
-                        "text_config.layer_types[{i}] is {other:?}; Qwen3 dense supports only full_attention"
-                    ))),
-                })
-                .collect::<Result<Vec<_>>>()?
-        } else {
-            vec![LayerKind::Attention; n_layers]
-        };
-
-        let eps = f64_field(tc, "rms_norm_eps")?;
-        if eps <= 0.0 {
-            return Err(MetalError::Config(
-                "text_config.rms_norm_eps must be positive".into(),
-            ));
-        }
-
-        require_eq(
-            "hidden_act",
-            field(tc, "hidden_act")?.as_str(),
-            Some("silu"),
-            "the MLP is nn::mlp_silu",
-        )?;
-        let attention_bias = match tc.get("attention_bias") {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                MetalError::Config("text_config.attention_bias is not a boolean".into())
-            })?,
-            None => false,
-        };
-        require_eq(
-            "attention_bias",
-            attention_bias,
-            false,
-            "the fused projection has no bias",
-        )?;
-        if let Some(gate_val) = tc.get("attn_output_gate") {
+        if let Some(act) = tc.get("hidden_act") {
             require_eq(
-                "attn_output_gate",
-                gate_val.as_bool(),
-                Some(false),
-                "Qwen3 dense has no attention output gate",
+                "hidden_act",
+                act.as_str(),
+                Some("silu"),
+                "the MLP is nn::mlp_silu",
             )?;
         }
-        if let Some(drop_val) = tc.get("attention_dropout").filter(|v| !v.is_null()) {
-            let p = drop_val.as_f64().ok_or_else(|| {
-                MetalError::Config("text_config.attention_dropout is not a number".into())
-            })?;
-            if !p.is_finite() || p != 0.0 {
+
+        let is_qwen3_dense = layout.model_type == "qwen3";
+        let has_gdn = layout.has_gdn();
+
+        let (gdn_k_heads, gdn_v_heads, gdn_k_dim, gdn_v_dim, conv_kernel) = if has_gdn {
+            let gdn_k_dim = u32::try_from(layout.gdn_k_dim)
+                .map_err(|_| MetalError::Config("linear_key_head_dim exceeds u32".into()))?;
+            require_eq(
+                "linear_key_head_dim",
+                gdn_k_dim,
+                tessl::qwen35::GDN_KEY_DIM,
+                "the GDN kernels are compiled for this key dim",
+            )?;
+            let gdn_k_heads = u32::try_from(layout.gdn_k_heads)
+                .map_err(|_| MetalError::Config("linear_num_key_heads exceeds u32".into()))?;
+            let gdn_v_heads = u32::try_from(layout.gdn_v_heads)
+                .map_err(|_| MetalError::Config("linear_num_value_heads exceeds u32".into()))?;
+            let gdn_v_dim = u32::try_from(layout.gdn_v_dim)
+                .map_err(|_| MetalError::Config("linear_value_head_dim exceeds u32".into()))?;
+            let conv_kernel = u32::try_from(layout.conv_kernel)
+                .map_err(|_| MetalError::Config("linear_conv_kernel_dim exceeds u32".into()))?;
+            tessl::qwen35::GdnProjLayout::new(gdn_k_heads, gdn_v_heads, gdn_v_dim)
+                .map_err(|e| MetalError::Config(format!("GDN shape: {e}")))?;
+            if !(2..=8).contains(&conv_kernel) {
                 return Err(MetalError::Config(format!(
-                    "text_config.attention_dropout = {p}; only 0.0 is supported"
+                    "text_config.linear_conv_kernel_dim = {conv_kernel}; conv1d_silu supports 2..=8"
                 )));
             }
-        }
-        let use_sliding = tc
-            .get("use_sliding_window")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if use_sliding && tc.get("sliding_window").is_some_and(|v| !v.is_null()) {
-            return Err(MetalError::Config(
-                "sliding_window attention is not supported by qd-metal".into(),
-            ));
-        }
-        let mlp_only = tc
-            .get("mlp_only_layers")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        require_eq(
-            "mlp_only_layers (length)",
-            mlp_only,
-            0,
-            "every layer has a mixer",
-        )?;
-
-        let tie_word_embeddings = match root
-            .get("tie_word_embeddings")
-            .or_else(|| tc.get("tie_word_embeddings"))
-        {
-            Some(v) => v.as_bool().ok_or_else(|| {
-                MetalError::Config("text_config.tie_word_embeddings is not a boolean".into())
-            })?,
-            None => false,
+            (gdn_k_heads, gdn_v_heads, gdn_k_dim, gdn_v_dim, conv_kernel)
+        } else {
+            (0, 0, 0, 0, 0)
         };
 
-        let q_heads = u32_field(tc, "num_attention_heads")?;
-        let kv_heads = match tc.get("num_key_value_heads") {
-            Some(_) => u32_field(tc, "num_key_value_heads")?,
-            None => q_heads,
-        };
+        let q_heads = u32::try_from(layout.q_heads)
+            .map_err(|_| MetalError::Config("num_attention_heads exceeds u32".into()))?;
+        let kv_heads = u32::try_from(layout.kv_heads)
+            .map_err(|_| MetalError::Config("num_key_value_heads exceeds u32".into()))?;
+        let head_dim = u32::try_from(layout.head_dim)
+            .map_err(|_| MetalError::Config("head_dim exceeds u32".into()))?;
         if q_heads % kv_heads != 0 {
             return Err(MetalError::Config(format!(
                 "num_attention_heads {q_heads} is not a multiple of num_key_value_heads {kv_heads}"
             )));
         }
-        let head_dim = match tc.get("head_dim").filter(|v| !v.is_null()) {
-            Some(_) => u32_field(tc, "head_dim")?,
-            None => {
-                if !hidden.is_multiple_of(q_heads as usize) {
-                    return Err(MetalError::Config(format!(
-                        "hidden_size {hidden} is not divisible by num_attention_heads {q_heads}"
-                    )));
-                }
-                u32::try_from(hidden / q_heads as usize)
-                    .map_err(|_| MetalError::Config("head_dim exceeds u32".into()))?
-            }
-        };
-        if !matches!(head_dim, 128 | 256) {
+        if !is_qwen3_dense {
+            tessl::qwen35::AttnProjLayout::new(q_heads, kv_heads, head_dim)
+                .map_err(|e| MetalError::Config(format!("attention shape: {e}")))?;
+            require_eq(
+                "head_dim",
+                head_dim,
+                256,
+                "the prefill and decode attention kernels used here are the h256 variants",
+            )?;
+        } else if !matches!(head_dim, 128 | 256) {
             return Err(MetalError::Config(format!(
                 "text_config.head_dim is {head_dim}; qd-metal Qwen3 dense supports head_dim 128 or 256"
             )));
         }
 
-        if let Some(scaling) = tc.get("rope_scaling").filter(|v| !v.is_null()) {
-            let kind = scaling
-                .get("rope_type")
-                .or_else(|| scaling.get("type"))
-                .and_then(Value::as_str);
-            if kind != Some("default") {
-                return Err(MetalError::Config(format!(
-                    "rope_scaling type {kind:?} is not supported (only null or \"default\")"
-                )));
-            }
-        }
-        let (theta, factor) = if let Some(rope) = tc.get("rope_parameters").filter(|v| !v.is_null())
+        let rope = tc.get("rope_parameters");
+        if let Some(rope) = rope
+            && let Some(rt) = rope.get("rope_type")
         {
-            if let Some(rt) = rope.get("rope_type").and_then(Value::as_str) {
-                require_eq(
-                    "rope_parameters.rope_type",
-                    Some(rt),
-                    Some("default"),
-                    "plain rotary",
-                )?;
-            }
-            let theta = f64_field(rope, "rope_theta")?;
-            let factor = match rope.get("partial_rotary_factor").filter(|v| !v.is_null()) {
-                Some(_) => f64_field(rope, "partial_rotary_factor")?,
-                None => 1.0,
-            };
-            (theta, factor)
+            require_eq(
+                "rope_parameters.rope_type",
+                rt.as_str(),
+                Some("default"),
+                "plain (text-only mRoPE) rotary",
+            )?;
+        }
+        if let Some(rt) = tc.get("rope_type") {
+            require_eq("rope_type", rt.as_str(), Some("default"), "plain rotary")?;
+        }
+
+        let theta = if let Some(rope) = rope.filter(|r| r.get("rope_theta").is_some()) {
+            f64_field(rope, "rope_theta")?
         } else {
-            let theta = f64_field(tc, "rope_theta")?;
-            let factor = match tc.get("partial_rotary_factor").filter(|v| !v.is_null()) {
-                Some(_) => f64_field(tc, "partial_rotary_factor")?,
-                None => 1.0,
-            };
-            (theta, factor)
+            f64_field(tc, "rope_theta")?
+        };
+        let factor = if let Some(rope) = rope.filter(|r| r.get("partial_rotary_factor").is_some()) {
+            f64_field(rope, "partial_rotary_factor")?
+        } else if tc.get("partial_rotary_factor").is_some() {
+            f64_field(tc, "partial_rotary_factor")?
+        } else if is_qwen3_dense {
+            1.0
+        } else {
+            return Err(MetalError::Config(
+                "text_config.partial_rotary_factor is missing".into(),
+            ));
         };
         let rotary = f64::from(head_dim) * factor;
         if theta <= 0.0 || rotary.fract() != 0.0 || rotary <= 0.0 || rotary > f64::from(head_dim) {
@@ -482,28 +219,22 @@ impl ModelConfig {
             )));
         }
 
-        let text_prefix = if root.get("text_config").is_some() {
-            crate::weights::TEXT_PREFIX.to_string()
-        } else {
-            "model.".to_string()
-        };
-
         Ok(Self {
-            family: ModelFamily::Qwen3Dense,
-            hidden,
-            intermediate,
-            vocab,
+            model_type: layout.model_type,
+            tower_prefix: layout.tower_prefix,
+            hidden: layout.hidden,
+            intermediate: layout.intermediate,
+            vocab: layout.vocab,
             layer_kinds,
             rms_eps: eps as f32,
-            tie_word_embeddings,
-            attn_output_gate: false,
-            zero_centered_rms_norm: false,
-            text_prefix,
-            gdn_k_heads: 0,
-            gdn_v_heads: 0,
-            gdn_k_dim: 0,
-            gdn_v_dim: 0,
-            conv_kernel: 0,
+            attn_output_gate: layout.attn_output_gate,
+            tie_word_embeddings: layout.tie_word_embeddings,
+            zero_centered_rmsnorm: layout.zero_centered_rmsnorm,
+            gdn_k_heads,
+            gdn_v_heads,
+            gdn_k_dim,
+            gdn_v_dim,
+            conv_kernel,
             q_heads,
             kv_heads,
             head_dim,
@@ -558,11 +289,7 @@ impl ModelConfig {
 
     /// RMSNorm weight offset (`1.0` for zero-centered Qwen3.5 norms, `0.0` for standard Qwen3 norms).
     pub fn rms_norm_w_offset(&self) -> f32 {
-        if self.zero_centered_rms_norm {
-            1.0
-        } else {
-            0.0
-        }
+        if self.zero_centered_rmsnorm { 1.0 } else { 0.0 }
     }
 }
 
@@ -743,22 +470,37 @@ mod tests {
     }
 
     #[test]
-    fn parses_qwen3_8b_dense_config_and_refuses_unsupported() {
+    fn parses_qwen3_8b_dense_config_and_refuses_moe_and_unsupported() {
         let c = ModelConfig::from_json(QWEN3_8B).unwrap();
-        assert_eq!(c.family, ModelFamily::Qwen3Dense);
+        assert_eq!(c.model_type, "qwen3");
+        assert_eq!(c.tower_prefix, "model.");
         assert_eq!((c.hidden, c.intermediate, c.vocab), (4096, 12_288, 151_936));
+        assert!(!c.attn_output_gate);
+        assert!(!c.tie_word_embeddings);
+        assert!(!c.zero_centered_rmsnorm);
         assert_eq!((c.n_gdn(), c.n_attention()), (0, 36));
         assert_eq!(
             (c.q_heads, c.kv_heads, c.head_dim, c.rotary_dim),
             (32, 8, 128, 128)
         );
-        assert!(!c.tie_word_embeddings);
-        assert!(!c.attn_output_gate);
-        assert!(!c.zero_centered_rms_norm);
-        assert_eq!(c.text_prefix, "model.");
         assert_eq!(c.attn_proj_widths(), [4096, 1024, 1024]);
         assert_eq!(c.attn_proj_width(), 6144);
         assert_eq!(c.rms_norm_w_offset(), 0.0);
+
+        for key in [
+            "num_experts",
+            "moe_intermediate_size",
+            "decoder_sparse_step",
+            "num_experts_per_tok",
+            "unexpected_key",
+        ] {
+            let mut v: Value = serde_json::from_str(QWEN3_8B).unwrap();
+            v[key] = serde_json::json!(4);
+            let err = ModelConfig::from_json(&v.to_string())
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(key), "expected {key:?} in {err:?}");
+        }
 
         // Fail-closed on unknown model_type, quantized checkpoints, and unsupported head_dim.
         let bad_type = QWEN3_8B.replace(r#""qwen3""#, r#""llama""#);

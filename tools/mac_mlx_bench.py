@@ -33,6 +33,13 @@ import mac_bench_common as common
 import mlx.core as mx
 from mlx_lm import load
 
+from qd_train.bench_parity import (
+    DEFAULT_BENCH_REPS,
+    DEFAULT_BENCH_WARMUP,
+    compute_latency_stats,
+    measure_noise_floor,
+    metal_exact_numerics_metadata,
+)
 from qd_train.ledger import Ledger, RunRecorder
 from qd_train.tristate import NotRun, Ran
 
@@ -119,11 +126,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--n", type=int, default=100)
     ap.add_argument("--lengths", type=int, nargs="+", default=[1024, 2048, 8192])
     ap.add_argument("--project", type=int, nargs="+", default=[20_000, 50_000])
-    ap.add_argument("--reps", type=int, default=5)
+    ap.add_argument("--reps", type=int, default=DEFAULT_BENCH_REPS)
+    ap.add_argument("--warmup", type=int, default=DEFAULT_BENCH_WARMUP)
     ap.add_argument("--dtype", choices=["bfloat16", "float32"], default="bfloat16")
     args = ap.parse_args(argv)
-    if not 1 <= args.n <= 1000 or not 1 <= args.reps <= 50:
-        raise SystemExit("--n must be in [1,1000] and --reps in [1,50]")
+    if not 1 <= args.n <= 1000 or not 1 <= args.reps <= 200 or not 0 <= args.warmup <= 50:
+        raise SystemExit("--n must be in [1,1000], --reps in [1,200], and --warmup in [0,50]")
     items = [json.loads(x) for x in args.items.read_text().splitlines() if x.strip()]
 
     snap = args.model.name
@@ -135,6 +143,7 @@ def main(argv: list[str] | None = None) -> int:
         "model_dir": args.model.parent.parent.name, "backbone_snapshot": snap,
         "backbone_vocab": vocab,
         "quantization": quant, "n": args.n, "lengths": args.lengths, "reps": args.reps,
+        "warmup": args.warmup,
         "scoring": "one prefill, last-position hidden, option-letter rows only",
         "dtype": args.dtype, "parity_head": "fp32" if args.mode == "parity" else "model",
     }
@@ -160,6 +169,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     with rec:
         rec.metric("entry_tool_sha256", common.tool_digest(Path(__file__)))
+        noise = measure_noise_floor(samples=50)
+        rec.metric(
+            "host.noise_floor_ms",
+            Ran(
+                passed=True,
+                value=noise,
+                n=int(noise["samples"]),
+                n_total=int(noise["samples"]),
+                detail="measured host timer/scheduling noise floor (ms)",
+            ),
+        )
+        rec.metric(
+            "metal.numerics_exact",
+            Ran(
+                passed=True,
+                value=metal_exact_numerics_metadata(),
+                detail="Apple GPU Metal Numerics::Exact subnormal FTZ and supported-op scope",
+            ),
+        )
         import mlx_lm
 
         t0 = time.perf_counter()
@@ -220,20 +248,41 @@ def _prefill(rec, model, items, args) -> None:  # type: ignore[no-untyped-def]
                        NotRun(reason=f"only {len(stream)} real tokens available"))
             continue
         ids = stream[:length]
-        score(model, ids, letters)
-        score(model, ids, letters)
+        for _ in range(args.warmup):
+            score(model, ids, letters)
         ts = []
         for _ in range(args.reps):
             t = time.perf_counter()
             score(model, ids, letters)
             ts.append(time.perf_counter() - t)
+        ms_stats = compute_latency_stats([x * 1e3 for x in ts])
+        med_s = float(ms_stats["median"]) / 1e3
         mean = statistics.mean(ts)
         rec.metric(f"prefill.L{length}.tok_per_s", common.num(
-            length / mean,
+            length / med_s,
             f"batch 1 x {length} real tokens (concatenated val prompts), scoring path, "
-            f"{args.reps} reps after 2 warmup: mean {mean:.4f}s min {min(ts):.4f}s; peak so far "
+            f"{args.reps} reps after {args.warmup} warmup: median {med_s:.4f}s mean {mean:.4f}s "
+            f"min {min(ts):.4f}s p95 {float(ms_stats['p95']) / 1e3:.4f}s; peak so far "
             f"{mx.get_peak_memory() / 1e9:.2f} GB"))
-        print(f"prefill L={length}: {length / mean:.0f} tok/s ({mean:.3f}s)", flush=True)
+        rec.metric(
+            f"prefill.L{length}.latency_ms",
+            Ran(
+                passed=True,
+                value=ms_stats,
+                n=len(ts),
+                n_total=len(ts),
+                detail=(
+                    f"prefill L={length} latency (ms): min/median/p95/iqr/ci95 over "
+                    f"{args.reps} reps after {args.warmup} warmup"
+                ),
+            ),
+        )
+        print(
+            f"prefill L={length}: {length / med_s:.0f} tok/s "
+            f"(median {ms_stats['median']:.2f}ms, p95 {ms_stats['p95']:.2f}ms, "
+            f"iqr {ms_stats['iqr']:.2f}ms)",
+            flush=True,
+        )
 
 
 def _teacher(rec, model, tok, items, args) -> None:  # type: ignore[no-untyped-def]

@@ -105,7 +105,13 @@ from qd_train.backbone import (
     load_text_tower,
     remap_text_tower,
 )
-from qd_train.data_access import _file_sha256, assert_path_not_held_out, open_training_data
+from qd_train.data_access import (
+    PreflightRefusal,
+    _file_sha256,
+    assert_path_not_held_out,
+    open_training_data,
+    run_training_preflight,
+)
 from qd_train.heads import SpanPointerHead
 from qd_train.ledger import (
     SHARD_NOT_COVERED_METRIC,
@@ -194,6 +200,11 @@ class LoraRunConfig:
     #: reader refuses, and refuse the training set. ``None`` is a training-set run. Refused with
     #: the campaign pre-registration: a parity set is never a LoRA-2B registered row's data.
     purpose: str | None = None
+    #: Benchmark targets (`NAME=FILE`) passed to `qd-train-data --target` by the shared preflight.
+    preflight_targets: tuple[str, ...] = ()
+    #: Optional binary overrides for `qd-train-data` and `qd-preflight`.
+    train_data_bin: Path | None = None
+    preflight_bin: Path | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -453,16 +464,32 @@ def check_prereg_bound(cfg: LoraRunConfig) -> None:
 
 def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
     """The single entry check, before any file is opened or tensor read: device/dtype pair,
-    bounds, outputs not yet present, v6 data rules, rule 3 over every path, and the
-    pre-registration binding (``qd-prereg-bind``, run as a subprocess, last because it is the only
-    check that spawns a process). Returns the v6 ``DataConfig`` it checked with."""
+    bounds, outputs not yet present, v6 data rules, rule 3 over every path, the shared preflight
+    gate (``qd-train-data`` + ``qd-preflight`` + ``qd-prereg-bind``), and the pre-registration
+    binding. Returns the v6 ``DataConfig`` it checked with."""
     check_device_dtype(cfg.device, cfg.dtype)
     check_prereg_admits_device(cfg)
     check_bounds(cfg)
     check_purpose(cfg)
     config = check_data_rules(cfg.data_config if cfg.data_config is not None else DataConfig())
     check_not_held_out(cfg, config)
-    check_prereg_bound(cfg)
+    shard_dir = cfg.out / "shards" / "train"
+    try:
+        run_training_preflight(
+            train_shards=shard_dir,
+            benchmark_targets=cfg.preflight_targets,
+            repo_root=REPO,
+            run_target=this_host(),
+            manifest=cfg.manifest,
+            prereg=cfg.prereg,
+            shard_dir=shard_dir,
+            require_prereg=True,
+            train_data_bin=cfg.train_data_bin,
+            preflight_bin=cfg.preflight_bin,
+            prereg_bind_bin=cfg.prereg_bind_bin,
+        )
+    except PreflightRefusal as exc:
+        raise PreregBindRefusal(str(exc)) from exc
     return config
 
 
@@ -750,6 +777,12 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
     p.add_argument("--purpose", choices=list(SHARD_PURPOSES[1:]), default=None,
                    help="read a purpose-marked shard set (Fable's ruling 3), which every other "
                         "reader refuses; refused with the campaign pre-registration")
+    p.add_argument("--preflight-target", action="append", default=[], metavar="NAME=FILE",
+                   help="benchmark target passed to qd-train-data --target NAME=FILE (repeatable)")
+    p.add_argument("--train-data-bin", type=Path, default=None,
+                   help="optional override path to the qd-train-data binary")
+    p.add_argument("--preflight-bin", type=Path, default=None,
+                   help="optional override path to the qd-preflight binary")
     a = p.parse_args(argv)
     return LoraRunConfig(
         out=a.out, backbone=a.backbone, tokenizer_json=a.tokenizer_json,
@@ -760,6 +793,9 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
         wall_clock_cap_s=a.wall_clock_cap_s, batch_tokens=a.batch_tokens,
         expect_rev=a.expect_rev, expect_base_sha256=a.expect_base_sha256, tag=a.tag,
         prereg_bind_bin=a.prereg_bind_bin, prereg=a.prereg, purpose=a.purpose,
+        preflight_targets=tuple(a.preflight_target),
+        train_data_bin=a.train_data_bin,
+        preflight_bin=a.preflight_bin,
     )
 
 

@@ -83,9 +83,6 @@ pub const HELD_OUT_SPLITS: [&str; 3] = ["test_time", "test_employer", "heldout_o
 /// How the 10% closure stop's message begins; an owner's proceed ruling can accept only these.
 pub const CLOSURE_STOP_PREFIX: &str = "closure moved ";
 
-/// The date the frozen `test_time` rule names. A file that does not name it is not this split.
-const FROZEN_TIME_CUTOFF: &str = "2026-11-03";
-
 /// One posting the split can see. `first_seen` is `YYYY-MM-DD`.
 #[derive(Clone, Debug)]
 pub struct JobPosting {
@@ -112,9 +109,10 @@ pub struct Freeze {
     pub time_cutoff: String,
 }
 
-/// `int(sha256(salt + "|" + employer).hexdigest(), 16) mod 10`, walked digit by digit.
+/// `int(sha256(salt + "|" + normalize_employer(employer)).hexdigest(), 16) mod 10`, walked digit
+/// by digit.
 pub fn employer_bucket(salt: &str, employer: &str) -> u8 {
-    let hex = sha256_hex(format!("{salt}|{}", employer.trim().to_lowercase()).as_bytes());
+    let hex = sha256_hex(format!("{salt}|{}", job_dedupe::normalize_employer(employer)).as_bytes());
     let mut n: u32 = 0;
     for c in hex.chars() {
         let d = c.to_digit(16).expect("sha256 hex");
@@ -126,7 +124,10 @@ pub fn employer_bucket(salt: &str, employer: &str) -> u8 {
 pub fn load_freeze(path: &Path) -> Result<Freeze, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let v: Value = serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
-    if v["format"].as_str() != Some("lappi-job-split-freeze.v1") {
+    if !matches!(
+        v["format"].as_str(),
+        Some("lappi-job-split-freeze.v1" | "lappi-job-split-freeze.v2")
+    ) {
         return Err(format!("{} is not the frozen job split", path.display()));
     }
     let salt = v["splits"]["salt"]
@@ -144,11 +145,6 @@ pub fn load_freeze(path: &Path) -> Result<Freeze, String> {
         }
     }
     let time_cutoff = cutoff.ok_or("the test_time rule has no date")?;
-    if time_cutoff != FROZEN_TIME_CUTOFF {
-        return Err(format!(
-            "the test_time rule names {time_cutoff}, not {FROZEN_TIME_CUTOFF}"
-        ));
-    }
     Ok(Freeze { salt, time_cutoff })
 }
 
@@ -412,6 +408,96 @@ fn near_closure(
         }
     }
     (parent, jaccard, contained)
+}
+
+/// Pure-Rust deterministic URL canonicalizer for repost closure:
+/// - trims surrounding whitespace (empty stays empty),
+/// - removes `#...` fragments,
+/// - lowercases scheme and host (preserving userinfo and path case),
+/// - strips trailing slashes on non-root paths,
+/// - removes tracking query parameters (`utm_*`, `fbclid`, `gclid`, `ref`, `source`, `gh_src`,
+///   `lever-source`), and
+/// - sorts remaining query parameters deterministically.
+pub fn canonicalize_url(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    let without_frag = s.split('#').next().unwrap_or("");
+    if without_frag.is_empty() {
+        return String::new();
+    }
+    let (before_query, query_opt) = match without_frag.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (without_frag, None),
+    };
+    let canonical_base = match before_query.split_once("://") {
+        Some((scheme, rest)) if is_valid_scheme(scheme) => {
+            let scheme_lower = scheme.to_ascii_lowercase();
+            let (authority, path) = match rest.find('/') {
+                Some(idx) => (&rest[..idx], &rest[idx..]),
+                None => (rest, ""),
+            };
+            let canonical_authority = match authority.rsplit_once('@') {
+                Some((userinfo, hostport)) => {
+                    format!("{userinfo}@{}", hostport.to_ascii_lowercase())
+                }
+                None => authority.to_ascii_lowercase(),
+            };
+            let canonical_path = strip_trailing_slashes_non_root(path);
+            format!("{scheme_lower}://{canonical_authority}{canonical_path}")
+        }
+        _ => strip_trailing_slashes_non_root(before_query).to_owned(),
+    };
+    let Some(query) = query_opt else {
+        return canonical_base;
+    };
+    let mut params: Vec<&str> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .filter(|p| {
+            let key = p.split_once('=').map_or(*p, |(k, _)| k);
+            !is_tracking_param(key)
+        })
+        .collect();
+    if params.is_empty() {
+        return canonical_base;
+    }
+    params.sort_by(|a, b| split_query_kv(a).cmp(&split_query_kv(b)));
+    format!("{canonical_base}?{}", params.join("&"))
+}
+
+fn is_valid_scheme(scheme: &str) -> bool {
+    let mut bytes = scheme.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    first.is_ascii_alphabetic()
+        && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+}
+
+fn strip_trailing_slashes_non_root(path: &str) -> &str {
+    if path.len() <= 1 {
+        return path;
+    }
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() { "/" } else { trimmed }
+}
+
+fn is_tracking_param(key: &str) -> bool {
+    let k = key.to_ascii_lowercase();
+    k.starts_with("utm_")
+        || matches!(
+            k.as_str(),
+            "fbclid" | "gclid" | "ref" | "source" | "gh_src" | "lever-source"
+        )
+}
+
+fn split_query_kv(param: &str) -> (&str, Option<&str>) {
+    match param.split_once('=') {
+        Some((k, v)) => (k, Some(v)),
+        None => (param, None),
+    }
 }
 
 /// Joins every group of postings sharing a non-empty value; returns how many postings were
@@ -691,7 +777,13 @@ pub fn assign_with_threads_and_mode(
         &mut parent,
         postings.iter().map(|p| p.description_sha256.as_str()),
     );
-    let url_links = union_equal(&mut parent, postings.iter().map(|p| p.url.trim()));
+    let url_links = if exact {
+        let canonical_urls: Vec<String> =
+            postings.iter().map(|p| canonicalize_url(&p.url)).collect();
+        union_equal(&mut parent, canonical_urls.iter().map(String::as_str))
+    } else {
+        union_equal(&mut parent, postings.iter().map(|p| p.url.trim()))
+    };
     let mut best = splits.clone();
     for (i, split) in splits.iter().enumerate() {
         let root = find(&mut parent, i);
@@ -780,6 +872,11 @@ pub struct Admission {
     pub train: Vec<String>,
     /// Keys placed in train that the posting door refused, with the door's refusal kind.
     pub door_refused: Vec<(String, &'static str)>,
+    /// Keys placed in val that the posting door also admits on their first description: the
+    /// only keys a validation row may come from, before the version door.
+    pub val: Vec<String>,
+    /// Keys placed in val that the posting door refused, with the door's refusal kind.
+    pub val_door_refused: Vec<(String, &'static str)>,
     /// The fingerprint file's entry count, for a report.
     pub door_entries: usize,
     /// What the closure did.
@@ -819,19 +916,27 @@ pub fn admit_train_with_mode(
     let assignment = assign_with_mode(freeze_path, door.seed(), owner_keys, postings, mode)?;
     let mut train = Vec::new();
     let mut door_refused = Vec::new();
+    let mut val = Vec::new();
+    let mut val_door_refused = Vec::new();
     for (posting, place) in postings.iter().zip(&assignment.placements) {
-        if place.split != "train" {
-            continue;
-        }
-        match door.check(&posting.key, &posting.text) {
-            Ok(()) => train.push(posting.key.clone()),
-            Err(r) => door_refused.push((posting.key.clone(), r.kind())),
+        match place.split.as_str() {
+            "train" => match door.check(&posting.key, &posting.text) {
+                Ok(()) => train.push(posting.key.clone()),
+                Err(r) => door_refused.push((posting.key.clone(), r.kind())),
+            },
+            "val" => match door.check(&posting.key, &posting.text) {
+                Ok(()) => val.push(posting.key.clone()),
+                Err(r) => val_door_refused.push((posting.key.clone(), r.kind())),
+            },
+            _ => continue,
         }
     }
     Ok(Admission {
         placements: assignment.placements,
         train,
         door_refused,
+        val,
+        val_door_refused,
         door_entries: door.len(),
         closure: assignment.report,
         cluster: assignment.cluster,
@@ -962,14 +1067,14 @@ pub fn version_door_with_mode(
                     for &i in checked.iter().skip(t).step_by(threads) {
                         let v = &versions[i];
                         let train = sides[i] == Side::Train;
-                        let reason = if train {
-                            if let Err(r) = door.check(&v.key, &v.text) {
-                                Some(match r.kind() {
-                                    "held_out_key" => "door_held_out_key",
-                                    "near_duplicate_of_held_out" => "door_near_duplicate",
-                                    _ => "door_unscannable",
-                                })
-                            } else if outside_train_shas.contains(v.sha256.as_str()) {
+                        let reason = if let Err(r) = door.check(&v.key, &v.text) {
+                            Some(match r.kind() {
+                                "held_out_key" => "door_held_out_key",
+                                "near_duplicate_of_held_out" => "door_near_duplicate",
+                                _ => "door_unscannable",
+                            })
+                        } else if train {
+                            if outside_train_shas.contains(v.sha256.as_str()) {
                                 Some("sha_match_outside_train")
                             } else if near_any(signed, grams_ref, i, outside_train) {
                                 Some("near_duplicate_outside_train")

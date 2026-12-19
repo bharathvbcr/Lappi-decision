@@ -479,7 +479,7 @@ impl Model {
         weights::check_text_tensor_set(&st, &cfg)?;
         let (h, v) = (cfg.hidden, cfg.vocab);
 
-        let embed_name = format!("{}embed_tokens.weight", cfg.text_prefix);
+        let embed_name = format!("{}embed_tokens.weight", cfg.tower_prefix);
         st.expect(&embed_name, &[v, h], &[crate::safetensors::Dtype::Bf16])?;
         let embed = rt.alloc_tensor_bf16_hot(&[v, h]).gpu("embed")?;
         let embed_digest = {
@@ -493,7 +493,7 @@ impl Model {
         let lm_head = if cfg.tie_word_embeddings {
             None
         } else {
-            let head_name = "lm_head.weight".to_string();
+            let head_name = qd_export::layout::LM_HEAD_TENSOR.to_string();
             st.expect(&head_name, &[v, h], &[crate::safetensors::Dtype::Bf16])?;
             let head = rt.alloc_tensor_bf16_hot(&[v, h]).gpu("lm_head")?;
             let head_digest = {
@@ -506,7 +506,7 @@ impl Model {
             Some(head)
         };
 
-        let norm_name = format!("{}norm.weight", cfg.text_prefix);
+        let norm_name = format!("{}norm.weight", cfg.tower_prefix);
         let final_norm_host = {
             let info = st
                 .expect(
@@ -1463,6 +1463,11 @@ impl Model {
 /// The single safetensors file holding the text tower. A multi-file checkpoint is refused: this
 /// loader reads one file, and a text tower split across several is not what it was built for.
 pub fn weights_file(snapshot: &Path) -> Result<std::path::PathBuf> {
+    weights_file_for_prefix(snapshot, TEXT_PREFIX)
+}
+
+/// Like [`weights_file`], filtering `model.safetensors.index.json` by an explicit tower prefix.
+pub fn weights_file_for_prefix(snapshot: &Path, tower_prefix: &str) -> Result<std::path::PathBuf> {
     let index = snapshot.join("model.safetensors.index.json");
     if index.is_file() {
         let text = std::fs::read_to_string(&index)
@@ -1475,7 +1480,7 @@ pub fn weights_file(snapshot: &Path) -> Result<std::path::PathBuf> {
             .ok_or_else(|| MetalError::Weights(format!("{}: no weight_map", index.display())))?;
         let mut files: Vec<&str> = map
             .iter()
-            .filter(|(k, _)| k.starts_with(TEXT_PREFIX))
+            .filter(|(k, _)| k.starts_with(tower_prefix))
             .filter_map(|(_, f)| f.as_str())
             .collect();
         files.sort_unstable();

@@ -138,7 +138,7 @@ pub fn prepare_layer<A: TensorArchive>(
     let (h, inter) = (cfg.hidden, cfg.intermediate);
     let mut r = Reader {
         st,
-        prefix: &cfg.text_prefix,
+        prefix: &cfg.tower_prefix,
         digests: Vec::new(),
     };
     let p = format!("layers.{index}.");
@@ -146,17 +146,12 @@ pub fn prepare_layer<A: TensorArchive>(
         .layer_kinds
         .get(index)
         .ok_or_else(|| MetalError::Weights(format!("layer {index} is past the config's layers")))?;
-    let raw_in_norm = r.f32(&format!("{p}input_layernorm.weight"), &[h])?;
-    let raw_post_norm = r.f32(&format!("{p}post_attention_layernorm.weight"), &[h])?;
-    let in_norm = if cfg.zero_centered_rms_norm {
-        offset_norm(&raw_in_norm)
+    let raw_in = r.f32(&format!("{p}input_layernorm.weight"), &[h])?;
+    let raw_post = r.f32(&format!("{p}post_attention_layernorm.weight"), &[h])?;
+    let (in_norm, post_norm) = if cfg.zero_centered_rmsnorm {
+        (offset_norm(&raw_in), offset_norm(&raw_post))
     } else {
-        raw_in_norm
-    };
-    let post_norm = if cfg.zero_centered_rms_norm {
-        offset_norm(&raw_post_norm)
-    } else {
-        raw_post_norm
+        (raw_in, raw_post)
     };
     let mixer = match kind {
         LayerKind::Gdn => {
@@ -180,18 +175,28 @@ pub fn prepare_layer<A: TensorArchive>(
             }
         }
         LayerKind::Attention => {
-            let widths = cfg.attn_proj_widths();
-            let [qw, kd, vd] = widths;
             let m = format!("{p}self_attn.");
-            let q = r.bf16(&format!("{m}q_proj.weight"), &[qw, h])?;
-            let k = r.bf16(&format!("{m}k_proj.weight"), &[kd, h])?;
-            let v = r.bf16(&format!("{m}v_proj.weight"), &[vd, h])?;
             let attn_out = (cfg.q_heads * cfg.head_dim) as usize;
+            let kd = (cfg.kv_heads * cfg.head_dim) as usize;
+            let vd = kd;
+            let w_in = if cfg.attn_output_gate {
+                let l = cfg.attn_layout()?;
+                let [qg, kd_l, vd_l] = l.part_widths();
+                let q = r.bf16(&format!("{m}q_proj.weight"), &[qg, h])?;
+                let k = r.bf16(&format!("{m}k_proj.weight"), &[kd_l, h])?;
+                let v = r.bf16(&format!("{m}v_proj.weight"), &[vd_l, h])?;
+                pack_attn_in(&l, h, &q, &k, &v)?
+            } else {
+                let q = r.bf16(&format!("{m}q_proj.weight"), &[attn_out, h])?;
+                let k = r.bf16(&format!("{m}k_proj.weight"), &[kd, h])?;
+                let v = r.bf16(&format!("{m}v_proj.weight"), &[vd, h])?;
+                pack_linear_weights_bf16(&[&q, &k, &v], &[attn_out, kd, vd], h)
+                    .map_err(MetalError::Weights)?
+            };
             let o = r.bf16(&format!("{m}o_proj.weight"), &[h, attn_out])?;
             let hd = cfg.head_dim as usize;
             HostMixer::Attn {
-                w_in: pack_linear_weights_bf16(&[&q, &k, &v], &widths, h)
-                    .map_err(MetalError::Weights)?,
+                w_in,
                 w_out: transpose_linear(&o, h, attn_out)?,
                 q_norm: r.f32(&format!("{m}q_norm.weight"), &[hd])?,
                 k_norm: r.f32(&format!("{m}k_norm.weight"), &[hd])?,
@@ -215,19 +220,20 @@ pub fn prepare_layer<A: TensorArchive>(
 
 /// Whether `name` belongs to the text tower (or untied `lm_head.weight`) for `cfg`.
 pub fn is_text_tensor(cfg: &ModelConfig, name: &str) -> bool {
-    name.starts_with(&cfg.text_prefix) || (!cfg.tie_word_embeddings && name == "lm_head.weight")
+    name.starts_with(cfg.tower_prefix.as_str())
+        || (!cfg.tie_word_embeddings && name == qd_export::layout::LM_HEAD_TENSOR)
 }
 
 /// Every text tensor the forward pass reads, so a checkpoint with extra or missing text tensors
 /// is refused rather than half-loaded. Returns the expected names.
 pub fn expected_text_tensors(cfg: &ModelConfig) -> Vec<String> {
-    let prefix = &cfg.text_prefix;
+    let prefix = &cfg.tower_prefix;
     let mut names = vec![
         format!("{prefix}embed_tokens.weight"),
         format!("{prefix}norm.weight"),
     ];
     if !cfg.tie_word_embeddings {
-        names.push("lm_head.weight".to_string());
+        names.push(qd_export::layout::LM_HEAD_TENSOR.to_string());
     }
     for (i, kind) in cfg.layer_kinds.iter().enumerate() {
         let p = format!("{prefix}layers.{i}.");
