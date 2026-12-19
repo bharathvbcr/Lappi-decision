@@ -1,4 +1,4 @@
-//! The qd-metal serve entry for the four job-choice heads.
+//! The qd-metal serve entry for the contract-bound job-choice heads (`v1-4slot` or `v2-5slot`).
 //!
 //! One prefill produces one posting vector (the tower's final-norm state at the last real
 //! token). Each slot head reads that vector at full precision and returns raw unscaled logits
@@ -13,28 +13,37 @@
 use std::path::Path;
 
 use qd_runtime::calibration::CalibrationTable;
-use qd_runtime::choice_head::{ChoiceHead, SLOTS, SlotScore};
+use qd_runtime::choice_head::{ChoiceHead, SlotScore};
+use qd_runtime::slot_contract::{SlotContract, contract_by_fixture_sha256};
 
 /// `choice_heads.json` in a release directory.
 pub const HEADS_JSON: &str = "choice_heads.json";
-/// Little-endian f32 weights then bias, one slot after another, in [`SLOTS`] order.
+/// Little-endian f32 weights then bias, one slot after another, in active [`SlotContract`] order.
 pub const HEADS_F32: &str = "choice_heads.f32";
 const HEADS_VERSION: &str = "qd-choice-heads.v1";
 
-/// The four heads and the calibration table the worker scores with.
+/// The contract-bound choice heads and the calibration table the worker scores with.
 #[derive(Clone, Debug)]
 pub struct ServedChoices {
+    pub contract: &'static SlotContract,
     pub heads: Vec<ChoiceHead>,
     pub table: CalibrationTable,
-    /// The prompt hash the process is serving. `role_fit` refuses any other.
+    /// The prompt hash the process is serving. Every slot where
+    /// `contract.requires_prompt_hash(slot)` is true (`role_fit`, and `domain_fit` under
+    /// `v2-5slot`) refuses any other.
     pub prompt_hash: Option<String>,
 }
 
 impl ServedChoices {
-    /// The four raw unscaled slot scores (with each slot's calibration temperature) for one
-    /// posting vector.
+    /// Whether `slot` is served by this release's active [`SlotContract`].
+    pub fn contains_slot(&self, slot: &str) -> bool {
+        self.contract.contains_slot(slot)
+    }
+
+    /// Raw unscaled slot scores (with each slot's calibration temperature) for one posting vector.
     pub fn score(&self, posting: &[f32]) -> Result<Vec<SlotScore>, String> {
-        score_prefill(
+        qd_runtime::choice_head::score_posting_with_contract(
+            self.contract,
             &self.heads,
             posting,
             &self.table,
@@ -42,15 +51,15 @@ impl ServedChoices {
         )
     }
 
-    /// This slot's raw unscaled logits, when `slot` is one of the four. `Ok(None)` for any other
-    /// slot name, so letter decode stays in charge of it.
+    /// This slot's raw unscaled logits, when `slot` is in the active [`SlotContract`]. `Ok(None)`
+    /// for any other slot name, so letter decode stays in charge of it.
     pub fn slot_logits(
         &self,
         posting: &[f32],
         slot: &str,
         rows: usize,
     ) -> Result<Option<Vec<f32>>, String> {
-        if !SLOTS.contains(&slot) {
+        if !self.contract.contains_slot(slot) {
             return Ok(None);
         }
         let scores = self.score(posting)?;
@@ -125,6 +134,10 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
         .get("fixture_sha256")
         .and_then(|v| v.as_str())
         .unwrap_or("");
+    let contract =
+        contract_by_fixture_sha256(fixture).map_err(|e| format!("{}: {e}", json_path.display()))?;
+    let expected_slots = contract.slot_names();
+    let expected_rows = contract.probe_rows();
     let hidden =
         spec.get("hidden")
             .and_then(|v| v.as_u64())
@@ -137,21 +150,24 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
         .and_then(|v| v.as_array())
         .ok_or_else(|| format!("{}: slots is missing", json_path.display()))?;
     let got: Vec<&str> = slots.iter().map(|s| s.as_str().unwrap_or("")).collect();
-    if got.as_slice() != SLOTS.as_slice() {
+    if got != expected_slots {
         return Err(format!(
-            "{}: slots are {got:?}, not the four choice slots",
-            json_path.display()
+            "{}: slots are {got:?}, expected {expected_slots:?} for contract {}",
+            json_path.display(),
+            contract.contract_id
         ));
     }
     let rows_json = spec
         .get("rows")
         .and_then(|v| v.as_array())
         .ok_or_else(|| format!("{}: rows is missing", json_path.display()))?;
-    if rows_json.len() != SLOTS.len() {
+    if rows_json.len() != expected_slots.len() {
         return Err(format!(
-            "{}: rows has {}",
+            "{}: rows has {}, expected {} for contract {}",
             json_path.display(),
-            rows_json.len()
+            rows_json.len(),
+            expected_slots.len(),
+            contract.contract_id
         ));
     }
     let rows: Vec<usize> = rows_json
@@ -159,6 +175,13 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
         .map(|v| v.as_u64().map(|n| n as usize))
         .collect::<Option<Vec<_>>>()
         .ok_or_else(|| format!("{}: a row count is not an integer", json_path.display()))?;
+    if rows != expected_rows {
+        return Err(format!(
+            "{}: rows are {rows:?}, expected {expected_rows:?} for contract {}",
+            json_path.display(),
+            contract.contract_id
+        ));
+    }
     let prompt_hash = spec
         .get("prompt_hash")
         .and_then(|v| v.as_str())
@@ -181,8 +204,8 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
         .map(|c| f32::from_le_bytes(*c))
         .collect();
     let mut at = 0usize;
-    let mut heads = Vec::with_capacity(SLOTS.len());
-    for (slot, &n_rows) in SLOTS.iter().zip(&rows) {
+    let mut heads = Vec::with_capacity(expected_slots.len());
+    for (slot, &n_rows) in expected_slots.iter().zip(&rows) {
         let n_weight = n_rows
             .checked_mul(hidden)
             .ok_or_else(|| format!("{slot}: {n_rows} by {hidden} overflows"))?;
@@ -205,7 +228,7 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
             bias,
             dtype: dtype.to_owned(),
             fixture_sha256: fixture.to_owned(),
-            prompt_hash: if *slot == "role_fit" {
+            prompt_hash: if contract.requires_prompt_hash(slot) {
                 prompt_hash.clone()
             } else {
                 None
@@ -214,18 +237,21 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
     }
     if at != values.len() {
         return Err(format!(
-            "{}: {} values left after the four heads",
+            "{}: {} values left after the {} heads",
             weight_path.display(),
-            values.len() - at
+            values.len() - at,
+            expected_slots.len()
         ));
     }
     let served = ServedChoices {
+        contract,
         heads,
         table: table.clone(),
         prompt_hash,
     };
-    // Bind before the socket listens. A bad fixture, a non-finite weight, or a missing
-    // per-slot calibration entry refuses the release.
+    // Bind before the socket listens. A bad fixture, a non-finite weight, a missing
+    // prompt_hash on a prompt-hash-bound slot, or a missing per-slot calibration entry refuses
+    // the release.
     let zeros = vec![0.0; hidden];
     let _bound = served.score(&zeros)?;
     Ok(Some(served))
@@ -296,6 +322,7 @@ mod tests {
 
     fn served() -> ServedChoices {
         ServedChoices {
+            contract: qd_runtime::slot_contract::default_v1(),
             heads: vec![
                 head("role_fit", 6),
                 head("sponsorship", 5),
@@ -434,6 +461,117 @@ mod tests {
         assert_eq!(scores.len(), 4);
         assert_eq!(scores[0].temperature, 1.5);
         assert_ne!(scores[0].temperature, scores[3].temperature);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn v2_five_slot_manifest_loads_binds_prompt_hash_for_domain_fit_and_scores() {
+        let v2 = qd_runtime::slot_contract::v2_five_slot();
+        let dir = std::env::temp_dir().join(format!(
+            "qd-choice-heads-{}-{}",
+            std::process::id(),
+            "v2-5slot"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let tbl = table().with_slot(
+            "domain_fit",
+            CalibrationEntry {
+                temperature: 1.3,
+                conformal_quantile: 0.25,
+                noul_margin: 0.12,
+                ..Default::default()
+            },
+        );
+        let rows = v2.probe_rows();
+        let hidden = 2usize;
+        let mut bytes = Vec::new();
+        for &n_rows in &rows {
+            for _ in 0..(n_rows * hidden) {
+                bytes.extend_from_slice(&0.25f32.to_le_bytes());
+            }
+            for _ in 0..n_rows {
+                bytes.extend_from_slice(&0.0f32.to_le_bytes());
+            }
+        }
+        std::fs::write(dir.join(HEADS_F32), &bytes).unwrap();
+
+        // Missing prompt_hash fails closed before the socket listens.
+        let spec_no_prompt = serde_json::json!({
+            "version": "qd-choice-heads.v1",
+            "dtype": "float32",
+            "fixture_sha256": v2.fixture_sha256,
+            "hidden": hidden,
+            "slots": v2.slot_names(),
+            "rows": rows,
+        });
+        std::fs::write(dir.join(HEADS_JSON), spec_no_prompt.to_string()).unwrap();
+        let err = load(&dir, &tbl).unwrap_err();
+        assert!(err.contains("prompt hash"), "{err}");
+
+        // Unknown fixture_sha256 fails closed.
+        let spec_bad_fixture = serde_json::json!({
+            "version": "qd-choice-heads.v1",
+            "dtype": "float32",
+            "fixture_sha256": "deadbeef",
+            "hidden": hidden,
+            "prompt_hash": "prompt-v2",
+            "slots": v2.slot_names(),
+            "rows": rows,
+        });
+        std::fs::write(dir.join(HEADS_JSON), spec_bad_fixture.to_string()).unwrap();
+        let err = load(&dir, &tbl).unwrap_err();
+        assert!(err.contains("fixture sha"), "{err}");
+
+        // Valid v2-5slot manifest loads, attaches prompt_hash to role_fit and domain_fit,
+        // and scores all five slots.
+        let spec = serde_json::json!({
+            "version": "qd-choice-heads.v1",
+            "dtype": "float32",
+            "fixture_sha256": v2.fixture_sha256,
+            "hidden": hidden,
+            "prompt_hash": "prompt-v2",
+            "slots": v2.slot_names(),
+            "rows": rows,
+        });
+        std::fs::write(dir.join(HEADS_JSON), spec.to_string()).unwrap();
+        let mut loaded = load(&dir, &tbl).unwrap().unwrap();
+        assert_eq!(loaded.contract.contract_id, "v2-5slot");
+        assert!(loaded.contains_slot("domain_fit"));
+        assert!(!loaded.contains_slot("unrelated_slot"));
+        assert_eq!(loaded.heads.len(), 5);
+        assert_eq!(loaded.heads[0].prompt_hash.as_deref(), Some("prompt-v2"));
+        assert_eq!(loaded.heads[1].prompt_hash, None);
+        assert_eq!(loaded.heads[4].slot, "domain_fit");
+        assert_eq!(loaded.heads[4].prompt_hash.as_deref(), Some("prompt-v2"));
+
+        let scores = loaded.score(&posting_vector()).unwrap();
+        assert_eq!(scores.len(), 5);
+        assert_eq!(scores[4].slot, "domain_fit");
+        assert_eq!(scores[4].logits.len(), 5);
+        assert_eq!(scores[4].temperature, 1.3);
+
+        let domain_logits = loaded
+            .slot_logits(&posting_vector(), "domain_fit", 5)
+            .unwrap()
+            .unwrap();
+        assert_eq!(domain_logits, scores[4].logits);
+        assert!(
+            loaded
+                .slot_logits(&posting_vector(), "unrelated_slot", 5)
+                .unwrap()
+                .is_none()
+        );
+
+        // Mismatched prompt_hash on domain_fit fails closed.
+        loaded.heads[4].prompt_hash = Some("wrong-hash".to_owned());
+        let err = loaded.score(&posting_vector()).unwrap_err();
+        assert!(
+            err.contains("domain_fit") && err.contains("prompt hash"),
+            "{err}"
+        );
+
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
