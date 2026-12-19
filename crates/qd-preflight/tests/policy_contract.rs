@@ -194,12 +194,16 @@ fn run_policy_check_stdin(
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(manifest_bytes.as_bytes())
-        .unwrap();
+    if let Some(mut stdin) = child.stdin.take() {
+        // `qd-policy-check` validates `--visibility` and loads `--policy` before
+        // reading stdin, so it may exit (closing the pipe) before `write_all`
+        // runs on early-exit paths such as a malformed policy file.
+        match stdin.write_all(manifest_bytes.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(e) => panic!("failed to write manifest to qd-policy-check stdin: {e}"),
+        }
+    }
     let out = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
