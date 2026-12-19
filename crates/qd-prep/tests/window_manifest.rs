@@ -171,6 +171,7 @@ fn write_shards_pinned(
         corpus_rev: pins.corpus_rev.clone(),
         exclusions_sha256: pins.exclusions_sha256.clone(),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
+        model_architecture: String::new(),
         out,
     })
 }
@@ -498,6 +499,7 @@ fn a_write_binding_some_rows_by_content_and_others_by_id_is_refused() {
         window: Some(pre.window.clone()),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         buckets: None,
+        model_architecture: String::new(),
     };
     let config = DataConfig::default();
     let out = dir.join("shards");

@@ -773,3 +773,42 @@ fn an_unknown_or_empty_admitted_purpose_is_refused() {
         assert!(err.to_string().contains("admit_purpose"), "{bad:?}: {err}");
     }
 }
+
+#[test]
+fn shard_reader_open_reports_truthful_shard_not_packed_for_packed_dense_shards() {
+    let shards = tampered_copy("packed-dense", |d| {
+        let path = d.join("header.json");
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
+        let mut header = qd_train::shards::ShardHeader::from_json(&raw).expect("fixture header");
+        header.model_architecture = "dense".to_owned();
+        header.packed = true;
+        let updated = header
+            .to_json(
+                raw["created_at"]
+                    .as_str()
+                    .unwrap_or("2026-10-02T12:00:00+00:00"),
+            )
+            .expect("to_json");
+        std::fs::write(&path, serde_json::to_string(&updated).expect("text")).expect("write");
+    });
+    let opts = fixture_open(Arc::new(OsFiles));
+    let reader = ShardReader::open(&shards, &manifest("train"), &opts)
+        .unwrap_or_else(|e| panic!("packed dense shard set should open: {e}"));
+    assert_eq!(reader.header().model_architecture, "dense");
+    assert!(reader.header().packed);
+    match reader.check("shard_not_packed") {
+        Some(TriState::Ran {
+            passed: false,
+            value,
+            detail,
+            ..
+        }) => {
+            assert_eq!(value, &serde_json::Value::Bool(true));
+            assert!(detail.contains("SAFETY-2"), "{detail}");
+        }
+        other => panic!(
+            "shard_not_packed must record failed with value=true for a packed shard, got {other:?}"
+        ),
+    }
+}
