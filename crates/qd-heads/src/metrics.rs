@@ -282,6 +282,70 @@ pub fn threshold(classes: &[Value], option: usize, target: f64) -> Result<Option
     }
 }
 
+/// Export all attainable per-class operating thresholds at `target` precision from a `classes`
+/// thresholds array (as produced by the posting-head trainer) into the `BTreeMap<String, f64>`
+/// shape consumed by `qd-runtime::CalibrationEntry::class_thresholds` and `qd-calib-fit`.
+///
+/// Key resolution order for each entry:
+/// 1. `option_names[option]` if `option_names` is provided and in bounds,
+/// 2. `entry["value"]` if it is a non-empty string,
+/// 3. `option.to_string()`.
+pub fn export_class_thresholds(
+    classes: &[Value],
+    target: f64,
+    option_names: Option<&[String]>,
+) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    if !target.is_finite() || target <= 0.0 || target > 1.0 {
+        return Err(format!("target precision must be in (0, 1], got {target}"));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for c in classes {
+        if c["target"].as_f64() != Some(target) {
+            continue;
+        }
+        let option = c["option"]
+            .as_u64()
+            .ok_or_else(|| "threshold entry missing integer `option`".to_owned())?
+            as usize;
+        let Some(t) = threshold(classes, option, target)? else {
+            continue;
+        };
+        if !t.is_finite() || !(0.0..=1.0).contains(&t) {
+            return Err(format!(
+                "option {option} at {target}: threshold {t} is outside [0, 1]"
+            ));
+        }
+        let key = option_names
+            .and_then(|names| names.get(option))
+            .cloned()
+            .or_else(|| {
+                c["value"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| option.to_string());
+        out.insert(key, t);
+    }
+    Ok(out)
+}
+
+/// Convenience wrapper around [`export_class_thresholds`] that accepts either a bare JSON array
+/// of class threshold entries or an object containing a `"classes"` array.
+pub fn export_class_thresholds_from_report(
+    report: &Value,
+    target: f64,
+    option_names: Option<&[String]>,
+) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    let classes = report
+        .as_array()
+        .or_else(|| report.get("classes").and_then(Value::as_array))
+        .ok_or_else(|| {
+            "threshold report must be an array or an object with `classes`".to_owned()
+        })?;
+    export_class_thresholds(classes, target, option_names)
+}
+
 /// One seed's metrics over a multiset of records of one slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeedMetrics {
