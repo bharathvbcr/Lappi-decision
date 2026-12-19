@@ -44,8 +44,7 @@ from qd_train.tristate import NotRun
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "crates" / "qd-prep" / "tests" / "fixtures" / "dedupe-parity.json"
-REQUEST_MAGIC = b"QDPDDIN2"
-REQUEST_MAGIC_V3 = b"QDPDDIN3"
+REQUEST_MAGIC = b"QDPDDIN3"
 LEGACY_REQUEST_MAGIC_V1 = b"QDPDDIN1"
 REPLY_MAGIC = b"QDPDDOK2"
 MINHASH_MAGIC = b"QDPMHIN1"
@@ -195,12 +194,11 @@ def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
     n = len(units)
     key = bytes.fromhex(family["key_hex"])
     k = len(family["a"])
-    within = 1 if case.get("dedupe_within_repo", False) else 0
     parts = [
-        REQUEST_MAGIC_V3,
+        REQUEST_MAGIC,
         struct.pack("<dIIIIBQQ", case["threshold"], case["bands"], case["rows"],
-                    case["min_agreement_permille"], case["keep_rule"], within,
-                    case["max_pairs"], n),
+                    case["min_agreement_permille"], case["keep_rule"],
+                    int(case["dedupe_within_repo"]), case["max_pairs"], n),
         struct.pack(f"<{n}I", *map(len, keys)), b"".join(keys),
         struct.pack(f"<{n}I", *map(len, repos)), b"".join(repos),
         bytes(u["split_rank"] for u in units),
@@ -267,7 +265,7 @@ def test_the_committed_fixture_is_the_references_answer() -> None:
 def test_the_fixture_separates_the_rules() -> None:
     """Vacuity guard: the two keep rules disagree on every agreeing cross-split component, the
     conflicting-gold component drops all members under both rules, the truncated case truncates,
-    and the within-repo pair is counted in both and merged only in v6."""
+    and the within-repo pair is counted under both rules and merged under v6."""
     cases = {c["name"]: c["expect"] for c in build_fixture()["cases"]}
     v5, v6 = cases["v5-lexical"], cases["v6-split-priority-prefiltered"]
     v5_kept = [c["kept"] for c in v5["clusters"] if c["kept"] is not None]

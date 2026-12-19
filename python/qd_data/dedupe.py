@@ -65,10 +65,15 @@ no such row takes exactly the path above and reports exactly what it reported be
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
 import struct
+import subprocess
+import tempfile
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Final
 
 from qd_train.tristate import NotRun, Ran, TriState
@@ -83,9 +88,7 @@ from .config import (
 from .minhash import (
     BandConfig,
     MinHasher,
-    candidate_pairs,
     choose_bands,
-    exact_jaccard,
     shingle,
 )
 from .rows import DataRow
@@ -94,9 +97,15 @@ from .schema import canonical_json
 __all__ = [
     "DEFAULT_MAX_CANDIDATE_PAIRS",
     "EXACT_CONTENT",
+    "FORBIDDEN_QUARANTINE_SEGMENTS",
+    "INPUT_MAGIC_V4",
     "NEAR_DUPLICATE_POLICY_KEY",
     "NEAR_DUPLICATE_RULING",
+    "OUTPUT_MAGIC_V4",
+    "PREP_BIN_ENV",
+    "QUARANTINE_SCHEMA",
     "ContentUnit",
+    "DedupeEngineUnavailable",
     "DedupeReport",
     "DuplicateCluster",
     "ExactContentCluster",
@@ -106,11 +115,94 @@ __all__ = [
     "has_gold_conflict",
     "lsh_prefilter_note",
     "near_duplicate_policy",
+    "prep_binary",
     "serialize_unit_label_digests",
     "text_digest",
     "unit_label_digests",
     "unit_split_ranks",
+    "validate_quarantine_path",
 ]
+
+PREP_BIN_ENV: Final[str] = "QD_PREP_BIN"
+INPUT_MAGIC_V4: Final[bytes] = b"QDPDDIN4"
+OUTPUT_MAGIC_V4: Final[bytes] = b"QDPDDOK4"
+_MINHASH_MAGIC: Final[bytes] = b"QDPMHIN1"
+QUARANTINE_SCHEMA: Final[str] = "qd-conflict-quarantine/v1"
+FORBIDDEN_QUARANTINE_SEGMENTS: Final[tuple[str, ...]] = (
+    "train",
+    "val",
+    "heldout",
+    "held_out",
+    "held-out",
+    "eval",
+    "splits",
+)
+_KEEP_CODES: Final[dict[str, int]] = {
+    DEDUPE_KEEP_LEXICAL: 0,
+    DEDUPE_KEEP_SPLIT_PRIORITY: 1,
+}
+_DEFAULT_TIMEOUT_S: Final[float] = 600.0
+_REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+_BUILD_HINT: Final[str] = (
+    "Build it with `cargo build --release -p qd-prep --bin qd-prep` and set "
+    f"{PREP_BIN_ENV} to its path."
+)
+
+
+class DedupeEngineUnavailable(RuntimeError):
+    """Raised when the canonical Rust ``qd-prep dedupe`` engine cannot run or returns an invalid
+    reply. Deduplication always fails closed: Python never falls back to a local clustering loop.
+    """
+
+
+def prep_binary(binary: Path | None = None) -> Path:
+    """Resolve the executable ``qd-prep`` binary, or fail closed."""
+    if binary is not None:
+        p = Path(binary)
+        if not (p.is_file() and os.access(p, os.X_OK)):
+            raise DedupeEngineUnavailable(
+                f"qd-prep binary {p} does not exist or is not executable. {_BUILD_HINT}"
+            )
+        return p
+
+    named = os.environ.get(PREP_BIN_ENV, "").strip()
+    if named:
+        p = Path(named)
+        if not (p.is_file() and os.access(p, os.X_OK)):
+            raise DedupeEngineUnavailable(
+                f"{PREP_BIN_ENV}={named!r} does not exist or is not executable. {_BUILD_HINT}"
+            )
+        return p
+
+    for candidate in (
+        _REPO_ROOT / "target" / "release" / "qd-prep",
+        _REPO_ROOT / "target" / "debug" / "qd-prep",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+
+    found = shutil.which("qd-prep")
+    if found:
+        p = Path(found)
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+
+    raise DedupeEngineUnavailable(
+        f"qd-prep binary not found ({PREP_BIN_ENV} is unset and no built binary exists under "
+        f"{_REPO_ROOT / 'target'}). {_BUILD_HINT}"
+    )
+
+
+def validate_quarantine_path(path: Path) -> None:
+    """Refuse quarantine paths inside any training or evaluation split directory."""
+    if not str(path):
+        raise ValueError("quarantine_path must not be empty")
+    for part in path.parent.parts:
+        if part.lower() in FORBIDDEN_QUARANTINE_SEGMENTS:
+            raise ValueError(
+                f"quarantine_path {path} lies inside forbidden training/eval split directory "
+                f"segment {part!r}"
+            )
 
 #: Row metadata naming how a row's duplicates are found. Absent: MinHash at
 #: ``config.dedupe_threshold`` (the module docstring). Set by the rewriter of a source whose
@@ -279,7 +371,8 @@ class DedupeReport:
     max_candidate_pairs: int = DEFAULT_MAX_CANDIDATE_PAIRS
     #: ``config.dedupe_keep_rule``. Reported only when it is not v5's, as the bound is.
     keep_rule: str = DEDUPE_KEEP_LEXICAL
-    #: ``config.dedupe_within_repo``. Reported only when enabled, so v5 manifests stay unchanged.
+    #: ``config.dedupe_within_repo``. Reported only when ``True`` (v6 default), leaving v5
+    #: manifests unchanged.
     dedupe_within_repo: bool = False
     #: Clusters (MinHash or exact-content) dropped whole because member units disagreed on gold
     #: labels for a shared ``(family_id, slot_name)``.
@@ -359,32 +452,6 @@ class DedupeReport:
         }
 
 
-class _UnionFind:
-    __slots__ = ("_parent",)
-
-    def __init__(self, keys: list[str]) -> None:
-        self._parent: dict[str, str | None] = dict.fromkeys(keys)
-
-    def find(self, x: str) -> str:
-        root = x
-        while (p := self._parent[root]) is not None:
-            root = p
-        while (p := self._parent[x]) is not None:
-            self._parent[x] = root
-            x = p
-        return root
-
-    def union(self, a: str, b: str) -> None:
-        ra, rb = self.find(a), self.find(b)
-        if ra == rb:
-            return
-        # Deterministic: the lexicographically smaller key always becomes the root, so a
-        # component's root (and the order clusters are reported in) does not depend on the
-        # order edges arrived in. Which member survives is the keep rule's, not the root's.
-        lo, hi = (ra, rb) if ra < rb else (rb, ra)
-        self._parent[hi] = lo
-
-
 def unit_split_ranks(
     rows: Sequence[DataRow], units: dict[str, ContentUnit], *, config: DataConfig
 ) -> dict[str, int]:
@@ -409,14 +476,6 @@ def unit_split_ranks(
             )
         ranks[key] = max(SPLITS.index(planned_split(m, config=config)) for m in members)
     return ranks
-
-
-def _keeper(members: list[str], ranks: dict[str, int] | None) -> str:
-    """The surviving key of ``members`` (sorted): the smallest (v5), or under the v6 rule the
-    most protected split's smallest."""
-    if ranks is None:
-        return members[0]
-    return min(members, key=lambda k: (-ranks[k], k))
 
 
 def unit_label_digests(
@@ -473,7 +532,7 @@ def serialize_unit_label_digests(
     unit_keys: Sequence[str],
     label_digests: dict[str, tuple[tuple[bytes, bytes], ...]],
 ) -> bytes:
-    """Serialize per-unit label digests for ``qd-prep dedupe``'s ``QDPDDIN2`` wire format:
+    """Serialize per-unit label digests for ``qd-prep dedupe``'s wire format:
     ``n_units x u32`` counts followed by each unit's ``(task_digest[32] | gold_digest[32])``."""
     per_unit = [label_digests.get(k, ()) for k in unit_keys]
     parts = [struct.pack(f"<{len(per_unit)}I", *(len(entries) for entries in per_unit))]
@@ -506,21 +565,255 @@ def _build_units(rows: tuple[DataRow, ...]) -> dict[str, ContentUnit]:
     return units
 
 
+@dataclass(frozen=True, slots=True)
+class _RustMinHashCluster:
+    kept: str | None
+    dropped: tuple[str, ...]
+    min_edge_jaccard: float
+
+
+@dataclass(frozen=True, slots=True)
+class _RustExactCluster:
+    digest: str
+    kept: str | None
+    minhash_owner: str | None
+    dropped: tuple[str, ...]
+    involved: tuple[str, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _RustDedupeOutcome:
+    truncated: bool
+    n_candidate_pairs: int
+    n_cross_repo_pairs: int
+    n_within_repo_pairs: int
+    clusters: tuple[_RustMinHashCluster, ...]
+    exact_clusters: tuple[_RustExactCluster, ...]
+
+
+def _encode_v4_request(
+    *,
+    units: dict[str, ContentUnit],
+    searched_keys: list[str],
+    exact_keys: list[str],
+    shingled: dict[str, frozenset[bytes]],
+    ranks: dict[str, int] | None,
+    label_digests: dict[str, tuple[tuple[bytes, bytes], ...]],
+    band_config: BandConfig,
+    config: DataConfig,
+    max_pairs: int,
+) -> bytes:
+    """Encode a ``QDPDDIN4`` request for ``qd-prep dedupe``."""
+    all_keys = searched_keys + exact_keys
+    key_bytes = [k.encode("utf-8", "surrogatepass") for k in all_keys]
+    repo_bytes = [units[k].repo_key.encode("utf-8", "surrogatepass") for k in all_keys]
+    rank_bytes = bytes(ranks[k] if ranks is not None else 0 for k in all_keys)
+    digest_bytes = b"".join(
+        hashlib.blake2b(units[k].text.encode("utf-8"), digest_size=16).digest()
+        for k in all_keys
+    )
+    hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
+    n_total = len(all_keys)
+    n_searched = len(searched_keys)
+    n_exact = len(exact_keys)
+    k_perm = len(hasher._a)
+
+    parts: list[bytes] = [
+        INPUT_MAGIC_V4,
+        struct.pack(
+            "<dIIIIBQQQ",
+            config.dedupe_threshold,
+            band_config.bands,
+            band_config.rows,
+            band_config.min_agreement_permille,
+            _KEEP_CODES[config.dedupe_keep_rule],
+            int(config.dedupe_within_repo),
+            max_pairs,
+            n_searched,
+            n_exact,
+        ),
+        struct.pack(f"<{n_total}I", *map(len, key_bytes)),
+        b"".join(key_bytes),
+        struct.pack(f"<{n_total}I", *map(len, repo_bytes)),
+        b"".join(repo_bytes),
+        rank_bytes,
+        digest_bytes,
+        serialize_unit_label_digests(all_keys, label_digests),
+        _MINHASH_MAGIC,
+        struct.pack("<II", k_perm, len(hasher._key)),
+        hasher._key,
+        struct.pack(f"<{k_perm}Q", *hasher._a),
+        struct.pack(f"<{k_perm}Q", *hasher._b),
+        struct.pack("<Q", n_searched),
+    ]
+    for k in searched_keys:
+        items = sorted(shingled[k])
+        parts.append(struct.pack(f"<I{len(items)}I", len(items), *map(len, items)))
+        parts.append(b"".join(items))
+    return b"".join(parts)
+
+
+def _decode_v4_reply(reply: bytes, all_keys: list[str]) -> _RustDedupeOutcome:
+    """Decode a ``QDPDDOK4`` reply from ``qd-prep dedupe``."""
+    try:
+        if len(reply) < 8 + 1 + 4 * 8 or reply[:8] != OUTPUT_MAGIC_V4:
+            raise DedupeEngineUnavailable(
+                f"qd-prep dedupe returned unexpected reply magic {reply[:8]!r}; "
+                f"expected {OUTPUT_MAGIC_V4!r}"
+            )
+        flag, n_cand, n_cross, n_within, n_clusters = struct.unpack_from("<BQQQQ", reply, 8)
+        if flag not in (0, 1):
+            raise DedupeEngineUnavailable(f"invalid truncated flag {flag} in qd-prep reply")
+        at = 8 + 1 + 4 * 8
+        clusters: list[_RustMinHashCluster] = []
+        for _ in range(n_clusters):
+            (has_kept,) = struct.unpack_from("<B", reply, at)
+            at += 1
+            if has_kept == 1:
+                (kept_idx,) = struct.unpack_from("<I", reply, at)
+                at += 4
+                kept_key: str | None = all_keys[kept_idx]
+            elif has_kept == 0:
+                kept_key = None
+            else:
+                raise DedupeEngineUnavailable(f"invalid has_kept flag {has_kept}")
+            (n_dropped,) = struct.unpack_from("<I", reply, at)
+            at += 4
+            dropped_idx = struct.unpack_from(f"<{n_dropped}I", reply, at)
+            at += 4 * n_dropped
+            (min_j,) = struct.unpack_from("<d", reply, at)
+            at += 8
+            clusters.append(
+                _RustMinHashCluster(
+                    kept=kept_key,
+                    dropped=tuple(all_keys[i] for i in dropped_idx),
+                    min_edge_jaccard=min_j,
+                )
+            )
+        (n_exact,) = struct.unpack_from("<Q", reply, at)
+        at += 8
+        exact_clusters: list[_RustExactCluster] = []
+        for _ in range(n_exact):
+            digest_hex = reply[at : at + 16].hex()
+            at += 16
+            (has_kept,) = struct.unpack_from("<B", reply, at)
+            at += 1
+            if has_kept == 1:
+                (kept_idx,) = struct.unpack_from("<I", reply, at)
+                at += 4
+                exact_kept: str | None = all_keys[kept_idx]
+            elif has_kept == 0:
+                exact_kept = None
+            else:
+                raise DedupeEngineUnavailable(f"invalid exact has_kept flag {has_kept}")
+            (has_owner,) = struct.unpack_from("<B", reply, at)
+            at += 1
+            if has_owner == 1:
+                (owner_idx,) = struct.unpack_from("<I", reply, at)
+                at += 4
+                minhash_owner: str | None = all_keys[owner_idx]
+            elif has_owner == 0:
+                minhash_owner = None
+            else:
+                raise DedupeEngineUnavailable(f"invalid has_minhash_owner flag {has_owner}")
+            (n_dropped,) = struct.unpack_from("<I", reply, at)
+            at += 4
+            dropped_idx = struct.unpack_from(f"<{n_dropped}I", reply, at)
+            at += 4 * n_dropped
+            (n_involved,) = struct.unpack_from("<I", reply, at)
+            at += 4
+            involved_idx = struct.unpack_from(f"<{n_involved}I", reply, at)
+            at += 4 * n_involved
+            exact_clusters.append(
+                _RustExactCluster(
+                    digest=digest_hex,
+                    kept=exact_kept,
+                    minhash_owner=minhash_owner,
+                    dropped=tuple(all_keys[i] for i in dropped_idx),
+                    involved=tuple(all_keys[i] for i in involved_idx),
+                )
+            )
+        if at != len(reply):
+            raise DedupeEngineUnavailable(
+                f"qd-prep dedupe reply has {len(reply) - at} trailing byte(s)"
+            )
+        return _RustDedupeOutcome(
+            truncated=flag == 1,
+            n_candidate_pairs=n_cand,
+            n_cross_repo_pairs=n_cross,
+            n_within_repo_pairs=n_within,
+            clusters=tuple(clusters),
+            exact_clusters=tuple(exact_clusters),
+        )
+    except (struct.error, IndexError) as exc:
+        raise DedupeEngineUnavailable(f"malformed qd-prep dedupe reply: {exc}") from exc
+
+
+def _invoke_qd_prep_dedupe(
+    request_bytes: bytes,
+    all_keys: list[str],
+    *,
+    binary: Path | None = None,
+    quarantine_path: Path | None = None,
+) -> _RustDedupeOutcome:
+    """Invoke the canonical Rust ``qd-prep dedupe`` engine and fail closed on any error."""
+    exe = prep_binary(binary)
+    with tempfile.TemporaryDirectory(prefix="qd-dedupe-") as tmp_dir:
+        tmp = Path(tmp_dir)
+        req_path = tmp / "request.bin"
+        out_path = tmp / "reply.bin"
+        req_path.write_bytes(request_bytes)
+        cmd = [str(exe), "dedupe", "--input", str(req_path), "--output", str(out_path)]
+        if quarantine_path is not None:
+            cmd.extend(["--quarantine", str(quarantine_path)])
+        try:
+            done = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=_DEFAULT_TIMEOUT_S,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise DedupeEngineUnavailable(f"failed to execute {exe}: {exc}") from exc
+        if done.returncode != 0:
+            err = done.stderr.strip() or f"exit status {done.returncode}"
+            if "exact-content unit " in err and "already decided" in err:
+                raise ValueError(err)
+            if "quarantine path " in err:
+                raise ValueError(err)
+            raise DedupeEngineUnavailable(
+                f"qd-prep dedupe exited with code {done.returncode}: {err}"
+            )
+        if not out_path.is_file():
+            raise DedupeEngineUnavailable("qd-prep dedupe exited 0 without writing an output file")
+        reply = out_path.read_bytes()
+    return _decode_v4_reply(reply, all_keys)
+
+
 def dedupe(
     rows: list[DataRow] | tuple[DataRow, ...],
     *,
     config: DataConfig,
     max_candidate_pairs: int | None = None,
+    binary: Path | None = None,
+    quarantine_path: Path | None = None,
 ) -> DedupeReport:
-    """MinHash-LSH near-duplicate removal at ``config.dedupe_threshold``.
+    """MinHash-LSH near-duplicate removal at ``config.dedupe_threshold``, delegated exclusively
+    to the canonical Rust ``qd-prep dedupe`` engine (fails closed if ``qd-prep`` is unavailable).
 
     Takes **all** rows -- pool and held-out together -- and returns the survivors.
     There is deliberately no split argument: see the module docstring. The candidate
     bound is ``config.max_candidate_pairs`` unless ``max_candidate_pairs`` names one.
+    When ``quarantine_path`` is provided (strictly outside training/eval split directories),
+    every dropped gold-label conflict group is emitted as structured JSONL to that path.
     """
     bound = config.max_candidate_pairs if max_candidate_pairs is None else max_candidate_pairs
     if bound < 1:
         raise ValueError(f"max_candidate_pairs must be >= 1, got {bound}")
+    if quarantine_path is not None:
+        quarantine_path = Path(quarantine_path)
+        validate_quarantine_path(quarantine_path)
     rows = tuple(rows)
     ids = [r.row_id for r in rows]
     if len(set(ids)) != len(ids):
@@ -533,6 +826,9 @@ def dedupe(
     band_config = band_config_for(config)
 
     if not rows:
+        if quarantine_path is not None:
+            quarantine_path.parent.mkdir(parents=True, exist_ok=True)
+            quarantine_path.write_bytes(b"")
         return DedupeReport(
             kept=(), clusters=(), n_input_rows=0, n_input_units=0, n_dropped_rows=0,
             n_dropped_units=0, n_cross_repo_pairs=0, n_within_repo_pairs=0,
@@ -559,9 +855,11 @@ def dedupe(
             )
         if unit_policies == {EXACT_CONTENT}:
             exact_keys.add(key)
-    # The MinHash path, over the units the ruling did not scope out. With no scoped unit this
-    # is every unit, and everything below reads exactly as it did before the ruling.
-    searched = {k: u for k, u in units.items() if k not in exact_keys}
+
+    searched_keys = sorted(k for k in units if k not in exact_keys)
+    exact_unit_keys = sorted(exact_keys)
+    all_keys = searched_keys + exact_unit_keys
+
     ranks = (
         unit_split_ranks(rows, units, config=config)
         if config.dedupe_keep_rule == DEDUPE_KEEP_SPLIT_PRIORITY
@@ -569,12 +867,10 @@ def dedupe(
     )
     label_digests = unit_label_digests(rows, units)
 
-    hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
     shingled: dict[str, frozenset[bytes]] = {}
-    signatures: dict[str, tuple[int, ...]] = {}
     n_truncated = 0
-    for key, unit in sorted(searched.items()):
-        sh = shingle(unit.text, k=config.shingle_size)
+    for key in searched_keys:
+        sh = shingle(units[key].text, k=config.shingle_size)
         if not sh.shingles:
             # DataRow.__post_init__ refuses empty dedupe_text, so this is unreachable
             # for a validly constructed row. Refuse loudly rather than skip silently.
@@ -584,30 +880,24 @@ def dedupe(
             )
         n_truncated += int(sh.truncated)
         shingled[key] = sh.shingles
-        signatures[key] = hasher.signature(sh.shingles)
 
-    cands, truncated = candidate_pairs(signatures, config=band_config, max_pairs=bound)
-
-    uf = _UnionFind(sorted(searched))
-    edge_j: dict[tuple[str, str], float] = {}
-    n_cross = 0
-    n_within = 0
-    for a, b in sorted(cands):
-        j = exact_jaccard(shingled[a], shingled[b])
-        if j < config.dedupe_threshold:
-            continue
-        if units[a].repo_key == units[b].repo_key:
-            n_within += 1
-            if not config.dedupe_within_repo:
-                continue
-        else:
-            n_cross += 1
-        edge_j[(a, b)] = j
-        uf.union(a, b)
-
-    components: dict[str, list[str]] = {}
-    for key in sorted(searched):
-        components.setdefault(uf.find(key), []).append(key)
+    req_bytes = _encode_v4_request(
+        units=units,
+        searched_keys=searched_keys,
+        exact_keys=exact_unit_keys,
+        shingled=shingled,
+        ranks=ranks,
+        label_digests=label_digests,
+        band_config=band_config,
+        config=config,
+        max_pairs=bound,
+    )
+    outcome = _invoke_qd_prep_dedupe(
+        req_bytes,
+        all_keys,
+        binary=binary,
+        quarantine_path=quarantine_path,
+    )
 
     clusters: list[DuplicateCluster] = []
     dropped_units: set[str] = set()
@@ -615,49 +905,56 @@ def dedupe(
     conflicting_clusters = 0
     conflicting_units: set[str] = set()
     conflicting_rows: set[str] = set()
-    for members in (sorted(v) for _, v in sorted(components.items())):
-        if len(members) < 2:
-            continue
-        if has_gold_conflict(members, label_digests):
-            keep: str | None = None
-            drop = tuple(members)
+
+    for rc in outcome.clusters:
+        members = (
+            rc.dropped
+            if rc.kept is None
+            else tuple(sorted((*rc.dropped, rc.kept)))
+        )
+        rows_dropped = [rid for k in rc.dropped for rid in units[k].row_ids]
+        if rc.kept is None:
             conflicting_clusters += 1
-            conflicting_units.update(drop)
-            conflicting_rows.update(rid for k in drop for rid in units[k].row_ids)
-        else:
-            keep = _keeper(members, ranks)
-            drop = tuple(k for k in members if k != keep)
-        member_set = set(members)
-        edges = [j for (a, b), j in edge_j.items() if a in member_set and b in member_set]
-        rows_dropped = [rid for k in drop for rid in units[k].row_ids]
+            conflicting_units.update(rc.dropped)
+            conflicting_rows.update(rows_dropped)
         clusters.append(
             DuplicateCluster(
-                kept_unit_key=keep,
-                dropped_unit_keys=drop,
+                kept_unit_key=rc.kept,
+                dropped_unit_keys=rc.dropped,
                 repo_keys=tuple(sorted({units[k].repo_key for k in members})),
-                min_edge_jaccard=min(edges) if edges else 0.0,
+                min_edge_jaccard=rc.min_edge_jaccard,
                 n_rows_dropped=len(rows_dropped),
             )
         )
-        dropped_units.update(drop)
+        dropped_units.update(rc.dropped)
         dropped_rows.update(rows_dropped)
 
     # The MinHash path's own counts, before the exact path adds to the sets: its detail below
     # states what MinHash did, and the scope note states the rest.
     n_minhash_dropped_rows, n_minhash_dropped_units = len(dropped_rows), len(dropped_units)
-    (
-        exact_clusters,
-        exact_units_dropped,
-        exact_rows_dropped,
-        exact_conflicting_clusters,
-        exact_conflicting_units,
-        exact_conflicting_rows,
-    ) = _exact_content_clusters(units, exact_keys, ranks, label_digests)
-    dropped_units.update(exact_units_dropped)
-    dropped_rows.update(exact_rows_dropped)
-    conflicting_clusters += exact_conflicting_clusters
-    conflicting_units.update(exact_conflicting_units)
-    conflicting_rows.update(exact_conflicting_rows)
+
+    exact_clusters: list[ExactContentCluster] = []
+    exact_rows_dropped: set[str] = set()
+    for ec in outcome.exact_clusters:
+        rows_dropped = [rid for k in ec.dropped for rid in units[k].row_ids]
+        if ec.kept is None and ec.minhash_owner is None:
+            conflicting_clusters += 1
+            conflicting_units.update(ec.dropped)
+            conflicting_rows.update(rows_dropped)
+        exact_clusters.append(
+            ExactContentCluster(
+                digest=ec.digest,
+                kept_unit_key=ec.kept,
+                minhash_unit_key=ec.minhash_owner,
+                dropped_unit_keys=ec.dropped,
+                repo_keys=tuple(sorted({units[k].repo_key for k in ec.involved})),
+                n_rows_dropped=len(rows_dropped),
+            )
+        )
+        dropped_units.update(ec.dropped)
+        dropped_rows.update(rows_dropped)
+        exact_rows_dropped.update(rows_dropped)
+
     exact_by_family = tuple(
         sorted(Counter(r.family_id for r in rows if policies[r.row_id] == EXACT_CONTENT).items())
     )
@@ -682,7 +979,7 @@ def dedupe(
 
     kept = tuple(r for r in rows if r.row_id not in dropped_rows)
 
-    if truncated:
+    if outcome.truncated:
         status: TriState = NotRun(
             reason=(
                 f"candidate-pair search hit its bound of {bound}; the pair "
@@ -691,33 +988,27 @@ def dedupe(
             )
         )
     else:
-        # Coverage is carried in the **pair** dimension, not the unit dimension.
-        # Every unit was signed and banded, so "n units of n units" is true and is
-        # also the wrong number: what a reader of a dedupe report wants to know is
-        # how many of the pairs that could be duplicates were actually compared.
-        # Banded LSH proposed `len(cands)` of `n_possible` and exact Jaccard
-        # confirmed exactly those, so `is_complete_coverage` is False unless the
-        # banding happened to propose everything -- which is the honest reading.
-        n_units = len(searched)
+        n_units = len(searched_keys)
         n_possible = n_units * (n_units - 1) // 2
         recall = band_config.recall_at_threshold
         within_action = "merged" if config.dedupe_within_repo else "kept"
         status = Ran(
             passed=True,
             value=len(dropped_rows),
-            n=min(len(cands), n_possible),
+            n=min(outcome.n_candidate_pairs, n_possible),
             n_total=n_possible,
             detail=(
                 f"{n_minhash_dropped_rows} of {len(rows)} rows dropped across "
                 f"{n_minhash_dropped_units} content units at Jaccard >= "
-                f"{config.dedupe_threshold}; {n_cross} confirmed pairs crossed a repo "
-                f"boundary and would have survived a repo-level split alone; "
-                f"{n_within} confirmed pairs were within one repo and were {within_action}. "
+                f"{config.dedupe_threshold}; {outcome.n_cross_repo_pairs} confirmed pairs "
+                f"crossed a repo boundary and would have survived a repo-level split alone; "
+                f"{outcome.n_within_repo_pairs} confirmed pairs were within one repo and were "
+                f"{within_action}. "
                 f"LSH is a probabilistic candidate generator, not an exhaustive "
                 f"search: banding b={band_config.bands}, r={band_config.rows} proposes "
                 f"a pair at J={config.dedupe_threshold} with probability "
-                f"{recall:.4f}, so {len(cands)} of {n_possible} possible unit pairs "
-                f"were compared exactly and the confirmed-pair counts are a lower "
+                f"{recall:.4f}, so {outcome.n_candidate_pairs} of {n_possible} possible unit "
+                f"pairs were compared exactly and the confirmed-pair counts are a lower "
                 f"bound, not a complete enumeration"
                 + scope_note
             ),
@@ -730,12 +1021,12 @@ def dedupe(
         n_input_units=len(units),
         n_dropped_rows=len(dropped_rows),
         n_dropped_units=len(dropped_units),
-        n_cross_repo_pairs=n_cross,
-        n_within_repo_pairs=n_within,
+        n_cross_repo_pairs=outcome.n_cross_repo_pairs,
+        n_within_repo_pairs=outcome.n_within_repo_pairs,
         n_truncated_for_shingling=n_truncated,
         band_config=band_config,
         threshold=config.dedupe_threshold,
-        n_candidate_pairs=len(cands),
+        n_candidate_pairs=outcome.n_candidate_pairs,
         status=status,
         dropped_row_ids=frozenset(dropped_rows),
         max_candidate_pairs=bound,
@@ -746,86 +1037,4 @@ def dedupe(
         n_conflicting_gold_clusters=conflicting_clusters,
         n_conflicting_gold_dropped_units=len(conflicting_units),
         n_conflicting_gold_dropped_rows=len(conflicting_rows),
-    )
-
-
-def _exact_content_clusters(
-    units: dict[str, ContentUnit],
-    exact_keys: set[str],
-    ranks: dict[str, int] | None,
-    label_digests: dict[str, tuple[tuple[bytes, bytes], ...]],
-) -> tuple[list[ExactContentCluster], set[str], set[str], int, set[str], set[str]]:
-    """The exact-content path: scoped units grouped by the digest of their text alone.
-
-    In each group the keep rule's unit survives (as in the MinHash path, so the survivor does
-    not depend on input order) -- unless a searched unit has the same text, in which case every
-    scoped unit of the group is dropped in its favour: the MinHash path stays the one owner of
-    a text it searched. Under the v6 rule (``ranks``) that owner is the most protected searched
-    unit of the text, and a scoped unit that outranks it is refused: keeping it would mean
-    dropping a unit the MinHash path already decided, after the fact.
-
-    Whenever any shared ``(family_id, slot_name)`` disagrees on gold labels across the group
-    (including any searched unit with the same text), the entire group is dropped with no
-    survivor.
-    """
-    by_digest: dict[str, list[str]] = {}
-    for key in sorted(exact_keys):
-        by_digest.setdefault(text_digest(units[key].text), []).append(key)
-    searched_by_digest: dict[str, list[str]] = {}
-    for key in sorted(units):
-        if key not in exact_keys:
-            searched_by_digest.setdefault(text_digest(units[key].text), []).append(key)
-    searched_owner = {d: _keeper(keys, ranks) for d, keys in searched_by_digest.items()}
-    clusters: list[ExactContentCluster] = []
-    dropped_units: set[str] = set()
-    dropped_rows: set[str] = set()
-    conflicting_clusters = 0
-    conflicting_units: set[str] = set()
-    conflicting_rows: set[str] = set()
-    for digest, members in sorted(by_digest.items()):
-        owner = searched_owner.get(digest)
-        if owner is None and len(members) < 2:
-            continue
-        involved = [*members, *([owner] if owner is not None else [])]
-        if has_gold_conflict(involved, label_digests):
-            keep: str | None = None
-            minhash_owner: str | None = None
-            drop = tuple(sorted(involved))
-            conflicting_clusters += 1
-            conflicting_units.update(drop)
-            conflicting_rows.update(rid for k in drop for rid in units[k].row_ids)
-        else:
-            if owner is not None and ranks is not None:
-                outranking = [m for m in members if ranks[m] > ranks[owner]]
-                if outranking:
-                    raise ValueError(
-                        f"exact-content unit {outranking[0]!r} (split rank {ranks[outranking[0]]}) "
-                        f"has the text of searched unit {owner!r} (split rank {ranks[owner]}): the "
-                        "v6 keep rule would keep the scoped unit and drop a unit the MinHash path "
-                        "already decided, which this dedupe does not do; refused rather than "
-                        "dropping the more protected copy"
-                    )
-            keep = None if owner is not None else _keeper(members, ranks)
-            minhash_owner = owner
-            drop = tuple(members) if owner is not None else tuple(m for m in members if m != keep)
-        rows_dropped = [rid for k in drop for rid in units[k].row_ids]
-        clusters.append(
-            ExactContentCluster(
-                digest=digest,
-                kept_unit_key=keep,
-                minhash_unit_key=minhash_owner,
-                dropped_unit_keys=drop,
-                repo_keys=tuple(sorted({units[k].repo_key for k in involved})),
-                n_rows_dropped=len(rows_dropped),
-            )
-        )
-        dropped_units.update(drop)
-        dropped_rows.update(rows_dropped)
-    return (
-        clusters,
-        dropped_units,
-        dropped_rows,
-        conflicting_clusters,
-        conflicting_units,
-        conflicting_rows,
     )

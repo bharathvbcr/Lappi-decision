@@ -795,6 +795,9 @@ pub struct Inputs {
     pub pool: String,
     /// CodeSearchNet's licence cache (`csn_licences.py`), pinned in the config.
     pub licence_cache: Option<PathBuf>,
+    /// Optional explicit quarantine JSONL path for `--pool injections` (strictly outside
+    /// `out_dir` and outside any training/evaluation split directory).
+    pub quarantine_out: Option<PathBuf>,
 }
 
 /// The pools and outputs `qd-prep convert --pool` names.
@@ -843,7 +846,15 @@ pub fn run(inputs: &Inputs, out_dir: &Path, threads: usize) -> Result<String, St
             return crate::convert_code::swe_rebench_filter(&cfg, &views, digests, out_dir);
         }
         "swe-rebench" => crate::convert_code::build_swe_rebench(&cfg, &views, digests, threads)?,
-        "injections" => return crate::convert_inject::run(&cfg, &views, digests, out_dir),
+        "injections" => {
+            return crate::convert_inject::run_with_quarantine(
+                &cfg,
+                &views,
+                digests,
+                out_dir,
+                inputs.quarantine_out.as_deref(),
+            );
+        }
         other => return Err(format!("--pool {other:?} is not one of {POOLS:?}")),
     };
     write_pool(out_dir, built, &views)

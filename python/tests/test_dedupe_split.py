@@ -10,6 +10,7 @@ over unrelated strings proves only that unrelated strings are not duplicates.
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import pytest
 from data_fixtures import (
@@ -709,4 +710,173 @@ def test_exact_content_conflicting_gold_drops_all_members() -> None:
     assert report.n_conflicting_gold_clusters == 2
     assert report.n_conflicting_gold_dropped_units == 4
     assert report.n_conflicting_gold_dropped_rows == 4
+
+
+def test_within_repo_minhash_dedupe_merges_and_drops_conflicts_in_v6_only() -> None:
+    """Under v6 (``dedupe_within_repo=True``), near-duplicates inside one repo are clustered
+    (agreeing keeps one; conflicting drops both). Under v5 (``dedupe_within_repo=False``),
+    within-repo pairs are counted and left unmerged."""
+    agree_text = code_body("within_agree", lines=40)
+    conflict_text = code_body("within_conflict", lines=40)
+    rows = [
+        dataclasses.replace(
+            _row_with_gold("a1", repo="org/same", text=agree_text, gold_value="yes"),
+            identity_key="org/same::a1.py",
+        ),
+        dataclasses.replace(
+            _row_with_gold("a2", repo="org/same", text=agree_text, gold_value="yes"),
+            identity_key="org/same::a2.py",
+        ),
+        dataclasses.replace(
+            _row_with_gold("c1", repo="org/same", text=conflict_text, gold_value="yes"),
+            identity_key="org/same::c1.py",
+        ),
+        dataclasses.replace(
+            _row_with_gold("c2", repo="org/same", text=conflict_text, gold_value="no"),
+            identity_key="org/same::c2.py",
+        ),
+    ]
+
+    v6 = dedupe(rows, config=_v6())
+    assert v6.dedupe_within_repo is True
+    assert v6.to_json()["dedupe_within_repo"] is True
+    assert v6.n_within_repo_pairs == 2
+    assert v6.n_cross_repo_pairs == 0
+    assert [r.row_id for r in v6.kept] == ["a1"]
+    assert v6.n_conflicting_gold_clusters == 1
+    assert v6.n_conflicting_gold_dropped_units == 2
+    assert v6.n_conflicting_gold_dropped_rows == 2
+
+    v5 = dedupe(rows, config=DataConfig.legacy_v5())
+    assert v5.dedupe_within_repo is False
+    assert "dedupe_within_repo" not in v5.to_json()
+    assert v5.n_within_repo_pairs == 2
+    assert len(v5.kept) == 4
+    assert v5.n_dropped_units == 0
+
+
+def test_exact_content_conflict_checks_all_searched_units_sharing_digest() -> None:
+    """When multiple searched units share a text digest with an EXACT_CONTENT unit and a
+    non-owner searched unit has a conflicting gold label, every unit sharing that digest
+    (all searched units and all exact-content units) must be dropped."""
+    from qd_data.dedupe import EXACT_CONTENT, NEAR_DUPLICATE_POLICY_KEY
+
+    # Disable within-repo MinHash merging so the two searched units in org/same are NOT merged
+    # by MinHash, isolating the multi-unit exact-digest conflict check in qd-prep.
+    config = dataclasses.replace(_v6(), dedupe_within_repo=False)
+    shared = code_body("multi_searched_owner_conflict", lines=30)
+    rows = [
+        dataclasses.replace(
+            _row_with_gold("s1", repo="org/same", text=shared, gold_value="yes"),
+            identity_key="org/same::a_owner.py",
+        ),
+        dataclasses.replace(
+            _row_with_gold("s2", repo="org/same", text=shared, gold_value="no"),
+            identity_key="org/same::z_non_owner.py",
+        ),
+        dataclasses.replace(
+            _row_with_gold(
+                "e1",
+                repo="org/exact",
+                text=shared,
+                gold_value="yes",
+                metadata={NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT},
+            ),
+            identity_key="org/exact::m_exact.py",
+        ),
+        _row_with_gold("ok", repo="org/ok", text=code_body("clean", lines=30), gold_value="yes"),
+    ]
+    report = dedupe(rows, config=config)
+    assert [r.row_id for r in report.kept] == ["ok"]
+    assert len(report.exact_content_clusters) == 1
+    ec = report.exact_content_clusters[0]
+    assert ec.kept_unit_key is None
+    assert ec.minhash_unit_key is None
+    assert len(ec.dropped_unit_keys) == 3
+    assert report.n_conflicting_gold_clusters == 1
+    assert report.n_conflicting_gold_dropped_units == 3
+    assert report.n_conflicting_gold_dropped_rows == 3
+
+
+def test_dedupe_fails_closed_when_qd_prep_is_missing_or_exits_nonzero(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Python dedupe never falls back to a local clustering loop: missing or failing qd-prep
+    must raise DedupeEngineUnavailable."""
+    from qd_data.dedupe import PREP_BIN_ENV, DedupeEngineUnavailable
+
+    rows = [
+        _row_with_gold("r1", repo="org/a", text=code_body("fc1", lines=20), gold_value="yes"),
+        _row_with_gold("r2", repo="org/b", text=code_body("fc2", lines=20), gold_value="yes"),
+    ]
+    missing = tmp_path / "does-not-exist-qd-prep"
+    with pytest.raises(DedupeEngineUnavailable, match="does not exist"):
+        dedupe(rows, config=_v6(), binary=missing)
+
+    monkeypatch.setenv(PREP_BIN_ENV, str(missing))
+    with pytest.raises(DedupeEngineUnavailable, match=PREP_BIN_ENV):
+        dedupe(rows, config=_v6())
+
+    failing = tmp_path / "fake-qd-prep"
+    failing.write_text("#!/bin/sh\necho 'boom' >&2\nexit 17\n", encoding="utf-8")
+    failing.chmod(0o755)
+    with pytest.raises(DedupeEngineUnavailable, match="exited with code 17"):
+        dedupe(rows, config=_v6(), binary=failing)
+
+
+def test_dedupe_quarantine_jsonl_and_split_dir_refusal(tmp_path: Path) -> None:
+    """Conflicting MinHash and exact-content groups are emitted to a separate quarantine JSONL
+    strictly outside training/evaluation split directories; split paths are refused."""
+    import json
+
+    from qd_data.dedupe import (
+        EXACT_CONTENT,
+        NEAR_DUPLICATE_POLICY_KEY,
+        QUARANTINE_SCHEMA,
+    )
+
+    t_mh = code_body("quarantine_mh", lines=30)
+    t_ex = code_body("quarantine_ex", lines=30)
+    rows = [
+        _row_with_gold("m1", repo="org/m1", text=t_mh, gold_value="yes"),
+        _row_with_gold("m2", repo="org/m2", text=t_mh, gold_value="no"),
+        _row_with_gold(
+            "e1",
+            repo="org/e1",
+            text=t_ex,
+            gold_value="yes",
+            metadata={NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT},
+        ),
+        _row_with_gold(
+            "e2",
+            repo="org/e2",
+            text=t_ex,
+            gold_value="no",
+            metadata={NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT},
+        ),
+        _row_with_gold("ok", repo="org/ok", text=code_body("survive", lines=30), gold_value="yes"),
+    ]
+
+    for bad_seg in ("train", "val", "heldout", "eval", "splits"):
+        bad_path = tmp_path / bad_seg / "conflicts.jsonl"
+        with pytest.raises(ValueError, match="forbidden training/eval split directory"):
+            dedupe(rows, config=_v6(), quarantine_path=bad_path)
+        assert not bad_path.exists()
+
+    quarantine_file = tmp_path / "quarantine" / "conflicts.jsonl"
+    report = dedupe(rows, config=_v6(), quarantine_path=quarantine_file)
+    assert [r.row_id for r in report.kept] == ["ok"]
+    assert quarantine_file.is_file()
+    records = [
+        json.loads(line)
+        for line in quarantine_file.read_text(encoding="utf-8").splitlines()
+        if line.strip()
+    ]
+    assert len(records) == 2
+    assert all(rec["schema"] == QUARANTINE_SCHEMA for rec in records)
+    assert all(rec["reason"] == "conflicting_gold_label" for rec in records)
+    stages = {rec["stage"] for rec in records}
+    assert stages == {"qd-prep.dedupe.minhash", "qd-prep.dedupe.exact_content"}
+    assert all(len(rec["members"]) == 2 for rec in records)
+
 

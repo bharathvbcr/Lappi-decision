@@ -163,9 +163,10 @@ class DataConfig:
     #: :meth:`legacy_v5` config hashes as v5's pinned manifests recorded it.
     dedupe_keep_rule: str = DEDUPE_KEEP_SPLIT_PRIORITY
     #: Merge confirmed within-repo near-duplicate MinHash pairs (in addition to cross-repo
-    #: pairs). On by default in v6 to remove within-repo boilerplate; ``False`` in
-    #: :meth:`legacy_v5` to preserve historical v5 deduplication and pinned v5 manifests.
-    #: In :meth:`fingerprint` only when enabled, so :meth:`legacy_v5` fingerprints unchanged.
+    #: pairs). On by default in v6 to remove within-repo boilerplate and detect within-repo gold
+    #: conflicts; ``False`` in :meth:`legacy_v5` to preserve historical v5 deduplication and
+    #: pinned v5 manifests. In :meth:`fingerprint` only when enabled, so :meth:`legacy_v5`
+    #: fingerprints unchanged.
     dedupe_within_repo: bool = True
     #: The LSH agreement prefilter, per mille of the banded signature; v6's by default, 0 is
     #: v5's (none). In :meth:`fingerprint` only when set: it can drop a confirmed pair whose

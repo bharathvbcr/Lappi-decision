@@ -147,8 +147,9 @@ enum Command {
     /// The decision pool's cap refresh between two surveys: every all-admitted stratum's cap
     /// becomes its new train availability, the rest are kept (`decisions::refresh_train_caps`).
     DecisionCaps(DecisionCapsIo),
-    /// Near-duplicate clusters and survivors, as qd_data.dedupe.dedupe's MinHash path finds them.
-    Dedupe(Io),
+    /// Near-duplicate clusters and survivors (MinHash + exact-content) with optional external
+    /// conflict quarantine JSONL output (`qd_prep::dedupe`).
+    Dedupe(DedupeIo),
     /// The human's own repositories under a code root, admitted and split by the v6 holdout
     /// rule; the manifest every own-repo family reads before it reads a commit.
     OwnRepos(OwnReposIo),
@@ -515,6 +516,25 @@ struct SynthIo {
     emit_heldout: bool,
 }
 
+/// `qd-prep dedupe`'s inputs.
+#[derive(clap::Args, Debug)]
+struct DedupeIo {
+    /// The request file (`QDPDDIN2`, `QDPDDIN3`, or `QDPDDIN4`).
+    #[arg(long)]
+    input: PathBuf,
+    /// Where to write the reply (`QDPDDOK2` or `QDPDDOK4`); refused if it exists.
+    #[arg(long)]
+    output: PathBuf,
+    /// Worker threads; default every core the host reports, at most 256. The result does not
+    /// depend on it.
+    #[arg(long)]
+    threads: Option<usize>,
+    /// Optional path to write structured JSONL records for every dropped gold-label conflict
+    /// group; must lie strictly outside training and evaluation split directories.
+    #[arg(long)]
+    quarantine: Option<PathBuf>,
+}
+
 /// `qd-prep convert`'s inputs.
 #[derive(clap::Args, Debug)]
 struct ConvertIo {
@@ -530,6 +550,10 @@ struct ConvertIo {
     /// CodeSearchNet's repository licence cache (`csn_licences.py`); `--pool csn` only.
     #[arg(long)]
     licence_cache: Option<PathBuf>,
+    /// Optional explicit quarantine JSONL path for `--pool injections` (strictly outside
+    /// `--out-dir` and training/evaluation split directories).
+    #[arg(long)]
+    quarantine_out: Option<PathBuf>,
     /// The directory to create; refused if it, or DIR.partial, exists.
     #[arg(long)]
     out_dir: PathBuf,
@@ -574,6 +598,7 @@ fn run_convert(io: &ConvertIo) -> Result<String, String> {
         view_record: io.view_record.clone(),
         pool: io.pool.clone(),
         licence_cache: io.licence_cache.clone(),
+        quarantine_out: io.quarantine_out.clone(),
     };
     qd_prep::convert::run(&inputs, &io.out_dir, threads)
 }
@@ -938,7 +963,16 @@ fn main() -> ExitCode {
         Command::Containment(io) => run_containment(io),
         Command::Decisions(io) => run_decisions(io),
         Command::DecisionCaps(io) => run_decision_caps(io),
-        Command::Dedupe(io) => run(io, dedupe::MAX_INPUT_BYTES, dedupe::run_dedupe),
+        Command::Dedupe(io) => {
+            let io_base = Io {
+                input: io.input.clone(),
+                output: io.output.clone(),
+                threads: io.threads,
+            };
+            run(&io_base, dedupe::MAX_INPUT_BYTES, |buf, threads| {
+                dedupe::run_dedupe_with_quarantine(buf, threads, io.quarantine.as_deref())
+            })
+        }
         Command::OwnRepos(io) => own_repos::run(&io.code_root, &io.out),
         Command::OwnSwift(io) => own_swift::run(&io.manifest, &io.out_dir),
         Command::NaturalBugs(io) => run_natural_bugs(io),

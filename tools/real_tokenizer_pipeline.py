@@ -2465,7 +2465,6 @@ def native_minhash(
     that signed and never banded is refused. ``python/tests/test_qd_prep_lsh_parity.py``
     holds the parity.
     """
-    import qd_data.dedupe as dedupe_module
     import qd_data.split as split_module
     from qd_data.minhash import (
         DEFAULT_MAX_DOC_BYTES,
@@ -2483,7 +2482,7 @@ def native_minhash(
             f"{PREP_BIN_ENV} is unset. MinHash signing runs in crates/qd-prep; the Python "
             f"MinHasher is the parity oracle, not a fallback. {_PREP_BUILD}"
         )
-    modules = (dedupe_module, split_module)
+    modules = (split_module,)
     for module in modules:
         if getattr(module, "MinHasher", None) is not MinHasher or (
             getattr(module, "shingle", None) is not shingle
@@ -4384,9 +4383,10 @@ def run(
         print(f"\n== stage 1b: pre-dedupe drops ==\n  {len(dropped_rows)} train row(s), "
               f"{len(drops.keys)} key(s), sha256 {drops.sha256}, by family "
               f"{dict(sorted(by_family.items()))}")
-    with native_minhash(deduped_rows, config=config):
-        report = dedupe(list(deduped_rows), config=config)
+    report = dedupe(list(deduped_rows), config=config)
+    with native_minhash(report.kept, config=config) as block:
         split_report = split(report, config=config)
+        block.split_only(split_report)
     if dedupe_report_out is not None:
         with dedupe_report_out.open("x", encoding="utf-8") as fh:
             json.dump(report.to_json(), fh, sort_keys=True)

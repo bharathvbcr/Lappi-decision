@@ -32,20 +32,12 @@ fn hex_bytes(hex: &str) -> Vec<u8> {
 
 /// The `QDPDDIN3` request for `case` over the fixture's units, as the Python test encodes it.
 fn request(fixture: &Value, case: &Value) -> Vec<u8> {
-    request_with_version(fixture, case, true)
-}
-
-fn request_with_version(fixture: &Value, case: &Value, v3: bool) -> Vec<u8> {
     let units = fixture["units"].as_array().expect("units");
     let family = &fixture["family"];
     let key = hex_bytes(family["key_hex"].as_str().expect("key_hex"));
     let (a, b) = (u64s(&family["a"]), u64s(&family["b"]));
     let field = |name: &str| case[name].as_u64().expect(name);
-    let mut out = if v3 {
-        dedupe::INPUT_MAGIC_V3.to_vec()
-    } else {
-        dedupe::INPUT_MAGIC.to_vec()
-    };
+    let mut out = dedupe::INPUT_MAGIC_V3.to_vec();
     out.extend_from_slice(
         &case["threshold"]
             .as_f64()
@@ -56,11 +48,11 @@ fn request_with_version(fixture: &Value, case: &Value, v3: bool) -> Vec<u8> {
     for name in ["bands", "rows", "min_agreement_permille", "keep_rule"] {
         out.extend_from_slice(&u32::try_from(field(name)).expect("u32").to_le_bytes());
     }
-    if v3 {
-        out.push(u8::from(
-            case["dedupe_within_repo"].as_bool().unwrap_or(false),
-        ));
-    }
+    out.push(u8::from(
+        case["dedupe_within_repo"]
+            .as_bool()
+            .expect("dedupe_within_repo"),
+    ));
     out.extend_from_slice(&field("max_pairs").to_le_bytes());
     out.extend_from_slice(&(units.len() as u64).to_le_bytes());
     for name in ["key", "repo"] {
@@ -239,30 +231,10 @@ fn malformed_requests_are_refused() {
             .unwrap_err()
             .contains("follow the last")
     );
-    // threshold at offset 8, bands 16, rows 20, permille 24, keep_rule 28, dedupe_within_repo 32.
+    // threshold at offset 8, bands 16, rows 20, permille 24, keep_rule 28.
     let mut nan = good.clone();
     nan[8..16].copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
     assert!(dedupe::parse(&nan).unwrap_err().contains("threshold"));
-    let mut bad_within = good.clone();
-    bad_within[32] = 2;
-    assert!(
-        dedupe::parse(&bad_within)
-            .unwrap_err()
-            .contains("dedupe_within_repo")
-    );
-    // Legacy QDPDDIN2 still parses with dedupe_within_repo=false and matches v5-lexical.
-    let v2_buf = request_with_version(&fixture, &fixture["cases"][0], false);
-    let v2_req = dedupe::parse(&v2_buf).expect("QDPDDIN2 parses");
-    assert!(!v2_req.dedupe_within_repo);
-    let v2_out = v2_req.run(2).expect("QDPDDIN2 runs");
-    assert_eq!(v2_out.n_within_repo_pairs, 1);
-    assert_eq!(
-        v2_out.clusters.len(),
-        fixture["cases"][0]["expect"]["clusters"]
-            .as_array()
-            .expect("clusters")
-            .len()
-    );
     let mut permille = good.clone();
     permille[24..28].copy_from_slice(&1001u32.to_le_bytes());
     assert!(
