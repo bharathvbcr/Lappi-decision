@@ -128,6 +128,12 @@ pub enum Refusal {
     /// or two hunks each hold part of it. "Which hunk is the defect in" then has no single answer,
     /// and a span end the diff does not carry is one `qd_train.mutate_adapter` cannot rebase.
     NeedleSplitAcrossHunks { operator: String, detail: String },
+    /// The file or mutated output matched a secret rule in `qd_runtime::code_screen`.
+    SecretLike,
+    /// The file or mutated output matched an email PII rule in `qd_runtime::code_screen`.
+    PiiEmail,
+    /// The file or mutated output matched a phone PII rule in `qd_runtime::code_screen`.
+    PiiPhone,
 }
 
 impl Refusal {
@@ -156,6 +162,9 @@ impl Refusal {
             Refusal::DiffRefused { .. } => "diff_refused",
             Refusal::NeedleNotInDiff { .. } => "needle_not_in_diff",
             Refusal::NeedleSplitAcrossHunks { .. } => "needle_split_across_hunks",
+            Refusal::SecretLike => "secret_like",
+            Refusal::PiiEmail => "pii_email",
+            Refusal::PiiPhone => "pii_phone",
         }
     }
 }
