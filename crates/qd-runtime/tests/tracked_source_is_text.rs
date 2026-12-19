@@ -50,6 +50,18 @@
 //!
 //! Every other tracked file must be NUL-free, as before.
 //!
+//! # The second root: the README's brand images (2026-12-19)
+//!
+//! Commit `040928e2` tracked the brand mark as PNGs under `assets/png/` (rendered by
+//! `assets/build_logo.py` from `assets/logo-mark.svg`; the README shows them), and this gate failed
+//! on main naming each one. The owner's merge campaign of 2026-12-19 settled it the same way as the
+//! fixtures: **pin, not skip**. `assets/png` is a second root, with its own extension list
+//! ([`ASSET_EXTENSIONS`]: `png` only) and its own manifest, `assets/png/SHA256SUMS`. The three
+//! conditions read the same with "fixture root" meaning either root: the directory is exactly
+//! `assets/png/<file>` (no subdirectory), the extension is one that root allows, and the pin is in
+//! a manifest under that same root. A fixture extension under `assets/png`, or a `.png` under
+//! `tests/fixtures`, still fails on its extension.
+//!
 //! # Why the rule is a pin and not a skip
 //!
 //! A skip — by extension, by directory, or by a `.gitattributes` `binary` line — would answer "is
@@ -155,6 +167,20 @@ const MAX_SCAN_BYTES: u64 = 8 * 1024 * 1024;
 /// The only extensions a binary fixture may have (condition 2 in the module docs).
 const FIXTURE_EXTENSIONS: [&str; 4] = ["npy", "npz", "safetensors", "u32"];
 
+/// The asset root: the README's brand images, `assets/png/<file>` (see the module docs).
+const ASSET_ROOT: &str = "assets/png";
+
+/// The only extensions a binary under [`ASSET_ROOT`] may have.
+const ASSET_EXTENSIONS: [&str; 1] = ["png"];
+
+/// The extensions a binary under `root` may have (condition 2).
+fn allowed_extensions(root: Option<&Path>) -> &'static [&'static str] {
+    match root {
+        Some(r) if r == Path::new(ASSET_ROOT) => &ASSET_EXTENSIONS,
+        _ => &FIXTURE_EXTENSIONS,
+    }
+}
+
 /// The coreutils manifest's file name.
 const SHA256SUMS: &str = "SHA256SUMS";
 
@@ -216,7 +242,8 @@ fn is_sha256_hex(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-/// `crates/<crate>/tests/fixtures` when `rel` lies beneath one (condition 1), else `None`.
+/// `crates/<crate>/tests/fixtures` when `rel` lies beneath one, or [`ASSET_ROOT`] when `rel` is a file
+/// directly in it (condition 1), else `None`.
 ///
 /// Only plain components count: a path with `.`, `..` or a root is never under a fixture root.
 fn fixture_root(rel: &Path) -> Option<PathBuf> {
@@ -233,6 +260,7 @@ fn fixture_root(rel: &Path) -> Option<PathBuf> {
         {
             Some([crates, krate, tests, fixtures].iter().collect())
         }
+        [assets, png, _] if *assets == "assets" && *png == "png" => Some(PathBuf::from(ASSET_ROOT)),
         _ => None,
     }
 }
@@ -391,16 +419,22 @@ enum Failed {
 impl std::fmt::Display for Failed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Failed::Directory => write!(f, "not under crates/<crate>/tests/fixtures/"),
-            Failed::Extension(None) => {
+            Failed::Directory => {
                 write!(
                     f,
-                    "has no extension; a fixture's is one of {FIXTURE_EXTENSIONS:?}"
+                    "not under crates/<crate>/tests/fixtures/ or {ASSET_ROOT}/"
                 )
             }
-            Failed::Extension(Some(ext)) => {
-                write!(f, "extension `.{ext}` is not one of {FIXTURE_EXTENSIONS:?}")
-            }
+            Failed::Extension(None) => write!(
+                f,
+                "has no extension; a fixture's is one of {FIXTURE_EXTENSIONS:?}, an asset's one of \
+                 {ASSET_EXTENSIONS:?}"
+            ),
+            Failed::Extension(Some(ext)) => write!(
+                f,
+                "extension `.{ext}` is not one its root allows (fixtures: {FIXTURE_EXTENSIONS:?}; \
+                 {ASSET_ROOT}: {ASSET_EXTENSIONS:?})"
+            ),
             Failed::Unpinned { elsewhere } if elsewhere.is_empty() => {
                 write!(f, "no manifest under its fixture root records its sha256")
             }
@@ -430,7 +464,7 @@ fn classify_binary(rel: &Path, sha256: &str, pins: &PinIndex) -> Result<PathBuf,
     let ext = rel.extension().map(|e| e.to_string_lossy().into_owned());
     if !ext
         .as_deref()
-        .is_some_and(|e| FIXTURE_EXTENSIONS.contains(&e))
+        .is_some_and(|e| allowed_extensions(root.as_deref()).contains(&e))
     {
         failed.push(Failed::Extension(ext));
     }
@@ -966,6 +1000,53 @@ fn the_fixture_root_is_exactly_crates_crate_tests_fixtures() {
         "/crates/qd-train/tests/fixtures/a.npy",
         "Crates/qd-train/tests/fixtures/a.npy",
         "crates/qd-train/Tests/fixtures/a.npy",
+    ] {
+        assert_eq!(fixture_root(Path::new(rel)), None, "{rel}");
+    }
+}
+
+#[test]
+fn a_pinned_png_directly_under_assets_png_is_allowed_and_nowhere_else() {
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+    let pins = index(&[(
+        "assets/png/SHA256SUMS",
+        sums_line(PNG, "logo.png").as_bytes(),
+    )]);
+    let digest = sha256_hex(PNG);
+    assert_eq!(
+        classify_binary(Path::new("assets/png/logo.png"), &digest, &pins),
+        Ok(PathBuf::from("assets/png/SHA256SUMS"))
+    );
+    // Unpinned: fails on the pin only.
+    let empty = index(&[]);
+    assert_eq!(
+        classify_binary(Path::new("assets/png/logo.png"), &digest, &empty),
+        Err(vec![Failed::Unpinned { elsewhere: vec![] }])
+    );
+    // A fixture extension under the asset root fails on its extension.
+    let npy_pins = index(&[("assets/png/SHA256SUMS", sums_line(PNG, "a.npy").as_bytes())]);
+    assert_eq!(
+        classify_binary(Path::new("assets/png/a.npy"), &digest, &npy_pins),
+        Err(vec![Failed::Extension(Some("npy".into()))])
+    );
+    // A png under a fixture root fails on its extension.
+    let fx = index(&[(
+        "crates/qd-train/tests/fixtures/SHA256SUMS",
+        sums_line(PNG, "a.png").as_bytes(),
+    )]);
+    assert_eq!(
+        classify_binary(
+            Path::new("crates/qd-train/tests/fixtures/a.png"),
+            &digest,
+            &fx
+        ),
+        Err(vec![Failed::Extension(Some("png".into()))])
+    );
+    // Only files directly in assets/png: not a subdirectory, not assets/ itself.
+    for rel in [
+        "assets/png/x/logo.png",
+        "assets/logo.png",
+        "Assets/png/logo.png",
     ] {
         assert_eq!(fixture_root(Path::new(rel)), None, "{rel}");
     }
