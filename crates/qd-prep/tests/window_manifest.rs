@@ -171,6 +171,7 @@ fn write_shards_pinned(
         corpus_rev: pins.corpus_rev.clone(),
         exclusions_sha256: pins.exclusions_sha256.clone(),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
+        model_architecture: "hybrid_gdn".to_owned(),
         out,
     })
 }
@@ -498,6 +499,7 @@ fn a_write_binding_some_rows_by_content_and_others_by_id_is_refused() {
         window: Some(pre.window.clone()),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         buckets: None,
+        model_architecture: "hybrid_gdn".to_owned(),
     };
     let config = DataConfig::default();
     let out = dir.join("shards");
@@ -576,6 +578,7 @@ fn qd_prep_shards_requires_corpus_rev_exclusions_sha256_and_qd_data() {
         ("--corpus-rev", "rev"),
         ("--exclusions-sha256", "ab"),
         ("--qd-data", "q"),
+        ("--model-architecture", "hybrid_gdn"),
     ];
     for (omit, _) in pins {
         let mut args = base.clone();
