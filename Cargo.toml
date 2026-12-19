@@ -12,8 +12,9 @@ exclude = [".claude", "build"]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/bharath/qwen-decision"
+repository = "https://github.com/bharathvbcr/Lappi-decision"
 rust-version = "1.100"
+publish = false
 
 # Grammar versions are pinned to the set `devmap-extract` already links
 # (DevCouncil/rust/Cargo.toml:105-121), so a function this repo mutates parses
