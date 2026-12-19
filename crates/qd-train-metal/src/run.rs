@@ -89,6 +89,7 @@ pub struct RunSummary {
     pub optimizer_steps: u64,
     pub export: Option<ExportSummary>,
     pub masters: Option<ExportSummary>,
+    pub preflight_attestation_sha256: String,
 }
 
 /// The arm's quick reason. Every row this binary writes is quick (rule 8).
@@ -128,7 +129,10 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
              must use the pinned ojas commit in upstream.lock.json",
         );
     }
-    // The ojas pin first: a run at an unlocked ojas writes nothing unless --unpinned-ojas.
+    // Preflight attestation first: refuse any unattested, tampered, or unpinned run before
+    // opening shards, snapshots, or the GPU.
+    let attestation = crate::attestation::verify_for_metal(a).map_err(RunError::Refused)?;
+    // The ojas pin: a run at an unlocked ojas writes nothing unless --unpinned-ojas.
     let pin = pin::check_ojas(
         Path::new(pin::LOCK_PATH),
         Path::new(pin::OJAS_DIR),
@@ -665,5 +669,6 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         optimizer_steps: result.optimizer_steps,
         export: scored,
         masters,
+        preflight_attestation_sha256: attestation.attestation_sha256,
     })
 }

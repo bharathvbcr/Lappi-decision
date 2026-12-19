@@ -29,11 +29,12 @@ fn main() -> ExitCode {
                 _ => "no export (LoRA)".to_owned(),
             };
             println!(
-                "qd-train-metal: {} after {} optimizer steps; row {} in {}; {export}",
+                "qd-train-metal: {} after {} optimizer steps; row {} in {}; {export}; attestation {}",
                 s.termination.as_str(),
                 s.optimizer_steps,
                 s.row_id,
                 parsed.ledger.display(),
+                s.preflight_attestation_sha256,
             );
             ExitCode::SUCCESS
         }
@@ -47,9 +48,16 @@ fn main() -> ExitCode {
 #[cfg(not(target_os = "macos"))]
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if let Err(e) = qd_train_metal::args::parse(&args) {
+    let parsed = match qd_train_metal::args::parse(&args) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("qd-train-metal: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    if let Err(e) = qd_train_metal::attestation::verify_for_metal(&parsed) {
         eprintln!("qd-train-metal: {e}");
-        return ExitCode::from(2);
+        return ExitCode::from(1);
     }
     eprintln!(
         "qd-train-metal: refused: the step runs on tessl's Metal kernels, which build only on macOS"

@@ -24,6 +24,7 @@
 //! own Metal-against-CPU tests (ojas `ojas-qwen35/tests/gpu_tape_provider.rs`) cover the step.
 
 pub mod args;
+pub mod attestation;
 /// The base's dtype-map digest, owned by qd-train (moved there so qd-train-cuda shares it).
 pub use qd_train::dtype_map;
 pub mod pin;

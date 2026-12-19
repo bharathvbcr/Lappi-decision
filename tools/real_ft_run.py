@@ -204,6 +204,7 @@ from qd_train.artifacts import (
     ShardContractViolation,
     ShardHeader,
 )
+from qd_train.attestation import PreflightAttestationRefusal, verify_preflight_attestation
 from qd_train.calibration_fit import ece_gate, letters_key
 from qd_train.data_access import PreflightRefusal, run_training_preflight
 from qd_train.eval_harness import (
@@ -11582,6 +11583,13 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--preflight-attestation", type=Path, default=None,
+        help=(
+            "path to the preflight attestation JSON emitted by qd-train-launch "
+            "(or set QD_PREFLIGHT_ATTESTATION)"
+        ),
+    )
+    parser.add_argument(
         "--preflight-target", action="append", default=[], metavar="NAME=FILE",
         help=(
             "benchmark target passed to qd-train-data --target NAME=FILE before training "
@@ -12452,6 +12460,11 @@ def main(argv: list[str] | None = None) -> int:
     elif args.max_pairs is None:
         args.max_pairs = 400
 
+    if args.allow_not_run_snapshot:
+        raise SystemExit(
+            "--allow-not-run-snapshot is blocked in the default preflight profile: unverified "
+            "snapshots cannot receive a passing preflight attestation"
+        )
     if args.probe:
         return _run_probe(args.probe)
     if args.out is None:
@@ -12505,6 +12518,16 @@ def main(argv: list[str] | None = None) -> int:
     # set's rows follows the run's data rules (below).
     config = DataConfig.legacy_v5()
     shard_dir = args.out / "shards" / "train"
+    try:
+        attestation = verify_preflight_attestation(
+            args.preflight_attestation,
+            expected_trainer="real_ft_run",
+            manifest_path=args.out / TRAIN_MANIFEST,
+            shard_dir=shard_dir,
+        )
+    except PreflightAttestationRefusal as exc:
+        raise SystemExit(f"preflight attestation refused: {exc}") from exc
+    print(f"preflight attestation: {attestation.attestation_sha256}")
     # Restrict --allow-not-run-snapshot to non-promotable (--quick) runs before opening any
     # shards or initializing the GPU, and always run the shared preflight gate on training runs
     # (never bypassed by --allow-not-run-snapshot).
