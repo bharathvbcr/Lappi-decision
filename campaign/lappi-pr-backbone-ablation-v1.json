@@ -1,0 +1,123 @@
+{
+  "schema": "qd-lappi-pr-ablation-prereg/v1",
+  "version": 1,
+  "name": "lappi-pr-backbone-ablation-v1",
+  "recorded": "2026-12-19, versioned pre-registration for the Lappi-PR dual-backbone offline ablation comparing Qwen3.5-2B-Base and Qwen3-8B against Manvi and Waylode on pinned TSSB-3M held-out slices before freezing pr.* runtime admission contracts.",
+  "status": "active-preregistration",
+  "prior_records_unchanged": [
+    {
+      "path": "campaign/natural-bug-tssb-heldout-preregistered.json",
+      "sha256": "f339e0c30750c3a55f6326e89bdfa8afef2775d94d98198e37b2c0b922f8f420",
+      "rule": "Canonical pre-registration record; never edited in place."
+    }
+  ],
+  "evaluation_splits": {
+    "heldout_set_name": "tssb-3m-heldout-v1",
+    "builder": "qd-prep tssb-heldout",
+    "source_dataset": "zenodo/TSSB-3M",
+    "source_revision": "5845439",
+    "scoring_protocol": {
+      "version": "tssb-scoring/v1",
+      "context_rendering": "pre_fix_context (post-fix-reverted Python source before the single-statement fix, with unified-diff markers stripped to avoid span-in-diff leakage per AUDIT/span-in-diff.md)",
+      "target_label": "binary defect presence + sstub_pattern stratification",
+      "deterministic_sha256_required": true,
+      "zero_placeholder_hashes_refused": true
+    },
+    "decontamination": {
+      "repo_disjoint": true,
+      "word_ngram_n": 8,
+      "containment_threshold": 0.5
+    },
+    "target_manifest": "data/targets/benchmark-targets-v1.json"
+  },
+  "seeds": [
+    20261006,
+    20261007,
+    20261008
+  ],
+  "minimum_seeds": 3,
+  "arms": [
+    {
+      "arm_id": "qwen3.5-2b-base",
+      "model_name": "Qwen3.5-2B-Base",
+      "role": "candidate_backbone",
+      "architecture": "hybrid_gdn_full_attention_2b",
+      "paid_api": false,
+      "enabled_by_default": true
+    },
+    {
+      "arm_id": "qwen3-8b",
+      "model_name": "Qwen3-8B",
+      "role": "candidate_backbone",
+      "architecture": "dense_transformer_8b",
+      "paid_api": false,
+      "enabled_by_default": true
+    },
+    {
+      "arm_id": "manvi",
+      "model_name": "Manvi",
+      "role": "local_baseline",
+      "architecture": "pr_triage_heuristic_baseline",
+      "paid_api": false,
+      "enabled_by_default": true
+    },
+    {
+      "arm_id": "waylode",
+      "model_name": "Waylode",
+      "role": "local_baseline",
+      "architecture": "static_diff_graph_baseline",
+      "paid_api": false,
+      "enabled_by_default": true
+    },
+    {
+      "arm_id": "paid-external-baseline",
+      "model_name": "PaidExternalAPI",
+      "role": "optional_paid_baseline",
+      "architecture": "external_api_frontier",
+      "paid_api": true,
+      "enabled_by_default": false,
+      "requires_flag": "allow_paid_baselines",
+      "requires_owner_approval_ref": true
+    }
+  ],
+  "metrics": {
+    "required_per_arm": [
+      "precision",
+      "recall",
+      "f1",
+      "abstention_rate",
+      "latency_ms_p50",
+      "latency_ms_p95",
+      "cost_per_pr_usd"
+    ],
+    "required_aggregations": [
+      "mean",
+      "std",
+      "min",
+      "max"
+    ]
+  },
+  "decision_rules": {
+    "baseline_floor": "Winning candidate backbone must exceed the strongest local baseline (max of Manvi and Waylode) on mean F1 and mean precision across >= 3 seeds.",
+    "abstention_cap": 0.25,
+    "eight_b_promotion_margin_f1": 0.03,
+    "eight_b_promotion_margin_precision": 0.05,
+    "eight_b_max_p95_latency_ms": 2500.0,
+    "eight_b_max_cost_per_pr_usd": 0.005,
+    "tie_break": "Select Qwen3.5-2B-Base when Qwen3-8B does not clear both the quality margin and the latency/cost envelope, to avoid premature qd-metal/ojas-cuda 8B serving complexity."
+  },
+  "guardrails": {
+    "production_admission_frozen": true,
+    "untouched_paths_until_ratified": [
+      "crates/qd-runtime/src/admission.rs",
+      "docs/caller-contract.md"
+    ],
+    "out_of_scope_until_winner_ratified": [
+      "crates/qd-metal",
+      "ojas-cuda"
+    ],
+    "zero_paid_api_cost_by_default": true
+  },
+  "ledger_output": "ledger/lappi-pr-backbone-ablation-v1.jsonl",
+  "proposal_doc": "docs/lappi-pr-contract-proposal.md"
+}

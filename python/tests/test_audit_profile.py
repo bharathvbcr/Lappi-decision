@@ -85,18 +85,38 @@ def test_audit_profile_admits_pr_bugfix_security_and_excludes_21_non_audit_sourc
         assert set(s.domains) & AUDIT_DOMAINS, s.source_id
 
 
-def test_zenodo_codereviewer_and_swe_rebench_metadata_and_pins() -> None:
+def test_zenodo_codereviewer_and_swe_rebench_metadata_and_pins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cr = source_by_id("zenodo/CodeReviewer")
     assert cr.host == "zenodo"
     assert cr.declared_licence == "cc-by-4.0"
     assert cr.reachability is Reachability.LOADABLE
     assert "10.5281/zenodo.6900648" in cr.evidence
     assert len(cr.archive_sha256_pins) == 3
-    assert all(pin == PENDING_SHA256_PIN for _, pin in cr.archive_sha256_pins)
+    for _, pin in cr.archive_sha256_pins:
+        assert pin != PENDING_SHA256_PIN
+        assert pin != "0" * 64
+        assert len(pin) == 64
 
-    # Pending human fetch approval pins refuse conversion.
+    # Matching pins verify cleanly; pending or all-zero placeholders refuse conversion.
+    verify_archive_sha256_pins("zenodo/CodeReviewer", dict(cr.archive_sha256_pins))
+
+    pending_src = replace(
+        cr,
+        archive_sha256_pins=(("Diff_Quality_Estimation.zip", PENDING_SHA256_PIN),),
+    )
+    monkeypatch.setitem(SOURCES, "zenodo/CodeReviewer", pending_src)
     with pytest.raises(ValueError, match="awaiting explicit human fetch approval"):
         verify_archive_sha256_pins("zenodo/CodeReviewer", {})
+
+    zero_src = replace(
+        cr,
+        archive_sha256_pins=(("Diff_Quality_Estimation.zip", "0" * 64),),
+    )
+    monkeypatch.setitem(SOURCES, "zenodo/CodeReviewer", zero_src)
+    with pytest.raises(ValueError, match="all-zero sha256 placeholder"):
+        verify_archive_sha256_pins("zenodo/CodeReviewer", {"Diff_Quality_Estimation.zip": "0" * 64})
 
     swe = source_by_id("nebius/SWE-rebench")
     assert swe.host == "huggingface"

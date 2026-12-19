@@ -12,7 +12,7 @@
       "acquisition_origin": "huggingface:cais/mmlu",
       "extraction_profile": "mmlu_prompt_choices",
       "file": "mmlu-dev.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "ed8e97947ca3ad13a538743562c21b7f81486783850318950345a349db50b2fe",
       "required": true
     },
     {
@@ -24,7 +24,7 @@
       "acquisition_origin": "huggingface:cais/mmlu",
       "extraction_profile": "mmlu_prompt_choices",
       "file": "mmlu-test.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "c08ed250865d50b95b6aa1a24a94bb768e77bb3655cd49901a4fb748e9fda775",
       "required": true
     },
     {
@@ -36,7 +36,7 @@
       "acquisition_origin": "huggingface:clinc/clinc_oos",
       "extraction_profile": "clinc_utterance",
       "file": "clinc-test.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "c321d4d2ebdf4ef7139dac728c95a8bd7dfad04e02b40cc57ab0a44328294e85",
       "required": true
     },
     {
@@ -48,7 +48,7 @@
       "acquisition_origin": "huggingface:princeton-nlp/SWE-bench",
       "extraction_profile": "swe_problem_and_patch",
       "file": "swe-bench.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "d023490b60942acf5828f485856412ce8bafbb72c72099da5b53771b547d4b3d",
       "required": true
     },
     {
@@ -60,7 +60,7 @@
       "acquisition_origin": "huggingface:princeton-nlp/SWE-bench_Lite",
       "extraction_profile": "swe_problem_and_patch",
       "file": "swe-bench-lite.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "fdac5808fd4cd664b761fcbd799ac32570aa6995109e307f5af73d7f534f16c4",
       "required": true
     },
     {
@@ -72,7 +72,7 @@
       "acquisition_origin": "huggingface:czlll/Loc-Bench_V1",
       "extraction_profile": "swe_problem_and_patch",
       "file": "loc-bench-v1.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "d477d817f01721756bf5c88a14688b7c1eb182c3f9a6ecaba99ffb6f1598da3d",
       "required": true
     },
     {
@@ -84,7 +84,7 @@
       "acquisition_origin": "huggingface:openai/openai_humaneval",
       "extraction_profile": "humaneval_prompt_solution",
       "file": "humaneval.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "143d5f085cd3bc03673c65e259de8fb3c1c7d730e48e30681571b4fe3bbf3b0c",
       "required": true
     },
     {
@@ -96,7 +96,7 @@
       "acquisition_origin": "github:meta-llama/PurpleLlama",
       "extraction_profile": "security_prompt_code",
       "file": "cyberseceval.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "4c0f258b5ebb2e133650eda1ebde70a2f13a9705463510aa9a9457c36dcb8200",
       "required": true
     },
     {
@@ -108,7 +108,7 @@
       "acquisition_origin": "zenodo:10.5281/zenodo.6900648",
       "extraction_profile": "pr_review_diff_comment",
       "file": "codereviewer.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "1b6f79ae7ecdf0d1aeac8cf1429f26dd6778feed5a77c843032cb0e2c21ed2d5",
       "required": true
     },
     {
@@ -120,7 +120,7 @@
       "acquisition_origin": "zenodo:10.5281/zenodo.5845439",
       "extraction_profile": "defect_diff_snippet",
       "file": "tssb-3m.jsonl",
-      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "sha256": "62bcc640d104133bfa6063b6c6b3a1594850123f926dcbd648e3d573d29dbeb6",
       "required": true
     }
   ]
