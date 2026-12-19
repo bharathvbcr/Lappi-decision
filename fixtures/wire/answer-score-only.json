@@ -5,11 +5,11 @@
   "degraded": true,
   "slots": {
     "severity": {
-      "value": 1,
+      "value": 2,
       "conformal_set": [
-        1
+        2
       ],
-      "score": 0.9839844063488207,
+      "score": 0.5793350299617622,
       "noul": false,
       "degraded": true
     }

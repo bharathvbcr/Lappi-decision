@@ -7,25 +7,26 @@
     "evidence": {
       "value": null,
       "conformal_set": null,
-      "score": 0.19339990537324758,
+      "score": 0.5997729303874183,
       "noul": true,
       "degraded": true
     },
     "severity": {
-      "value": 1,
+      "value": 2,
       "conformal_set": [
-        1
+        2
       ],
-      "score": 0.9839844063488207,
+      "score": 0.5793350299617622,
       "noul": false,
       "degraded": true
     },
     "verdict": {
-      "value": "cosmetic",
+      "value": "logic",
       "conformal_set": [
-        "cosmetic"
+        "logic",
+        "clean"
       ],
-      "score": 0.6209751179667026,
+      "score": 0.1326807527354703,
       "noul": false,
       "degraded": true
     }

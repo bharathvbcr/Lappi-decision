@@ -48,7 +48,7 @@ fn fitted_table() -> CalibrationTable {
 /// The prompt format a v5 checkpoint's source manifest states (`<avg>.manifest.json`
 /// `prompt_format`), and the one this runtime serves. Written as the wire number rather than
 /// `render::PROMPT_FORMAT`, so this file pins the contract and not the constant.
-const V5_PROMPT_FORMAT: u64 = 2;
+const V5_PROMPT_FORMAT: u64 = 3;
 
 /// The standard fixture, its source manifest stating `prompt_format` (nothing when `None`).
 fn fixture_of_format(prompt_format: Option<Value>) -> common::Fixture {

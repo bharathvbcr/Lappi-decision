@@ -61,6 +61,7 @@ use tessl::{DType, Epilogue, GemmBackend, GpuBuffer, GpuRuntime, Tensor, gemm, g
 
 use crate::config::ModelConfig;
 use crate::error::{GpuContext, MetalError, Result};
+use crate::lora::{GpuLoraPair, LoraTarget, RuntimeLora};
 use crate::safetensors::SafeTensors;
 use crate::weights::{self, AnswerDelta, HostLayer, HostMixer, TEXT_PREFIX, TensorDigest};
 
@@ -77,10 +78,15 @@ const LOAD_PARALLEL_LAYERS: usize = 6;
 const DIGEST_V1_TAG: &[u8] = b"qd-metal.prefix-state.v1\0";
 
 /// The digest scratch kept between digests is bounded by a state of this many tokens:
-/// `qd-metal-serve`'s default `--max-tokens` (bin/serve.rs), so the product's longest default
-/// context reuses its scratch (~423 MB on the 2B) instead of re-faulting it three times per
-/// decision. A longer context's scratch is released after its digest.
+/// `qd-metal-serve`'s default `--max-tokens` (bin/serve.rs), further capped by
+/// [`DEFAULT_DIGEST_SCRATCH_CAP_BYTES`] unless overridden via
+/// [`Model::set_digest_scratch_cap_bytes`].
 pub const DIGEST_SCRATCH_RETAIN_TOKENS: u32 = 16_384;
+
+/// Default explicit byte cap on thread-local `DIGEST_SCRATCH` retention (256 MiB).
+/// Any digest over a larger state releases its scratch buffer immediately after hashing so the
+/// GPU worker thread does not retain >400 MiB of host RAM indefinitely.
+pub const DEFAULT_DIGEST_SCRATCH_CAP_BYTES: usize = 256 << 20;
 
 /// Device bytes of a batch-1 [`PrefixState`] of `tokens` tokens on `cfg`, the
 /// [`PrefixState::nbytes`] of such a state: per GDN layer the conv state `[conv_dim, kernel - 1]`
@@ -296,6 +302,10 @@ pub struct Model {
     /// The composed `[n, hidden]` f32 head for the last answer set scored, so a request's repeated
     /// decodes do not recompose and re-upload it.
     composed: RefCell<Option<(Vec<u32>, GpuBuffer)>>,
+    /// Explicit byte cap on thread-local `DIGEST_SCRATCH` retention for states built by this model.
+    digest_scratch_cap_bytes: usize,
+    /// Optional runtime LoRA adapter applied in-place during forward passes without mutating base weights.
+    lora: Option<RuntimeLora>,
 }
 
 /// `embed[answer ids] + D17`: D17's rows are the 17 letters' in `letter_ids` order.
@@ -361,6 +371,34 @@ fn residual_add() -> Epilogue<'static> {
         beta: 1.0,
         ..Epilogue::default()
     }
+}
+
+/// Accumulate `(scale) * (input @ pair.a_t) @ pair.b_t` into `dst` without mutating base weights.
+#[allow(clippy::too_many_arguments)]
+fn apply_lora_pair(
+    input: &Tensor,
+    pair: &GpuLoraPair,
+    dst: &Tensor,
+    scale: f32,
+    tmp_f32: &Tensor,
+    tmp_bf16: &Tensor,
+    what: &str,
+) -> Result<()> {
+    gemm(input, &pair.a_t, tmp_f32, BACKEND).gpu(what)?;
+    cast_f32_to_bf16_into(tmp_f32, tmp_bf16).gpu(what)?;
+    gemm_epilogue(
+        tmp_bf16,
+        &pair.b_t,
+        dst,
+        BACKEND,
+        Epilogue {
+            alpha: scale,
+            beta: 1.0,
+            ..Epilogue::default()
+        },
+    )
+    .gpu(what)?;
+    Ok(())
 }
 
 /// Attention of a continuation's queries over a shared prefix plus each row's own suffix.
@@ -618,6 +656,8 @@ impl Model {
         }
         rt.synchronize().gpu("weight upload")?;
         let weight_hash = weights::weight_hash(&mut digests);
+        let digest_scratch_cap_bytes =
+            digest_scratch_retain_bytes(&cfg)?.min(DEFAULT_DIGEST_SCRATCH_CAP_BYTES);
         Ok(Self {
             rt: Arc::clone(rt),
             cfg,
@@ -631,7 +671,42 @@ impl Model {
             embed_digest,
             readout: None,
             composed: RefCell::new(None),
+            digest_scratch_cap_bytes,
+            lora: None,
         })
+    }
+
+    /// Override the explicit byte cap on thread-local `DIGEST_SCRATCH` retention.
+    pub fn set_digest_scratch_cap_bytes(&mut self, cap_bytes: usize) {
+        self.digest_scratch_cap_bytes = cap_bytes;
+    }
+
+    /// The configured byte cap on thread-local `DIGEST_SCRATCH` retention.
+    pub fn digest_scratch_cap_bytes(&self) -> usize {
+        self.digest_scratch_cap_bytes
+    }
+
+    /// Attach a validated runtime LoRA adapter without mutating any base weights.
+    pub fn set_lora(&mut self, lora: RuntimeLora) -> Result<()> {
+        if lora.layers.len() != self.layers.len() {
+            return Err(MetalError::Weights(format!(
+                "LoRA adapter has {} layers, but model has {}",
+                lora.layers.len(),
+                self.layers.len()
+            )));
+        }
+        self.lora = Some(lora);
+        Ok(())
+    }
+
+    /// Detach any active runtime LoRA adapter, restoring base-model-only forward passes.
+    pub fn clear_lora(&mut self) {
+        self.lora = None;
+    }
+
+    /// SHA-256 of the attached runtime LoRA adapter file, if any.
+    pub fn lora_adapter_digest(&self) -> Option<[u8; 32]> {
+        self.lora.as_ref().map(|l| l.adapter_sha256)
     }
 
     /// Serve the answer rows as `embed[answer ids] + D17`. `letter_ids` are the 17 answer letters'
@@ -869,6 +944,16 @@ impl Model {
         let a = self.acts(batch, seq, prefix, !recurrent)?;
         self.embed_rows(ids, &a.resid)?;
 
+        let lora_scratch = match &self.lora {
+            Some(lora) => Some((
+                rt.alloc_tensor_f32(&[rows, lora.rank])
+                    .gpu("lora tmp f32")?,
+                rt.alloc_tensor_bf16(&[rows, lora.rank])
+                    .gpu("lora tmp bf16")?,
+            )),
+            None => None,
+        };
+
         let (h, eps) = (cfg.hidden, cfg.rms_eps);
         let rows_u = to_u32(rows, "rows")?;
         let hidden_u = to_u32(h, "hidden")?;
@@ -899,6 +984,21 @@ impl Model {
                     let proj = &a.g_proj.buffer;
                     qwen35::fused_projection(&a.xb, &w.w_in, &a.g_proj, BACKEND)
                         .gpu("gdn in-proj")?;
+                    if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch) {
+                        for target in [LoraTarget::GdnInQkv, LoraTarget::GdnInZ] {
+                            if let Some(pair) = lora.layers[li].get(&target) {
+                                apply_lora_pair(
+                                    &a.xb,
+                                    pair,
+                                    &a.g_proj,
+                                    lora.scale,
+                                    tmp_f32,
+                                    tmp_bf16,
+                                    target.suffix(),
+                                )?;
+                            }
+                        }
+                    }
                     let conv_in = match start {
                         Some(s) => StateIn::Snapshot(&s.conv[*slot]),
                         None => StateIn::Zero,
@@ -985,6 +1085,19 @@ impl Model {
                     .gpu("gated_rms_norm")?;
                     qwen35::project_residual(&a.g_y, &w.w_out, &a.resid, BACKEND)
                         .gpu("gdn out-proj")?;
+                    if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
+                        && let Some(pair) = lora.layers[li].get(&LoraTarget::GdnOut)
+                    {
+                        apply_lora_pair(
+                            &a.g_y,
+                            pair,
+                            &a.resid,
+                            lora.scale,
+                            tmp_f32,
+                            tmp_bf16,
+                            LoraTarget::GdnOut.suffix(),
+                        )?;
+                    }
                     if let (Some(c), Some(g)) = (conv_out, gdn_out) {
                         state_conv.push(c);
                         state_gdn.push(g);
@@ -994,6 +1107,21 @@ impl Model {
                     let pc = Cols::dense(&a.a_proj.buffer, self.attn.width());
                     qwen35::fused_projection(&a.xb, &w.w_in, &a.a_proj, BACKEND)
                         .gpu("attn in-proj")?;
+                    if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch) {
+                        for target in [LoraTarget::AttnQ, LoraTarget::AttnK, LoraTarget::AttnV] {
+                            if let Some(pair) = lora.layers[li].get(&target) {
+                                apply_lora_pair(
+                                    &a.xb,
+                                    pair,
+                                    &a.a_proj,
+                                    lora.scale,
+                                    tmp_f32,
+                                    tmp_bf16,
+                                    target.suffix(),
+                                )?;
+                            }
+                        }
+                    }
                     let shape = AttnShape {
                         batch,
                         seq,
@@ -1099,6 +1227,19 @@ impl Model {
                     .gpu("attn_output_gate")?;
                     gemm_epilogue(&a.a_y, &w.w_out, &a.resid, BACKEND, residual_add())
                         .gpu("attn o-proj")?;
+                    if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
+                        && let Some(pair) = lora.layers[li].get(&LoraTarget::AttnO)
+                    {
+                        apply_lora_pair(
+                            &a.a_y,
+                            pair,
+                            &a.resid,
+                            lora.scale,
+                            tmp_f32,
+                            tmp_bf16,
+                            LoraTarget::AttnO.suffix(),
+                        )?;
+                    }
                     if keep_state {
                         let (k, v) = match start {
                             None => (kc, vc),
@@ -1138,13 +1279,52 @@ impl Model {
             )
             .gpu("post norm")?;
             gemm(&a.xb, &layer.w_gate, &a.m_gate, BACKEND).gpu("mlp gate")?;
+            if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
+                && let Some(pair) = lora.layers[li].get(&LoraTarget::MlpGate)
+            {
+                apply_lora_pair(
+                    &a.xb,
+                    pair,
+                    &a.m_gate,
+                    lora.scale,
+                    tmp_f32,
+                    tmp_bf16,
+                    LoraTarget::MlpGate.suffix(),
+                )?;
+            }
             gemm(&a.xb, &layer.w_up, &a.m_up, BACKEND).gpu("mlp up")?;
+            if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
+                && let Some(pair) = lora.layers[li].get(&LoraTarget::MlpUp)
+            {
+                apply_lora_pair(
+                    &a.xb,
+                    pair,
+                    &a.m_up,
+                    lora.scale,
+                    tmp_f32,
+                    tmp_bf16,
+                    LoraTarget::MlpUp.suffix(),
+                )?;
+            }
             let n_mid = to_u32(rows * cfg.intermediate, "mlp elements")?;
             nn::mlp_silu(rt, &a.m_gate.buffer, &a.m_up.buffer, &a.m_mid.buffer, n_mid)
                 .gpu("mlp_silu")?;
             cast_f32_to_bf16_into(&a.m_mid, &a.m_midb).gpu("mlp cast")?;
             gemm_epilogue(&a.m_midb, &layer.w_down, &a.resid, BACKEND, residual_add())
                 .gpu("mlp down")?;
+            if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
+                && let Some(pair) = lora.layers[li].get(&LoraTarget::MlpDown)
+            {
+                apply_lora_pair(
+                    &a.m_midb,
+                    pair,
+                    &a.resid,
+                    lora.scale,
+                    tmp_f32,
+                    tmp_bf16,
+                    LoraTarget::MlpDown.suffix(),
+                )?;
+            }
 
             if let Some(f) = observe.as_deref_mut() {
                 rt.synchronize().gpu("observe sync")?;
@@ -1160,7 +1340,7 @@ impl Model {
                 gdn: state_gdn,
                 k: state_k,
                 v: state_v,
-                scratch_retain_bytes: digest_scratch_retain_bytes(cfg)?,
+                scratch_retain_bytes: self.digest_scratch_cap_bytes,
             })
         } else {
             None

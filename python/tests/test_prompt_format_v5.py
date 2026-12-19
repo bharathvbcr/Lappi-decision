@@ -94,16 +94,22 @@ V4_PROMPTS: dict[str, str] = {
 
 
 def _as_format_1(prompt: str) -> str:
-    """A format-2 prompt with its format line removed and its question line moved back
-    ahead of the context: what format 1 rendered, if only the question moved."""
+    """A format-3 prompt with its format line removed and its task and question lines moved back
+    ahead of the route/context: what format 1 rendered, if only task and question moved."""
     format_line = f"{render.M_FORMAT}{render.PROMPT_FORMAT}\n"
     assert prompt.startswith(f"{render.M_BEGIN}\n{format_line}"), prompt[:80]
     assert prompt.count(format_line) == 1
     body = prompt.replace(format_line, "", 1)
+    t0 = body.index(f"\n{render.M_TASK}") + 1
+    t1 = body.index("\n", t0) + 1
+    task_line = body[t0:t1]
+    body = body[:t0] + body[t1:]
     q0 = body.index(f"\n{render.M_QUESTION}") + 1
     q1 = body.index("\n", q0) + 1
     question_line = body[q0:q1]
     body = body[:q0] + body[q1:]
+    r0 = body.index(f"{render.M_ROUTE}")
+    body = body[:r0] + task_line + body[r0:]
     c0 = body.index(f"{render.M_CTX_BEGIN}\n")
     return body[:c0] + question_line + body[c0:]
 
@@ -112,7 +118,7 @@ def _as_format_1(prompt: str) -> str:
 
 
 def test_the_format_marker_is_a_structural_marker_in_its_place() -> None:
-    assert render.PROMPT_FORMAT == 2
+    assert render.PROMPT_FORMAT == 3
     assert re.fullmatch(r"<\|qd_[a-z_]+\|>", render.M_FORMAT)
     assert render.M_FORMAT == "<|qd_prompt_format|>"
     assert render.MARKERS[:2] == (render.M_BEGIN, render.M_FORMAT)
@@ -120,25 +126,26 @@ def test_the_format_marker_is_a_structural_marker_in_its_place() -> None:
     assert "PROMPT_FORMAT" in render.__all__
 
 
-def test_the_question_line_follows_the_context_and_ends_the_prefix() -> None:
+def test_the_context_ends_the_prefix_and_task_question_lead_the_suffix() -> None:
     rendered = render.render(_request(), seed=None)
     lines = rendered.prefix.split("\n")
-    assert lines[:6] == [
+    assert lines[:5] == [
         render.M_BEGIN,
         f"{render.M_FORMAT}{render.PROMPT_FORMAT}",
         f"{render.M_VERSION}1",
-        f"{render.M_TASK}devcouncil.verdict",
         f"{render.M_ROUTE}generic",
         render.M_CTX_BEGIN,
     ]
-    assert lines[-3] == render.M_CTX_END
-    assert lines[-2].startswith(render.M_QUESTION)
-    assert lines[-1] == "", "the prefix ends with the question line's newline"
-    # The slot suffix begins right after the question line, exactly as it did after the
-    # context-end line in format 1.
+    assert lines[-2] == render.M_CTX_END
+    assert lines[-1] == "", "the prefix ends with the context-end line's newline"
+    assert render.M_TASK not in rendered.prefix
+    assert render.M_QUESTION not in rendered.prefix
     for slot in rendered.slots:
         assert rendered.prompt_for(slot.name) == rendered.prefix + slot.suffix
-        assert slot.suffix.startswith(render.M_SLOT)
+        slot_lines = slot.suffix.split("\n")
+        assert slot_lines[0] == f"{render.M_TASK}devcouncil.verdict"
+        assert slot_lines[1].startswith(render.M_QUESTION)
+        assert slot_lines[2].startswith(render.M_SLOT)
 
 
 @pytest.mark.parametrize("slot", sorted(V4_PROMPTS))
@@ -148,12 +155,12 @@ def test_only_the_question_line_moved_and_the_format_line_was_added(slot: str) -
     assert _as_format_1(v5) == V4_PROMPTS[slot]
 
 
-def test_training_and_serving_render_format_2_identically() -> None:
+def test_training_and_serving_render_format_3_identically() -> None:
     request = _request()
     serving = render.render_for_serving(request.to_wire())
     training = render.render(request, seed=None)
     assert serving == training
-    assert serving.prefix.startswith(f"{render.M_BEGIN}\n{render.M_FORMAT}2\n")
+    assert serving.prefix.startswith(f"{render.M_BEGIN}\n{render.M_FORMAT}3\n")
 
 
 def test_a_context_carrying_the_format_marker_is_escaped_like_any_other() -> None:

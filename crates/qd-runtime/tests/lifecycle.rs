@@ -585,3 +585,25 @@ fn the_status_counters_separate_answers_refusals_and_failures() {
     assert_eq!(status.refusals, 1);
     assert_eq!(status.backend_errors, 0);
 }
+
+#[test]
+fn warm_up_eagerly_builds_the_runtime_once_and_is_idempotent() {
+    let service = common::reference_service();
+    assert!(!service.is_warm());
+    assert_eq!(service.status().builds, 0);
+
+    service.warm_up().expect("warm_up succeeds");
+    assert!(service.is_warm());
+    assert_eq!(service.status().builds, 1);
+
+    // Calling warm_up again while already warm must not rebuild.
+    service.warm_up().expect("second warm_up is a no-op");
+    assert_eq!(service.status().builds, 1);
+
+    // First request reuses the warm runtime without rebuilding.
+    assert_eq!(
+        common::status_of(&service.handle_line(&common::line(&common::sample_request()))),
+        "ok"
+    );
+    assert_eq!(service.status().builds, 1);
+}

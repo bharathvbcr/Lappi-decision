@@ -22,35 +22,39 @@ use qd_runtime::render::{MARKERS, RenderCaps, escape_block, escape_inline, rende
 use qd_runtime::schema::{MAX_SLOT_NAME_BYTES, SlotSpec};
 use serde_json::json;
 
-/// Produced by `python/qd_data/render.py::render`, seed=None: prompt format 2
-/// (`campaign/v5-preregistered.DRAFT.json` `format.layout_v5`). The `<|qd_prompt_format|>2`
-/// line follows `<|qd_begin|>`, and the question line follows `<|qd_context_end|>`, so the
-/// prefix ends with the question. Format 1 had the question between the route and the context.
+/// Produced by `python/qd_data/render.py::render`, seed=None: prompt format 3.
+/// The `<|qd_prompt_format|>3` line follows `<|qd_begin|>`, the prefix ends at
+/// `<|qd_context_end|>\n`, and both `<|qd_task|>` and `<|qd_question|>` live at the start of each
+/// slot's continuation suffix so distinct tasks/questions over one context share a `PrefixState`.
 const GOLDEN_PREFIX: &str = "<|qd_begin|>\n\
-     <|qd_prompt_format|>2\n\
+     <|qd_prompt_format|>3\n\
      <|qd_schema_version|>1\n\
-     <|qd_task|>devcouncil.verdict\n\
      <|qd_route|>generic\n\
      <|qd_context_begin|>\n\
      fn add(a: i32, b: i32) -> i32 {\n    todo!()\n}\n\n\
-     <|qd_context_end|>\n\
-     <|qd_question|>Does this diff implement what the commit message claims?\n";
+     <|qd_context_end|>\n";
 
-const GOLDEN_VERDICT_SUFFIX: &str = "<|qd_slot|>verdict\n\
+const GOLDEN_VERDICT_SUFFIX: &str = "<|qd_task|>devcouncil.verdict\n\
+     <|qd_question|>Does this diff implement what the commit message claims?\n\
+     <|qd_slot|>verdict\n\
      <|qd_type|>choice\n\
      <|qd_options_begin|>\n\
      A. stub\nB. logic\nC. cosmetic\nD. clean\nZ. noul\n\
      <|qd_options_end|>\n\
      <|qd_answer|>";
 
-const GOLDEN_SEVERITY_SUFFIX: &str = "<|qd_slot|>severity\n\
+const GOLDEN_SEVERITY_SUFFIX: &str = "<|qd_task|>devcouncil.verdict\n\
+     <|qd_question|>Does this diff implement what the commit message claims?\n\
+     <|qd_slot|>severity\n\
      <|qd_type|>score\n\
      <|qd_options_begin|>\n\
      A. 1\nB. 2\nC. 3\nD. 4\nE. 5\nZ. noul\n\
      <|qd_options_end|>\n\
      <|qd_answer|>";
 
-const GOLDEN_EVIDENCE_SUFFIX: &str = "<|qd_slot|>evidence\n\
+const GOLDEN_EVIDENCE_SUFFIX: &str = "<|qd_task|>devcouncil.verdict\n\
+     <|qd_question|>Does this diff implement what the commit message claims?\n\
+     <|qd_slot|>evidence\n\
      <|qd_type|>span\n\
      <|qd_options_begin|>\n\
      Z. noul\n\
@@ -166,20 +170,24 @@ fn a_context_carrying_the_format_marker_cannot_forge_a_format_or_question_line()
     assert!(
         prompt
             .prefix
-            .starts_with("<|qd_begin|>\n<|qd_prompt_format|>2\n")
+            .starts_with("<|qd_begin|>\n<|qd_prompt_format|>3\n")
     );
     assert_eq!(prompt.prefix.matches("<|qd_prompt_format|>").count(), 1);
-    assert_eq!(prompt.prefix.matches("<|qd_question|>").count(), 1);
-    // The real question line is the prefix's last line, after the real context end.
-    let tail = format!(
-        "<|qd_context_end|>\n<|qd_question|>{}\n",
-        common::SAMPLE_QUESTION
+    assert_eq!(prompt.prefix.matches("<|qd_question|>").count(), 0);
+    assert!(
+        prompt.prefix.ends_with("<|qd_context_end|>\n"),
+        "{:?}",
+        prompt.prefix
     );
-    assert!(prompt.prefix.ends_with(&tail), "{:?}", prompt.prefix);
-    assert_no_special_token_sequence(
-        &prompt.prompt_for("verdict").expect("slot exists"),
-        prompt.context_region_str(),
+    let full = prompt.prompt_for("verdict").expect("slot exists");
+    assert_eq!(full.matches("<|qd_question|>").count(), 1);
+    let question_line = format!("<|qd_question|>{}\n", common::SAMPLE_QUESTION);
+    assert!(
+        prompt.slots[0].suffix.contains(&question_line),
+        "{:?}",
+        prompt.slots[0].suffix
     );
+    assert_no_special_token_sequence(&full, prompt.context_region_str());
     assert_eq!(
         unescape(prompt.context_region_str()).expect("round-trips"),
         attack
@@ -472,4 +480,71 @@ fn a_permutation_that_is_not_one_is_refused_rather_than_partly_applied() {
     // And the empty list keeps meaning "render in the order given", which `render` relies on.
     let as_given = permuted_slot_suffix(&slot, &caps, &[], 0).expect("empty means as-given");
     assert_eq!(as_given.rows.len(), rows_when_intact);
+}
+
+#[test]
+fn four_jd_triage_slots_with_distinct_tasks_and_questions_share_one_context_prefix() {
+    let context = "Title: Staff Systems Engineer\nLocation: Remote (US)\nComp: $220k-$260k\n\nBuild distributed inference systems.\n";
+    let families = [
+        (
+            "career.jd_work_mode",
+            "Where is the work done?",
+            "work_mode",
+            vec!["remote", "hybrid", "onsite", "not_stated"],
+        ),
+        (
+            "career.jd_seniority",
+            "What seniority level is this role?",
+            "seniority",
+            vec!["junior", "mid", "senior", "staff"],
+        ),
+        (
+            "career.jd_role_fit",
+            "How well does this role match systems engineering?",
+            "role_fit",
+            vec!["strong", "moderate", "weak", "none"],
+        ),
+        (
+            "career.jd_comp_transparency",
+            "Does this posting state compensation?",
+            "comp_transparency",
+            vec!["band", "single", "equity_only", "not_stated"],
+        ),
+    ];
+
+    let mut prefixes = Vec::new();
+    for (task, question, slot_name, opts) in families {
+        let mut req = common::sample_request();
+        req["task"] = serde_json::json!(task);
+        req["question"] = serde_json::json!(question);
+        req["context_b64"] = serde_json::json!(qd_runtime::b64::encode(context.as_bytes()));
+        req["context_len"] = serde_json::json!(context.len());
+        req["slots"] = serde_json::json!([{"name": slot_name, "type": "choice", "options": opts}]);
+        let rendered = render(&common::validated(&req), &RenderCaps::DEFAULT).expect("renders");
+        assert!(
+            rendered.prefix.ends_with("<|qd_context_end|>\n"),
+            "prefix must end at context_end: {:?}",
+            rendered.prefix
+        );
+        assert!(
+            !rendered.prefix.contains("<|qd_task|>")
+                && !rendered.prefix.contains("<|qd_question|>"),
+            "prefix must not carry task or question"
+        );
+        assert!(
+            rendered.slots[0]
+                .suffix
+                .starts_with(&format!("<|qd_task|>{task}\n<|qd_question|>{question}\n")),
+            "suffix must start with task + question: {:?}",
+            rendered.slots[0].suffix
+        );
+        prefixes.push(rendered.prefix);
+    }
+
+    for p in &prefixes[1..] {
+        assert_eq!(
+            p, &prefixes[0],
+            "all four career.jd_triage slots must render byte-identical context prefixes"
+        );
+    }
 }
