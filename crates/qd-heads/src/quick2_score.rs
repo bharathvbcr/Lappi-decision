@@ -52,6 +52,12 @@ pub const REGISTRATION_REL: &str = "campaign/job-model-lora-quick2-preregistered
 pub const REGISTRATION_NAME: &str = "job-model-lora-quick2-2026-11-19";
 pub const READINGS_AMENDMENT: &str =
     "amendment_2026_11_19_exception_in_force_and_training_readings";
+/// Versioned v2 LoRA arm registration binding (Path B, Fable ruling 2026-11-28).
+pub const V2_ARM: &str = "lora_v2";
+pub const V2_ARM_LABEL: &str = "2b/lora_v2";
+pub const V2_REGISTRATION_REL: &str = "campaign/job-model-lora-v2-preregistered.json";
+pub const V2_REGISTRATION_NAME: &str = "job-model-lora-v2-2026-12-19";
+pub const V2_SCORING_SECTION: &str = "scoring_readings";
 /// The J1 key that admits this arm to one held-out read per test set.
 pub const J1_KEY: &str = "amendment_2026_11_19_lora_quick2_supplement";
 pub const ROWS_FORMAT: &str = "qd-quick2-eval-rows.v1";
@@ -94,25 +100,68 @@ fn is_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Which pre-registered LoRA scoring binding is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationVersion {
+    Quick2,
+    V2,
+}
+
+impl RegistrationVersion {
+    pub fn registration_rel(self) -> &'static str {
+        match self {
+            RegistrationVersion::Quick2 => REGISTRATION_REL,
+            RegistrationVersion::V2 => V2_REGISTRATION_REL,
+        }
+    }
+
+    pub fn arm(self) -> &'static str {
+        match self {
+            RegistrationVersion::Quick2 => ARM,
+            RegistrationVersion::V2 => V2_ARM,
+        }
+    }
+
+    pub fn arm_label(self) -> &'static str {
+        match self {
+            RegistrationVersion::Quick2 => ARM_LABEL,
+            RegistrationVersion::V2 => V2_ARM_LABEL,
+        }
+    }
+}
+
 /// The registration file, held to the readings this arm scores under.
 pub struct Registration {
     pub sha256: String,
     pub label: String,
     pub data: Value,
+    pub version: RegistrationVersion,
 }
 
 pub fn load_registration(path: &Path) -> Result<Registration, String> {
-    let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "the quick2 registration")?;
+    let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "the LoRA registration")?;
     let data: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
-    if data["name"] != REGISTRATION_NAME {
-        return Err(format!("{} is not {REGISTRATION_NAME}", path.display()));
-    }
-    if !data[READINGS_AMENDMENT].is_object() {
+    let version = if data["name"] == REGISTRATION_NAME {
+        if !data[READINGS_AMENDMENT].is_object() {
+            return Err(format!(
+                "{READINGS_AMENDMENT} is not in the registration: its scoring readings are not in force"
+            ));
+        }
+        RegistrationVersion::Quick2
+    } else if data["name"] == V2_REGISTRATION_NAME {
+        if !data[V2_SCORING_SECTION].is_object() {
+            return Err(format!(
+                "{V2_SCORING_SECTION} is not in the v2 registration: its scoring readings are absent"
+            ));
+        }
+        RegistrationVersion::V2
+    } else {
         return Err(format!(
-            "{READINGS_AMENDMENT} is not in the registration: its scoring readings are not in force"
+            "{} is neither {REGISTRATION_NAME} nor {V2_REGISTRATION_NAME}",
+            path.display()
         ));
-    }
+    };
     let label = data["label_on_every_row"]
         .as_str()
         .filter(|l| !l.trim().is_empty())
@@ -122,6 +171,7 @@ pub fn load_registration(path: &Path) -> Result<Registration, String> {
         sha256: sha256_hex(&bytes),
         label,
         data,
+        version,
     })
 }
 
@@ -337,10 +387,11 @@ fn render_into(
     if n == 0 {
         return Err("no eval prompt".into());
     }
+    let reg_rel = inp.registration.version.registration_rel();
     let manifest = format!(
         "{}\n",
         json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
-            "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+            "registration": reg_rel, "registration_sha256": inp.registration.sha256,
             "prompt": "bare: empty target summary, as registered",
             "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
             "text": "eval descriptions screened with vani_pool::TEXT_SCREEN_MODE (matching train)",
@@ -392,9 +443,10 @@ fn render_into(
             let shard_manifest = format!(
                 "{}\n",
                 json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
-                    "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+                    "registration": reg_rel, "registration_sha256": inp.registration.sha256,
                     "prompt": "bare: empty target summary, as registered",
-                    "text": "raw eval descriptions (train rows were redacted)",
+                    "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
+                    "text": "eval descriptions screened with vani_pool::TEXT_SCREEN_MODE (matching train)",
                     "pins": {"base_safetensors_sha256": inp.base_safetensors_sha256,
                              "tokenizer_json_sha256": inp.tokenizer_json_sha256},
                     "source_sha256": inp.source_sha256,
@@ -1398,6 +1450,15 @@ fn disclose_policy(row: &mut Value, policy: &HeldoutPolicy) {
 /// The forward, behind a trait so every refusal and the all-or-nothing rule run without a model.
 pub trait Scorer {
     fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String>;
+
+    /// Score with an optional resumable checkpoint directory (`--checkpoint-dir`).
+    fn score_with_checkpoint(
+        &self,
+        req: &ScoreRequest<'_>,
+        _checkpoint_dir: Option<&Path>,
+    ) -> Result<(), String> {
+        self.score(req)
+    }
 }
 
 /// `tools/job_lora_score.py` run as a child process (the Mac lock is held by the caller).
@@ -1408,8 +1469,12 @@ pub struct ProcessScorer {
     pub base: PathBuf,
 }
 
-impl Scorer for ProcessScorer {
-    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+impl ProcessScorer {
+    fn run_child(
+        &self,
+        req: &ScoreRequest<'_>,
+        checkpoint_dir: Option<&Path>,
+    ) -> Result<(), String> {
         let mut cmd = Command::new(&self.python);
         cmd.arg(&self.script)
             .arg("--registration")
@@ -1429,6 +1494,9 @@ impl Scorer for ProcessScorer {
         if let Some(cap) = req.wall_clock_cap_s {
             cmd.arg("--wall-clock-cap-s").arg(cap.to_string());
         }
+        if let Some(ckpt) = checkpoint_dir {
+            cmd.arg("--checkpoint-dir").arg(ckpt);
+        }
         let out = cmd
             .output()
             .map_err(|e| format!("{}: {e}", self.python.display()))?;
@@ -1441,6 +1509,20 @@ impl Scorer for ProcessScorer {
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
+    }
+}
+
+impl Scorer for ProcessScorer {
+    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+        self.run_child(req, None)
+    }
+
+    fn score_with_checkpoint(
+        &self,
+        req: &ScoreRequest<'_>,
+        checkpoint_dir: Option<&Path>,
+    ) -> Result<(), String> {
+        self.run_child(req, checkpoint_dir)
     }
 }
 
@@ -1688,15 +1770,21 @@ pub fn heldout_pass_with_options(
                     }
                     read_forward_wall_s(&shard_out, 0.0)?
                 } else {
+                    let shard_ckpt = seed_dir
+                        .join("checkpoints")
+                        .join(format!("shard-{:04}", shard.index));
                     let t0 = Instant::now();
-                    scorer.score(&ScoreRequest {
-                        rows_dir: &shard.dir,
-                        adapter: &pin.path,
-                        adapter_sha256: &pin.sha256,
-                        seed: pin.seed,
-                        out: &shard_out,
-                        wall_clock_cap_s: Some(policy.per_shard_cap_s),
-                    })?;
+                    scorer.score_with_checkpoint(
+                        &ScoreRequest {
+                            rows_dir: &shard.dir,
+                            adapter: &pin.path,
+                            adapter_sha256: &pin.sha256,
+                            seed: pin.seed,
+                            out: &shard_out,
+                            wall_clock_cap_s: Some(policy.per_shard_cap_s),
+                        },
+                        Some(&shard_ckpt),
+                    )?;
                     let measured = t0.elapsed().as_secs_f64();
                     let l = read_logits(
                         &shard_out,

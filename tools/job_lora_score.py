@@ -63,7 +63,27 @@ DTYPE: Final[str] = "bf16"
 MAX_EVAL_ROWS: Final[int] = 100_000
 MAX_CAP_S: Final[float] = 4 * 3600.0
 DEFAULT_CAP_S: Final[float] = 2 * 3600.0
+DEFAULT_SHARD_ROWS: Final[int] = 4_000
+PER_SHARD_CAP_S: Final[float] = 14_400.0
 OUT_FILES: Final[tuple[str, ...]] = ("logits.f32", "index.json", "env.json")
+
+V2_NAME: Final[str] = "job-model-lora-v2-2026-12-19"
+V2_REL: Final[str] = "campaign/job-model-lora-v2-preregistered.json"
+V2_FORMAT: Final[str] = "lappi-job-preregistration.v2"
+V2_REGISTRATION_PATH: Path = REPO / V2_REL
+V2_SEEDS: Final[tuple[int, ...]] = (0, 1, 2)
+V2_SCORING_SECTION: Final[str] = "scoring_readings"
+V2_BINDING: Final[drv.Binding] = drv.Binding(
+    name=V2_NAME,
+    rel=V2_REL,
+    family="job-model-lora-v2",
+    kind_prefix="job-model-lora-v2",
+    exception="PENDING-OWNER-APPROVAL-V2-LORA",
+    in_force_scopes=(),
+    scopes=("train", "eval"),
+    train_cap_s=9 * 3600.0,
+)
+SCORING_BINDINGS: Final[tuple[drv.Binding, ...]] = (drv.QUICK2_BINDING, V2_BINDING)
 
 
 class ScoreRefusal(drv.JobLoraRefusal):
@@ -504,6 +524,58 @@ def environment(device: str, dtype: str) -> dict[str, Any]:
     }
 
 
+def load_scoring_registration(path: Path) -> drv.Registration:
+    """Load a scoring registration for either quick2 or the versioned v2 LoRA arm.
+
+    Delegates quick2 (and any other v1 registration) to frozen ``job_lora_run.load_registration``
+    so stopped arms remain refused; validates ``lappi-job-preregistration.v2`` directly against
+    ``V2_BINDING`` without modifying the frozen driver.
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise ScoreRefusal(f"{p}: registration file not found")
+    raw = p.read_bytes()
+    data = drv._loads(raw.decode("utf-8"), str(p))
+    if isinstance(data, dict) and data.get("format") == V2_FORMAT and data.get("name") == V2_NAME:
+        if p.resolve() != V2_REGISTRATION_PATH.resolve():
+            raise ScoreRefusal(
+                f"{p}: not the bound v2 registration path {V2_REGISTRATION_PATH}"
+            )
+        if not isinstance(data.get(V2_SCORING_SECTION), dict):
+            raise ScoreRefusal(f"{V2_SCORING_SECTION} is absent from v2 registration")
+        label = data.get("label_on_every_row")
+        if not isinstance(label, str) or not label.strip():
+            raise ScoreRefusal(f"{p}: missing label_on_every_row")
+        trainer = data.get("trainer")
+        if not isinstance(trainer, dict):
+            raise ScoreRefusal(f"{p}: missing trainer section")
+        seeds = tuple(trainer.get("seeds", ()))
+        if seeds != V2_SEEDS:
+            raise ScoreRefusal(f"{p}: trainer.seeds must be {list(V2_SEEDS)}")
+        epochs = trainer.get("epochs")
+        batch_tokens = trainer.get("batch_tokens")
+        if not drv._is_int(epochs) or epochs < 1:
+            raise ScoreRefusal(f"{p}: invalid trainer.epochs {epochs!r}")
+        if not drv._is_int(batch_tokens) or batch_tokens < 1:
+            raise ScoreRefusal(f"{p}: invalid trainer.batch_tokens {batch_tokens!r}")
+        return drv.Registration(
+            path=p,
+            sha256=hashlib.sha256(raw).hexdigest(),
+            data=data,
+            label=label,
+            seeds=seeds,
+            epochs=epochs,
+            batch_tokens=batch_tokens,
+            binding=V2_BINDING,
+        )
+    reg = drv.load_registration(p)
+    if reg.binding is not drv.QUICK2_BINDING:
+        raise ScoreRefusal("this scorer accepts only the quick2 or v2 LoRA registrations")
+    if not isinstance(reg.data.get(drv.QUICK2_IN_FORCE_AMENDMENT), dict):
+        raise ScoreRefusal(f"{drv.QUICK2_IN_FORCE_AMENDMENT} is absent: the scoring readings")
+    return reg
+
+
 def run_score(
     cfg: ScoreConfig,
     *,
@@ -518,13 +590,9 @@ def run_score(
     from qd_train import lora
 
     check_scoring_environment()
-    reg = drv.load_registration(cfg.registration)
-    if reg.binding is not drv.QUICK2_BINDING:
-        raise ScoreRefusal("this scorer is the quick2 arm's")
-    if not isinstance(reg.data.get(drv.QUICK2_IN_FORCE_AMENDMENT), dict):
-        raise ScoreRefusal(f"{drv.QUICK2_IN_FORCE_AMENDMENT} is absent: the scoring readings")
-    if cfg.seed not in drv.QUICK2_SEEDS:
-        raise ScoreRefusal(f"seed {cfg.seed} is not one of {drv.QUICK2_SEEDS}")
+    reg = load_scoring_registration(cfg.registration)
+    if cfg.seed not in reg.seeds:
+        raise ScoreRefusal(f"seed {cfg.seed} is not one of {reg.seeds}")
     if not 0.0 < cfg.wall_clock_cap_s <= MAX_CAP_S:
         raise ScoreRefusal(f"--wall-clock-cap-s must be in (0, {MAX_CAP_S}]")
     if not drv.SHA256_RE.fullmatch(cfg.adapter_sha256):
