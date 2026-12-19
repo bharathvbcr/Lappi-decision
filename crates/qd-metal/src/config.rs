@@ -15,7 +15,7 @@ use crate::error::{MetalError, Result};
 pub enum LayerKind {
     /// `linear_attention`: the gated delta net.
     Gdn,
-    /// `full_attention`: gated softmax attention with partial RoPE.
+    /// `full_attention`: softmax attention with RoPE (gated on Qwen3.5, ungated on Qwen3 dense).
     Attention,
 }
 
@@ -168,6 +168,10 @@ impl ModelConfig {
                 256,
                 "the prefill and decode attention kernels used here are the h256 variants",
             )?;
+        } else if !matches!(head_dim, 128 | 256) {
+            return Err(MetalError::Config(format!(
+                "text_config.head_dim is {head_dim}; qd-metal Qwen3 dense supports head_dim 128 or 256"
+            )));
         }
 
         let rope = tc.get("rope_parameters");
@@ -255,6 +259,9 @@ impl ModelConfig {
     }
 
     pub fn gdn_layout(&self) -> Result<tessl::qwen35::GdnProjLayout> {
+        if self.n_gdn() == 0 {
+            return Err(MetalError::Config("this model has no GDN layers".into()));
+        }
         tessl::qwen35::GdnProjLayout::new(self.gdn_k_heads, self.gdn_v_heads, self.gdn_v_dim)
             .map_err(MetalError::Config)
     }
@@ -262,6 +269,27 @@ impl ModelConfig {
     pub fn attn_layout(&self) -> Result<tessl::qwen35::AttnProjLayout> {
         tessl::qwen35::AttnProjLayout::new(self.q_heads, self.kv_heads, self.head_dim)
             .map_err(MetalError::Config)
+    }
+
+    /// Output widths `[q_width, k_width, v_width]` of the fused attention input projection.
+    /// When `attn_output_gate` is true (Qwen3.5), `q_proj` is `[2 * q_heads * head_dim]`;
+    /// otherwise (Qwen3 dense), it is `[q_heads * head_dim]`.
+    pub fn attn_proj_widths(&self) -> [usize; 3] {
+        let q_mult = if self.attn_output_gate { 2 } else { 1 };
+        let q = q_mult * self.q_heads as usize * self.head_dim as usize;
+        let kv = self.kv_heads as usize * self.head_dim as usize;
+        [q, kv, kv]
+    }
+
+    /// Total column width of the fused attention input projection.
+    pub fn attn_proj_width(&self) -> u32 {
+        let [q, k, v] = self.attn_proj_widths();
+        (q + k + v) as u32
+    }
+
+    /// RMSNorm weight offset (`1.0` for zero-centered Qwen3.5 norms, `0.0` for standard Qwen3 norms).
+    pub fn rms_norm_w_offset(&self) -> f32 {
+        if self.zero_centered_rmsnorm { 1.0 } else { 0.0 }
     }
 }
 
@@ -326,11 +354,33 @@ pub(crate) mod tests_support {
           "rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 0.25}
       }
     }"#;
+    /// Real Qwen3-8B dense config, verbatim in the fields this module reads.
+    pub(crate) const QWEN3_8B: &str = r#"{
+      "architectures": ["Qwen3ForCausalLM"],
+      "attention_bias": false,
+      "attention_dropout": 0.0,
+      "head_dim": 128,
+      "hidden_act": "silu",
+      "hidden_size": 4096,
+      "intermediate_size": 12288,
+      "max_position_embeddings": 40960,
+      "model_type": "qwen3",
+      "num_attention_heads": 32,
+      "num_hidden_layers": 36,
+      "num_key_value_heads": 8,
+      "rms_norm_eps": 1e-06,
+      "rope_scaling": null,
+      "rope_theta": 1000000,
+      "sliding_window": null,
+      "tie_word_embeddings": false,
+      "use_sliding_window": false,
+      "vocab_size": 151936
+    }"#;
 }
 
 #[cfg(test)]
 mod tests {
-    use super::tests_support::QWEN35_2B;
+    use super::tests_support::{QWEN3_8B, QWEN35_2B};
     use super::*;
 
     fn with(edit: impl FnOnce(&mut Value)) -> String {
@@ -420,28 +470,11 @@ mod tests {
     }
 
     #[test]
-    fn parses_qwen3_8b_dense_config_and_refuses_moe_keys() {
-        let qwen3 = r#"{
-          "architectures": ["Qwen3ForCausalLM"],
-          "attention_bias": false,
-          "attention_dropout": 0.0,
-          "head_dim": 128,
-          "hidden_act": "silu",
-          "hidden_size": 4096,
-          "intermediate_size": 12288,
-          "max_position_embeddings": 40960,
-          "model_type": "qwen3",
-          "num_attention_heads": 32,
-          "num_hidden_layers": 36,
-          "num_key_value_heads": 8,
-          "rms_norm_eps": 1e-06,
-          "rope_theta": 1000000,
-          "tie_word_embeddings": false,
-          "vocab_size": 151936
-        }"#;
-        let c = ModelConfig::from_json(qwen3).unwrap();
+    fn parses_qwen3_8b_dense_config_and_refuses_moe_and_unsupported() {
+        let c = ModelConfig::from_json(QWEN3_8B).unwrap();
         assert_eq!(c.model_type, "qwen3");
         assert_eq!(c.tower_prefix, "model.");
+        assert_eq!((c.hidden, c.intermediate, c.vocab), (4096, 12_288, 151_936));
         assert!(!c.attn_output_gate);
         assert!(!c.tie_word_embeddings);
         assert!(!c.zero_centered_rmsnorm);
@@ -450,6 +483,9 @@ mod tests {
             (c.q_heads, c.kv_heads, c.head_dim, c.rotary_dim),
             (32, 8, 128, 128)
         );
+        assert_eq!(c.attn_proj_widths(), [4096, 1024, 1024]);
+        assert_eq!(c.attn_proj_width(), 6144);
+        assert_eq!(c.rms_norm_w_offset(), 0.0);
 
         for key in [
             "num_experts",
@@ -458,12 +494,35 @@ mod tests {
             "num_experts_per_tok",
             "unexpected_key",
         ] {
-            let mut v: Value = serde_json::from_str(qwen3).unwrap();
+            let mut v: Value = serde_json::from_str(QWEN3_8B).unwrap();
             v[key] = serde_json::json!(4);
             let err = ModelConfig::from_json(&v.to_string())
                 .unwrap_err()
                 .to_string();
             assert!(err.contains(key), "expected {key:?} in {err:?}");
         }
+
+        // Fail-closed on unknown model_type, quantized checkpoints, and unsupported head_dim.
+        let bad_type = QWEN3_8B.replace(r#""qwen3""#, r#""llama""#);
+        assert!(ModelConfig::from_json(&bad_type).is_err());
+
+        let quant = QWEN3_8B.replace(
+            r#""vocab_size": 151936"#,
+            r#""vocab_size": 151936, "quantization_config": {"bits": 4}"#,
+        );
+        assert!(
+            ModelConfig::from_json(&quant)
+                .unwrap_err()
+                .to_string()
+                .contains("quantization_config")
+        );
+
+        let bad_hd = QWEN3_8B.replace(r#""head_dim": 128"#, r#""head_dim": 64"#);
+        assert!(
+            ModelConfig::from_json(&bad_hd)
+                .unwrap_err()
+                .to_string()
+                .contains("head_dim")
+        );
     }
 }
