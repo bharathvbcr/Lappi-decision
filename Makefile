@@ -55,8 +55,9 @@ PY        := $(VENV)/bin/python
 RUFF      := $(VENV)/bin/ruff
 LEDGER    := $(REPO)/ledger/runs.jsonl
 # `ledger-verify` sweeps every *.jsonl here and enforces strict hash-chain verification
-# (zero legacy exemptions): every file must verify with exit 0.
-LEDGER_DIR := $(REPO)/ledger
+# (zero legacy exemptions): every file must verify with exit 0. Derived from $(LEDGER)
+# by default so overriding LEDGER=/nonexistent/... short-circuits to NotRun.
+LEDGER_DIR ?= $(patsubst %/,%,$(dir $(LEDGER)))
 
 # The torch environment, and the launcher that borrows it without modifying it.
 #
