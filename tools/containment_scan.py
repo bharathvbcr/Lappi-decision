@@ -87,7 +87,13 @@ from qd_data.target_manifest import (
     load_target_manifest,
 )
 from qd_train.containment_strip import PartsRow, slot_parts, strip_template
-from qd_train.exclusions import ATTESTATION_NAME, EXCLUSIONS_NAME
+from qd_train.exclusions import (
+    AST_GRAMMAR_VERSIONS,
+    AST_NORMALIZATION_MODE,
+    ATTESTATION_NAME,
+    EXCLUSIONS_NAME,
+    REQUIRED_ENFORCED_BENCHMARKS,
+)
 from qd_train.replay import DEFAULT_N, DEFAULT_THRESHOLD
 from qd_train.tristate import NotRun, Ran, TriState
 
@@ -238,11 +244,14 @@ _CODE_SECURITY_TEXT_FIELDS: Final[tuple[str, ...]] = (
     "canonical_solution",
     "instruct_prompt",
     "complete_prompt",
+    "code_prompt",
     "question_content",
+    "test_case_prompt",
     "code",
     "solution",
     "origin_code",
     "patched_code",
+    "patch",
     "description",
     "test",
 )
@@ -270,17 +279,25 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
     fetch record: one set per target split, named ``<prefix>-<split>`` (``mmlu-test``,
     ``mmlu-dev``, ``clinc-test``, plus the 7 registered code and security benchmark suites).
     Each cache must sit under the record's directory, exist on disk, and hash to the record's
-    ``jsonl_sha256``, as ``real_tokenizer_pipeline.general_rows`` requires of the rows it reads.
-    The text is what the item scans as when it is a row: MMLU's through
-    :func:`mmlu_target_text`; CLINC's utterance, which is all a stripped intent row keeps; and
-    for code/security suites, the prompt/solution/code text extracted from each record."""
-    from real_tokenizer_pipeline import fetch_record_entries
+    ``jsonl_sha256`` (and its pinned digest in ``BENCHMARK_TARGET_SHA256_PINS`` when set), as
+    ``real_tokenizer_pipeline.general_rows`` requires of the rows it reads. The text is what
+    the item scans as when it is a row: MMLU's through :func:`mmlu_target_text`; CLINC's
+    utterance, which is all a stripped intent row keeps; and for code/security suites, the
+    prompt/solution/code text extracted from each record."""
+    from real_tokenizer_pipeline import GENERAL_DATASETS, fetch_record_entries
 
     from qd_data.defect_class import sha256_file
     from qd_data.loaders import parse_mmlu
-    from qd_data.sources import BENCHMARK_TARGET_PREFIX, BENCHMARK_TARGET_SPLITS
+    from qd_data.sources import (
+        BENCHMARK_TARGET_PREFIX,
+        BENCHMARK_TARGET_SHA256_PINS,
+        BENCHMARK_TARGET_SPLITS,
+    )
 
-    _raw, entries = fetch_record_entries(record)
+    _raw, entries = fetch_record_entries(
+        record,
+        allowed_datasets=frozenset(GENERAL_DATASETS) | frozenset(BENCHMARK_TARGET_SPLITS),
+    )
     root = record.parent.resolve()
     out: list[TargetSet] = []
     for entry in entries:
@@ -297,6 +314,12 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
         if found != entry["jsonl_sha256"]:
             raise SystemExit(f"{path}: sha256 {found} but the fetch record says "
                              f"{entry['jsonl_sha256']}; the cache is not the approved download")
+        pinned = BENCHMARK_TARGET_SHA256_PINS.get((dataset, split_name), "")
+        if pinned and found != pinned:
+            raise SystemExit(
+                f"{path}: sha256 {found} does not match pinned digest {pinned} for "
+                f"{dataset} {split_name}"
+            )
         name = f"{BENCHMARK_TARGET_PREFIX[dataset]}-{split_name}"
         texts: list[str] = []
         fallback = 0
@@ -606,18 +629,30 @@ def _str(fh: BinaryIO, value: str, what: str) -> int:
     return 4 + len(raw)
 
 
+def ast_normalization_block(targets: Sequence[TargetSet] = ()) -> dict[str, object]:
+    """The attestation's ``ast_normalization`` metadata: pinned tree-sitter grammar versions,
+    normalization mode, and enforced benchmark target sets."""
+    enforced = sorted({t.name for t in targets}) if targets else list(REQUIRED_ENFORCED_BENCHMARKS)
+    return {
+        "mode": AST_NORMALIZATION_MODE,
+        "grammar_versions": dict(AST_GRAMMAR_VERSIONS),
+        "enforced_benchmarks": enforced,
+    }
+
+
 def export_block(
     sets: Sequence[ScanSet], *, engine: Path, strip: Mapping[str, object],
     targets: Sequence[TargetSet] = (), empty_sets: Sequence[str] = (),
 ) -> dict[str, object]:
     """What the exporter left out, which engine scanned, what the template strip removed
-    (``strip``, :func:`scan_sets`'s record) and, when there are any, the external targets
-    (:func:`targets_block`): the attestation's ``export``."""
+    (``strip``, :func:`scan_sets`'s record), AST normalization metadata, and, when there are any,
+    the external targets (:func:`targets_block`): the attestation's ``export``."""
     extra: dict[str, object] = {"targets": targets_block(targets)} if targets else {}
     if empty_sets:
         extra["empty_sets_not_scanned"] = sorted(empty_sets)
     return {
         **extra,
+        "ast_normalization": ast_normalization_block(targets),
         "tool": TOOL,
         "engine_sha256": engine_sha256(engine),
         "render": (

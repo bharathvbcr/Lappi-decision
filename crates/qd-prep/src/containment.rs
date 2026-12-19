@@ -1412,6 +1412,12 @@ impl Request<'_> {
         if let Some(block) = exact_block {
             fields.insert(3, ("exact_short", block));
         }
+        if let Ok(export_val) = serde_json::from_str::<serde_json::Value>(self.export)
+            && let Some(ast_norm) = export_val.get("ast_normalization")
+            && let Ok(ast_str) = serde_json::to_string(ast_norm)
+        {
+            fields.push(("ast_normalization", Json::Verbatim(ast_str)));
+        }
         if let Some(block) = scope_block {
             fields.push(("same_family_not_enforced", block));
         }

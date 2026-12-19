@@ -620,6 +620,7 @@ mod tests {
         let text = "a longer row\nthank you\nmore text";
         assert_eq!(targets.whole(text), None);
         assert_eq!(targets.embedded(text), vec!["thank you"]);
+        assert_eq!(targets.match_rows(text, 0.5), vec![(0, 0, 0)]);
     }
 
     #[test]
