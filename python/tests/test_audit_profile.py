@@ -85,16 +85,34 @@ def test_audit_profile_admits_pr_bugfix_security_and_excludes_21_non_audit_sourc
         assert set(s.domains) & AUDIT_DOMAINS, s.source_id
 
 
-def test_zenodo_codereviewer_and_swe_rebench_metadata_and_pins() -> None:
+def test_zenodo_codereviewer_and_swe_rebench_metadata_and_pins(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     cr = source_by_id("zenodo/CodeReviewer")
     assert cr.host == "zenodo"
     assert cr.declared_licence == "cc-by-4.0"
     assert cr.reachability is Reachability.LOADABLE
     assert "10.5281/zenodo.6900648" in cr.evidence
     assert len(cr.archive_sha256_pins) == 3
-    assert all(pin == PENDING_SHA256_PIN for _, pin in cr.archive_sha256_pins)
+    expected_archives = {
+        "Diff_Quality_Estimation.zip",
+        "Code_Refinement.zip",
+        "Comment_Generation.zip",
+    }
+    assert {name for name, _ in cr.archive_sha256_pins} == expected_archives
+    for filename, pin in cr.archive_sha256_pins:
+        assert pin != PENDING_SHA256_PIN, f"{filename} still carries PENDING_SHA256_PIN"
+        assert len(pin) == 64 and all(c in "0123456789abcdef" for c in pin), (
+            f"{filename} pin {pin!r} is not a 64-char lowercase hex sha256"
+        )
+    verify_archive_sha256_pins("zenodo/CodeReviewer", dict(cr.archive_sha256_pins))
 
-    # Pending human fetch approval pins refuse conversion.
+    # Pending human fetch approval placeholders still refuse conversion.
+    pending_cr = replace(
+        cr,
+        archive_sha256_pins=(("Diff_Quality_Estimation.zip", PENDING_SHA256_PIN),),
+    )
+    monkeypatch.setitem(SOURCES, "zenodo/CodeReviewer", pending_cr)
     with pytest.raises(ValueError, match="awaiting explicit human fetch approval"):
         verify_archive_sha256_pins("zenodo/CodeReviewer", {})
 
