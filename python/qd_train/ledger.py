@@ -1604,23 +1604,78 @@ def is_flat_job_row(obj: Mapping[str, Any]) -> bool:
     )
 
 
+# The closed legacy table (the lead's ruling of 2026-12-04, lane X; diagnosis in lane V's report).
+# These six J-track ledgers were written before any J-track writer chained its rows: no line
+# after the first states prev_row_hash, so they can never verify as a chain, and their lines
+# may not be rewritten (append-only). Each is named by file and pinned by the sha256 of its
+# bytes at main 4476168c and its line count. A listed file whose bytes match is reported as
+# "legacy, unchained: N rows, not chain-verified" -- a third result, never a pass. One edited
+# or appended byte changes the sha and the file then verifies (and fails) as a normal ledger.
+# No date or shape rule: a file not in this table must verify as a chain. Do not add entries.
+LEGACY_UNCHAINED_LEDGERS: Mapping[str, tuple[str, int]] = types.MappingProxyType(
+    {
+        "cuda-fla-attribution-quick-2026-11-19.jsonl": (
+            "ef14f66c3f7bbb6e50257b31d1a0a7183d19b9fb0a38cb462333ecb6471132f6",
+            10,
+        ),
+        "job-model-j2-2026-11-11.jsonl": (
+            "e055f7d20c144805a36f80815976aedd8ad7c653a1d54a9a4b81f10260a409b7",
+            2,
+        ),
+        "job-model-j3-2026-11-12.jsonl": (
+            "71ad3220bbf834ceb76710ad6eb0e984488042f85c41b597cf7f2b9cca46876f",
+            3,
+        ),
+        "job-model-j4-2026-11-13.jsonl": (
+            "d1240e009bbc6dd998f96288e53f3eb1ca3c4120d3752ca4f2890089916c9f05",
+            312,
+        ),
+        "job-model-j5-quick-2026-11-19.jsonl": (
+            "146015493d070479cff908816849f7e9ecb4f3d6fbd67b3088562feaba1eab29",
+            9,
+        ),
+        "job-model-lora-quick2-2026-11-19.jsonl": (
+            "a8c7c99d12d3ce47209305841081e1a83e16f69eb15918bf6afbdc9c4c73983e",
+            25,
+        ),
+    }
+)
+
+
 @dataclass(frozen=True)
 class LedgerState:
-    """What verifying one ledger file found: ``verified`` or ``broken``."""
+    """What verifying one ledger file found: ``verified``, ``legacy`` or ``broken``."""
 
-    kind: Literal["verified", "broken"]
+    kind: Literal["verified", "legacy", "broken"]
     rows: int
     detail: str
 
 
-def classify_ledger(path: str | os.PathLike[str]) -> LedgerState:
-    """Verify one ledger file: a full chain, or broken (with the reason).
+def legacy_unchained_rows(path: Path, data: bytes) -> int | None:
+    """The pinned row count if ``path`` is a listed legacy ledger whose bytes match its pin."""
+    pin = LEGACY_UNCHAINED_LEDGERS.get(path.name)
+    if pin is None:
+        return None
+    want_sha, want_lines = pin
+    if hashlib.sha256(data).hexdigest() != want_sha:
+        return None
+    lines = len([ln for ln in data.split(b"\n") if ln.strip()])
+    return want_lines if lines == want_lines else None
 
-    A line that is not a row (a missing ``protocol``, a bad tri-state, or a flat J-track row
-    omitting ``prev_row_hash``) is a broken ledger here, not an exception, so a sweep over many
-    files reports every one of them.
+
+def classify_ledger(path: str | os.PathLike[str]) -> LedgerState:
+    """Verify one ledger file: a full chain, a pinned legacy file, or broken (with the reason).
+
+    A line that is not a row (a missing ``protocol``, a bad tri-state) is a broken ledger
+    here, not an exception, so a sweep over many files reports every one of them.
     """
     p = Path(path)
+    data = p.read_bytes() if p.exists() else b""
+    legacy = legacy_unchained_rows(p, data)
+    if legacy is not None:
+        return LedgerState(
+            "legacy", legacy, f"legacy, unchained: {legacy} rows, not chain-verified"
+        )
     led = Ledger(p)
     count = len(led.raw_lines())
     try:
@@ -1645,6 +1700,22 @@ def _first_bad_row(led: Ledger) -> int | str:
         except (KeyError, TypeError, ValueError):
             return i + 1
     return "?"
+
+
+def refuse_legacy_write(path: Path) -> None:
+    """Refuse a write to a file the closed legacy table names, before anything is opened.
+
+    A chained line appended to one of the six pinned files changes its bytes, so the gate then
+    reads it as BROKEN, not legacy: the table pins the files as they are, and no writer may extend
+    them. The check is by file name, as the table is (a copy of the bytes under another name is
+    an ordinary ledger); ``crates/qd-train/src/ledger.rs`` refuses the same six names.
+    """
+    if path.name in LEGACY_UNCHAINED_LEDGERS:
+        raise LedgerChainError(
+            f"{path}: refusing to append: {path.name} is in LEGACY_UNCHAINED_LEDGERS, the closed "
+            "table of pinned, unchained legacy ledgers (python/qd_train/ledger.py). A row "
+            "appended here would make the file BROKEN at the gate; write it to a new ledger file."
+        )
 
 
 class Ledger:
@@ -1744,6 +1815,7 @@ class Ledger:
     def append(self, row: LedgerRow, *, lock_timeout_s: float = 60.0) -> LedgerRow:
         if lock_timeout_s <= 0:
             raise ValueError(f"lock_timeout_s must be positive, got {lock_timeout_s!r}")
+        refuse_legacy_write(self.path)
         row.check_optimizer_label()
         row.check_span_refit_span_null()
         # O_APPEND so concurrent writers cannot interleave a partial line, and
@@ -1783,6 +1855,7 @@ class Ledger:
         """
         if lock_timeout_s <= 0:
             raise ValueError(f"lock_timeout_s must be positive, got {lock_timeout_s!r}")
+        refuse_legacy_write(self.path)
         if "prev_row_hash" in row:
             raise ValueError("a flat row does not state prev_row_hash: the writer sets it")
         if not is_flat_job_row(row):
@@ -4115,6 +4188,9 @@ def record_build_run(
 EXIT_OK = 0
 EXIT_SUITE_FAILED = 1
 EXIT_SUITE_NOT_RUN = 3
+# `verify` on a pinned legacy ledger (LEGACY_UNCHAINED_LEDGERS): neither a pass (0) nor a
+# break (1), and not a usage error (2) or a suite that could not run (3).
+EXIT_LEGACY_UNCHAINED = 4
 
 
 def _split_suite_argument(raw: str) -> tuple[str, tuple[str, ...]]:
@@ -4168,9 +4244,12 @@ def _cmd_verify(args: argparse.Namespace) -> int:
 
 
 def _verify_one(path: Path) -> int:
-    """Verify one file; 0 verified (and no orphan), 1 broken, 3 NotRun."""
+    """Verify one file; 0 verified (and no orphan), 1 broken, 3 NotRun, 4 legacy unchained."""
     ledger = Ledger(path)
     state = classify_ledger(path)
+    if state.kind == "legacy":
+        print(f"LEGACY in {ledger.path}: {state.detail}. This is not a pass.", file=sys.stderr)
+        return EXIT_LEGACY_UNCHAINED
     if state.kind == "broken":
         print(f"CHAIN BROKEN in {ledger.path} ({state.rows} line(s)): {state.detail}",
               file=sys.stderr)
@@ -4200,28 +4279,35 @@ def _verify_one(path: Path) -> int:
 
 
 def _cmd_verify_all(args: argparse.Namespace) -> int:
-    """Every `*.jsonl` in a directory, strictly verified. Broken (or an orphaned run) fails;
-    with none, a file that could not be checked is NotRun. Only a directory where every file
-    verifies as a valid chain exits 0."""
+    """Every `*.jsonl` in a directory, with three counts. Broken (or an orphaned run) fails;
+    with none, a file that could not be checked is NotRun; with neither, any legacy file makes
+    the result legacy (4), listed by name. Only a directory of verified chains exits 0."""
     files = sorted(Path(args.dir).glob("*.jsonl"))
     if not files:
         print(f"NotRun: no *.jsonl in {args.dir}; there is no chain to check.", file=sys.stderr)
         return EXIT_SUITE_NOT_RUN
     verified: list[Path] = []
+    legacy: list[Path] = []
     broken: list[Path] = []
     not_run: list[Path] = []
     for path in files:
         rc = _verify_one(path)
-        {0: verified, EXIT_SUITE_NOT_RUN: not_run}.get(rc, broken).append(path)
+        {0: verified, EXIT_LEGACY_UNCHAINED: legacy, EXIT_SUITE_NOT_RUN: not_run}.get(
+            rc, broken).append(path)
+    for p in legacy:
+        print(f"  legacy, unchained, not chain-verified: {p.name}")
     for p in broken:
         print(f"  BROKEN: {p.name}")
-    print(f"ledgers: verified {len(verified)}, broken {len(broken)}"
-          + (f", not run {len(not_run)}" if not_run else "")
+    print(f"ledgers: verified {len(verified)}, legacy-unchained {len(legacy)}, "
+          f"broken {len(broken)}" + (f", not run {len(not_run)}" if not_run else "")
           + f" (of {len(files)} in {args.dir})")
     if broken:
         return 1
     if not_run:
         return EXIT_SUITE_NOT_RUN
+    if legacy:
+        print(f"{len(legacy)} legacy ledger(s) are not chain-verified: this is not a pass.")
+        return EXIT_LEGACY_UNCHAINED
     return 0
 
 

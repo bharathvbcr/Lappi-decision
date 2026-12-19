@@ -44,7 +44,7 @@ from typing import get_args
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "python"))
 
-from qd_train.ledger import Status, is_flat_job_row  # noqa: E402
+from qd_train.ledger import Status  # noqa: E402
 
 #: The ledger's own terminal statuses: every status but the ``started`` marker.
 TERMINAL_STATUSES = frozenset(get_args(Status)) - {"started"}
@@ -161,8 +161,7 @@ def _training_rows_of(rows: list[dict]) -> list[dict]:
     ended = _ended_started_keys(rows)
     return [
         r for r in rows
-        if not is_flat_job_row(r)
-        and r["run_kind"] != "build"
+        if r["run_kind"] != "build"
         and not (r.get("status") == "started"
                  and (r.get("_file"), r.get("run_kind"), r.get("row_id")) in ended)
     ]

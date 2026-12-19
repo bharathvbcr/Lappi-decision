@@ -497,27 +497,20 @@ recomputes the chain and reports the first break, exit 1 if broken. (This sectio
 `qd-ledger verify` binary from S6 until 2026-09-19. No such binary ever existed and nothing outside
 the tests had ever called `verify_chain`; the command above is the one that does.)
 
-`verify-all --dir ledger` (the `ledger-verify` gate) runs that on every `ledger/*.jsonl` and
-prints two counts: verified and broken (plus not-run if any orphan check cannot run). Broken
-fails (exit 1). Only a directory where every committed ledger verifies as an intact hash chain
-exits 0 (`PASS`).
+`verify-all --dir ledger` (the `ledger-verify` gate since 2026-12-04) runs that on every
+`ledger/*.jsonl` and prints three counts: verified, legacy-unchained, broken. Broken fails (exit 1).
 
-**Strict chain policy and J-track migration provenance.** Zero legacy exemptions remain in
-`python/qd_train/ledger.py`, `crates/qd-train/src/ledger.rs`, or `Makefile`. The six historical
-J-track ledgers (361 rows total) that were originally written without `prev_row_hash` were
-deterministically migrated by `tools/migrate_legacy_ledgers.py` (`backfill-jtrack-chain-v1`),
-preserving every original measurement value verbatim while recording `protocol_metadata`
-provenance and valid `prev_row_hash` chains on every line. For audit traceability, the archived
-pre-migration SHA-256 checksums and line counts are:
-
-| File | Rows | Pre-migration SHA-256 |
-| --- | ---: | --- |
-| `cuda-fla-attribution-quick-2026-11-19.jsonl` | 10 | `ef14f66c3f7bbb6e50257b31d1a0a7183d19b9fb0a38cb462333ecb6471132f6` |
-| `job-model-j2-2026-11-11.jsonl` | 2 | `e055f7d20c144805a36f80815976aedd8ad7c653a1d54a9a4b81f10260a409b7` |
-| `job-model-j3-2026-11-12.jsonl` | 3 | `71ad3220bbf834ceb76710ad6eb0e984488042f85c41b597cf7f2b9cca46876f` |
-| `job-model-j4-2026-11-13.jsonl` | 312 | `d1240e009bbc6dd998f96288e53f3eb1ca3c4120d3752ca4f2890089916c9f05` |
-| `job-model-j5-quick-2026-11-19.jsonl` | 9 | `146015493d070479cff908816849f7e9ecb4f3d6fbd67b3088562feaba1eab29` |
-| `job-model-lora-quick2-2026-11-19.jsonl` | 25 | `a8c7c99d12d3ce47209305841081e1a83e16f69eb15918bf6afbdc9c4c73983e` |
+**Legacy, unchained (the lead's ruling of 2026-12-04).** Six J-track ledgers
+(`cuda-fla-attribution-quick-2026-11-19`, `job-model-j2-2026-11-11`, `job-model-j3-2026-11-12`,
+`job-model-j4-2026-11-13`, `job-model-j5-quick-2026-11-19`, `job-model-lora-quick2-2026-11-19`;
+361 rows) were written by raw O_APPEND writers that set no `prev_row_hash`, so they never had a
+chain and cannot be given one without rewriting lines. `LEGACY_UNCHAINED_LEDGERS` in
+`qd_train/ledger.py` names exactly these six, each pinned by the sha256 of its bytes at main
+4476168c and its line count. A listed file whose bytes match reports "legacy, unchained: N rows,
+not chain-verified" with exit 4: not a pass (0), not a break (1). It is never counted as verified,
+and `make gates` reports it as LEGACY-UNCHAINED and ends NotRun, not PASS. One edited or appended
+byte makes the file verify, and fail, as a normal ledger. The table is closed: no date or shape
+rule, and any other file must verify as a chain.
 
 **Flat J-track rows.** Rows from `tools/job_lora_run.py` and `crates/qd-heads` are flat objects
 with a string `kind` (and `family` absent or a string), no `protocol`. They are not

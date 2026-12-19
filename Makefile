@@ -54,10 +54,12 @@ VENV      ?= $(REPO)/.venv
 PY        := $(VENV)/bin/python
 RUFF      := $(VENV)/bin/ruff
 LEDGER    := $(REPO)/ledger/runs.jsonl
-# `ledger-verify` sweeps every *.jsonl here and enforces strict hash-chain verification
-# (zero legacy exemptions): every file must verify with exit 0. Derived from $(LEDGER)
-# by default so overriding LEDGER=/nonexistent/... short-circuits to NotRun.
-LEDGER_DIR ?= $(patsubst %/,%,$(dir $(LEDGER)))
+# `ledger-verify` sweeps every *.jsonl here (the lead's ruling of 2026-12-04), not only $(LEDGER):
+# it prints three counts (verified, legacy-unchained, broken) and names each legacy file.
+LEDGER_DIR := $(REPO)/ledger
+# Exit status of `qd_train.ledger verify-all` when nothing is broken or unrun but a pinned legacy
+# ledger (LEGACY_UNCHAINED_LEDGERS) is present: not a pass, not a failure.
+LEGACY    := 4
 
 # The torch environment, and the launcher that borrows it without modifying it.
 #
@@ -465,6 +467,8 @@ gates:
 	  esac; \
 	  if [ $$rc -eq 0 ]; then \
 	    printf '  %-15s PASS\n' "$$t" >> "$$tally"; \
+	  elif [ "$$t" = ledger-verify ] && [ $$rc -eq $(LEGACY) ]; then \
+	    notrun=1; printf '  %-15s LEGACY-UNCHAINED (listed above; not chain-verified, not a pass)\n' "$$t" >> "$$tally"; \
 	  elif [ $$rc -eq $(NOT_RUN) ]; then \
 	    notrun=1; printf '  %-15s NotRun\n' "$$t" >> "$$tally"; \
 	  else \
@@ -475,7 +479,7 @@ gates:
 	if [ $$fail -ne 0 ]; then \
 	  printf '\nRESULT: FAILED - at least one gate ran and failed.\n'; exit 1; \
 	elif [ $$notrun -ne 0 ]; then \
-	  printf '\nRESULT: NotRun - nothing failed, but a gate could not run.\n'; \
+	  printf '\nRESULT: NotRun - nothing failed, but a gate could not run or a ledger is legacy (not chain-verified).\n'; \
 	  printf 'This is not a pass. An unexamined gate is not a clean one.\n'; \
 	  exit $(NOT_RUN); \
 	fi; \
