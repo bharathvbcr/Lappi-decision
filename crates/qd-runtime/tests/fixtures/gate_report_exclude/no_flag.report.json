@@ -407,7 +407,7 @@
                   "n": 150,
                   "n_total": 150,
                   "state": "ran",
-                  "value": 0.12483428152388124
+                  "value": 0.12483428152388121
                 }
               },
               "commonsense.multiple_choice": {
@@ -416,7 +416,7 @@
                   "n": 160,
                   "n_total": 160,
                   "state": "ran",
-                  "value": 0.11235306386517674
+                  "value": 0.11235306386517672
                 }
               },
               "knowledge.multiple_choice": {
@@ -448,7 +448,7 @@
                   "n": 160,
                   "n_total": 160,
                   "state": "ran",
-                  "value": 0.11235306386517674
+                  "value": 0.11235306386517672
                 }
               },
               "recorded_on_the_eval_row": null
@@ -669,7 +669,7 @@
             "n": 360,
             "n_total": 360,
             "state": "ran",
-            "value": 0.062231321132303195
+            "value": 0.062231321132303216
           },
           "python": {
             "reason": "ECE needs at least 100 examples to be meaningful; got 75. A binned calibration error over a small sample measures the binning.",
@@ -682,7 +682,7 @@
           "n": 510,
           "n_total": 510,
           "state": "ran",
-          "value": 0.058080466378504884
+          "value": 0.05808046637850482
         }
       },
       "g3": {
