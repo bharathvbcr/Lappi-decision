@@ -38,6 +38,7 @@ from qd_data.dedupe import dedupe  # noqa: E402
 from qd_data.minhash import MinHasher, exact_jaccard, shingle  # noqa: E402
 from qd_data.rows import DataRow  # noqa: E402
 from qd_data.split import split  # noqa: E402
+from qd_train.tristate import NotRun, Ran  # noqa: E402
 
 BOUND_MIB = 6
 
@@ -293,6 +294,54 @@ def test_a_plain_set_with_a_signed_sets_hashes_but_other_content_is_refused(
         with pytest.raises(SystemExit, match="shingle hash collision"):
             hasher.signature(other)
         _decisions(rows)
+
+
+def _one_repo_split() -> list[DataRow]:
+    """Rows that all land in one repo split, so ``split``'s near-duplicate checks cannot run:
+    no pair could cross a boundary, and ``split`` searches (and signs) nothing."""
+    train = _repo_in("train", "org/t")
+    return [
+        _row(f"o{i:02d}", repo=train, text=" ".join(_words(f"one{i}x", 200))) for i in range(4)
+    ]
+
+
+def test_a_split_only_block_that_searched_nothing_is_accepted_with_the_reports_reason(
+    prep: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The split re-derivation after exclusions runs ``split`` alone in a block. When the report
+    says neither near-duplicate check ran, the unread table is what ``split`` did, not a
+    renamed signer; the block accepts it and says why. Before NativeBlock this refused every
+    build whose re-derived split could not search (the v6 pool rebuilds)."""
+    report = dedupe(_one_repo_split(), config=CONFIG)  # the reference, outside any block
+    with pipeline.native_minhash(report.kept, config=CONFIG) as block:
+        done = split(report, config=CONFIG)
+        block.split_only(done)
+    assert isinstance(done.near_duplicate_disjoint, NotRun)
+    assert "every row landed in one repo split" in block.searched_nothing
+    assert "the table was not read" in capfd.readouterr().err
+
+
+def test_a_split_only_block_without_the_report_is_still_refused(prep: Path) -> None:
+    """The same block, with no report handed over: the guard is unchanged."""
+    report = dedupe(_one_repo_split(), config=CONFIG)
+    with (
+        pytest.raises(SystemExit, match="installed and never read"),
+        pipeline.native_minhash(report.kept, config=CONFIG),
+    ):
+        split(report, config=CONFIG)
+
+
+def test_a_report_whose_check_ran_never_excuses_an_unread_table(prep: Path) -> None:
+    """A report that searched (its check ran) cannot excuse a block that read nothing: that is
+    exactly the case of a qd_data that signs through another name."""
+    rows = _unique(_fixture())
+    searched = split(dedupe(rows, config=CONFIG), config=CONFIG)  # reference, outside a block
+    assert isinstance(searched.near_duplicate_disjoint, Ran)
+    with (
+        pytest.raises(SystemExit, match="installed and never read"),
+        pipeline.native_minhash(rows, config=CONFIG) as block,
+    ):
+        block.split_only(searched)
 
 
 def test_a_packed_set_of_another_block_is_refused_by_exact_jaccard_too(prep: Path) -> None:

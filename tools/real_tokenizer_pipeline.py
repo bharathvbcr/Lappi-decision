@@ -2368,11 +2368,37 @@ class SignatureRow(Sequence[int]):
         return hash(tuple(self))
 
 
+@dataclass
+class NativeBlock:
+    """What :func:`native_minhash` yields: where the caller says what the block was for.
+
+    The block refuses a table nobody read, because that means ``qd_data`` signs (or shingles)
+    through a name other than the one replaced. One caller does no signing on purpose: the
+    split re-derivation after exclusions (``rederive_split_after_exclusions``) runs ``split``
+    alone, and ``split`` searches no pair -- so reads nothing -- when its near-duplicate checks
+    cannot run (fewer than two searched rows, or every row in one repo split). That caller hands
+    the report to :meth:`split_only`; the block then accepts an unread table only if the report
+    itself says neither near-duplicate check ran. A check that ran (passed or failed) searched,
+    and a search that read nothing from the table is still refused.
+    """
+
+    #: The report's own reasons, when the split that was the block's only work searched nothing.
+    searched_nothing: str | None = None
+
+    def split_only(self, report: SplitReport) -> None:
+        """Record that ``report`` is the block's only work (no ``dedupe`` in the block)."""
+        checks = (report.near_duplicate_disjoint, report.composed_file_near_duplicate_disjoint)
+        if any(not isinstance(c, NotRun) and c is not None for c in checks):
+            self.searched_nothing = None
+            return
+        self.searched_nothing = "; ".join(c.reason for c in checks if isinstance(c, NotRun))
+
+
 @contextlib.contextmanager
 def native_minhash(
     rows: Iterable[DataRow], *, config: DataConfig,
     batch_sets: int = NATIVE_MINHASH_BATCH_SETS,
-) -> Iterator[None]:
+) -> Iterator[NativeBlock]:
     """Within the block, ``qd_data.dedupe`` and ``qd_data.split`` sign with ``qd-prep``.
 
     ``MinHasher.signature`` was 346 of the 462 profiled seconds of a ``--score-checkpoint``
@@ -2814,8 +2840,9 @@ def native_minhash(
         module.candidate_pairs = native_candidate_pairs  # type: ignore[attr-defined]
         module.exact_jaccard = native_exact_jaccard  # type: ignore[attr-defined]
     split_module._crossing_near_duplicates = native_crossing_near_duplicates  # type: ignore[attr-defined]
+    handle = NativeBlock()
     try:
-        yield
+        yield handle
     finally:
         for module in modules:
             module.MinHasher = MinHasher  # type: ignore[attr-defined]
@@ -2823,12 +2850,14 @@ def native_minhash(
             module.candidate_pairs = candidate_pairs  # type: ignore[attr-defined]
             module.exact_jaccard = exact_jaccard  # type: ignore[attr-defined]
         split_module._crossing_near_duplicates = reference_crossing  # type: ignore[attr-defined]
-    if n_sets and not asked:
+    # Accepted unread only when the caller's split says it searched nothing (NativeBlock).
+    excused = handle.searched_nothing
+    if n_sets and not asked and excused is None:
         raise SystemExit(
             "the native MinHash table was installed and never read: qd_data no longer signs "
             "through the name it replaced, so this block measured nothing it claims to"
         )
-    if shingled and not read:
+    if shingled and not read and excused is None:
         raise SystemExit(
             "the shingle table was installed and never read: qd_data no longer shingles "
             "through the name it replaced, so its texts were shingled a second time unseen"
@@ -2847,6 +2876,12 @@ def native_minhash(
         f"to the reference; {len(shingled)} distinct texts shingled once, {read} lookups",
         file=sys.stderr, flush=True,
     )
+    if excused is not None and not (asked or read):
+        print(
+            f"minhash: the table was not read: the block's only work was a split that searched "
+            f"no near-duplicate pair ({excused})",
+            file=sys.stderr, flush=True,
+        )
     canaries_said = (
         "every canary equal to the reference" if banded or crossed
         else "no canary ran: nothing was banded"
@@ -4370,10 +4405,11 @@ def run(
         # hold, in the native seam under this build's bound. The pre-exclusion status stays
         # on the row, beside the one the manifests carry.
         held = [r for name in SPLITS for r in split_report.rows_by_split.get(name, ())]
-        with native_minhash(held, config=config):
+        with native_minhash(held, config=config) as block:
             split_report = rederive_split_after_exclusions(
                 pre_exclusion_split, split_report, dedupe_report=report, config=config,
             )
+            block.split_only(split_report)
         extra_metrics["split_rederived_after_exclusions"] = Ran(
             passed=True, value=len(held), n=len(held), n_total=len(held),
             detail=(
