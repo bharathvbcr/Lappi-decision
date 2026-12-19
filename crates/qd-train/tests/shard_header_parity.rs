@@ -454,3 +454,46 @@ fn archived_v4_v5_v6_shard_sets_keep_their_exact_hashes_under_v7() {
         );
     }
 }
+
+/// From #68: to_json round-trips model_architecture and packed with the shard_hash unchanged.
+#[test]
+fn to_json_round_trips_model_architecture_and_packed_preserving_shard_hash() {
+    let ts = "2026-12-18T00:00:00+00:00";
+
+    // Dense unpacked and dense packed both round-trip with identical shard_hash and accurate packed.
+    for (fixture, want_packed) in [(V7_DENSE_UNPACKED, false), (V7_DENSE_PACKED, true)] {
+        let header = verifies(&parse(fixture));
+        let orig_hash = header.shard_hash().expect("orig hash");
+        let serialized = header.to_json(ts).expect("to_json");
+        assert_eq!(serialized["model_architecture"], json!("dense"));
+        assert_eq!(serialized["packed"], json!(want_packed));
+        let reloaded = ShardHeader::from_json(&serialized).expect("from_json round-trip");
+        assert_eq!(reloaded, header);
+        assert_eq!(reloaded.shard_hash().expect("reloaded hash"), orig_hash);
+    }
+
+    // hybrid_gdn unpacked round-trips with model_architecture preserved and shard_hash unchanged.
+    let mut hybrid = verifies(&parse(V7_DENSE_UNPACKED));
+    hybrid.model_architecture = "hybrid_gdn".to_owned();
+    hybrid.packed = false;
+    let hybrid_hash = hybrid.shard_hash().expect("hybrid hash");
+    let hybrid_json = hybrid.to_json(ts).expect("hybrid to_json");
+    assert_eq!(hybrid_json["model_architecture"], json!("hybrid_gdn"));
+    assert_eq!(hybrid_json["packed"], json!(false));
+    let hybrid_reloaded = ShardHeader::from_json(&hybrid_json).expect("hybrid round-trip");
+    assert_eq!(hybrid_reloaded, hybrid);
+    assert_eq!(
+        hybrid_reloaded.shard_hash().expect("reloaded hybrid hash"),
+        hybrid_hash
+    );
+
+    // Legacy empty model_architecture omits the key in JSON and round-trips cleanly.
+    let legacy = verifies(&parse(V5_EXCLUSIONS_ONLY));
+    assert!(legacy.model_architecture.is_empty());
+    assert!(!legacy.packed);
+    let legacy_json = legacy.to_json(ts).expect("legacy to_json");
+    assert!(legacy_json.get("model_architecture").is_none());
+    assert_eq!(legacy_json["packed"], json!(false));
+    let legacy_reloaded = ShardHeader::from_json(&legacy_json).expect("legacy round-trip");
+    assert_eq!(legacy_reloaded, legacy);
+}
