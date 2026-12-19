@@ -101,7 +101,7 @@ CODE_SEC_BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
     "livecodebench/code_generation_lite": ("test",),
     "meta-llama/CyberSecEval": ("test",),
     "Virtue-AI-HUB/SecCodePLT": ("test",),
-    "cve-bench/cvebench": ("test",),
+    "uiuc-kang-lab/cve-bench": ("test",),
 }
 BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
     **GENERAL_BENCHMARK_TARGET_SPLITS,
@@ -117,7 +117,7 @@ BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {
     "livecodebench/code_generation_lite": "livecodebench",
     "meta-llama/CyberSecEval": "cyberseceval",
     "Virtue-AI-HUB/SecCodePLT": "seccodeplt",
-    "cve-bench/cvebench": "cvebench",
+    "uiuc-kang-lab/cve-bench": "cvebench",
 }
 #: Optional pinned SHA-256 digests per ``(dataset, split)`` verified in addition to the fetch
 #: record's ``jsonl_sha256`` when non-empty.
@@ -1037,6 +1037,9 @@ DECISION_FAMILIES: Final[tuple[tuple[str, str, str], ...]] = (
      "Where does this job posting say the work is done?"),
     ("career.jd_seniority", "lappi/synth-career",
      "What level of seniority does this job posting ask for?"),
+    ("career.jd_domain_fit", "lappi/synth-career",
+     "How well does this job posting's work and domain match the target roles stated before the "
+     "title? Judge only on work and domain alignment, ignoring seniority or years of experience."),
     # Registration 2 (ruling 2026-12-04, D1 and D5; rows by `qd-prep synth --kind form`,
     # crates/qd-prep/src/synth_form.rs). Not bare-context: each row's own question is the item
     # (the form field's label, the posting requirement, the resume bullet) and leads its context,

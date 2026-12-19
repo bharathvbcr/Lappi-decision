@@ -31,6 +31,8 @@ from qd_data.dedupe import (
     band_config_for,
     dedupe,
     near_duplicate_policy,
+    serialize_unit_label_digests,
+    unit_label_digests,
     unit_split_ranks,
 )
 from qd_data.minhash import MinHasher, shingle
@@ -42,14 +44,16 @@ from qd_train.tristate import NotRun
 
 REPO = Path(__file__).resolve().parents[2]
 FIXTURE = REPO / "crates" / "qd-prep" / "tests" / "fixtures" / "dedupe-parity.json"
-REQUEST_MAGIC = b"QDPDDIN1"
-REPLY_MAGIC = b"QDPDDOK1"
+REQUEST_MAGIC = b"QDPDDIN2"
+LEGACY_REQUEST_MAGIC_V1 = b"QDPDDIN1"
+REPLY_MAGIC = b"QDPDDOK2"
 MINHASH_MAGIC = b"QDPMHIN1"
 KEEP_CODES = {"lexical": 0, DEDUPE_KEEP_SPLIT_PRIORITY: 1}
 
 
 def _row(row_id: str, *, repo: str, text: str, pinned: str | None,
-         family: str = "code.commit_intent", path: str = "a.py") -> DataRow:
+         family: str = "code.commit_intent", path: str = "a.py",
+         gold_value: str = "yes") -> DataRow:
     return DataRow(
         row_id=row_id,
         source_id="bigcode/commitpackft",
@@ -66,7 +70,7 @@ def _row(row_id: str, *, repo: str, text: str, pinned: str | None,
             slots=(ChoiceSlot(name="implements_claim", options=("yes", "no")),),
             example_id=row_id,
         ),
-        gold=(GoldAnswer(slot_name="implements_claim", value="yes"),),
+        gold=(GoldAnswer(slot_name="implements_claim", value=gold_value),),
         dedupe_text=text,
         metadata={} if pinned is None else {PINNED_SPLIT_KEY: pinned},
     )
@@ -75,8 +79,11 @@ def _row(row_id: str, *, repo: str, text: str, pinned: str | None,
 def fixture_rows() -> list[DataRow]:
     """Built to separate the rules: train keys sort first in every cross-split component, one
     component spans all three splits plus a near (not exact) copy, one unit is held out by its
-    family rather than its split, one pair sits inside one repo, one unit stands alone."""
-    ta, tb, tc, td, te = (code_body(t, lines=10) for t in ("ta", "tb", "tc", "td", "te"))
+    family rather than its split, one pair sits inside one repo, one unit stands alone, and one
+    cross-repo component has disagreeing gold labels on a shared (family_id, slot_name)."""
+    ta, tb, tc, td, te, tf = (
+        code_body(t, lines=10) for t in ("ta", "tb", "tc", "td", "te", "tf")
+    )
     return [
         _row("a", repo="org/a-train", text=ta, pinned="train"),
         _row("b", repo="org/b-val", text=ta, pinned="val"),
@@ -90,21 +97,26 @@ def fixture_rows() -> list[DataRow]:
         _row("i1", repo="org/i-train", text=te, pinned="train"),
         _row("i2", repo="org/i-train", text=te, pinned="train", family="code.language_id"),
         _row("j", repo="org/j-val", text=te, pinned="val"),
+        # Conflicting gold labels on the same (family_id, slot_name): both units must drop.
+        _row("k1", repo="org/k-train", text=tf, pinned="train", gold_value="yes"),
+        _row("k2", repo="org/k-val", text=tf, pinned="val", gold_value="no"),
     ]
 
 
 def _units(rows: list[DataRow], config: DataConfig) -> list[dict[str, Any]]:
     """The searched content units the reference builds, in key order, with their shingles
-    (sorted, as text) and split ranks."""
+    (sorted, as text), split ranks, and canonical per-unit label digests."""
     units = _build_units(tuple(rows))
     policies = {r.row_id: near_duplicate_policy(r) for r in rows}
     searched = {k: u for k, u in units.items() if all(policies[i] is None for i in u.row_ids)}
     ranks = unit_split_ranks(rows, units, config=config)
+    labels = unit_label_digests(rows, units)
     return [
         {
             "key": key,
             "repo": searched[key].repo_key,
             "split_rank": ranks[key],
+            "labels": [[t.hex(), g.hex()] for t, g in labels[key]],
             "shingles": sorted(
                 s.decode("utf-8")
                 for s in shingle(searched[key].text, k=config.shingle_size).shingles
@@ -171,9 +183,13 @@ def build_fixture() -> dict[str, Any]:
 
 def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
                    case: dict[str, Any]) -> bytes:
-    """A ``QDPDDIN1`` request (``crates/qd-prep/src/dedupe.rs``)."""
+    """A ``QDPDDIN2`` request (``crates/qd-prep/src/dedupe.rs``)."""
     keys = [u["key"].encode("utf-8", "surrogatepass") for u in units]
     repos = [u["repo"].encode("utf-8", "surrogatepass") for u in units]
+    label_map = {
+        u["key"]: tuple((bytes.fromhex(t), bytes.fromhex(g)) for t, g in u["labels"])
+        for u in units
+    }
     n = len(units)
     key = bytes.fromhex(family["key_hex"])
     k = len(family["a"])
@@ -184,6 +200,7 @@ def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
         struct.pack(f"<{n}I", *map(len, keys)), b"".join(keys),
         struct.pack(f"<{n}I", *map(len, repos)), b"".join(repos),
         bytes(u["split_rank"] for u in units),
+        serialize_unit_label_digests([u["key"] for u in units], label_map),
         MINHASH_MAGIC, struct.pack("<II", k, len(key)), key,
         struct.pack(f"<{k}Q", *family["a"]), struct.pack(f"<{k}Q", *family["b"]),
         struct.pack("<Q", n),
@@ -196,20 +213,29 @@ def encode_request(family: dict[str, Any], units: list[dict[str, Any]],
 
 
 def decode_reply(reply: bytes, keys: list[str]) -> dict[str, Any]:
-    """A ``QDPDDOK1`` reply, checked to its last byte, in :func:`_expect`'s shape."""
+    """A ``QDPDDOK2`` reply, checked to its last byte, in :func:`_expect`'s shape."""
     assert reply[:8] == REPLY_MAGIC, reply[:8]
     flag, n_cand, n_cross, n_within, n_clusters = struct.unpack_from("<BQQQQ", reply, 8)
     assert flag in (0, 1)
     at = 8 + 1 + 4 * 8
     clusters = []
     for _ in range(n_clusters):
-        kept, n_dropped = struct.unpack_from("<II", reply, at)
-        at += 8
+        (has_kept,) = struct.unpack_from("<B", reply, at)
+        at += 1
+        assert has_kept in (0, 1)
+        if has_kept == 1:
+            (kept_idx,) = struct.unpack_from("<I", reply, at)
+            at += 4
+            kept_key: str | None = keys[kept_idx]
+        else:
+            kept_key = None
+        (n_dropped,) = struct.unpack_from("<I", reply, at)
+        at += 4
         dropped = struct.unpack_from(f"<{n_dropped}I", reply, at)
         at += 4 * n_dropped
         (bits,) = struct.unpack_from("<Q", reply, at)
         at += 8
-        clusters.append({"kept": keys[kept], "dropped": [keys[d] for d in dropped],
+        clusters.append({"kept": kept_key, "dropped": [keys[d] for d in dropped],
                          "min_edge_jaccard_bits": bits})
     assert at == len(reply), "bytes follow the last cluster"
     return {"truncated": flag == 1, "n_candidate_pairs": n_cand, "n_cross_repo_pairs": n_cross,
@@ -235,15 +261,22 @@ def test_the_committed_fixture_is_the_references_answer() -> None:
 
 
 def test_the_fixture_separates_the_rules() -> None:
-    """Vacuity guard: the two keep rules disagree on every cross-split component, the truncated
-    case truncates, and the within-repo pair is counted, not merged."""
+    """Vacuity guard: the two keep rules disagree on every agreeing cross-split component, the
+    conflicting-gold component drops all members under both rules, the truncated case truncates,
+    and the within-repo pair is counted, not merged."""
     cases = {c["name"]: c["expect"] for c in build_fixture()["cases"]}
     v5, v6 = cases["v5-lexical"], cases["v6-split-priority-prefiltered"]
-    assert [c["kept"] for c in v5["clusters"]] != [c["kept"] for c in v6["clusters"]]
-    assert {c["kept"].split("::")[0] for c in v6["clusters"]} == {
+    v5_kept = [c["kept"] for c in v5["clusters"] if c["kept"] is not None]
+    v6_kept = [c["kept"] for c in v6["clusters"] if c["kept"] is not None]
+    assert v5_kept != v6_kept
+    assert {k.split("::")[0] for k in v6_kept} == {
         "org/b-val", "org/d-heldout", "org/i-train"
     }
-    assert all(c["kept"].split("::")[0].endswith("-train") for c in v5["clusters"])
+    assert all(k.split("::")[0].endswith("-train") for k in v5_kept)
+    v5_conflicts = [c for c in v5["clusters"] if c["kept"] is None]
+    v6_conflicts = [c for c in v6["clusters"] if c["kept"] is None]
+    assert len(v5_conflicts) == len(v6_conflicts) == 1
+    assert len(v6_conflicts[0]["dropped"]) == 2
     assert v5["n_within_repo_pairs"] == v6["n_within_repo_pairs"] == 1
     assert cases["v6-truncated"]["truncated"] and not v6["truncated"]
 
@@ -258,6 +291,50 @@ def test_qd_prep_dedupe_reproduces_every_fixture_case(qd_prep_bin: Path, tmp_pat
         reply = _run(qd_prep_bin, encode_request(fixture["family"], fixture["units"], case),
                      tmp_path, case["name"])
         assert decode_reply(reply, keys) == case["expect"], case["name"]
+
+
+def test_qd_prep_dedupe_rejects_legacy_qdpddin1_requests(qd_prep_bin: Path, tmp_path: Path) -> None:
+    import subprocess
+
+    src, out = tmp_path / "legacy.req", tmp_path / "legacy.reply"
+    src.write_bytes(LEGACY_REQUEST_MAGIC_V1 + b"\x00" * 64)
+    done = subprocess.run([str(qd_prep_bin), "dedupe", "--input", str(src), "--output", str(out)],
+                          capture_output=True, text=True, timeout=60, check=False)
+    assert done.returncode != 0
+    assert not out.exists()
+    assert "QDPDDIN1" in done.stderr and "QDPDDIN2" in done.stderr
+
+
+def test_qd_prep_dedupe_reproduces_conflicting_and_agreeing_clusters_on_mixture(
+    qd_prep_bin: Path, tmp_path: Path
+) -> None:
+    config = DataConfig()
+    rows = _corpus_rows()
+    conflict_text = code_body("gold_conflict", lines=40)
+    rows.extend([
+        _row("conflict-a", repo="org/conflict-a", text=conflict_text, pinned="train",
+             gold_value="yes"),
+        _row("conflict-b", repo="org/conflict-b", text=conflict_text, pinned="val",
+             gold_value="no"),
+    ])
+    report = dedupe(rows, config=config)
+    kept_ids = {r.row_id for r in report.kept}
+    assert "conflict-a" not in kept_ids and "conflict-b" not in kept_ids
+    assert report.n_conflicting_gold_clusters >= 1
+    assert any(
+        c.kept_unit_key is None
+        and any(u.startswith("org/conflict-a::") for u in c.dropped_unit_keys)
+        and any(u.startswith("org/conflict-b::") for u in c.dropped_unit_keys)
+        for c in report.clusters
+    )
+    assert any(c.kept_unit_key is not None for c in report.clusters)
+
+    want = _case("v6-conflict-mixture", rows, config, config.max_candidate_pairs)
+    hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
+    family = {"key_hex": hasher._key.hex(), "a": list(hasher._a), "b": list(hasher._b)}
+    units = _units(rows, config)
+    reply = _run(qd_prep_bin, encode_request(family, units, want), tmp_path, want["name"])
+    assert decode_reply(reply, [u["key"] for u in units]) == want["expect"]
 
 
 def _corpus_rows() -> list[DataRow]:

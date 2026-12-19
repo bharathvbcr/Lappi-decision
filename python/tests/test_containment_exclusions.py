@@ -315,14 +315,65 @@ def scanned(qd_prep_bin: Path, tmp_path_factory: pytest.TempPathFactory):
     return report, out, _scan(qd_prep_bin, report, out)
 
 
-def test_without_a_list_the_split_is_the_split_it_was() -> None:
+def test_without_a_list_training_fails_closed_and_parity_bypasses() -> None:
     report = _report()
-    with pytest.raises(ExclusionRefusal, match="fail-closed"):
+    with pytest.raises(ExclusionRefusal, match="--exclude-identity-keys"):
         apply_exclusions(report, None, corpus=CORPUS)
-    got, exclusions, excluded = apply_exclusions(
-        report, None, corpus=CORPUS, purpose="parity",
-    )
+    with pytest.raises(ExclusionRefusal, match="--exclude-identity-keys"):
+        apply_exclusions(report, None, corpus=CORPUS, purpose="train")
+    got, exclusions, excluded = apply_exclusions(report, None, corpus=CORPUS, purpose="parity")
     assert got is report and exclusions is None and excluded == ()
+
+
+def test_read_exclusions_verifies_normalization_version_and_required_benchmark_targets(
+    scanned, tmp_path: Path,
+) -> None:
+    from qd_train.exclusions import NORMALIZATION_VERSION, required_benchmark_target_names
+
+    _report_obj, out, att = scanned
+    assert att["normalization"]["version"] == NORMALIZATION_VERSION
+
+    # Missing or wrong normalization version is refused.
+    bad_norm = _copy(out, tmp_path / "no-norm", edit_att=lambda a: a.pop("normalization", None))
+    with pytest.raises(ExclusionRefusal, match="normalization version"):
+        read_exclusions(bad_norm, corpus=CORPUS)
+
+    wrong_norm = _copy(
+        out,
+        tmp_path / "wrong-norm",
+        edit_att=lambda a: a.__setitem__("normalization", {"version": "lex-norm-v0"}),
+    )
+    with pytest.raises(ExclusionRefusal, match="normalization version"):
+        read_exclusions(wrong_norm, corpus=CORPUS)
+
+    # Missing enforced_targets is refused.
+    no_enforced = _copy(
+        out, tmp_path / "no-enforced", edit_att=lambda a: a.pop("enforced_targets", None)
+    )
+    with pytest.raises(ExclusionRefusal, match="enforced_targets"):
+        read_exclusions(no_enforced, corpus=CORPUS)
+
+    # Missing required benchmark targets under v6 corpus is refused.
+    v6_corpus = {**CORPUS, "benchmark_eval_splits_are_targets": True}
+    missing_bench = _copy(
+        out, tmp_path / "missing-bench", edit_att=lambda a: a.__setitem__("corpus", v6_corpus)
+    )
+    with pytest.raises(ExclusionRefusal, match="required benchmark target sets"):
+        read_exclusions(missing_bench, corpus=v6_corpus)
+
+    # When all required benchmark targets are recorded as enforced with 0 remaining hits, accepted.
+    req = list(required_benchmark_target_names())
+    assert "target:humaneval-test" in req and "target:cvebench-test" in req
+
+    def _add_all_targets(a: dict) -> None:
+        a["corpus"] = v6_corpus
+        a["enforced_targets"] = sorted(set(a["enforced_targets"]) | set(req))
+        for t in req:
+            a["remaining_hits"][t] = 0
+
+    all_bench = _copy(out, tmp_path / "all-bench", edit_att=_add_all_targets)
+    got = read_exclusions(all_bench, corpus=v6_corpus)
+    assert got.attestation["normalization"]["version"] == NORMALIZATION_VERSION
 
 
 def test_the_scan_and_the_hook_take_out_exactly_the_contaminated_train_rows(

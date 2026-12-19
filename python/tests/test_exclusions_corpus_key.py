@@ -28,7 +28,9 @@ from qd_train.exclusions import (  # noqa: E402
     AST_NORMALIZATION_MODE,
     ATTESTATION_NAME,
     ATTESTATION_VERSION,
+    EXACT_SHORT_RULE_NAME,
     EXCLUSIONS_NAME,
+    NORMALIZATION_VERSION,
     REQUIRED_ENFORCED_BENCHMARKS,
     ExclusionRefusal,
     read_exclusions,
@@ -61,12 +63,14 @@ def _listed(tmp: Path, attested: dict[str, Any]) -> Path:
         "export": {"template_strip": {
             "applied": True, "rule": STRIP_RULE, "version": STRIP_VERSION,
         }},
-        "exact_short": {"rule": "exact-short-v2: fixture"},
+        "exact_short": {"rule": f"{EXACT_SHORT_RULE_NAME}: fixture"},
         "ast_normalization": {
             "mode": AST_NORMALIZATION_MODE,
             "grammar_versions": dict(AST_GRAMMAR_VERSIONS),
             "enforced_benchmarks": list(REQUIRED_ENFORCED_BENCHMARKS),
         },
+        "normalization": {"version": NORMALIZATION_VERSION, "rule": "fixture"},
+        "enforced_targets": ["val", "heldout"],
         "exclusions_sha256": hashlib.sha256(raw).hexdigest(),
         "n_exclusions": len(KEYS),
         "clean": True,
@@ -125,7 +129,7 @@ def test_an_attestation_without_a_corpus_object_is_refused(
 
 @pytest.mark.parametrize(
     "exact",
-    [None, {}, {"rule": "other-rule: x"}, {"rule": "exact-short-v1: legacy"}, {"rule": 3}],
+    [None, {}, {"rule": "exact-short-v1: legacy"}, {"rule": "other-rule: x"}, {"rule": 3}],
 )
 def test_a_list_from_a_scan_without_the_exact_short_tier_is_refused(
     tmp_path: Path, exact: object,
@@ -139,7 +143,7 @@ def test_a_list_from_a_scan_without_the_exact_short_tier_is_refused(
     else:
         att["exact_short"] = exact
     (tmp_path / ATTESTATION_NAME).write_text(json.dumps(att), encoding="utf-8")
-    with pytest.raises(ExclusionRefusal, match="exact-short-v2 tier"):
+    with pytest.raises(ExclusionRefusal, match=f"{EXACT_SHORT_RULE_NAME} tier"):
         read_exclusions(listed, corpus=UNBOUNDED)
 
 

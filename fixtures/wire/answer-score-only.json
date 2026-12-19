@@ -7,10 +7,9 @@
     "severity": {
       "value": 1,
       "conformal_set": [
-        1,
-        5
+        1
       ],
-      "score": 0.5984734296209133,
+      "score": 0.9839844063488207,
       "noul": false,
       "degraded": true
     }

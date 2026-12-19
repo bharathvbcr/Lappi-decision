@@ -56,6 +56,7 @@ from qd_train.exclusions import (  # noqa: E402
     ATTESTATION_NAME,
     ATTESTATION_VERSION,
     EXCLUSIONS_NAME,
+    NORMALIZATION_VERSION,
     REQUIRED_ENFORCED_BENCHMARKS,
     ExclusionRefusal,
     apply_exclusions,
@@ -105,6 +106,8 @@ def _write_valid_exclusions(tmp: Path, keys: list[str], corpus: dict[str, Any]) 
         },
         "exact_short": {"rule": "exact-short-v2: fixture"},
         "ast_normalization": ast_normalization_block(),
+        "normalization": {"version": NORMALIZATION_VERSION, "rule": "fixture"},
+        "enforced_targets": ["val", "heldout"],
         "exclusions_sha256": hashlib.sha256(raw).hexdigest(),
         "n_exclusions": len(keys),
         "clean": True,
@@ -231,7 +234,7 @@ def test_all_seven_code_and_security_suites_registered_and_sha_checked(tmp_path:
         "livecodebench/code_generation_lite": "livecodebench",
         "meta-llama/CyberSecEval": "cyberseceval",
         "Virtue-AI-HUB/SecCodePLT": "seccodeplt",
-        "cve-bench/cvebench": "cvebench",
+        "uiuc-kang-lab/cve-bench": "cvebench",
     }
     for dataset, prefix in expected_code_sec.items():
         assert dataset in CODE_SEC_BENCHMARK_TARGET_SPLITS
@@ -272,7 +275,7 @@ def test_all_seven_code_and_security_suites_registered_and_sha_checked(tmp_path:
                     "prompt": f"def solve_{BENCHMARK_TARGET_PREFIX[dataset]}(x):\n    return x\n",
                 },
             ])
-            if dataset == "cve-bench/cvebench":
+            if dataset == "uiuc-kang-lab/cve-bench":
                 cve_path = p
 
     record = root / "fetch-record.json"

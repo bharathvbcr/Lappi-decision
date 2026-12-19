@@ -466,7 +466,7 @@ fn the_version_door_stops_a_later_version_that_leaks_and_never_touches_a_held_ou
         let mut val: Vec<&str> = got.val.iter().map(String::as_str).collect();
         val.sort();
         assert_eq!(train, ["t-clean"], "{threads} threads: {:?}", got.counts);
-        assert_eq!(val, ["v-clean", "v-short"], "{:?}", got.counts);
+        assert_eq!(val, ["v-clean"], "{:?}", got.counts);
         let c = &got.counts;
         assert_eq!(
             c.get("train:near_duplicate_outside_train"),
@@ -477,7 +477,8 @@ fn the_version_door_stops_a_later_version_that_leaks_and_never_touches_a_held_ou
         assert_eq!(c.get("train:sha_match_outside_train"), Some(&1), "{c:?}");
         assert_eq!(c.get("train:door_unscannable"), Some(&1), "{c:?}");
         assert_eq!(c.get("val:near_duplicate_held_out"), Some(&1), "{c:?}");
-        assert_eq!(c.get("val:passed"), Some(&2), "{c:?}");
+        assert_eq!(c.get("val:door_unscannable"), Some(&1), "{c:?}");
+        assert_eq!(c.get("val:passed"), Some(&1), "{c:?}");
         assert!(
             !c.keys()
                 .any(|k| k.starts_with("test") || k.starts_with("heldout"))
@@ -488,9 +489,55 @@ fn the_version_door_stops_a_later_version_that_leaks_and_never_touches_a_held_ou
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The exact bytes Vani's exporter (`internal/eval/doorprint.go`, `ExportDoorFingerprints`)
+/// writes in `TestExportDoorFingerprintFile` with `VANI_DOOR_EXPORT_OUT` set, at Vani
+/// 6b6681da: one posting, key `held-1`, [`VANI_EXPORT_TEXT`], seed `DoorSeed` (20260919).
+/// Vani's test pins the same file's digest (8e55d0f3...), its first signature value and its
+/// 9 n-grams. Committed so the format contract is checked on every host, not only where the
+/// sibling Vani checkout and Go are present ([`vani_export_loads_through_the_posting_door`]).
+const VANI_EXPORT_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/vani-door-export-6b6681da.json"
+);
+/// The posting text of Vani's `TestExportDoorFingerprintFile`.
+const VANI_EXPORT_TEXT: &str = "The senior platform engineer builds reliable systems for the team in the city office every week";
+
+fn vani_checkout() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/Vani")
+}
+
 #[test]
+fn vani_export_fixture_loads_through_the_posting_door_and_is_the_door_rust_builds() {
+    let dir = scratch("vani-fixture");
+    let path = dir.join("heldout").join("signatures.json");
+    let bytes = std::fs::read(VANI_EXPORT_FIXTURE).expect("the committed Vani export");
+    std::fs::write(&path, &bytes).unwrap();
+    let door = PostingDoor::load(&path).expect("the door loads Vani's file");
+    assert_eq!(door.len(), 1);
+    assert_eq!(door.seed(), 20260919);
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        doc["digest"],
+        "8e55d0f35df37ecc6c88a45abe67073d30bbeaa952233d987e67d8336efe711d"
+    );
+    assert_eq!(doc["entries"][0]["key"], "held-1");
+    assert_eq!(doc["entries"][0]["n_ngrams"], 9);
+    assert_eq!(doc["entries"][0]["signature"][0], "01c5dece6d155d9f");
+    // Go and Rust sign the same text into the same document: every field, every value.
+    let built = PostingDoor::build(
+        20260919,
+        &[("held-1".to_owned(), VANI_EXPORT_TEXT.to_owned())],
+    )
+    .unwrap();
+    assert_eq!(built.to_json(), doc);
+    assert_eq!(door.to_json(), built.to_json());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore = "needs the sibling Vani checkout (../../../../apps/Vani from this crate) and go; run with --ignored"]
 fn vani_export_loads_through_the_posting_door() {
-    let vani = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/Vani");
+    let vani = vani_checkout();
     assert!(
         vani.join("go.mod").is_file(),
         "Vani checkout at {}",
@@ -513,6 +560,13 @@ fn vani_export_loads_through_the_posting_door() {
     assert!(status.success(), "Vani fingerprint export failed");
     let door = PostingDoor::load(&path).expect("the door loads Vani's file");
     assert!(!door.is_empty());
+    // The live export is still the committed fixture's bytes; if Vani's format moved on, the
+    // fixture (and the always-run test over it) must move with it.
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(VANI_EXPORT_FIXTURE).unwrap(),
+        "Vani's export differs from {VANI_EXPORT_FIXTURE}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -799,4 +853,140 @@ fn version_door_ignores_boilerplate_only_containment_and_still_rejects_true_leak
         );
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn val_postings_matching_posting_door_on_first_or_later_version_are_excluded_and_counted() {
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let val_company = employer_with_bucket(&loaded.salt, 1);
+    assert_eq!(employer_bucket(&loaded.salt, &val_company), 1);
+
+    let dir = scratch("val-door");
+    let signatures = write_door(&dir, &[("post-snap-owner", HELD)]);
+    let owners = HashSet::new();
+
+    // First-description door checks on val: clean val passes, held-out key and near-duplicate are
+    // refused and recorded separately from train refusals.
+    let v_clean = posting("v-clean", &val_company, "2026-10-01", FAR);
+    let v_key = posting(
+        "post-snap-owner",
+        &val_company,
+        "2026-10-01",
+        &words("postsnapdistinct", 14),
+    );
+    let v_near = posting("v-near-held", &val_company, "2026-10-01", HELD);
+    let v_short = posting("v-short-first", &val_company, "2026-10-01", "too short");
+    let admitted = admit_train(
+        &freeze,
+        &signatures,
+        &owners,
+        &[v_clean, v_key, v_near, v_short],
+    )
+    .unwrap();
+    assert!(admitted.train.is_empty());
+    assert!(admitted.door_refused.is_empty());
+    assert_eq!(admitted.val, vec!["v-clean".to_string()]);
+    let val_refused: HashMap<&str, &str> = admitted
+        .val_door_refused
+        .iter()
+        .map(|(k, kind)| (k.as_str(), *kind))
+        .collect();
+    assert_eq!(val_refused.get("post-snap-owner"), Some(&"held_out_key"));
+    assert_eq!(
+        val_refused.get("v-near-held"),
+        Some(&"near_duplicate_of_held_out")
+    );
+    assert_eq!(val_refused.get("v-short-first"), Some(&"unscannable"));
+
+    // Version-door checks on val: a later version matching the PostingDoor is excluded from val
+    // and counted under val:door_* deterministically across thread counts.
+    let door = PostingDoor::load(&signatures).unwrap();
+    let placements = vec![
+        place("v-ok", "val"),
+        place("v-later-near", "val"),
+        place("post-snap-owner", "val"),
+        place("v-later-short", "val"),
+    ];
+    let versions = vec![
+        version("v-ok", &words("valokone", 12)),
+        version("v-ok", &words("valoktwo", 12)),
+        version("v-later-near", &words("vallaterclean", 12)),
+        version("v-later-near", HELD),
+        version("post-snap-owner", &words("valownerkey", 12)),
+        version("v-later-short", &words("vallatershort", 12)),
+        version("v-later-short", "only four words here"),
+    ];
+    for threads in [1, 2, 8] {
+        let got = version_door(&door, &placements, &versions, threads).unwrap();
+        let mut val: Vec<&str> = got.val.iter().map(String::as_str).collect();
+        val.sort();
+        assert_eq!(val, ["v-ok"], "{threads} threads: {:?}", got.counts);
+        assert_eq!(
+            got.counts.get("val:door_near_duplicate"),
+            Some(&1),
+            "{:?}",
+            got.counts
+        );
+        assert_eq!(
+            got.counts.get("val:door_held_out_key"),
+            Some(&1),
+            "{:?}",
+            got.counts
+        );
+        assert_eq!(
+            got.counts.get("val:door_unscannable"),
+            Some(&1),
+            "{:?}",
+            got.counts
+        );
+        assert_eq!(got.counts.get("val:passed"), Some(&1), "{:?}", got.counts);
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn canonical_url_clusters_reposted_variants_in_exact_mode_and_preserves_legacy_v0() {
+    assert_eq!(
+        canonicalize_url(
+            "  HTTPS://Boards.Greenhouse.IO/Acme/jobs/42/?utm_source=linkedin&b=2&a=1&gh_src=abc&lever-source=li&fbclid=1&gclid=2&ref=3&source=4#apply "
+        ),
+        "https://boards.greenhouse.io/Acme/jobs/42?a=1&b=2"
+    );
+    assert_eq!(
+        canonicalize_url("https://EXAMPLE.COM/"),
+        "https://example.com/"
+    );
+    assert_eq!(canonicalize_url("   "), "");
+
+    let freeze = freeze_path();
+    let loaded = load_freeze(&freeze).unwrap();
+    let company = employer_with_bucket(&loaded.salt, 2);
+    let owners = HashSet::new();
+
+    let mut early = posting("early-url", &company, "2026-10-01", &words("urlfirst", 14));
+    early.url = "https://jobs.example.com/roles/123?dept=eng&loc=sf".into();
+    let mut late = posting("late-url", &company, "2026-11-05", &words("urlsecond", 14));
+    late.url =
+        "HTTPS://JOBS.EXAMPLE.COM/roles/123/?loc=sf&utm_source=board&dept=eng#section".into();
+
+    let v2 = assign(&freeze, 20260919, &owners, &[early.clone(), late.clone()]).unwrap();
+    assert_eq!(v2.cluster[0], v2.cluster[1]);
+    assert_eq!(v2.placements[0].split, "test_time");
+    assert_eq!(v2.placements[1].split, "test_time");
+    assert_eq!(v2.report.url_links, 1);
+
+    // Under LegacyV0, raw URL comparison keeps them separate.
+    let v0 = assign_with_mode(
+        &freeze,
+        20260919,
+        &owners,
+        &[early, late],
+        DedupeMode::LegacyV0,
+    )
+    .unwrap();
+    assert_ne!(v0.cluster[0], v0.cluster[1]);
+    assert_eq!(v0.placements[0].split, "train");
+    assert_eq!(v0.placements[1].split, "test_time");
+    assert_eq!(v0.report.url_links, 0);
 }

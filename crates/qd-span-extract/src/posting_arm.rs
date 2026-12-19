@@ -13,7 +13,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 
-use qd_runtime::choice_head::{ChoiceHead, DTYPE_F32, FIXTURE_SHA256, SLOTS as HEAD_SLOTS};
+use qd_runtime::choice_head::{ChoiceHead, DTYPE_F32, SLOTS as HEAD_SLOTS};
+use qd_runtime::slot_contract::{SlotContract, default_v1};
 use serde_json::{Value, json};
 
 use crate::posting::{self, SLOTS};
@@ -85,15 +86,18 @@ fn argmax(xs: &[f32]) -> usize {
     best
 }
 
-fn choice_heads(hidden: usize) -> Result<Vec<ChoiceHead>, String> {
+/// Build fixed probe choice heads for an explicit [`SlotContract`], reading slot order,
+/// probe row counts, fixture SHA-256, and prompt-hash requirements from the shared manifest.
+pub fn choice_heads_for_contract(
+    contract: &SlotContract,
+    hidden: usize,
+) -> Result<Vec<ChoiceHead>, String> {
     if hidden == 0 {
         return Err("hidden width is 0".into());
     }
-    if SLOTS != HEAD_SLOTS {
-        return Err("the posting slots and the choice-head slots differ".into());
-    }
-    let mut heads = Vec::with_capacity(SLOTS.len());
-    for (slot_i, (slot, rows)) in SLOTS.iter().zip(SLOT_ROWS).enumerate() {
+    let mut heads = Vec::with_capacity(contract.slots.len());
+    for (slot_i, entry) in contract.slots.iter().enumerate() {
+        let rows = entry.probe_rows;
         let mut weight = Vec::with_capacity(rows * hidden);
         let mut bias = Vec::with_capacity(rows);
         for r in 0..rows {
@@ -103,14 +107,14 @@ fn choice_heads(hidden: usize) -> Result<Vec<ChoiceHead>, String> {
             }
         }
         heads.push(ChoiceHead {
-            slot: (*slot).to_owned(),
+            slot: entry.slot.clone(),
             rows,
             hidden,
             weight,
             bias,
             dtype: DTYPE_F32.to_owned(),
-            fixture_sha256: FIXTURE_SHA256.to_owned(),
-            prompt_hash: if *slot == "role_fit" {
+            fixture_sha256: contract.fixture_sha256.clone(),
+            prompt_hash: if entry.requires_prompt_hash {
                 Some("posting-probe".to_owned())
             } else {
                 None
@@ -120,7 +124,30 @@ fn choice_heads(hidden: usize) -> Result<Vec<ChoiceHead>, String> {
     Ok(heads)
 }
 
-/// Top-1 of each choice slot, from this vector alone. Ties keep the lower row.
+fn choice_heads(hidden: usize) -> Result<Vec<ChoiceHead>, String> {
+    if SLOTS != HEAD_SLOTS {
+        return Err("the posting slots and the choice-head slots differ".into());
+    }
+    let contract = default_v1();
+    if contract.slot_names().as_slice() != SLOTS.as_slice()
+        || contract.probe_rows().as_slice() != SLOT_ROWS.as_slice()
+    {
+        return Err("v1 slot contract disagrees with posting_arm SLOTS/SLOT_ROWS".into());
+    }
+    choice_heads_for_contract(contract, hidden)
+}
+
+/// Top-1 of each choice slot in `contract`, from this vector alone. Ties keep the lower row.
+pub fn tops_for_contract(contract: &SlotContract, vector: &[f32]) -> Result<Vec<usize>, String> {
+    let heads = choice_heads_for_contract(contract, vector.len())?;
+    let mut out = Vec::with_capacity(heads.len());
+    for head in &heads {
+        out.push(argmax(&head.logits(vector)?));
+    }
+    Ok(out)
+}
+
+/// Top-1 of each v1 choice slot, from this vector alone. Ties keep the lower row.
 pub fn tops(vector: &[f32]) -> Result<[usize; 4], String> {
     let heads = choice_heads(vector.len())?;
     let mut out = [0usize; 4];
@@ -368,5 +395,18 @@ mod tests {
         let first: Value = serde_json::from_str(text.lines().next().unwrap()).unwrap();
         assert_eq!(first["posting_id"], "job-0");
         assert_eq!(first["tokens"].as_array().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn five_slot_contract_probe_extends_v1_prefix_byte_identically() {
+        let v1 = default_v1();
+        let v2 = qd_runtime::slot_contract::v2_five_slot();
+        let vector = vec![0.25f32, -0.5, 0.75, 1.0];
+        let v1_tops = tops_for_contract(v1, &vector).unwrap();
+        let v2_tops = tops_for_contract(v2, &vector).unwrap();
+        assert_eq!(v1_tops.as_slice(), tops(&vector).unwrap().as_slice());
+        assert_eq!(v2_tops.len(), 5);
+        assert_eq!(&v2_tops[..4], v1_tops.as_slice());
+        assert!(v2_tops[4] < 5);
     }
 }

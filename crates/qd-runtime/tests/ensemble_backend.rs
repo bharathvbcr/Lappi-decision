@@ -95,6 +95,7 @@ impl DecisionBackend for Scripted {
         Ok(Logits {
             kind: query.kind,
             values,
+            final_hidden_row: None,
         })
     }
 

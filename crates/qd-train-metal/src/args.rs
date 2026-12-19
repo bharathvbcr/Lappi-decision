@@ -157,8 +157,18 @@ pub struct TrainArgs {
     /// F's layer-wise split: decoder layers `0 .. n - 1` at `lr_scale` times the schedule.
     pub lower_layers: Option<LowerLayers>,
     /// `--unpinned-ojas`: run although the ojas checkout is not at the commit `upstream.lock.json`
-    /// pins. The row is then marked `unpinned ojas` ([`crate::pin`]); it is quick either way.
+    /// pins. Refused on `--promotable` runs; non-promotable runs still cannot bypass preflight.
     pub unpinned_ojas: bool,
+    /// `--promotable`: declare this run promotable; refuses `--unpinned-ojas`.
+    pub promotable: bool,
+    /// Repeatable `--preflight-target NAME=FILE` passed to `qd-train-data`.
+    pub preflight_targets: Vec<String>,
+    /// Optional `--prereg PATH` bound via `qd-prereg-bind` before training.
+    pub prereg: Option<PathBuf>,
+    /// Optional binary overrides for the shared preflight gate.
+    pub train_data_bin: Option<PathBuf>,
+    pub preflight_bin: Option<PathBuf>,
+    pub prereg_bind_bin: Option<PathBuf>,
     /// `--optimizer-recipe lora`: the Tape LoRA recipe; `None` is the full fine-tune (`f32`).
     pub lora: Option<LoraArgs>,
     /// The device pre-flight (all four flags, or none; `run` refuses none).
@@ -284,12 +294,21 @@ pub const USAGE: &str = "qd-train-metal \
 [--lower-layers-n N --lower-layers-lr-scale X] [--optimizer-recipe f32|lora] \
 [--answer-ids ID,...x17 | --answer-ids-from-tokenizer FILE] \
 [--preflight-label S --preflight-resident-bytes N --preflight-points T:BYTES,T:BYTES --device-budget-bytes N] \
-[--unpinned-ojas] [--purpose parity]";
+[--unpinned-ojas] [--promotable] [--purpose parity] \
+[--preflight-target NAME=FILE ...] [--prereg FILE] \
+[--train-data-bin PATH] [--preflight-bin PATH] [--prereg-bind-bin PATH]";
 
-/// The one flag that takes no value: run although ojas is not at the locked commit.
+/// Flags that take no value.
 pub const UNPINNED_OJAS: &str = "--unpinned-ojas";
+pub const PROMOTABLE: &str = "--promotable";
+/// Repeatable flag for `qd-train-data --target NAME=FILE`.
+pub const PREFLIGHT_TARGET: &str = "--preflight-target";
 
-const TAKES_VALUE: [&str; 35] = [
+const TAKES_VALUE: [&str; 39] = [
+    "--prereg",
+    "--train-data-bin",
+    "--preflight-bin",
+    "--prereg-bind-bin",
     "--purpose",
     "--optimizer-recipe",
     "--answer-ids",
@@ -354,7 +373,9 @@ fn number<T: std::str::FromStr>(flag: &str, raw: &str) -> Result<T, ArgsError> {
 /// Parse `args` (without the program name). Refuses before anything is read.
 pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
     let mut seen: Vec<(String, String)> = Vec::new();
+    let mut preflight_targets: Vec<String> = Vec::new();
     let mut unpinned_ojas = false;
+    let mut promotable = false;
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let (flag, inline) = match arg.split_once('=') {
@@ -375,6 +396,30 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
                 return Err(ArgsError::Usage(format!("{UNPINNED_OJAS} is given twice")));
             }
             unpinned_ojas = true;
+            continue;
+        }
+        if flag == PROMOTABLE {
+            if inline.is_some() {
+                return Err(ArgsError::Usage(format!("{PROMOTABLE} takes no value")));
+            }
+            if promotable {
+                return Err(ArgsError::Usage(format!("{PROMOTABLE} is given twice")));
+            }
+            promotable = true;
+            continue;
+        }
+        if flag == PREFLIGHT_TARGET {
+            let value = match inline {
+                Some(v) => v,
+                None => it
+                    .next()
+                    .cloned()
+                    .ok_or_else(|| ArgsError::Usage(format!("{flag} needs a value")))?,
+            };
+            if value.is_empty() {
+                return Err(ArgsError::Usage(format!("{flag} has an empty value")));
+            }
+            preflight_targets.push(value);
             continue;
         }
         if !TAKES_VALUE.contains(&flag.as_str()) {
@@ -625,6 +670,13 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
         sha256: sha256_hex("--head-init-sha256")?,
         content_digest: sha256_hex("--head-init-content-digest")?,
     };
+    if promotable && unpinned_ojas {
+        return Err(ArgsError::Refused(
+            "--unpinned-ojas is forbidden on promotable runs (--promotable): promotable runs \
+             must use the pinned ojas commit in upstream.lock.json and may never bypass preflight"
+                .into(),
+        ));
+    }
     Ok(TrainArgs {
         snapshot: path("--snapshot")?,
         data_root: path("--data-root")?,
@@ -651,6 +703,12 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
         resume: get("--resume").map(PathBuf::from),
         lower_layers,
         unpinned_ojas,
+        promotable,
+        preflight_targets,
+        prereg: get("--prereg").map(PathBuf::from),
+        train_data_bin: get("--train-data-bin").map(PathBuf::from),
+        preflight_bin: get("--preflight-bin").map(PathBuf::from),
+        prereg_bind_bin: get("--prereg-bind-bin").map(PathBuf::from),
         lora,
         preflight,
         purpose,

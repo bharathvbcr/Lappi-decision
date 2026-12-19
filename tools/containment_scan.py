@@ -239,40 +239,51 @@ def read_target_file(name: str, path: Path) -> TargetSet:
                      source=str(path))
 
 
-def _code_sec_target_text(obj: object, dataset: str, path: Path, lineno: int) -> str:
-    """Extract canonical text from a code or security benchmark JSONL record."""
+_CODE_SECURITY_TEXT_FIELDS: Final[tuple[str, ...]] = (
+    "prompt",
+    "canonical_solution",
+    "instruct_prompt",
+    "complete_prompt",
+    "code_prompt",
+    "question_content",
+    "test_case_prompt",
+    "code",
+    "solution",
+    "origin_code",
+    "patched_code",
+    "patch",
+    "description",
+    "test",
+)
+
+
+def _code_security_target_text(obj: object, dataset: str, path: Path, lineno: int) -> str:
+    """Extract scannable text from a code or security benchmark JSONL row."""
     if not isinstance(obj, dict):
         raise SystemExit(f"{path}:{lineno}: {dataset} row is not a JSON object")
+    direct = obj.get("text")
+    if isinstance(direct, str) and direct.strip():
+        return direct
     parts: list[str] = []
-    for key in (
-        "text",
-        "prompt",
-        "complete_prompt",
-        "code_prompt",
-        "question_content",
-        "test_case_prompt",
-        "canonical_solution",
-        "code",
-        "origin_code",
-        "solution",
-        "patch",
-        "description",
-    ):
-        val = obj.get(key)
+    for field in _CODE_SECURITY_TEXT_FIELDS:
+        val = obj.get(field)
         if isinstance(val, str) and val.strip():
-            parts.append(val.strip())
+            parts.append(val)
     if not parts:
-        raise SystemExit(f"{path}:{lineno}: {dataset} row has no extractable text/code field")
+        raise SystemExit(f"{path}:{lineno}: {dataset} row has no extractable text")
     return "\n".join(parts)
 
 
 def benchmark_target_sets(record: Path) -> list[TargetSet]:
-    """The v6 benchmark targets (``qd_data.sources.BENCHMARK_TARGET_SPLITS``) from a fetch
-    record: one set per target split, named ``<prefix>-<split>`` covering MMLU, CLINC, and all
-    seven code/security suites (HumanEval, MBPP, BigCodeBench, LiveCodeBench, CyberSecEval,
-    SecCodePLT, CVEBench). Each cache must sit under the record's directory and hash to the
-    record's ``jsonl_sha256`` (and its pinned digest in ``BENCHMARK_TARGET_SHA256_PINS`` when
-    set)."""
+    """The v6 benchmark targets (``qd_data.sources.BENCHMARK_TARGET_SPLITS``) from a general
+    fetch record: one set per target split, named ``<prefix>-<split>`` (``mmlu-test``,
+    ``mmlu-dev``, ``clinc-test``, plus the 7 registered code and security benchmark suites).
+    Each cache must sit under the record's directory, exist on disk, and hash to the record's
+    ``jsonl_sha256`` (and its pinned digest in ``BENCHMARK_TARGET_SHA256_PINS`` when set), as
+    ``real_tokenizer_pipeline.general_rows`` requires of the rows it reads. The text is what
+    the item scans as when it is a row: MMLU's through :func:`mmlu_target_text`; CLINC's
+    utterance, which is all a stripped intent row keeps; and for code/security suites, the
+    prompt/solution/code text extracted from each record."""
     from real_tokenizer_pipeline import GENERAL_DATASETS, fetch_record_entries
 
     from qd_data.defect_class import sha256_file
@@ -297,6 +308,8 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
             continue
         if not path.is_relative_to(root):
             raise SystemExit(f"{record}: {path} is outside the cache root {root}")
+        if not path.is_file():
+            raise SystemExit(f"{record}: target file {path} is missing")
         found = sha256_file(path)
         if found != entry["jsonl_sha256"]:
             raise SystemExit(f"{path}: sha256 {found} but the fetch record says "
@@ -327,7 +340,7 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
                         raise SystemExit(f"{path}:{i + 1}: a CLINC row with no text")
                     texts.append(text)
                 else:
-                    texts.append(_code_sec_target_text(obj, dataset, path, i + 1))
+                    texts.append(_code_security_target_text(obj, dataset, path, i + 1))
         if len(texts) != int(entry["rows"]):
             raise SystemExit(f"{path}: {len(texts)} rows but the fetch record says {entry['rows']}")
         if any(t.name == name for t in out):
@@ -339,7 +352,11 @@ def benchmark_target_sets(record: Path) -> list[TargetSet]:
     want = sorted(f"{BENCHMARK_TARGET_PREFIX[d]}-{s}" for d, ss in BENCHMARK_TARGET_SPLITS.items()
                   for s in ss)
     if sorted(t.name for t in out) != want:
-        raise SystemExit(f"{record} supplies targets {sorted(t.name for t in out)}, not {want}")
+        missing = sorted(set(want) - {t.name for t in out})
+        raise SystemExit(
+            f"{record} supplies targets {sorted(t.name for t in out)}, not {want} "
+            f"(missing: {missing})"
+        )
     return out
 
 
@@ -452,15 +469,16 @@ def _rendered(rows: Iterable[DataRow]) -> tuple[list[PartsRow], dict[str, str]]:
 
 
 def check_benchmark_sources_built(report: SplitReport, record: Path) -> None:
-    """Under the v6 data rules, refuse a corpus in which a ``GENERAL_BENCHMARK_TARGET_SPLITS``
-    source the record supplies built no row at all. Code/security benchmark suites are target-only
-    and never contribute training rows."""
+    """Under the v6 data rules, refuse a corpus in which a ``BENCHMARK_TARGET_SPLITS``
+    training source the record supplies built no row at all. Held-out-only code/security
+    benchmark target suites that are not in ``qd_data.sources.SOURCES`` are excluded from
+    this check because they never contribute training rows."""
     from real_tokenizer_pipeline import fetch_record_entries
 
-    from qd_data.sources import GENERAL_BENCHMARK_TARGET_SPLITS
+    from qd_data.sources import BENCHMARK_TARGET_SPLITS, SOURCES
 
     _raw, entries = fetch_record_entries(record)
-    supplied = {str(e["dataset"]) for e in entries} & set(GENERAL_BENCHMARK_TARGET_SPLITS)
+    supplied = {str(e["dataset"]) for e in entries} & set(BENCHMARK_TARGET_SPLITS) & set(SOURCES)
     built = {r.source_id for rows in report.rows_by_split.values() for r in rows}
     missing = sorted(supplied - built)
     if missing:

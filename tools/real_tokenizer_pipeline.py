@@ -1734,11 +1734,17 @@ def fetch_record_entries(
     """``(raw bytes, entries)`` of a fetch record, bounded and shape-checked, nothing read.
 
     Every entry must be an object naming one of ``allowed_datasets`` (defaults to
-    :data:`GENERAL_DATASETS`). The one parser of the record's outer shape: :func:`general_rows`
-    reads the caches through it, and ``real_ft_run`` asks it which datasets a record supplies
-    before a rebuild starts.
+    :data:`GENERAL_DATASETS` union ``qd_data.sources.BENCHMARK_TARGET_SPLITS``). The one
+    parser of the record's outer shape: :func:`general_rows` reads the caches through it,
+    ``containment_scan.benchmark_target_sets`` reads benchmark target splits through it, and
+    ``real_ft_run`` asks it which datasets a record supplies before a rebuild starts.
     """
-    allowed = GENERAL_DATASETS if allowed_datasets is None else allowed_datasets
+    if allowed_datasets is None:
+        from qd_data.sources import BENCHMARK_TARGET_SPLITS
+
+        allowed: frozenset[str] = frozenset(GENERAL_DATASETS) | frozenset(BENCHMARK_TARGET_SPLITS)
+    else:
+        allowed = allowed_datasets
     raw_bytes = record.read_bytes()
     if len(raw_bytes) > MAX_FETCH_RECORD_BYTES:
         raise SystemExit(f"{record}: {len(raw_bytes)} bytes is not a fetch record")
@@ -1773,6 +1779,10 @@ def general_rows(record: Path, *, max_rows_per_file: int = DEFAULT_GENERAL_MAX_R
     refused_reads: dict[str, str] = {}
     for entry in entries:
         dataset = str(entry["dataset"])
+        if dataset not in GENERAL_DATASETS:
+            # Held-out-only code/security benchmark targets in the fetch record are never read
+            # as training rows; containment_scan.benchmark_target_sets reads and verifies them.
+            continue
         path = Path(str(entry["jsonl"])).resolve()
         if not path.is_relative_to(root):
             raise SystemExit(f"{record}: {path} is outside the cache root {root}")
@@ -2366,11 +2376,37 @@ class SignatureRow(Sequence[int]):
         return hash(tuple(self))
 
 
+@dataclass
+class NativeBlock:
+    """What :func:`native_minhash` yields: where the caller says what the block was for.
+
+    The block refuses a table nobody read, because that means ``qd_data`` signs (or shingles)
+    through a name other than the one replaced. One caller does no signing on purpose: the
+    split re-derivation after exclusions (``rederive_split_after_exclusions``) runs ``split``
+    alone, and ``split`` searches no pair -- so reads nothing -- when its near-duplicate checks
+    cannot run (fewer than two searched rows, or every row in one repo split). That caller hands
+    the report to :meth:`split_only`; the block then accepts an unread table only if the report
+    itself says neither near-duplicate check ran. A check that ran (passed or failed) searched,
+    and a search that read nothing from the table is still refused.
+    """
+
+    #: The report's own reasons, when the split that was the block's only work searched nothing.
+    searched_nothing: str | None = None
+
+    def split_only(self, report: SplitReport) -> None:
+        """Record that ``report`` is the block's only work (no ``dedupe`` in the block)."""
+        checks = (report.near_duplicate_disjoint, report.composed_file_near_duplicate_disjoint)
+        if any(not isinstance(c, NotRun) and c is not None for c in checks):
+            self.searched_nothing = None
+            return
+        self.searched_nothing = "; ".join(c.reason for c in checks if isinstance(c, NotRun))
+
+
 @contextlib.contextmanager
 def native_minhash(
     rows: Iterable[DataRow], *, config: DataConfig,
     batch_sets: int = NATIVE_MINHASH_BATCH_SETS,
-) -> Iterator[None]:
+) -> Iterator[NativeBlock]:
     """Within the block, ``qd_data.dedupe`` and ``qd_data.split`` sign with ``qd-prep``.
 
     ``MinHasher.signature`` was 346 of the 462 profiled seconds of a ``--score-checkpoint``
@@ -2812,8 +2848,9 @@ def native_minhash(
         module.candidate_pairs = native_candidate_pairs  # type: ignore[attr-defined]
         module.exact_jaccard = native_exact_jaccard  # type: ignore[attr-defined]
     split_module._crossing_near_duplicates = native_crossing_near_duplicates  # type: ignore[attr-defined]
+    handle = NativeBlock()
     try:
-        yield
+        yield handle
     finally:
         for module in modules:
             module.MinHasher = MinHasher  # type: ignore[attr-defined]
@@ -2821,12 +2858,14 @@ def native_minhash(
             module.candidate_pairs = candidate_pairs  # type: ignore[attr-defined]
             module.exact_jaccard = exact_jaccard  # type: ignore[attr-defined]
         split_module._crossing_near_duplicates = reference_crossing  # type: ignore[attr-defined]
-    if n_sets and not asked:
+    # Accepted unread only when the caller's split says it searched nothing (NativeBlock).
+    excused = handle.searched_nothing
+    if n_sets and not asked and excused is None:
         raise SystemExit(
             "the native MinHash table was installed and never read: qd_data no longer signs "
             "through the name it replaced, so this block measured nothing it claims to"
         )
-    if shingled and not read:
+    if shingled and not read and excused is None:
         raise SystemExit(
             "the shingle table was installed and never read: qd_data no longer shingles "
             "through the name it replaced, so its texts were shingled a second time unseen"
@@ -2845,6 +2884,12 @@ def native_minhash(
         f"to the reference; {len(shingled)} distinct texts shingled once, {read} lookups",
         file=sys.stderr, flush=True,
     )
+    if excused is not None and not (asked or read):
+        print(
+            f"minhash: the table was not read: the block's only work was a split that searched "
+            f"no near-duplicate pair ({excused})",
+            file=sys.stderr, flush=True,
+        )
     canaries_said = (
         "every canary equal to the reference" if banded or crossed
         else "no canary ran: nothing was banded"
@@ -3711,12 +3756,12 @@ def exclusions_then_contrast(
     """The two steps between ``split`` and ``split_off_replay``, in their one order.
 
     Fable's v5 rule first (``qd_train.exclusions.apply_exclusions``: the listed train rows
-    leave), then v5's contrast rows (``qd_train.contrast.apply_contrast``: derived from the
-    train twins that survived, and only when a list was applied). ``tools/real_ft_run.py``'s
-    ``ft_splits`` takes the same two calls with the same arguments, in the same order;
-    ``python/tests/test_contrast_rows.py`` fails if this function and that sequence derive
-    different rows from one split. Without an exclusion artifact, training builds fail closed
-    with ``ExclusionRefusal``; only explicit ``purpose="parity"`` builds may bypass.
+    leave, failing closed when ``exclude_identity_keys is None`` unless ``purpose`` is an
+    explicit non-training purpose such as ``"parity"``), then v5's contrast rows
+    (``qd_train.contrast.apply_contrast``: derived from the train twins that survived, and
+    only when a list was applied). ``tools/real_ft_run.py``'s ``ft_splits`` takes the same
+    two calls with the same arguments, in the same order; ``python/tests/test_contrast_rows.py``
+    fails if this function and that sequence derive different rows from one split.
     """
     report, exclusions, excluded = apply_exclusions(
         split_report, exclude_identity_keys, corpus=corpus, purpose=purpose
@@ -4359,7 +4404,9 @@ def run(
     print(f"  split status: {json.dumps(split_report.status.to_json(), sort_keys=True)[:400]}")
 
     # Fable's v5 rule, then v5's contrast rows: once each, after the split and before the
-    # replay draw. Without either flag this returns split_report itself.
+    # replay draw. Training builds fail closed if --exclude-identity-keys is omitted; only an
+    # explicit non-training purpose (e.g. parity) may bypass exclusions, and stamps the
+    # output manifest as uncertified.
     post = exclusions_then_contrast(
         split_report, exclude_identity_keys=exclude_identity_keys, corpus=containment,
         defect_noul=defect_noul, config=config, purpose=purpose,
@@ -4371,10 +4418,11 @@ def run(
         # hold, in the native seam under this build's bound. The pre-exclusion status stays
         # on the row, beside the one the manifests carry.
         held = [r for name in SPLITS for r in split_report.rows_by_split.get(name, ())]
-        with native_minhash(held, config=config):
+        with native_minhash(held, config=config) as block:
             split_report = rederive_split_after_exclusions(
                 pre_exclusion_split, split_report, dedupe_report=report, config=config,
             )
+            block.split_only(split_report)
         extra_metrics["split_rederived_after_exclusions"] = Ran(
             passed=True, value=len(held), n=len(held), n_total=len(held),
             detail=(
@@ -4409,6 +4457,7 @@ def run(
             detail=f"{V6_EMPTY_TRAIN_FAMILY} train rows under the v6 data rules (Fable R2: zero)",
         )
     exclusions_sha256 = "" if exclusions is None else exclusions.sha256
+    manifest_provenance: dict[str, str] | None = None
     if exclusions is not None:
         extra_metrics["decontam_exclusion"] = Ran(
             passed=True, value=len(excluded_rows), n=len(excluded_rows),
@@ -4421,6 +4470,17 @@ def run(
         )
         print(f"  decontamination exclusion: {len(excluded_rows)} train row(s), "
               f"{len(exclusions.keys)} key(s), exclusions sha256 {exclusions.sha256}")
+    else:
+        reason = (
+            f"exclusions bypassed for non-training purpose {purpose!r}; "
+            "output manifest stamped uncertified"
+        )
+        extra_metrics["decontam_exclusion"] = NotRun(reason=reason)
+        manifest_provenance = {
+            "certification": "uncertified",
+            "uncertified_reason": reason,
+        }
+        print(f"  decontamination exclusion: BYPASSED (uncertified, purpose={purpose!r})")
 
     replay_report: SplitReport | None = None
     if replay_shards:
@@ -4446,7 +4506,7 @@ def run(
         print(f"  replay partition: {partition.counts()}")
     manifests = build_manifests(
         config=config, mixture=mixture, dedupe_report=report, split_report=split_report,
-        adapter_visibility=adapter_visibility,
+        provenance=manifest_provenance, adapter_visibility=adapter_visibility,
     )
     without_train = manifests["train"].val_without_train
     if without_train and without_train["count"]:
@@ -4474,7 +4534,8 @@ def run(
         paths["replay"] = out / "data" / "pool" / "train-replay.json"
         build_manifests(
             config=config, mixture=mixture, dedupe_report=report,
-            split_report=replay_report, adapter_visibility=adapter_visibility,
+            split_report=replay_report, provenance=manifest_provenance,
+            adapter_visibility=adapter_visibility,
         )["train"].write(paths["replay"], allow_not_run=not_run_snapshot)
         print(f"  replay manifest: {paths['replay']} ({len(replay_rows)} entries)")
     train_rows = list(split_report.rows_by_split.get("train", ()))

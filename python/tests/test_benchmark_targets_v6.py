@@ -293,11 +293,13 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
 ) -> None:
     from containment_scan import benchmark_target_sets
 
+    from qd_data.sources import BENCHMARK_TARGET_PREFIX, BENCHMARK_TARGET_SPLITS
+
     files = _files()
     root = tmp_path / "cache"
     entries = []
 
-    def write(dataset: str, split_name: str, rows: list[dict[str, object]]) -> None:
+    def write(dataset: str, split_name: str, rows: list[dict[str, object]]) -> Path:
         d = root / dataset.replace("/", "__") / "rev"
         d.mkdir(parents=True, exist_ok=True)
         path = d / f"{split_name}.jsonl"
@@ -305,6 +307,7 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
         entries.append({"dataset": dataset, "jsonl": str(path), "rows": len(rows),
                         "jsonl_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
                         "n_intent_names": None})
+        return path
 
     for s, mrows in files["cais/mmlu"].items():
         write("cais/mmlu", s, [{"question": r.question, "subject": r.subject,  # type: ignore[union-attr]
@@ -312,38 +315,149 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
                                for r in mrows])
     for s, crows in files["clinc/clinc_oos"].items():
         write("clinc/clinc_oos", s, crows)  # type: ignore[arg-type]
-    from qd_data.sources import CODE_SEC_BENCHMARK_TARGET_SPLITS
+    code_sec_fixtures: dict[str, list[dict[str, object]]] = {
+        "openai/openai_humaneval": [
+            {
+                "task_id": "HumanEval/0",
+                "prompt": "def has_close_elements(numbers, threshold):\n",
+                "canonical_solution": (
+                    "    for idx, elem in enumerate(numbers):\n        return True\n"
+                ),
+            }
+        ],
+        "google-research-datasets/mbpp": [
+            {"task_id": 1, "text": "Write a function to find the minimum cost path in a grid.",
+             "code": "def min_cost(cost, m, n):\n    return cost[m][n]\n"}
+        ],
+        "bigcode/bigcodebench": [
+            {"task_id": "BigCodeBench/0",
+             "complete_prompt": "def compute_mean_pairwise_diff(values):\n    return 0\n"}
+        ],
+        "livecodebench/code_generation_lite": [
+            {
+                "question_id": "lcb-1",
+                "question_content": (
+                    "Given an array of integers find the longest alternating subsequence."
+                ),
+            }
+        ],
+        "meta-llama/CyberSecEval": [
+            {"origin_code": "char buf[64]; strcpy(buf, user_input); return buf;"}
+        ],
+        "Virtue-AI-HUB/SecCodePLT": [
+            {"prompt": "Validate the uploaded archive path to prevent directory traversal attacks."}
+        ],
+        "uiuc-kang-lab/cve-bench": [
+            {"description": "Heap buffer overflow in packet parser when processing crafted header."}
+        ],
+    }
+    code_paths: dict[str, Path] = {}
+    for dataset, rows in code_sec_fixtures.items():
+        code_paths[dataset] = write(dataset, "test", rows)
 
-    for dataset, splits in CODE_SEC_BENCHMARK_TARGET_SPLITS.items():
-        for s in sorted(splits):
-            write(dataset, s, [
-                {"task_id": f"{dataset}:{s}:0", "prompt": "def f(x):\n    return x + 1\n"},
-            ])
     record = root / "fetch-record.json"
     record.write_text(json.dumps(entries), encoding="utf-8")
     got = {t.name: t for t in benchmark_target_sets(record)}
-    assert sorted(got) == [
-        "bigcodebench-test",
-        "clinc-test",
-        "cvebench-test",
-        "cyberseceval-test",
-        "humaneval-test",
-        "livecodebench-test",
-        "mbpp-test",
-        "mmlu-dev",
-        "mmlu-test",
-        "seccodeplt-test",
-    ]
+    expected_names = sorted(
+        f"{BENCHMARK_TARGET_PREFIX[d]}-{s}"
+        for d, ss in BENCHMARK_TARGET_SPLITS.items()
+        for s in ss
+    )
+    assert sorted(got) == expected_names
     assert len(got["mmlu-test"].rows) == 10 and len(got["mmlu-dev"].rows) == 4
     assert len(got["clinc-test"].rows) == 40
+    assert len(got["humaneval-test"].rows) == 1
+    assert len(got["cvebench-test"].rows) == 1
     q = files["cais/mmlu"]["test"][0]
     assert got["mmlu-test"].rows[0][1] == "\n".join((q.question, *q.choices))  # type: ignore[union-attr]
     assert got["clinc-test"].rows[0][1] == files["clinc/clinc_oos"]["test"][0]["text"]
-    # A cache that is not the approved download is refused.
+
+    # Missing a registered target from the fetch record is refused.
+    incomplete_record = root / "incomplete.json"
+    incomplete_record.write_text(json.dumps(entries[:-1]), encoding="utf-8")
+    with pytest.raises(SystemExit, match="missing"):
+        benchmark_target_sets(incomplete_record)
+
+    # A missing target file on disk is refused.
+    he_path = code_paths["openai/openai_humaneval"]
+    saved_bytes = he_path.read_bytes()
+    he_path.unlink()
+    with pytest.raises(SystemExit, match="missing"):
+        benchmark_target_sets(record)
+    he_path.write_bytes(saved_bytes)
+
+    # A cache that is not the approved download (SHA-256 mismatch) is refused.
     path = Path(entries[0]["jsonl"])
     path.write_text(path.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with pytest.raises(SystemExit, match="sha256"):
         benchmark_target_sets(record)
+
+
+def test_humaneval_fixture_with_modified_comments_indentation_and_strings_is_excluded(
+    qd_prep_bin: Path, tmp_path: Path,
+) -> None:
+    """Pure-Rust lexical normalization catches a HumanEval solution copied into train with
+    modified comments, indentation, and string/numeric literals."""
+    from containment_scan import (
+        ScanSet,
+        ScanSpec,
+        run_containment,
+        write_request,
+    )
+
+    humaneval_target = (
+        "def has_close_elements(numbers, threshold):\n"
+        "    # check every pair of elements\n"
+        "    for idx, elem in enumerate(numbers):\n"
+        "        for idx2, elem2 in enumerate(numbers):\n"
+        "            if idx != idx2 and abs(elem - elem2) < 0.001:\n"
+        "                return 'found close pair'\n"
+        "    return 'no close pair'\n"
+    )
+    obfuscated_train = (
+        "def has_close_elements(numbers, threshold):\n"
+        "  // completely different comment style\n"
+        "  for idx, elem in enumerate(numbers):\n"
+        "    for idx2, elem2 in enumerate(numbers):\n"
+        "      if idx != idx2 and abs(elem - elem2) < 9.99:\n"
+        "        return \"different message\"\n"
+        "  return \"another message\"\n"
+    )
+    sets = [
+        ScanSet(
+            name="train",
+            unrenderable={},
+            rows=(
+                ("tr-humaneval#slot", "id-tr-humaneval", "code.defect_class", obfuscated_train),
+                ("tr-clean#slot", "id-tr-clean", "code.defect_class",
+                 "unrelated clean training sample with completely distinct vocabulary tokens here"),
+            ),
+        ),
+        ScanSet(
+            name="target:humaneval-test",
+            unrenderable={},
+            rows=(("he-0", "he-0", "target", humaneval_target),),
+        ),
+    ]
+    scans = [ScanSpec(source="train", target="target:humaneval-test", enforced=True)]
+    req = tmp_path / "req.bin"
+    with req.open("wb") as fh:
+        write_request(
+            fh, sets, scans,
+            corpus={"fixture": "humaneval-lex-norm"},
+            export={"fixture": True},
+            checks=[("identity_disjoint", 2, "fixture"),
+                    ("near_duplicate_disjoint", 2, "fixture"),
+                    ("repo_disjoint", 2, "fixture")],
+        )
+    out = tmp_path / "out"
+    run_containment(qd_prep_bin, req, out, threads=2, timeout_s=120.0)
+    keys = (out / "exclusions.txt").read_text(encoding="utf-8").splitlines()
+    att = json.loads((out / "attestation.json").read_text(encoding="utf-8"))
+    assert keys == ["id-tr-humaneval"]
+    assert att["normalization"]["version"] == "lex-norm-v1"
+    assert "target:humaneval-test" in att["enforced_targets"]
+    assert att["remaining_hits"]["target:humaneval-test"] == 0
 
 
 def test_a_short_mmlu_item_copied_into_train_is_found_by_its_target_text(
