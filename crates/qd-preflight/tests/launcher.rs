@@ -182,7 +182,10 @@ fn build_fixture(tag: &str) -> Fixture {
                 "source_id": "synthetic-fixture",
                 "licence_id": "MIT",
                 "content_sha256": "d".repeat(64),
-                "family_id": "decision"
+                "family_id": "decision",
+                // #47's domain/provenance tier refuses an entry that states neither.
+                "domain": "code_audit",
+                "provenance": "owner_authored"
             }
         ]
     });
