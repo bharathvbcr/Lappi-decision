@@ -158,7 +158,8 @@ fn build_fixture(tag: &str) -> Fixture {
         purpose: String::new(),
         loss_weight_sha256: String::new(),
         window: None,
-        model_architecture: String::new(),
+        model_architecture: "hybrid_gdn".to_owned(),
+        packed: false,
     };
     let shard_hash = header.shard_hash().unwrap();
     let header_json = header.to_json("2026-12-18T00:00:00Z").unwrap();

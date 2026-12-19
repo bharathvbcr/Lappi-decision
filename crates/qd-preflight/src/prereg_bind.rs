@@ -845,7 +845,8 @@ mod tests {
             purpose: String::new(),
             loss_weight_sha256: String::new(),
             window: None,
-            model_architecture: String::new(),
+            model_architecture: "hybrid_gdn".to_owned(),
+            packed: false,
         };
         let hash = header.shard_hash().unwrap();
         let json_val = header.to_json("2026-12-18T00:00:00Z").unwrap();
