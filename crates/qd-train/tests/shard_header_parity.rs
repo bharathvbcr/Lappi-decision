@@ -224,9 +224,23 @@ const V6_DENSE_PACKED: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {
 fn dense_model_architecture_verifies_and_allows_packed_while_hybrid_refuses_packed() {
     let unpacked = verifies(&parse(V6_DENSE_UNPACKED));
     assert_eq!(unpacked.model_architecture, "dense");
+    assert!(!unpacked.packed);
+    let unpacked_rt = unpacked
+        .to_json("2026-10-02T12:00:00+00:00")
+        .expect("to_json");
+    assert_eq!(unpacked_rt["model_architecture"], "dense");
+    assert_eq!(unpacked_rt["packed"], false);
+    assert_eq!(verifies(&unpacked_rt), unpacked);
 
     let packed = verifies(&parse(V6_DENSE_PACKED));
     assert_eq!(packed.model_architecture, "dense");
+    assert!(packed.packed);
+    let packed_rt = packed
+        .to_json("2026-10-02T12:00:00+00:00")
+        .expect("to_json");
+    assert_eq!(packed_rt["model_architecture"], "dense");
+    assert_eq!(packed_rt["packed"], true);
+    assert_eq!(verifies(&packed_rt), packed);
 
     // Stripping model_architecture breaks shard_hash.
     let mut stripped = parse(V6_DENSE_UNPACKED);

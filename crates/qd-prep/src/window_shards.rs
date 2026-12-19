@@ -105,6 +105,8 @@ pub struct Inputs<'a> {
     pub corpus_rev: String,
     pub exclusions_sha256: String,
     pub created_at: String,
+    /// Model architecture family contract (`""`, `"hybrid_gdn"`, or `"dense"`).
+    pub model_architecture: String,
     /// The shard directory; it must not exist.
     pub out: &'a Path,
 }
@@ -546,6 +548,7 @@ pub fn write(inp: &Inputs<'_>) -> Result<ShardHeader, String> {
         window: Some(prepass.window),
         created_at: inp.created_at.clone(),
         buckets: None,
+        model_architecture: inp.model_architecture.clone(),
     };
     let run_target = qd_train::pool_rule::RunTarget::this_host();
     let req = WriteRequest {

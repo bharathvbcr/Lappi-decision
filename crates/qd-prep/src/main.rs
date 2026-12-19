@@ -290,6 +290,10 @@ struct ShardsIo {
     /// Admit a manifest whose snapshot status is not_run, deliberately.
     #[arg(long)]
     allow_not_run_snapshot: bool,
+    /// Model architecture family contract recorded in header.json: `""` (legacy default),
+    /// `"hybrid_gdn"`, or `"dense"` (e.g. Qwen3-8B).
+    #[arg(long, default_value = "")]
+    model_architecture: String,
 }
 
 /// `qd-prep job-heldout-redaction`'s inputs. Every one is required; none has a default.
@@ -904,6 +908,7 @@ fn run_shards(io: &ShardsIo) -> Result<String, String> {
         corpus_rev: io.corpus_rev.clone(),
         exclusions_sha256: io.exclusions_sha256.clone(),
         created_at: ws::utc_now_isoformat()?,
+        model_architecture: io.model_architecture.clone(),
         out: &io.out,
     })?;
     Ok(ws::describe(&header))

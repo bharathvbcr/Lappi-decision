@@ -168,6 +168,10 @@ impl ModelConfig {
                 256,
                 "the prefill and decode attention kernels used here are the h256 variants",
             )?;
+        } else if !matches!(head_dim, 64 | 128 | 256) {
+            return Err(MetalError::Config(format!(
+                "text_config.head_dim is {head_dim}; ungated flash_attn_rows implements only 64, 128 or 256"
+            )));
         }
 
         let rope = tc.get("rope_parameters");
@@ -254,7 +258,33 @@ impl ModelConfig {
         self.n_layers() - self.n_gdn()
     }
 
+    pub fn has_gdn(&self) -> bool {
+        self.n_gdn() > 0
+    }
+
+    /// Additive weight offset applied by RMSNorm: `1.0` for zero-centred Qwen3.5 norms,
+    /// `0.0` for standard Qwen3 norms.
+    pub fn rms_norm_w_offset(&self) -> f32 {
+        if self.zero_centered_rmsnorm { 1.0 } else { 0.0 }
+    }
+
+    /// Column widths of the fused `[q_proj | k_proj | v_proj]` attention input projection.
+    pub fn attn_proj_widths(&self) -> [usize; 3] {
+        let q_mult = if self.attn_output_gate { 2 } else { 1 };
+        let q = (self.q_heads * self.head_dim) as usize * q_mult;
+        let kv = (self.kv_heads * self.head_dim) as usize;
+        [q, kv, kv]
+    }
+
+    /// Total width of the fused attention input projection.
+    pub fn attn_proj_width(&self) -> usize {
+        self.attn_proj_widths().iter().sum()
+    }
+
     pub fn gdn_layout(&self) -> Result<tessl::qwen35::GdnProjLayout> {
+        if !self.has_gdn() {
+            return Err(MetalError::Config("model has no GDN layers".into()));
+        }
         tessl::qwen35::GdnProjLayout::new(self.gdn_k_heads, self.gdn_v_heads, self.gdn_v_dim)
             .map_err(MetalError::Config)
     }
@@ -325,6 +355,26 @@ pub(crate) mod tests_support {
         "rope_parameters": {"mrope_interleaved": true, "mrope_section": [11,11,10],
           "rope_type": "default", "rope_theta": 10000000, "partial_rotary_factor": 0.25}
       }
+    }"#;
+
+    /// The real Qwen3-8B dense config, verbatim in the fields this module reads.
+    pub(crate) const QWEN3_8B: &str = r#"{
+      "architectures": ["Qwen3ForCausalLM"],
+      "attention_bias": false,
+      "attention_dropout": 0.0,
+      "head_dim": 128,
+      "hidden_act": "silu",
+      "hidden_size": 4096,
+      "intermediate_size": 12288,
+      "max_position_embeddings": 40960,
+      "model_type": "qwen3",
+      "num_attention_heads": 32,
+      "num_hidden_layers": 36,
+      "num_key_value_heads": 8,
+      "rms_norm_eps": 1e-06,
+      "rope_theta": 1000000,
+      "tie_word_embeddings": false,
+      "vocab_size": 151936
     }"#;
 }
 
@@ -421,30 +471,18 @@ mod tests {
 
     #[test]
     fn parses_qwen3_8b_dense_config_and_refuses_moe_keys() {
-        let qwen3 = r#"{
-          "architectures": ["Qwen3ForCausalLM"],
-          "attention_bias": false,
-          "attention_dropout": 0.0,
-          "head_dim": 128,
-          "hidden_act": "silu",
-          "hidden_size": 4096,
-          "intermediate_size": 12288,
-          "max_position_embeddings": 40960,
-          "model_type": "qwen3",
-          "num_attention_heads": 32,
-          "num_hidden_layers": 36,
-          "num_key_value_heads": 8,
-          "rms_norm_eps": 1e-06,
-          "rope_theta": 1000000,
-          "tie_word_embeddings": false,
-          "vocab_size": 151936
-        }"#;
+        let qwen3 = super::tests_support::QWEN3_8B;
         let c = ModelConfig::from_json(qwen3).unwrap();
         assert_eq!(c.model_type, "qwen3");
         assert_eq!(c.tower_prefix, "model.");
         assert!(!c.attn_output_gate);
         assert!(!c.tie_word_embeddings);
         assert!(!c.zero_centered_rmsnorm);
+        assert!(!c.has_gdn());
+        assert_eq!(c.rms_norm_w_offset(), 0.0);
+        assert_eq!(c.attn_proj_widths(), [4096, 1024, 1024]);
+        assert_eq!(c.attn_proj_width(), 6144);
+        assert!(c.gdn_layout().is_err());
         assert_eq!((c.n_gdn(), c.n_attention()), (0, 36));
         assert_eq!(
             (c.q_heads, c.kv_heads, c.head_dim, c.rotary_dim),

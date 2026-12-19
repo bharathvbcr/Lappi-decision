@@ -119,6 +119,7 @@ fn write_set(set: &str, prepass: Option<&Path>, out: &Path) -> Result<ShardHeade
             .expect("exclusions")
             .to_owned(),
         created_at: py["created_at"].as_str().expect("created_at").to_owned(),
+        model_architecture: String::new(),
         out,
     })
 }
@@ -275,6 +276,7 @@ fn pins(pre: &Prepass) -> WriterPins {
         window: Some(pre.window.clone()),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         buckets: None,
+        model_architecture: String::new(),
     }
 }
 
@@ -303,6 +305,70 @@ fn an_edited_window_record_fails_the_header_hash() {
         panic!("an edited window record is refused");
     };
     assert!(err.to_string().contains("shard_hash"), "{err}");
+}
+
+#[test]
+fn writer_emits_explicit_dense_and_hybrid_gdn_model_architecture_and_refuses_unknown() {
+    let root = fixture();
+    let fam = families("unit");
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let pre = window_shards::read_prepass(&root.join("unit/prepass"), &answer_ids(), &fam_ref)
+        .expect("read");
+    let config = DataConfig::default();
+    let run_target = qd_train::pool_rule::RunTarget::this_host();
+
+    for arch in ["dense", "hybrid_gdn"] {
+        let dir = scratch(&format!("arch-{arch}"));
+        let out = dir.join("shards");
+        let mut p = pins(&pre);
+        p.model_architecture = arch.to_owned();
+        let req = WriteRequest {
+            manifest: &root.join("data/pool/train.json"),
+            config: &config,
+            repo_root: &root,
+            allow_not_run_snapshot: false,
+            run_target: &run_target,
+            out: &out,
+        };
+        let header = qd_train::shard_writer::write_shard_set(&req, pre.sequences.clone(), &p)
+            .expect("write");
+        assert_eq!(header.model_architecture, arch);
+
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(out.join("header.json")).expect("header"),
+        )
+        .expect("json");
+        assert_eq!(raw["model_architecture"], arch);
+
+        let mut opts = ShardOpen::new(
+            DataConfig::default(),
+            root.clone(),
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../python/qd_data"),
+            qd_train::pool_rule::RunTarget::this_host(),
+        );
+        opts.allow_stale_code = true;
+        let reader =
+            ShardReader::open(&out, &root.join("data/pool/train.json"), &opts).expect("open");
+        assert_eq!(reader.header().model_architecture, arch);
+    }
+
+    let dir = scratch("arch-unknown");
+    let out = dir.join("shards");
+    let mut p = pins(&pre);
+    p.model_architecture = "moe".to_owned();
+    let req = WriteRequest {
+        manifest: &root.join("data/pool/train.json"),
+        config: &config,
+        repo_root: &root,
+        allow_not_run_snapshot: false,
+        run_target: &run_target,
+        out: &out,
+    };
+    let err = qd_train::shard_writer::write_shard_set(&req, pre.sequences.clone(), &p)
+        .expect_err("unknown model_architecture must be refused")
+        .to_string();
+    assert!(err.contains("model_architecture"), "{err}");
+    assert!(!out.exists());
 }
 
 #[test]

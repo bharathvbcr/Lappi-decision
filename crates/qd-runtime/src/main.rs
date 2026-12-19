@@ -45,9 +45,12 @@ use qd_runtime::wire::MAX_PAYLOAD_BYTES;
     version,
     about = "The universal typed-decision interface: qd serve and qd oneshot",
     long_about = "Both modes answer the same JSON-lines protocol through one code path.\n\n\
-                  No model backend ships in this build: the Metal kernels (K1-K7) start after the \
-                  shipping gate. Without --reference-backend every request is answered with a \
-                  typed `unavailable` error, which is the honest reply and is never a `noul`."
+                  Apple Metal serving (Qwen3.5 hybrid and dense Qwen3) ships in `qd-metal-serve`.\n\
+                  CUDA serving is NOT yet implemented: the greenfield `qd-cuda` serving crate is\n\
+                  deferred to phase two, so `--backend cuda` fails closed with exit code 1.\n\n\
+                  No model backend ships inside this `qd` binary: without `--reference-backend`\n\
+                  every request is answered with a typed `unavailable` error, which is the honest\n\
+                  reply and is never a `noul`."
 )]
 struct Cli {
     #[command(subcommand)]
@@ -64,6 +67,13 @@ enum Command {
 
 #[derive(Args, Debug, Clone)]
 struct RuntimeArgs {
+    /// Serving backend to request (`none`, `reference`, or `cuda`).
+    ///
+    /// CUDA serving (`--backend cuda`) is NOT yet implemented (`qd-cuda` is deferred to phase two)
+    /// and fails closed with exit code 1. Apple Metal serving is provided by `qd-metal-serve`.
+    #[arg(long, value_name = "BACKEND")]
+    backend: Option<String>,
+
     /// Enable the deterministic reference backend.
     ///
     /// It is NOT a model. Its scores are a hash of the prompt, it names itself in every answer, and
@@ -120,6 +130,39 @@ struct OneshotArgs {
 }
 
 impl RuntimeArgs {
+    fn validate_backend(&self) -> Result<(), String> {
+        let Some(raw) = self.backend.as_deref() else {
+            return Ok(());
+        };
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cuda" => Err(
+                "CUDA serving is not yet implemented: the `qd-cuda` serving crate is deferred to \
+                 phase two. Use `qd-metal-serve` on Apple Silicon for serving, or \
+                 `--reference-backend` for plumbing tests."
+                    .to_string(),
+            ),
+            "metal" => Err(
+                "Apple Metal serving is provided by `qd-metal-serve` (from `crates/qd-metal`), \
+                 not the `qd` binary."
+                    .to_string(),
+            ),
+            "reference" if self.reference_backend => Ok(()),
+            "reference" => Err(
+                "pass `--reference-backend` to enable the deterministic reference backend"
+                    .to_string(),
+            ),
+            "none" if !self.reference_backend => Ok(()),
+            "none" => {
+                Err("`--backend none` cannot be combined with `--reference-backend`".to_string())
+            }
+            _ => Err(format!(
+                "unknown --backend {raw:?}; CUDA serving (`qd-cuda`) is deferred to phase two, \
+                 Apple Metal serving uses `qd-metal-serve`, and `qd` supports only `none` or \
+                 `reference` (with `--reference-backend`)"
+            )),
+        }
+    }
+
     fn service_config(&self, idle_timeout_ms: u64) -> ServiceConfig {
         ServiceConfig {
             runtime: RuntimeConfig {
@@ -162,6 +205,7 @@ fn run() -> Result<ExitCode, String> {
 }
 
 fn run_serve(args: ServeArgs) -> Result<ExitCode, String> {
+    args.runtime.validate_backend()?;
     let socket = args
         .socket
         .clone()
@@ -195,6 +239,7 @@ fn run_serve(args: ServeArgs) -> Result<ExitCode, String> {
 }
 
 fn run_oneshot(args: OneshotArgs) -> Result<ExitCode, String> {
+    args.runtime.validate_backend()?;
     let line = read_one_line(io::stdin().lock(), MAX_PAYLOAD_BYTES)
         .map_err(|e| format!("could not read the request from stdin: {e}"))?;
     if line.is_empty() {
@@ -282,5 +327,28 @@ mod tests {
             panic!("`qd oneshot` parsed as another command");
         };
         assert_eq!(oneshot.socket_timeout_ms.get(), 5_000);
+        assert!(oneshot.runtime.validate_backend().is_ok());
+    }
+
+    #[test]
+    fn cuda_backend_request_fails_closed_for_serve_and_oneshot() {
+        for cmd in ["serve", "oneshot"] {
+            let parsed = Cli::try_parse_from(["qd", cmd, "--backend", "cuda"]).unwrap();
+            let err = match parsed.command {
+                Command::Serve(a) => a.runtime.validate_backend().unwrap_err(),
+                Command::Oneshot(a) => a.runtime.validate_backend().unwrap_err(),
+            };
+            assert!(err.contains("qd-cuda"), "{cmd}: {err}");
+            assert!(err.contains("qd-metal-serve"), "{cmd}: {err}");
+        }
+    }
+
+    #[test]
+    fn cli_help_documents_deferred_qd_cuda_serving() {
+        use clap::CommandFactory;
+        let help = Cli::command().render_long_help().to_string();
+        assert!(help.contains("qd-cuda"), "{help}");
+        assert!(help.contains("qd-metal-serve"), "{help}");
+        assert!(help.contains("--backend cuda"), "{help}");
     }
 }
