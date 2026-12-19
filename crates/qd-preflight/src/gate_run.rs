@@ -77,6 +77,7 @@ pub const PORTABLE_FMT_CRATES: &[&str] = &[
 /// All workspace members for full local `rustfmt --check` (never `--all`, which would follow
 /// path dependencies into sibling checkouts).
 pub const ALL_FMT_CRATES: &[&str] = &[
+    "qd-cuda",
     "qd-export",
     "qd-heads",
     "qd-lang",
