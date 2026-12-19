@@ -21,6 +21,7 @@ use qd_train::run_control::{Clock, WallClockCap, cursor_digest};
 use qd_train::schedule::LrSchedule;
 use qd_train::shards::Batch;
 use qd_train::span_head::{PARAMETER_NAMES, SpanHead, SpanRowInput};
+use qd_train::trainer::NonFinitePolicy;
 use qd_train::trainer::{
     ConsumedBatch, Hooks, HostParams, LappiTrainConfig, Termination, TrainError, train,
 };
@@ -370,10 +371,14 @@ fn the_loop_trains_on_real_fixture_batches_and_its_cursor_counts_exactly_those()
     let n = taken.len() as u64;
     let lr = 1e-3;
     let cfg = LappiTrainConfig {
+        on_nonfinite: NonFinitePolicy::Abort,
+        tokenizer_hash: [0; 32],
+        git_sha: [0; 20],
         schedule: LrSchedule::real_ft(lr, n).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,
         optimizer: OptimizerRecipe {
+            matrix_lr: None,
             lr,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: None,

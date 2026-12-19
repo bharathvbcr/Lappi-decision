@@ -61,6 +61,7 @@ use qd_train::run_files::{
 use qd_train::schedule::{LrSchedule, LrScheduleJson};
 use qd_train::span_head::PARAMETER_NAMES;
 use qd_train::step::{ParamSpec, StepProvider};
+use qd_train::trainer::NonFinitePolicy;
 use qd_train::trainer::{
     self, CheckpointPolicy, EpochSource, Hooks, HostParams, LappiTrainConfig, Objective, Progress,
     ResumeState, TableRule, Termination, TrainError,
@@ -245,10 +246,14 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     }
     .map_err(failed("the schedule"))?;
     let train_cfg = LappiTrainConfig {
+        on_nonfinite: NonFinitePolicy::Abort,
+        tokenizer_hash: [0; 32],
+        git_sha: [0; 20],
         schedule,
         cap: WallClockCap::new(a.cap_s).map_err(failed("the cap"))?,
         grad_accum: 1,
         optimizer: OptimizerRecipe {
+            matrix_lr: None,
             lr: a.lr,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: a.lower_layers,

@@ -31,6 +31,7 @@ use qd_train::span_head::SpanHead;
 use qd_train::step::{
     AdamWConfig, BankMode, HiddenGrad, ParamSpec, SequenceJob, StepError, StepProvider,
 };
+use qd_train::trainer::NonFinitePolicy;
 use qd_train::trainer::{Hooks, HostParams, LappiTrainConfig, TrainError, train};
 use serde_json::Value;
 
@@ -47,6 +48,7 @@ fn fixture() -> Value {
 /// fixture says it was built with.
 fn f_recipe(o: &Value) -> OptimizerRecipe {
     let r = OptimizerRecipe {
+        matrix_lr: None,
         lr: 1e-5,
         beta2: recipe::DEFAULT_BETA2,
         lower_layers: Some(LowerLayers {
@@ -304,6 +306,9 @@ fn the_loop_hands_adamw_step_exactly_the_validated_table() {
     let mut obj: LetterSpanObjective<ToyBatch, ToySpanHead> =
         LetterSpanObjective::new(ToySpanHead::new(4), 1.0).unwrap();
     let cfg = LappiTrainConfig {
+        on_nonfinite: NonFinitePolicy::Abort,
+        tokenizer_hash: [0; 32],
+        git_sha: [0; 20],
         schedule: LrSchedule::real_ft(1e-5, 3).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,

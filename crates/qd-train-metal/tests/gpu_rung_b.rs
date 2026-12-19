@@ -47,6 +47,7 @@ use qd_train::recipe::{self, LowerLayers, OptimizerRecipe};
 use qd_train::run_control::{MonotonicClock, WallClockCap};
 use qd_train::schedule::LrSchedule;
 use qd_train::step::StepProvider;
+use qd_train::trainer::NonFinitePolicy;
 use qd_train::trainer::{
     Hooks, HostParams, LappiTrainConfig, Termination, TrainError, TrainResult, train,
 };
@@ -134,10 +135,14 @@ fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError
     let mut o: LetterSpanObjective<RealBatch, HostSpanHead> =
         LetterSpanObjective::new(HostSpanHead::new(init_head()).unwrap(), 1.0).unwrap();
     let cfg = LappiTrainConfig {
+        on_nonfinite: NonFinitePolicy::Abort,
+        tokenizer_hash: [0; 32],
+        git_sha: [0; 20],
         schedule: LrSchedule::real_ft(1e-5, 20).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,
         optimizer: OptimizerRecipe {
+            matrix_lr: None,
             lr: 1e-5,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: lower,

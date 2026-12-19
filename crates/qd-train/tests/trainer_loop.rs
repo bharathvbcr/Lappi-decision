@@ -32,6 +32,7 @@ use qd_train::schedule::LrSchedule;
 use qd_train::step::{
     AdamWConfig, BankMode, HiddenGrad, RowTargets, SequenceJob, StepError, StepProvider,
 };
+use qd_train::trainer::NonFinitePolicy;
 use qd_train::trainer::{
     CheckpointPolicy, EpochSource, EtaRule, Hooks, LappiTrainConfig, MicroLoss, Objective,
     ResumeState, Termination, TrainError, TrainResult, parameters_digest, train, train_epochs,
@@ -95,10 +96,14 @@ fn batches(n: u64, seed: u64) -> Vec<Result<ToyBatch, TrainError>> {
 
 fn config(total: u64) -> LappiTrainConfig {
     LappiTrainConfig {
+        on_nonfinite: NonFinitePolicy::Abort,
+        tokenizer_hash: [0; 32],
+        git_sha: [0; 20],
         schedule: LrSchedule::real_ft(LR, total).unwrap(),
         cap: WallClockCap::new(3600.0).unwrap(),
         grad_accum: 1,
         optimizer: OptimizerRecipe {
+            matrix_lr: None,
             lr: LR,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: None,

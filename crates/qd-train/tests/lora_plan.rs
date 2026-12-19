@@ -54,6 +54,7 @@ fn tables(block: &Value) -> (Vec<ParamSpec>, Vec<ParamSpec>) {
 
 fn recipe_lora() -> OptimizerRecipe {
     OptimizerRecipe {
+        matrix_lr: None,
         lr: 2e-4,
         beta2: recipe::DEFAULT_BETA2,
         lower_layers: None,
@@ -195,6 +196,7 @@ fn a_zero_point_one_split_under_the_lora_recipe_is_refused() {
     let o = oracle();
     let (adapters, host) = tables(&o["seeds"][0]);
     let split = OptimizerRecipe {
+        matrix_lr: None,
         lower_layers: Some(LowerLayers {
             n: 1,
             lr_scale: 0.1,
@@ -262,6 +264,7 @@ fn the_full_ft_table_is_unchanged() {
     ];
     let host = vec![ParamSpec::new("start_proj.weight", &[2, 2])];
     let r = OptimizerRecipe {
+        matrix_lr: None,
         lr: 1e-5,
         beta2: recipe::DEFAULT_BETA2,
         lower_layers: Some(LowerLayers {
