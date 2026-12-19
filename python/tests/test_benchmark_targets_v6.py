@@ -178,9 +178,13 @@ def test_the_v6_opt_in_is_in_the_fingerprint_only_when_set() -> None:
     assert "benchmark_eval_splits_are_targets" not in v5.fingerprint()
     v6 = DataConfig()
     assert v6.fingerprint()["benchmark_eval_splits_are_targets"] is True
+    # #53/#71/#90: within-repo dedupe is a v6 default too, fingerprinted only when on.
+    assert v6.fingerprint()["dedupe_within_repo"] is True
+    assert "dedupe_within_repo" not in v5.fingerprint()
     assert {k: v for k, v in v6.fingerprint().items()
             if k not in ("benchmark_eval_splits_are_targets", "commitpackft_repo_partition",
-                         "dedupe_keep_rule", "lsh_min_agreement_permille",
+                         "dedupe_keep_rule", "dedupe_within_repo",
+                         "lsh_min_agreement_permille",
                          "pairwise_length_band")} == v5.fingerprint()
     with pytest.raises(TypeError):
         DataConfig(benchmark_eval_splits_are_targets=1)  # type: ignore[arg-type]
