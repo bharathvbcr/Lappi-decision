@@ -1,294 +1,323 @@
-"""Reject-on-match secret and PII screening for source code and commit diffs.
+"""Fail-closed Python client for the unified Rust ``qd-prep screen`` boundary.
 
-**One rule, two implementations, one oracle.** ``crates/qd-prep/src/code_screen.rs`` mirrors
-this module, and both run every case of ``fixtures/caller/code-screen-cases.json``; a behaviour
-change is a change to that file first.
-
-Unlike prose redactors that treat any stray ``@`` as an email and any 10-digit run as a phone
-number, this screen is safe to run on raw Swift, Python, TypeScript, Go, and Rust source code
-without mutating admitted files:
-
-* ``secret_like``: mirrors ``qd_runtime::caller_record::secret_like_prefix`` (all 12
-  ``SECRET_PREFIXES`` at a word boundary, with at least 12 token characters or a PEM header).
-* ``pii_email``: high-precision ``local@domain.tld`` with no whitespace around ``@``, at least
-  two domain labels, and an ASCII-alphabetic TLD of length >= 2.
-* ``pii_phone``: high-precision formatted phone shapes, keeping timestamps, parenthesised
-  numeric literals, IPv4 addresses, dates, version strings, and UUIDs clean.
+All secret and PII detection logic lives in one Rust implementation:
+``crates/qd-runtime/src/caller_record.rs`` (24 credential prefixes, four structured detectors,
+and calibrated Shannon entropy detection) and ``crates/qd-prep/src/code_screen.rs``
+(code-safe email and phone screens). This module contains zero duplicate prefix tables or
+detector parsers; every call delegates to ``qd-prep screen --input IN --output OUT`` using the
+atomic request/reply binary wire format (``QDPSRN01`` -> ``QDPSOK01``) and fails closed with
+:class:`CodeScreenUnavailable` if the binary is missing, outdated, exits non-zero, or returns
+a malformed reply.
 """
 
 from __future__ import annotations
 
-from typing import Final
+import os
+import shutil
+import struct
+import subprocess
+import tempfile
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any, Final
 
 __all__ = [
-    "SECRET_PREFIXES",
+    "INPUT_MAGIC",
+    "OUTPUT_MAGIC",
+    "PREP_BIN_ENV",
+    "CodeScreenUnavailable",
     "has_code_email",
     "has_code_phone",
+    "json_string_leaves",
+    "prep_binary",
+    "screen_batch",
+    "screen_batch_detailed",
     "screen_code",
     "screen_code_fields",
     "secret_like_prefix",
 ]
 
-#: Mirrors ``crates/qd-runtime/src/caller_record.rs`` ``SECRET_PREFIXES``.
-SECRET_PREFIXES: Final[tuple[str, ...]] = (
-    "sk-ant-",
-    "sk-proj-",
-    "ghp_",
-    "gho_",
-    "ghs_",
-    "github_pat_",
-    "glpat-",
-    "xoxb-",
-    "xoxp-",
-    "AKIA",
-    "AIza",
-    "-----BEGIN",
+PREP_BIN_ENV: Final[str] = "QD_PREP_BIN"
+INPUT_MAGIC: Final[bytes] = b"QDPSRN01"
+OUTPUT_MAGIC: Final[bytes] = b"QDPSOK01"
+
+#: Maximum request payload per ``qd-prep screen`` invocation (128 MiB).
+_MAX_CHUNK_BYTES: Final[int] = 128 << 20
+_DEFAULT_TIMEOUT_S: Final[float] = 120.0
+_REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+
+_VERDICT_REASONS: Final[dict[int, str | None]] = {
+    0: None,
+    1: "secret_like",
+    2: "pii_email",
+    3: "pii_phone",
+}
+
+_BUILD_HINT: Final[str] = (
+    "Build it with `cargo build --release -p qd-prep --bin qd-prep` and set "
+    f"{PREP_BIN_ENV} to its path."
 )
 
-_AT_SIGNS: Final[frozenset[str]] = frozenset({"@", "\uff20", "\ufe6b"})
-_MAX_PHONE_RUN: Final[int] = 32
-_PHONE_KEYWORDS: Final[frozenset[str]] = frozenset(
-    {"tel", "telephone", "phone", "cell", "mobile", "fax", "whatsapp"}
-)
-_PHONE_SEPS: Final[frozenset[str]] = frozenset(
-    {" ", "-", ".", "(", ")", "\u2013", "\u2014", "\u2011", "\u00a0"}
-)
-_DASHES: Final[frozenset[str]] = frozenset({"-", "\u2013", "\u2014", "\u2011"})
+
+class CodeScreenUnavailable(RuntimeError):
+    """Raised when the Rust ``qd-prep screen`` engine cannot run or returns an invalid reply.
+
+    Screening always fails closed: Python never falls back to a partial local rule list.
+    """
 
 
-def _is_ascii_alnum(c: str) -> bool:
-    return c.isascii() and c.isalnum()
+def prep_binary(binary: Path | None = None) -> Path:
+    """Resolve the executable ``qd-prep`` binary, or fail closed."""
+    if binary is not None:
+        p = Path(binary)
+        if not (p.is_file() and os.access(p, os.X_OK)):
+            raise CodeScreenUnavailable(
+                f"qd-prep binary {p} does not exist or is not executable. {_BUILD_HINT}"
+            )
+        return p
+
+    named = os.environ.get(PREP_BIN_ENV, "").strip()
+    if named:
+        p = Path(named)
+        if not (p.is_file() and os.access(p, os.X_OK)):
+            raise CodeScreenUnavailable(
+                f"{PREP_BIN_ENV}={named!r} does not exist or is not executable. {_BUILD_HINT}"
+            )
+        return p
+
+    for candidate in (
+        _REPO_ROOT / "target" / "release" / "qd-prep",
+        _REPO_ROOT / "target" / "debug" / "qd-prep",
+    ):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+
+    found = shutil.which("qd-prep")
+    if found:
+        p = Path(found)
+        if p.is_file() and os.access(p, os.X_OK):
+            return p
+
+    raise CodeScreenUnavailable(
+        f"qd-prep binary not found ({PREP_BIN_ENV} is unset and no built binary exists under "
+        f"{_REPO_ROOT / 'target'}). {_BUILD_HINT}"
+    )
 
 
-def _is_ascii_alpha(c: str) -> bool:
-    return c.isascii() and c.isalpha()
+def json_string_leaves(value: Any) -> tuple[str, ...]:
+    """Recursively collect every string leaf from a JSON-like structure."""
+    if isinstance(value, str):
+        return (value,)
+    out: list[str] = []
+    stack: list[Any] = [value]
+    while stack:
+        cur = stack.pop()
+        if isinstance(cur, str):
+            out.append(cur)
+        elif isinstance(cur, dict):
+            # Preserve deterministic traversal order.
+            for v in reversed(list(cur.values())):
+                stack.append(v)
+        elif isinstance(cur, (list, tuple)):
+            for item in reversed(cur):
+                stack.append(item)
+    return tuple(out)
 
 
-def _is_ascii_digit(c: str) -> bool:
-    return "0" <= c <= "9"
+def _encode_chunk(records: Sequence[Sequence[bytes]]) -> bytes:
+    parts: list[bytes] = [INPUT_MAGIC, struct.pack("<Q", len(records))]
+    for fields in records:
+        parts.append(struct.pack("<I", len(fields)))
+        for raw in fields:
+            parts.append(struct.pack("<I", len(raw)))
+            parts.append(raw)
+    return b"".join(parts)
 
 
-def _is_email_local(c: str) -> bool:
-    return _is_ascii_alnum(c) or c in "._%+-"
+def _decode_reply(
+    buf: bytes, *, expected_records: int, binary: Path
+) -> list[tuple[str, str] | None]:
+    if len(buf) < 16:
+        raise CodeScreenUnavailable(
+            f"{binary} screen wrote a truncated {len(buf)}-byte reply (expected >= 16 bytes)"
+        )
+    if buf[:8] != OUTPUT_MAGIC:
+        raise CodeScreenUnavailable(
+            f"{binary} screen reply magic mismatch: expected {OUTPUT_MAGIC!r}, got {buf[:8]!r}"
+        )
+    (n_records,) = struct.unpack_from("<Q", buf, 8)
+    if n_records != expected_records:
+        raise CodeScreenUnavailable(
+            f"{binary} screen returned {n_records} verdicts for {expected_records} records"
+        )
+    at = 16
+    n = len(buf)
+    out: list[tuple[str, str] | None] = []
+    for idx in range(n_records):
+        if at + 3 > n:
+            raise CodeScreenUnavailable(
+                f"{binary} screen reply truncated at verdict {idx} (offset {at}/{n})"
+            )
+        verdict, detail_len = struct.unpack_from("<BH", buf, at)
+        at += 3
+        if at + detail_len > n:
+            raise CodeScreenUnavailable(
+                f"{binary} screen reply truncated inside detail for verdict {idx}"
+            )
+        detail_bytes = buf[at : at + detail_len]
+        at += detail_len
+        if verdict not in _VERDICT_REASONS:
+            raise CodeScreenUnavailable(
+                f"{binary} screen returned unknown verdict code {verdict} at record {idx}"
+            )
+        reason = _VERDICT_REASONS[verdict]
+        if reason is None:
+            out.append(None)
+        else:
+            try:
+                detail = detail_bytes.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise CodeScreenUnavailable(
+                    f"{binary} screen returned non-UTF-8 detail at record {idx}: {exc}"
+                ) from exc
+            out.append((reason, detail))
+    if at != n:
+        raise CodeScreenUnavailable(
+            f"{binary} screen reply has {n - at} trailing byte(s) after {n_records} verdict(s)"
+        )
+    return out
 
 
-def _is_domain_char(c: str) -> bool:
-    return _is_ascii_alnum(c) or c == "-"
+def _invoke_screen(
+    binary: Path,
+    encoded_records: Sequence[Sequence[bytes]],
+    *,
+    threads: int | None,
+    timeout_s: float,
+) -> list[tuple[str, str] | None]:
+    request = _encode_chunk(encoded_records)
+    with tempfile.TemporaryDirectory(prefix="qd-prep-screen-") as tmp:
+        req_path = Path(tmp) / "request.bin"
+        reply_path = Path(tmp) / "reply.bin"
+        req_path.write_bytes(request)
+        cmd = [str(binary), "screen", "--input", str(req_path), "--output", str(reply_path)]
+        if threads is not None:
+            cmd += ["--threads", str(threads)]
+        try:
+            done = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=timeout_s,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise CodeScreenUnavailable(
+                f"{binary} screen timed out after {timeout_s:.1f}s"
+            ) from exc
+        except OSError as exc:
+            raise CodeScreenUnavailable(
+                f"{binary} screen could not be executed ({exc}). {_BUILD_HINT}"
+            ) from exc
+        if done.returncode != 0:
+            stderr = done.stderr.strip()[-1000:]
+            raise CodeScreenUnavailable(
+                f"{binary} screen exited {done.returncode} (missing/outdated binary or bad input): "
+                f"{stderr}"
+            )
+        if not reply_path.is_file():
+            raise CodeScreenUnavailable(
+                f"{binary} screen exited 0 without writing reply file {reply_path}"
+            )
+        reply_bytes = reply_path.read_bytes()
+    return _decode_reply(reply_bytes, expected_records=len(encoded_records), binary=binary)
 
 
-def _is_ident_boundary(c: str) -> bool:
-    return not (_is_ascii_alnum(c) or c == "_")
+def screen_batch_detailed(
+    records: Sequence[Sequence[str]],
+    *,
+    binary: Path | None = None,
+    threads: int | None = None,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> list[tuple[str, str] | None]:
+    """Batch-screen ``records`` via ``qd-prep screen``.
+
+    Returns ``(reason, detail)`` per refused record or ``None`` when clean.
+    """
+    exe = prep_binary(binary)
+    if not records:
+        return []
+
+    results: list[tuple[str, str] | None] = []
+    chunk: list[list[bytes]] = []
+    chunk_bytes = 16
+
+    for rec_idx, fields in enumerate(records):
+        encoded_fields: list[bytes] = []
+        rec_bytes = 4
+        for field_idx, text in enumerate(fields):
+            if not isinstance(text, str):
+                raise TypeError(
+                    f"record {rec_idx} field {field_idx} must be str, got {type(text).__name__}"
+                )
+            raw = text.encode("utf-8")
+            encoded_fields.append(raw)
+            rec_bytes += 4 + len(raw)
+
+        if chunk and chunk_bytes + rec_bytes > _MAX_CHUNK_BYTES:
+            results.extend(_invoke_screen(exe, chunk, threads=threads, timeout_s=timeout_s))
+            chunk = []
+            chunk_bytes = 16
+
+        chunk.append(encoded_fields)
+        chunk_bytes += rec_bytes
+
+    if chunk:
+        results.extend(_invoke_screen(exe, chunk, threads=threads, timeout_s=timeout_s))
+
+    return results
+
+
+def screen_batch(
+    records: Sequence[Sequence[str]],
+    *,
+    binary: Path | None = None,
+    threads: int | None = None,
+    timeout_s: float = _DEFAULT_TIMEOUT_S,
+) -> list[str | None]:
+    """Batch-screen ``records`` via ``qd-prep screen``.
+
+    Returns one refusal reason (``"secret_like"``, ``"pii_email"``, ``"pii_phone"``) or ``None``
+    per record, in input order. Fails closed with :class:`CodeScreenUnavailable` if ``qd-prep``
+    is unavailable.
+    """
+    detailed = screen_batch_detailed(records, binary=binary, threads=threads, timeout_s=timeout_s)
+    return [None if item is None else item[0] for item in detailed]
 
 
 def secret_like_prefix(text: str) -> str | None:
-    """First credential-shaped prefix in ``text``, mirroring ``qd_runtime::caller_record``."""
-    for prefix in SECRET_PREFIXES:
-        pos = 0
-        while True:
-            at = text.find(prefix, pos)
-            if at == -1:
-                break
-            pos = at + 1
-            boundary = at == 0 or not _is_ascii_alnum(text[at - 1])
-            if not boundary:
-                continue
-            if prefix.startswith("-----"):
-                return prefix
-            body_start = at + len(prefix)
-            count = 0
-            idx = body_start
-            n = len(text)
-            while idx < n and (_is_ascii_alnum(text[idx]) or text[idx] in "_-"):
-                count += 1
-                if count >= 12:
-                    return prefix
-                idx += 1
+    """First credential-shaped prefix/category in ``text``, delegated to ``qd-prep screen``."""
+    verdict = screen_batch_detailed(((text,),))[0]
+    if verdict is not None and verdict[0] == "secret_like":
+        return verdict[1]
     return None
 
 
 def has_code_email(text: str) -> bool:
-    """Whether ``text`` contains a high-precision ``local@domain.tld`` email address."""
-    n = len(text)
-    for i, ch in enumerate(text):
-        if ch not in _AT_SIGNS:
-            continue
-        start = i
-        while start > 0 and _is_email_local(text[start - 1]):
-            start -= 1
-        if start == i:
-            continue
-        if start > 0 and text[start - 1] in _AT_SIGNS:
-            continue
-        local = text[start:i]
-        if local[0] == "." or local[-1] == ".":
-            continue
-        if not any(_is_ascii_alnum(c) for c in local):
-            continue
-        if ".." in local:
-            continue
-
-        j = i + 1
-        labels = 0
-        last_start = j
-        last_end = j
-        domain_ok = True
-        while True:
-            begin = j
-            while j < n and _is_domain_char(text[j]):
-                j += 1
-            if j == begin:
-                domain_ok = False
-                break
-            if text[begin] == "-" or text[j - 1] == "-":
-                domain_ok = False
-                break
-            labels += 1
-            last_start = begin
-            last_end = j
-            if j + 1 < n and text[j] == "." and _is_domain_char(text[j + 1]):
-                j += 1
-            else:
-                break
-        if not domain_ok or labels < 2:
-            continue
-        tld = text[last_start:last_end]
-        if len(tld) < 2 or not all(_is_ascii_alpha(c) for c in tld):
-            continue
-        tail_ok = last_end >= n or not (_is_ascii_alnum(text[last_end]) or text[last_end] in "_-")
-        if tail_ok:
-            return True
-    return False
-
-
-def _phone_keyword_before(text: str, start: int) -> bool:
-    before = text[max(0, start - 20) : start].lower()
-    word: list[str] = []
-    for c in before:
-        if _is_ascii_alpha(c):
-            word.append(c)
-        elif word:
-            if "".join(word) in _PHONE_KEYWORDS:
-                return True
-            word.clear()
-    return bool(word) and "".join(word) in _PHONE_KEYWORDS
-
-
-def _digit_groups(run: str) -> list[int]:
-    out: list[int] = []
-    count = 0
-    for c in run:
-        if _is_ascii_digit(c):
-            count += 1
-        elif count > 0:
-            out.append(count)
-            count = 0
-    if count > 0:
-        out.append(count)
-    return out
-
-
-def _check_parens(run: str) -> tuple[bool, int | None]:
-    opens = [idx for idx, c in enumerate(run) if c == "("]
-    closes = [idx for idx, c in enumerate(run) if c == ")"]
-    if not opens and not closes:
-        return True, None
-    if len(opens) == 1 and len(closes) == 1 and opens[0] < closes[0]:
-        inside = run[opens[0] + 1 : closes[0]]
-        if 2 <= len(inside) <= 4 and all(_is_ascii_digit(c) for c in inside):
-            return True, len(inside)
-    return False, None
-
-
-def _is_code_phone(text: str, start: int, run: str) -> bool:
-    ok, paren_digits = _check_parens(run)
-    if not ok:
-        return False
-    groups = _digit_groups(run)
-    total = sum(groups)
-    if not (7 <= total <= 15):
-        return False
-
-    seps = [c for c in run if not _is_ascii_digit(c) and c != "+"]
-    only_dashes = bool(seps) and all(c in _DASHES for c in seps)
-    only_dots = bool(seps) and all(c == "." for c in seps)
-
-    date_shape = groups in ([4, 2, 2], [2, 2, 4]) and all(c in "-./" for c in seps)
-    year_range = all(g == 4 for g in groups) and only_dashes
-    if date_shape or year_range:
-        return False
-
-    if paren_digits == 3:
-        first_digit = next((c for c in run if _is_ascii_digit(c)), None)
-        if groups in ([3, 3, 4], [3, 7]) or (
-            groups in ([1, 3, 3, 4], [1, 3, 7]) and first_digit == "1"
-        ):
-            return True
-
-    if only_dashes or only_dots:
-        if groups == [3, 3, 4]:
-            return True
-        if groups == [1, 3, 3, 4] and run[0] == "1":
-            return True
-
-    if run[0] == "+" and 10 <= total <= 15:
-        if len(groups) >= 3 and groups[0] <= 3 and not only_dots:
-            return True
-        if (
-            len(groups) == 1
-            and 11 <= total <= 15
-            and len(run) > 1
-            and "1" <= run[1] <= "9"
-            and any(c != "0" for c in run[2:])
-        ):
-            return True
-
-    return bool(seps and not only_dots and _phone_keyword_before(text, start))
+    """Whether ``text`` triggers the ``pii_email`` screen in ``qd-prep screen``."""
+    return screen_code(text) == "pii_email"
 
 
 def has_code_phone(text: str) -> bool:
-    """Whether ``text`` contains a high-precision formatted phone number."""
-    n = len(text)
-    for i, c in enumerate(text):
-        nxt = text[i + 1] if i + 1 < n else ""
-        starts = (
-            _is_ascii_digit(c)
-            or (c == "+" and bool(nxt) and (("1" <= nxt <= "9") or nxt in " ("))
-            or (c == "(" and bool(nxt) and _is_ascii_digit(nxt))
-        )
-        left_ok = i == 0 or _is_ident_boundary(text[i - 1])
-        if not starts or not left_ok:
-            continue
-        j = i + 1
-        while (
-            j < n
-            and j - i < _MAX_PHONE_RUN
-            and (_is_ascii_digit(text[j]) or text[j] in _PHONE_SEPS)
-        ):
-            j += 1
-        end = j
-        while end > i + 1 and not _is_ascii_digit(text[end - 1]):
-            end -= 1
-        right_ok = end >= n or _is_ident_boundary(text[end])
-        if end > i + 1 and right_ok and _is_code_phone(text, i, text[i:end]):
-            return True
-    return False
+    """Whether ``text`` triggers the ``pii_phone`` screen in ``qd-prep screen``."""
+    return screen_code(text) == "pii_phone"
 
 
 def screen_code(text: str) -> str | None:
-    """Screen a single source code or diff string. Returns refusal reason or ``None``."""
-    if secret_like_prefix(text) is not None:
-        return "secret_like"
-    if has_code_email(text):
-        return "pii_email"
-    if has_code_phone(text):
-        return "pii_phone"
-    return None
+    """Screen a single text via ``qd-prep screen``. Returns refusal reason or ``None``."""
+    return screen_batch(((text,),))[0]
 
 
 def screen_code_fields(*fields: str) -> str | None:
-    """Screen multiple code fields, returning the first refusal reason or ``None``."""
-    for field in fields:
-        refusal = screen_code(field)
-        if refusal is not None:
-            return refusal
-    return None
+    """Screen multiple fields as one record via ``qd-prep screen``."""
+    return screen_batch((fields,))[0]

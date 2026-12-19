@@ -941,11 +941,11 @@ fn commit_type_emits_canonical_slug_unsplit_and_drops_conflicting_duplicate_diff
     // Total kept: 2 (one.txt, two.txt) + 1 (same_label.txt) + 1 (unique_b.txt) = 4.
     assert_eq!(rows.len(), 4);
     assert_eq!(
-        report["per_repo"]["repo-a"]["dropped"]["conflicting_duplicate_label"], 1,
+        report["per_repo"]["repo-a"]["dropped"]["conflicting_gold_duplicate"], 1,
         "{report}"
     );
     assert_eq!(
-        report["per_repo"]["repo-b"]["dropped"]["conflicting_duplicate_label"], 1,
+        report["per_repo"]["repo-b"]["dropped"]["conflicting_gold_duplicate"], 1,
         "{report}"
     );
     assert_eq!(

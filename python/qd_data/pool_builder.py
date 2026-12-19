@@ -38,7 +38,7 @@ from typing import Any, Final
 
 from qd_train.tristate import NotRun, Ran, TriState
 
-from .code_screen import screen_code
+from .code_screen import prep_binary, screen_batch
 from .licences import DEFAULT_LICENCE_CONFIG, LicenceConfig, admit_licence
 
 __all__ = [
@@ -195,11 +195,37 @@ def build_pool(
     if not root.is_dir():
         raise NotADirectoryError(f"pool root {root} is not a directory")
 
+    # Fail closed before walking the tree if qd-prep is missing or unexecutable.
+    prep_binary()
+
     records: list[PoolRecord] = []
     skipped: Counter[str] = Counter()
     seen_digests: set[str] = set()
     seen = 0
     capped = False
+
+    pending: list[tuple[str, str]] = []
+    _batch_limit = 512
+
+    def _flush_pending() -> None:
+        nonlocal capped
+        if not pending:
+            return
+        verdicts = screen_batch([(src,) for _, src in pending])
+        for (p_rel, p_source), refusal in zip(pending, verdicts, strict=True):
+            if refusal is not None:
+                skipped[refusal] += 1
+                continue
+            digest = hashlib.sha256(p_source.encode("utf-8")).hexdigest()
+            if digest in seen_digests:
+                skipped["exact_duplicate"] += 1
+                continue
+            seen_digests.add(digest)
+            records.append(PoolRecord(id=f"{repo}:{p_rel}", repo=repo, path=p_rel, source=p_source))
+            if max_files is not None and len(records) >= max_files:
+                capped = True
+                break
+        pending.clear()
 
     for file in _walk(root):
         seen += 1
@@ -225,21 +251,20 @@ def build_pool(
         if not source.strip():
             skipped["empty"] += 1
             continue
-        refusal = screen_code(source)
-        if refusal is not None:
-            skipped[refusal] += 1
-            continue
-        digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
-        if digest in seen_digests:
-            skipped["exact_duplicate"] += 1
-            continue
-        seen_digests.add(digest)
 
-        records.append(PoolRecord(id=f"{repo}:{rel}", repo=repo, path=rel, source=source))
+        pending.append((rel, source))
+        limit = (
+            min(_batch_limit, max_files - len(records))
+            if max_files is not None
+            else _batch_limit
+        )
+        if len(pending) >= max(1, limit):
+            _flush_pending()
+            if capped:
+                break
 
-        if max_files is not None and len(records) >= max_files:
-            capped = True
-            break
+    if not capped:
+        _flush_pending()
 
     if capped:
         status: TriState = NotRun(

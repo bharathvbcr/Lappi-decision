@@ -23,6 +23,8 @@
 //! `gpu_*`: `cargo test` never touches the GPU, and an ignored test is reported as ignored, not
 //! as passed.
 
+#![cfg(target_os = "macos")]
+
 pub mod backend;
 pub mod choice;
 pub mod config;

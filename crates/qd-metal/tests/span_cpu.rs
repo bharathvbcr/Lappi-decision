@@ -5,6 +5,8 @@
 //! loader tests read is the tiny fixture checkpoint put through `qd_export::export`, so the manifest
 //! the loader checks is the one the exporter writes.
 
+#![cfg(target_os = "macos")]
+
 mod common;
 
 use common::{

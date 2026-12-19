@@ -23,23 +23,26 @@ fn le_u32(n: usize) -> [u8; 4] {
     u32::try_from(n).expect("fits u32").to_le_bytes()
 }
 
-/// The `QDPDDIN2` request for `case` over the fixture's units, as the Python test encodes it.
+fn hex_bytes(hex: &str) -> Vec<u8> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"))
+        .collect()
+}
+
+/// The `QDPDDIN3` request for `case` over the fixture's units, as the Python test encodes it.
 fn request(fixture: &Value, case: &Value) -> Vec<u8> {
     request_with_version(fixture, case, true)
 }
 
-fn request_with_version(fixture: &Value, case: &Value, v2: bool) -> Vec<u8> {
+fn request_with_version(fixture: &Value, case: &Value, v3: bool) -> Vec<u8> {
     let units = fixture["units"].as_array().expect("units");
     let family = &fixture["family"];
-    let key_hex = family["key_hex"].as_str().expect("key_hex");
-    let key: Vec<u8> = (0..key_hex.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&key_hex[i..i + 2], 16).expect("hex"))
-        .collect();
+    let key = hex_bytes(family["key_hex"].as_str().expect("key_hex"));
     let (a, b) = (u64s(&family["a"]), u64s(&family["b"]));
     let field = |name: &str| case[name].as_u64().expect(name);
-    let mut out = if v2 {
-        dedupe::INPUT_MAGIC_V2.to_vec()
+    let mut out = if v3 {
+        dedupe::INPUT_MAGIC_V3.to_vec()
     } else {
         dedupe::INPUT_MAGIC.to_vec()
     };
@@ -53,7 +56,7 @@ fn request_with_version(fixture: &Value, case: &Value, v2: bool) -> Vec<u8> {
     for name in ["bands", "rows", "min_agreement_permille", "keep_rule"] {
         out.extend_from_slice(&u32::try_from(field(name)).expect("u32").to_le_bytes());
     }
-    if v2 {
+    if v3 {
         out.push(u8::from(
             case["dedupe_within_repo"].as_bool().unwrap_or(false),
         ));
@@ -74,6 +77,22 @@ fn request_with_version(fixture: &Value, case: &Value, v2: bool) -> Vec<u8> {
     }
     for u in units {
         out.push(u8::try_from(u["split_rank"].as_u64().expect("rank")).expect("u8"));
+    }
+    for u in units {
+        let labels = u["labels"].as_array().expect("labels");
+        out.extend_from_slice(&le_u32(labels.len()));
+    }
+    for u in units {
+        for pair in u["labels"].as_array().expect("labels") {
+            let pair = pair.as_array().expect("label pair");
+            assert_eq!(pair.len(), 2);
+            let task = hex_bytes(pair[0].as_str().expect("task hex"));
+            let gold = hex_bytes(pair[1].as_str().expect("gold hex"));
+            assert_eq!(task.len(), 32);
+            assert_eq!(gold.len(), 32);
+            out.extend_from_slice(&task);
+            out.extend_from_slice(&gold);
+        }
     }
     out.extend_from_slice(b"QDPMHIN1");
     out.extend_from_slice(&le_u32(a.len()));
@@ -137,8 +156,8 @@ fn every_fixture_case_is_the_references_answer() {
             assert_eq!(got.clusters.len(), clusters.len(), "{name}");
             for (g, w) in got.clusters.iter().zip(clusters) {
                 assert_eq!(
-                    keys[g.kept as usize],
-                    w["kept"].as_str().expect("kept"),
+                    g.kept.map(|idx| keys[idx as usize]),
+                    w["kept"].as_str(),
                     "{name}"
                 );
                 let dropped: Vec<&str> = g.dropped.iter().map(|d| keys[*d as usize]).collect();
@@ -178,12 +197,16 @@ fn the_keep_rule_alone_moves_the_survivor_to_the_eval_copy() {
         .iter()
         .map(|u| u["key"].as_str().expect("key"))
         .collect();
-    let kept: Vec<&str> = got.clusters.iter().map(|c| keys[c.kept as usize]).collect();
-    let v5_kept: Vec<&str> = cases[0]["expect"]["clusters"]
+    let kept: Vec<Option<&str>> = got
+        .clusters
+        .iter()
+        .map(|c| c.kept.map(|idx| keys[idx as usize]))
+        .collect();
+    let v5_kept: Vec<Option<&str>> = cases[0]["expect"]["clusters"]
         .as_array()
         .expect("clusters")
         .iter()
-        .map(|c| c["kept"].as_str().expect("kept"))
+        .map(|c| c["kept"].as_str())
         .collect();
     assert_eq!(kept, v5_kept);
 }
@@ -193,6 +216,15 @@ fn malformed_requests_are_refused() {
     let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture parses");
     let good = request(&fixture, &fixture["cases"][1]);
     assert!(dedupe::parse(&good).is_ok());
+    let mut legacy = good.clone();
+    legacy[..8].copy_from_slice(dedupe::LEGACY_INPUT_MAGIC_V1);
+    let legacy_err = dedupe::parse(&legacy).unwrap_err();
+    assert!(
+        legacy_err.contains("QDPDDIN1")
+            && legacy_err.contains("QDPDDIN2")
+            && legacy_err.contains("protocol version"),
+        "{legacy_err}"
+    );
     let mut magic = good.clone();
     magic[0] = b'X';
     assert!(
@@ -218,14 +250,14 @@ fn malformed_requests_are_refused() {
             .unwrap_err()
             .contains("dedupe_within_repo")
     );
-    // Legacy QDPDDIN1 still parses with dedupe_within_repo=false and matches v5-lexical.
-    let v1_buf = request_with_version(&fixture, &fixture["cases"][0], false);
-    let v1_req = dedupe::parse(&v1_buf).expect("QDPDDIN1 parses");
-    assert!(!v1_req.dedupe_within_repo);
-    let v1_out = v1_req.run(2).expect("QDPDDIN1 runs");
-    assert_eq!(v1_out.n_within_repo_pairs, 1);
+    // Legacy QDPDDIN2 still parses with dedupe_within_repo=false and matches v5-lexical.
+    let v2_buf = request_with_version(&fixture, &fixture["cases"][0], false);
+    let v2_req = dedupe::parse(&v2_buf).expect("QDPDDIN2 parses");
+    assert!(!v2_req.dedupe_within_repo);
+    let v2_out = v2_req.run(2).expect("QDPDDIN2 runs");
+    assert_eq!(v2_out.n_within_repo_pairs, 1);
     assert_eq!(
-        v1_out.clusters.len(),
+        v2_out.clusters.len(),
         fixture["cases"][0]["expect"]["clusters"]
             .as_array()
             .expect("clusters")

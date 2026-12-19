@@ -236,6 +236,11 @@ def _stubbed_run(
     monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     monkeypatch.setattr(
+        pipeline,
+        "exclusions_then_contrast",
+        lambda split_report, **_: pipeline.PostSplit(split_report, None, (), None, None),
+    )
+    monkeypatch.setattr(
         pipeline, "census", lambda rows, **_: _census({CSQA_FAMILY: 7}) if rows else _census({})
     )
 

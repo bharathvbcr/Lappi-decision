@@ -10,20 +10,26 @@ import numpy as np
 import pytest
 
 from qd_train.calibration_fit import (
+    ABSTAIN_ALL_NOUL_MARGIN,
     CHOICE,
     MAX_OPTIONS,
     MIN_OPTIONS,
     RESERVED_NOUL_ROWS,
     SCORE,
     CalibrationEntryFit,
+    calibrate_coral,
+    coral_ordinal_loss_numpy,
+    disjoint_three_way_split,
     ece_gate,
     expected_calibration_error,
+    family_letters_key,
     fit_entry,
     fit_noul_margin,
     fit_table,
     fit_temperature,
     letters_key,
     probability_cutoff_from_nonconformity,
+    wilson_lower_bound,
 )
 from qd_train.eval_harness import conformal_sets, split_conformal_threshold
 from qd_train.tristate import NotRun, Ran
@@ -244,10 +250,32 @@ def test_the_noul_margin_buys_precision():
 
 
 def test_an_unreachable_precision_target_does_not_silently_return_zero():
-    """Returning 0.0 would mean 'answer everything' — the opposite of what was asked."""
+    """Returning 0.0 would mean 'answer everything' — returning > 1.0 abstains on 100% of rows."""
     margins = np.linspace(0.0, 1.0, 100)
     correct = np.zeros(100, dtype=bool)
-    assert fit_noul_margin(margins, correct, target_precision=0.99) == pytest.approx(1.0)
+    thr = fit_noul_margin(margins, correct, target_precision=0.99)
+    assert thr == ABSTAIN_ALL_NOUL_MARGIN
+    assert thr > 1.0
+
+
+def test_wilson_lower_bound_rejects_tiny_100pct_tail():
+    """1/1 = 100% raw precision must not clear target_precision=0.95 under the Wilson LCB."""
+    assert wilson_lower_bound(1, 1) < 0.95
+    assert wilson_lower_bound(99, 100) > 0.95
+    margins = np.array([0.1, 0.2, 0.3, 0.95])
+    correct = np.array([False, False, False, True])
+    assert fit_noul_margin(margins, correct, target_precision=0.95) == ABSTAIN_ALL_NOUL_MARGIN
+
+
+def test_disjoint_three_way_split_partitions_without_overlap():
+    t, m, c = disjoint_three_way_split(10)
+    assert t == [0, 3, 6, 9]
+    assert m == [1, 4, 7]
+    assert c == [2, 5, 8]
+    assert set(t).isdisjoint(m) and set(t).isdisjoint(c) and set(m).isdisjoint(c)
+    assert sorted(t + m + c) == list(range(10))
+    with pytest.raises(ValueError, match="at least 3"):
+        disjoint_three_way_split(2)
 
 
 # ---------------------------------------------------------------------------
@@ -312,8 +340,57 @@ def test_a_table_without_a_span_entry_says_so_rather_than_defaulting():
     table = fit_table("fitted-v1", letters)
     assert table["name"] == "fitted-v1"
     assert table["span"] is None
+    assert "by_family" not in table
     assert list(table["letters"]) == ["choice:3"]
     assert table["letters"]["choice:3"]["conformal_quantile"] == pytest.approx(0.9)
 
     with pytest.raises(ValueError):
         fit_table("", letters)
+
+
+def test_family_keyed_table_and_abstain_all_entry():
+    abstain_entry = CalibrationEntryFit(
+        temperature=1.0, conformal_quantile=0.5, noul_margin=ABSTAIN_ALL_NOUL_MARGIN
+    )
+    assert abstain_entry.noul_margin > 1.0
+    assert family_letters_key("code.defect_class", CHOICE, 5) == "code.defect_class|choice:5"
+    table = fit_table(
+        "fam-v1",
+        {},
+        by_family={("code.defect_class", CHOICE, 5): abstain_entry},
+    )
+    assert "by_family" in table
+    assert table["by_family"]["code.defect_class|choice:5"]["noul_margin"] == 2.0
+
+
+def test_coral_ordinal_loss_penalises_farther_ordinal_errors_more():
+    """Cumulative CORAL loss respects ordinal distance, unlike unordered softmax."""
+    # Gold is level 0 out of 4 ordinal levels (0..3) + noul at index 4.
+    near = np.array([[4.0, 4.0, -4.0, -4.0, -4.0]])  # predicts level 1
+    far = np.array([[4.0, 4.0, 4.0, 4.0, -4.0]])  # predicts level 3
+    gold_0 = np.array([0])
+    assert coral_ordinal_loss_numpy(near, gold_0) < coral_ordinal_loss_numpy(far, gold_0)
+    # Noul target (index 4): strong noul logit gives lower loss than ordinal logits.
+    noul_pred = np.array([[-4.0, -4.0, -4.0, -4.0, 4.0]])
+    ord_pred = np.array([[4.0, 4.0, -4.0, -4.0, -4.0]])
+    gold_noul = np.array([4])
+    assert coral_ordinal_loss_numpy(noul_pred, gold_noul) < coral_ordinal_loss_numpy(
+        ord_pred, gold_noul
+    )
+
+
+def test_calibrate_coral_decodes_cumulative_probabilities():
+    # High cumulative probabilities for levels 0, 1, 2; low for 3 and noul -> top is 2.
+    probs, top, margin, members = calibrate_coral(
+        [6.0, 5.0, 4.0, -5.0, -6.0], temperature=1.0, conformal_quantile=0.5
+    )
+    assert top == 2
+    assert sum(probs) == pytest.approx(1.0)
+    assert all(p >= 0.0 for p in probs)
+    assert margin > 0.5
+    assert 2 in members
+    # Strong noul logit -> top is noul (index 4).
+    _, top_noul, _, _ = calibrate_coral(
+        [-5.0, -5.0, -5.0, -5.0, 6.0], temperature=1.0, conformal_quantile=0.5
+    )
+    assert top_noul == 4

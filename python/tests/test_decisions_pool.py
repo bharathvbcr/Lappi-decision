@@ -70,8 +70,8 @@ def test_every_decision_family_is_a_choice_family_of_a_registered_pinned_source(
     # then the two caller families (2026-10-12, docs/caller-contract.md section 4), then the four
     # career.jd_* families of Vani's job-posting triage (one per slot), then the four registration-2
     # families (ruling 2026-12-04: form.field_select, form.field_input, career.skill_pick,
-    # career.bullet_relevance).
-    assert len(DECISION_FAMILIES) == 35
+    # career.bullet_relevance), then career.jd_domain_fit (PR #58's fifth job-posting slot).
+    assert len(DECISION_FAMILIES) == 36
     for family_id, source_id, description in DECISION_FAMILIES:
         family = task_family_by_id(family_id)
         assert family.source_id == source_id

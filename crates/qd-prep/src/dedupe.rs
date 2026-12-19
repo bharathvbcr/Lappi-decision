@@ -17,30 +17,36 @@
 //! exact-content path stay in Python, which owns them; this computes what the reference
 //! computes from them. Python is the oracle: `python/tests/test_qd_prep_dedupe_parity.py`.
 //!
-//! Request (`QDPDDIN1` legacy v1, or `QDPDDIN2` with `dedupe_within_repo: u8`), little-endian
-//! throughout:
+//! Request (`QDPDDIN2` with `dedupe_within_repo=false`, or `QDPDDIN3` with explicit
+//! `dedupe_within_repo: u8`), little-endian throughout:
 //!
 //! ```text
 //! magic 8 | threshold f64 | bands u32 | rows u32 | min_agreement_permille u32 | keep_rule u32
-//!         | [dedupe_within_repo u8 (QDPDDIN2 only; 0=false, 1=true; QDPDDIN1 implies false)]
+//!         | [dedupe_within_repo u8 (QDPDDIN3 only; 0=false, 1=true; QDPDDIN2 implies false)]
 //!         | max_pairs u64 | n_units u64
 //!         | n_units x u32 key lengths | the keys' bytes, concatenated
 //!         | n_units x u32 repo lengths | the repos' bytes, concatenated
 //!         | n_units x u8 split ranks
+//!         | n_units x u32 label_entry_counts
+//!         | per unit: label_entry_count x (task_digest [u8; 32] | gold_digest [u8; 32])
 //!         | a complete QDPMHIN1 request (see `crate::wire`) whose document i is unit i
 //! ```
 //!
-//! Reply (`QDPDDOK1`):
+//! Reply (`QDPDDOK2`):
 //!
 //! ```text
 //! magic 8 | truncated u8 | n_candidate_pairs u64 | n_cross_repo_pairs u64
 //!         | n_within_repo_pairs u64 | n_clusters u64
-//!         | per cluster: kept u32 | n_dropped u32 | n_dropped x u32 | min_edge_jaccard f64
+//!         | per cluster: has_kept u8 | [if has_kept == 1: kept u32]
+//!                        | n_dropped u32 | n_dropped x u32 | min_edge_jaccard f64
 //! ```
 //!
 //! Clusters come in the reference's order (by their smallest key), each dropped list in key
-//! order. A truncated candidate search still clusters the pairs it found, as the reference
-//! does before it reports `NotRun`; the flag says so.
+//! order. When any two label entries across the units of a connected component share a
+//! `task_digest` (`(family_id, slot_name)`) with disagreeing `gold_digest`s, the entire
+//! component is dropped (`kept = None`, all members in `dropped`). A truncated candidate search
+//! still clusters the pairs it found, as the reference does before it reports `NotRun`; the flag
+//! says so.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -48,17 +54,27 @@ use std::collections::{HashMap, HashSet};
 use crate::lsh;
 use crate::wire::{self, Cursor};
 
-pub const INPUT_MAGIC: &[u8; 8] = b"QDPDDIN1";
-pub const INPUT_MAGIC_V2: &[u8; 8] = b"QDPDDIN2";
-pub const OUTPUT_MAGIC: &[u8; 8] = b"QDPDDOK1";
-/// The embedded MinHash request's bound plus room for the keys and repos.
+pub const INPUT_MAGIC: &[u8; 8] = b"QDPDDIN2";
+pub const INPUT_MAGIC_V3: &[u8; 8] = b"QDPDDIN3";
+pub const LEGACY_INPUT_MAGIC_V1: &[u8; 8] = b"QDPDDIN1";
+pub const OUTPUT_MAGIC: &[u8; 8] = b"QDPDDOK2";
+/// The embedded MinHash request's bound plus room for the keys, repos and label digests.
 pub const MAX_INPUT_BYTES: u64 = wire::MAX_INPUT_BYTES + (1 << 30);
+/// Upper bound on total per-unit label digest entries in one request.
+pub const MAX_LABEL_ENTRIES: u64 = wire::MAX_DOCS * 64;
 /// `qd_data.config.DEDUPE_KEEP_LEXICAL`.
 pub const KEEP_LEXICAL: u32 = 0;
 /// `qd_data.config.DEDUPE_KEEP_SPLIT_PRIORITY`.
 pub const KEEP_SPLIT_PRIORITY: u32 = 1;
 /// The index of `heldout` in `qd_data.config.SPLITS`.
 pub const MAX_SPLIT_RANK: u8 = 2;
+
+/// One canonical `(family_id, slot_name) -> GoldAnswer` digest pair carried by a content unit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LabelDigest {
+    pub task: [u8; 32],
+    pub gold: [u8; 32],
+}
 
 /// A parsed request.
 #[derive(Debug)]
@@ -73,13 +89,16 @@ pub struct Request<'b> {
     pub keys: Vec<&'b [u8]>,
     pub repos: Vec<&'b [u8]>,
     pub ranks: Vec<u8>,
+    pub labels: Vec<Vec<LabelDigest>>,
     pub minhash: wire::Request<'b>,
 }
 
 /// One connected component of more than one unit.
 #[derive(Debug, PartialEq)]
 pub struct Cluster {
-    pub kept: u32,
+    /// Surviving unit index, or `None` when the component had conflicting gold labels and all
+    /// member units were dropped.
+    pub kept: Option<u32>,
     pub dropped: Vec<u32>,
     pub min_edge_jaccard: f64,
 }
@@ -113,6 +132,49 @@ fn byte_strings<'b>(
     Ok(out)
 }
 
+/// `n` units' label digest lists: `n` u32 counts, then per-unit `count x (task[32] | gold[32])`.
+fn label_digests(
+    c: &mut Cursor<'_>,
+    buf: &[u8],
+    n: usize,
+) -> Result<Vec<Vec<LabelDigest>>, String> {
+    let counts_range = c.take(
+        n.checked_mul(4).ok_or("the label entry count overflows")?,
+        "label entry counts",
+    )?;
+    let mut counts = Vec::with_capacity(n);
+    let mut total: u64 = 0;
+    for raw in buf[counts_range].as_chunks::<4>().0 {
+        let count = u32::from_le_bytes(*raw);
+        total = total
+            .checked_add(u64::from(count))
+            .ok_or("total label entries overflows")?;
+        if total > MAX_LABEL_ENTRIES {
+            return Err(format!(
+                "{total} label digest entries; the bound is {MAX_LABEL_ENTRIES}"
+            ));
+        }
+        counts.push(count as usize);
+    }
+    let mut out = Vec::with_capacity(n);
+    for count in counts {
+        let byte_len = count
+            .checked_mul(64)
+            .ok_or("unit label digest byte length overflows")?;
+        let slice = &buf[c.take(byte_len, "label digests")?];
+        let mut unit_labels = Vec::with_capacity(count);
+        for chunk in slice.as_chunks::<64>().0 {
+            let mut task = [0u8; 32];
+            let mut gold = [0u8; 32];
+            task.copy_from_slice(&chunk[..32]);
+            gold.copy_from_slice(&chunk[32..]);
+            unit_labels.push(LabelDigest { task, gold });
+        }
+        out.push(unit_labels);
+    }
+    Ok(out)
+}
+
 /// Parse and validate a request. Nothing is signed until all of it has been read.
 pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
     if buf.len() as u64 > MAX_INPUT_BYTES {
@@ -123,15 +185,24 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
     }
     let mut c = Cursor::new(buf);
     let magic = &buf[c.take(8, "the magic")?];
+    if magic == LEGACY_INPUT_MAGIC_V1 {
+        return Err(format!(
+            "unsupported dedupe protocol version {:?}; expected {:?} or {:?} (per-unit label \
+             digests required for gold-label conflict checks)",
+            String::from_utf8_lossy(LEGACY_INPUT_MAGIC_V1),
+            String::from_utf8_lossy(INPUT_MAGIC),
+            String::from_utf8_lossy(INPUT_MAGIC_V3),
+        ));
+    }
     let has_within_repo_flag = if magic == INPUT_MAGIC {
         false
-    } else if magic == INPUT_MAGIC_V2 {
+    } else if magic == INPUT_MAGIC_V3 {
         true
     } else {
         return Err(format!(
             "input does not start with {:?} or {:?}",
             String::from_utf8_lossy(INPUT_MAGIC),
-            String::from_utf8_lossy(INPUT_MAGIC_V2),
+            String::from_utf8_lossy(INPUT_MAGIC_V3),
         ));
     };
     let threshold = f64::from_bits(c.u64("threshold")?);
@@ -196,6 +267,7 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
             "unit {i} has split rank {r}; the ranks are 0..={MAX_SPLIT_RANK}"
         ));
     }
+    let labels = label_digests(&mut c, buf, n)?;
     let mut unique: HashSet<&[u8]> = HashSet::with_capacity(n);
     for &key in &keys {
         if !unique.insert(key) {
@@ -229,6 +301,7 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
         keys,
         repos,
         ranks,
+        labels,
         minhash,
     })
 }
@@ -347,6 +420,13 @@ impl Request<'_> {
         let clusters = clusters
             .into_iter()
             .map(|(members, min_edge_jaccard)| {
+                if self.has_gold_conflict(&members) {
+                    return Cluster {
+                        kept: None,
+                        dropped: members,
+                        min_edge_jaccard,
+                    };
+                }
                 let kept = if self.keep_rule == KEEP_SPLIT_PRIORITY {
                     *members
                         .iter()
@@ -358,7 +438,7 @@ impl Request<'_> {
                     members[0]
                 };
                 Cluster {
-                    kept,
+                    kept: Some(kept),
                     dropped: members.into_iter().filter(|u| *u != kept).collect(),
                     min_edge_jaccard,
                 }
@@ -372,9 +452,27 @@ impl Request<'_> {
             clusters,
         })
     }
+
+    /// True iff any shared `(family_id, slot_name)` task digest across `members` maps to more
+    /// than one distinct gold digest.
+    fn has_gold_conflict(&self, members: &[u32]) -> bool {
+        let mut seen: HashMap<[u8; 32], [u8; 32]> = HashMap::new();
+        for &unit in members {
+            for entry in &self.labels[unit as usize] {
+                if let Some(&prev) = seen.get(&entry.task) {
+                    if prev != entry.gold {
+                        return true;
+                    }
+                } else {
+                    seen.insert(entry.task, entry.gold);
+                }
+            }
+        }
+        false
+    }
 }
 
-/// The reply's bytes.
+/// The reply's bytes (`QDPDDOK2`).
 pub fn encode_output(outcome: &Outcome) -> Vec<u8> {
     let mut out = OUTPUT_MAGIC.to_vec();
     out.push(u8::from(outcome.truncated));
@@ -387,7 +485,15 @@ pub fn encode_output(outcome: &Outcome) -> Vec<u8> {
         out.extend_from_slice(&v.to_le_bytes());
     }
     for c in &outcome.clusters {
-        out.extend_from_slice(&c.kept.to_le_bytes());
+        match c.kept {
+            Some(kept) => {
+                out.push(1);
+                out.extend_from_slice(&kept.to_le_bytes());
+            }
+            None => {
+                out.push(0);
+            }
+        }
         out.extend_from_slice(&(c.dropped.len() as u32).to_le_bytes());
         for d in &c.dropped {
             out.extend_from_slice(&d.to_le_bytes());
@@ -402,11 +508,13 @@ pub fn run_dedupe(buf: &[u8], threads: usize) -> Result<(Vec<u8>, String), Strin
     let request = parse(buf)?;
     let outcome = request.run(threads)?;
     let dropped: usize = outcome.clusters.iter().map(|c| c.dropped.len()).sum();
+    let conflicting: usize = outcome.clusters.iter().filter(|c| c.kept.is_none()).count();
     Ok((
         encode_output(&outcome),
         format!(
             "qd-prep dedupe: {} units, {} candidate pairs{}, {} cross-repo and {} within-repo \
-             confirmed, {} clusters dropping {dropped} units ({} keep) on {threads} thread(s)",
+             confirmed, {} clusters ({conflicting} conflicting-gold) dropping {dropped} units \
+             ({} keep) on {threads} thread(s)",
             request.keys.len(),
             outcome.n_candidate_pairs,
             if outcome.truncated {
@@ -424,4 +532,168 @@ pub fn run_dedupe(buf: &[u8], threads: usize) -> Result<(Vec<u8>, String), Strin
             },
         ),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn build_v2_request(
+        keys: &[&str],
+        repos: &[&str],
+        ranks: &[u8],
+        labels: &[Vec<LabelDigest>],
+        shingles: &[&[&str]],
+        keep_rule: u32,
+    ) -> Vec<u8> {
+        let n = keys.len();
+        let num_perm = 16usize;
+        let mut out = INPUT_MAGIC.to_vec();
+        out.extend_from_slice(&0.8f64.to_bits().to_le_bytes());
+        for v in [4u32, 4u32, 0u32, keep_rule] {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out.extend_from_slice(&1_000u64.to_le_bytes());
+        out.extend_from_slice(&(n as u64).to_le_bytes());
+        for strings in [keys, repos] {
+            for s in strings {
+                out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            }
+            for s in strings {
+                out.extend_from_slice(s.as_bytes());
+            }
+        }
+        out.extend_from_slice(ranks);
+        for unit_labels in labels {
+            out.extend_from_slice(&(unit_labels.len() as u32).to_le_bytes());
+        }
+        for unit_labels in labels {
+            for entry in unit_labels {
+                out.extend_from_slice(&entry.task);
+                out.extend_from_slice(&entry.gold);
+            }
+        }
+        out.extend_from_slice(b"QDPMHIN1");
+        out.extend_from_slice(&(num_perm as u32).to_le_bytes());
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+        for i in 0..num_perm {
+            out.extend_from_slice(&((i as u64) * 2 + 1).to_le_bytes());
+        }
+        for i in 0..num_perm {
+            out.extend_from_slice(&(i as u64).to_le_bytes());
+        }
+        out.extend_from_slice(&(n as u64).to_le_bytes());
+        for doc in shingles {
+            out.extend_from_slice(&(doc.len() as u32).to_le_bytes());
+            for s in *doc {
+                out.extend_from_slice(&(s.len() as u32).to_le_bytes());
+            }
+            for s in *doc {
+                out.extend_from_slice(s.as_bytes());
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn conflicting_label_digests_drop_entire_connected_component_with_no_survivor() {
+        let task_a = [0x11u8; 32];
+        let gold_feat = [0xAAu8; 32];
+        let gold_fix = [0xBBu8; 32];
+        let shared = &[
+            "shingle_one",
+            "shingle_two",
+            "shingle_three",
+            "shingle_four",
+        ][..];
+        let req = build_v2_request(
+            &["org/a::f.py|1", "org/b::f.py|1"],
+            &["org/a", "org/b"],
+            &[0, 1],
+            &[
+                vec![LabelDigest {
+                    task: task_a,
+                    gold: gold_feat,
+                }],
+                vec![LabelDigest {
+                    task: task_a,
+                    gold: gold_fix,
+                }],
+            ],
+            &[shared, shared],
+            KEEP_SPLIT_PRIORITY,
+        );
+        let parsed = parse(&req).expect("v2 request parses");
+        let outcome = parsed.run(1).expect("dedupe runs");
+        assert_eq!(outcome.clusters.len(), 1);
+        assert_eq!(outcome.clusters[0].kept, None);
+        assert_eq!(outcome.clusters[0].dropped, vec![0, 1]);
+
+        let encoded = encode_output(&outcome);
+        assert_eq!(&encoded[..8], OUTPUT_MAGIC);
+        // Header is 8 + 1 + 4*8 = 41 bytes; first cluster byte is has_kept == 0.
+        assert_eq!(encoded[41], 0);
+    }
+
+    #[test]
+    fn agreeing_and_disjoint_task_digests_keep_deterministic_winner() {
+        let task_a = [0x11u8; 32];
+        let task_b = [0x22u8; 32];
+        let gold_yes = [0xAAu8; 32];
+        let gold_other = [0xCCu8; 32];
+        let shared = &[
+            "shingle_one",
+            "shingle_two",
+            "shingle_three",
+            "shingle_four",
+        ][..];
+        // Unit 0 (train) carries task_a=yes, unit 1 (val) carries task_a=yes and task_b=other.
+        // Shared task_a agrees and task_b is disjoint, so val (unit 1) survives.
+        let req = build_v2_request(
+            &["org/a::f.py|1", "org/b::f.py|1"],
+            &["org/a", "org/b"],
+            &[0, 1],
+            &[
+                vec![LabelDigest {
+                    task: task_a,
+                    gold: gold_yes,
+                }],
+                vec![
+                    LabelDigest {
+                        task: task_a,
+                        gold: gold_yes,
+                    },
+                    LabelDigest {
+                        task: task_b,
+                        gold: gold_other,
+                    },
+                ],
+            ],
+            &[shared, shared],
+            KEEP_SPLIT_PRIORITY,
+        );
+        let outcome = parse(&req).unwrap().run(1).unwrap();
+        assert_eq!(outcome.clusters.len(), 1);
+        assert_eq!(outcome.clusters[0].kept, Some(1));
+        assert_eq!(outcome.clusters[0].dropped, vec![0]);
+
+        let encoded = encode_output(&outcome);
+        assert_eq!(&encoded[..8], OUTPUT_MAGIC);
+        assert_eq!(encoded[41], 1);
+        assert_eq!(u32::from_le_bytes(encoded[42..46].try_into().unwrap()), 1);
+    }
+
+    #[test]
+    fn legacy_qdpddin1_requests_are_rejected_with_protocol_version_error() {
+        let mut buf = LEGACY_INPUT_MAGIC_V1.to_vec();
+        buf.extend_from_slice(&[0u8; 64]);
+        let err = parse(&buf).unwrap_err();
+        assert!(
+            err.contains("QDPDDIN1")
+                && err.contains("QDPDDIN2")
+                && err.contains("protocol version"),
+            "{err}"
+        );
+    }
 }

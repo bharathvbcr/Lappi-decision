@@ -44,10 +44,13 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import stat
+import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from qd_data.config import DataConfig
 from qd_data.errors import HeldOutViolation
@@ -57,18 +60,34 @@ from qd_data.split import TRAINING_SPLITS
 from .pool_rule import RunTarget, check_mac_only
 from .tristate import NotRun, Ran, TriState
 
+if TYPE_CHECKING:
+    from .artifacts import ShardHeader
+
 __all__ = [
     "MAX_HELD_OUT_WALK_FILES",
+    "PREFLIGHT_BIN_ENV",
+    "PREREG_BIND_BIN_ENV",
+    "TRAIN_DATA_BIN_ENV",
     "HeldOutLinkScan",
     "MemberLinks",
+    "PreflightRefusal",
+    "PreflightResult",
     "TrainingData",
+    "admit_shard_directory",
     "assert_manifest_trainable",
     "assert_path_not_held_out",
     "check_held_out_links",
     "check_training_path",
     "held_out_check_report",
     "open_training_data",
+    "run_training_preflight",
 ]
+
+#: Environment variables that locate the Rust preflight binaries when not passed explicitly.
+TRAIN_DATA_BIN_ENV: Final[str] = "QD_TRAIN_DATA_BIN"
+PREFLIGHT_BIN_ENV: Final[str] = "QD_PREFLIGHT_BIN"
+PREREG_BIND_BIN_ENV: Final[str] = "QD_PREREG_BIND_BIN"
+DEFAULT_PREFLIGHT_TIMEOUT_S: Final[float] = 300.0
 
 #: The most files the held-out walk will list. A held-out tree larger than this is refused (the
 #: hardlink check could not finish), never read as if it had been walked.
@@ -537,3 +556,321 @@ def held_out_check_report(
         n_total=len(paths),
         detail=detail,
     )
+
+
+class PreflightRefusal(ValueError):
+    """Raised when the shared training preflight gate refuses to admit a run.
+
+    Covers missing binaries, missing target sets, FAILED verdicts, NOT_RUN verdicts,
+    timeouts, and malformed tool output. Never swallowed as a pass.
+    """
+
+
+@dataclass(frozen=True, slots=True)
+class PreflightResult:
+    """Recorded exit codes and outputs from a passing shared preflight gate run."""
+
+    train_data_exit: int
+    preflight_exit: int
+    prereg_bind_exit: int | None
+    train_data_stdout: str
+    preflight_stdout: str
+    prereg_bind_stdout: str | None
+
+
+def _resolve_preflight_binary(
+    name: str,
+    *,
+    explicit: Path | None,
+    env_var: str,
+    repo_root: Path,
+) -> Path:
+    """Locate an executable preflight binary, failing closed (NOT_RUN) when absent."""
+    if explicit is not None:
+        candidate = Path(explicit)
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise PreflightRefusal(f"NOT_RUN: {name} binary is not executable: {candidate}")
+        return candidate
+    env_val = os.environ.get(env_var, "").strip()
+    if env_val:
+        candidate = Path(env_val)
+        if not candidate.is_file() or not os.access(candidate, os.X_OK):
+            raise PreflightRefusal(
+                f"NOT_RUN: {env_var}={candidate} is not an executable file for {name}"
+            )
+        return candidate
+    for rel in (Path("target") / "release" / name, Path("target") / "debug" / name):
+        candidate = repo_root / rel
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    on_path = shutil.which(name)
+    if on_path:
+        return Path(on_path)
+    raise PreflightRefusal(
+        f"NOT_RUN: {name} binary not found (checked explicit override, ${env_var}, "
+        f"{repo_root / 'target' / 'release' / name}, {repo_root / 'target' / 'debug' / name}, "
+        "and PATH)"
+    )
+
+
+def _run_preflight_subprocess(
+    name: str,
+    argv: list[str],
+    *,
+    timeout_s: float,
+    require_result_pass: bool,
+    not_run_codes: frozenset[int],
+) -> subprocess.CompletedProcess[str]:
+    try:
+        done = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise PreflightRefusal(
+            f"NOT_RUN: {name} timed out after {timeout_s:g}s"
+        ) from exc
+    except OSError as exc:
+        raise PreflightRefusal(f"NOT_RUN: {name} could not be launched: {exc}") from exc
+
+    lines = [line.strip() for line in done.stdout.splitlines() if line.strip()]
+    last = lines[-1] if lines else ""
+    if done.returncode == 0 and (not require_result_pass or last == "RESULT: PASS"):
+        return done
+    if done.returncode in not_run_codes:
+        verdict = "NOT_RUN"
+    elif done.returncode == 1:
+        verdict = "FAILED"
+    elif done.returncode == 2:
+        verdict = "usage error"
+    else:
+        verdict = "unexpected exit"
+    detail = f"{verdict}: {name} exit {done.returncode}"
+    if require_result_pass:
+        detail += f", last line {last!r} (RESULT: PASS is required)"
+    output = "\n".join(part for part in (done.stdout.strip(), done.stderr.strip()) if part)
+    if output:
+        detail += f"\n{output}"
+    raise PreflightRefusal(detail)
+
+
+def run_training_preflight(
+    *,
+    train_shards: Path,
+    benchmark_targets: Sequence[str],
+    repo_root: Path,
+    run_target: RunTarget | str | None = None,
+    manifest: Path | None = None,
+    examples: Path | None = None,
+    prereg: Path | None = None,
+    shard_dir: Path | None = None,
+    require_prereg: bool = False,
+    require_all_preflight: bool = True,
+    preflight_args: Sequence[str] = (),
+    train_data_bin: Path | None = None,
+    preflight_bin: Path | None = None,
+    prereg_bind_bin: Path | None = None,
+    timeout_s: float = DEFAULT_PREFLIGHT_TIMEOUT_S,
+) -> PreflightResult:
+    """Run ``qd-train-data``, ``qd-preflight``, and (when configured) ``qd-prereg-bind``.
+
+    Fails closed via :class:`PreflightRefusal` on any missing binary, empty/malformed
+    ``benchmark_targets``, ``FAILED`` verdict, ``NOT_RUN`` verdict, timeout, or missing
+    ``RESULT: PASS`` marker. Call this before opening training shards or initializing any
+    model or GPU device.
+    """
+    targets = tuple(benchmark_targets)
+    if not targets:
+        raise PreflightRefusal(
+            "NOT_RUN: benchmark_targets is empty; qd-train-data requires at least one "
+            "--target NAME=FILE benchmark set"
+        )
+    for item in targets:
+        name, sep, path_str = item.partition("=")
+        if not sep or not name.strip() or not path_str.strip():
+            raise PreflightRefusal(
+                f"NOT_RUN: malformed benchmark target {item!r}; expected NAME=FILE"
+            )
+
+    td_bin = _resolve_preflight_binary(
+        "qd-train-data",
+        explicit=train_data_bin,
+        env_var=TRAIN_DATA_BIN_ENV,
+        repo_root=repo_root,
+    )
+    td_argv = [str(td_bin), "--train", str(train_shards)]
+    if examples is not None:
+        td_argv.extend(["--examples", str(examples)])
+    if manifest is not None:
+        td_argv.extend(["--manifest", str(manifest)])
+    if run_target is not None:
+        target_str = run_target.value if isinstance(run_target, RunTarget) else str(run_target)
+        td_argv.extend(["--run-target", target_str])
+    for item in targets:
+        td_argv.extend(["--target", item])
+    td_done = _run_preflight_subprocess(
+        "qd-train-data",
+        td_argv,
+        timeout_s=timeout_s,
+        require_result_pass=True,
+        not_run_codes=frozenset({3}),
+    )
+
+    pf_bin = _resolve_preflight_binary(
+        "qd-preflight",
+        explicit=preflight_bin,
+        env_var=PREFLIGHT_BIN_ENV,
+        repo_root=repo_root,
+    )
+    pf_argv = [str(pf_bin)]
+    if require_all_preflight:
+        pf_argv.append("--require-all")
+    pf_argv.extend(preflight_args)
+    pf_done = _run_preflight_subprocess(
+        "qd-preflight",
+        pf_argv,
+        timeout_s=timeout_s,
+        require_result_pass=False,
+        not_run_codes=frozenset({2, 3}),
+    )
+
+    if require_prereg and prereg is None:
+        raise PreflightRefusal(
+            "NOT_RUN: prereg path is required for qd-prereg-bind; refusing to train unbound"
+        )
+    pb_exit: int | None = None
+    pb_stdout: str | None = None
+    if prereg is not None:
+        pb_bin = _resolve_preflight_binary(
+            "qd-prereg-bind",
+            explicit=prereg_bind_bin,
+            env_var=PREREG_BIND_BIN_ENV,
+            repo_root=repo_root,
+        )
+        pb_argv = [
+            str(pb_bin),
+            "--prereg",
+            str(prereg),
+            "--shard-dir",
+            str(shard_dir if shard_dir is not None else train_shards),
+            "--repo",
+            str(repo_root),
+        ]
+        pb_done = _run_preflight_subprocess(
+            "qd-prereg-bind",
+            pb_argv,
+            timeout_s=timeout_s,
+            require_result_pass=True,
+            not_run_codes=frozenset({3}),
+        )
+        pb_exit = pb_done.returncode
+        pb_stdout = pb_done.stdout
+
+    return PreflightResult(
+        train_data_exit=td_done.returncode,
+        preflight_exit=pf_done.returncode,
+        prereg_bind_exit=pb_exit,
+        train_data_stdout=td_done.stdout,
+        preflight_stdout=pf_done.stdout,
+        prereg_bind_stdout=pb_stdout,
+    )
+
+
+def admit_shard_directory(
+    shard_dir: Path,
+    *,
+    manifest: Path | None,
+    config: DataConfig,
+    repo_root: Path,
+    run_target: RunTarget,
+    allow_not_run_snapshot: bool = False,
+    allow_stale_code: bool = False,
+    expect_rev: str | None = None,
+    admit_purpose: str | None = None,
+) -> tuple[TrainingData, ShardHeader]:
+    """Admit a shard directory through both ``open_training_data`` and ``assert_shard_trainable``.
+
+    Fails closed on manifest-less shard paths, held-out paths/splits/families, snapshot hash
+    mismatches, or tampered shard header/payload files.
+    """
+    from .artifacts import ShardContractViolation, ShardHeader, assert_shard_trainable
+
+    shard_dir = Path(shard_dir)
+    assert_path_not_held_out(shard_dir, config=config, repo_root=repo_root)
+    if manifest is None:
+        raise HeldOutViolation(
+            expected="a train manifest path alongside the shard directory",
+            actual="None",
+            detail=(
+                f"{shard_dir}: manifest-less shard paths are refused; every shard set must be "
+                "admitted through open_training_data and assert_shard_trainable."
+            ),
+        )
+    data = open_training_data(
+        manifest,
+        config=config,
+        repo_root=repo_root,
+        run_target=run_target,
+        allow_not_run_snapshot=allow_not_run_snapshot,
+    )
+    header_path = shard_dir / "header.json"
+    if not header_path.is_file():
+        raise ShardContractViolation(
+            f"{shard_dir}: missing header.json; raw shard files may not be read directly"
+        )
+    try:
+        raw_header = json.loads(header_path.read_text(encoding="utf-8"))
+        header = ShardHeader.from_json(raw_header)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ShardContractViolation(f"{header_path}: invalid shard header: {exc}") from exc
+
+    if header.data_snapshot_hash != data.data_snapshot_hash:
+        raise ShardContractViolation(
+            f"{shard_dir}: header data_snapshot_hash {header.data_snapshot_hash!r} does not "
+            f"match manifest {manifest} ({data.data_snapshot_hash!r})"
+        )
+    recorded_shard_hash = raw_header.get("shard_hash")
+    if isinstance(recorded_shard_hash, str) and recorded_shard_hash != header.shard_hash():
+        raise ShardContractViolation(
+            f"{shard_dir}: recorded shard_hash {recorded_shard_hash!r} does not match "
+            f"re-derived {header.shard_hash()!r} (tampered header.json)"
+        )
+    assert_shard_trainable(
+        header,
+        config=config,
+        path=shard_dir,
+        repo_root=repo_root,
+        allow_stale_code=allow_stale_code,
+        expect_rev=expect_rev,
+        admit_purpose=admit_purpose,
+    )
+    # Verify payload files referenced by sequence_index.json when present so tampered shard
+    # payloads fail closed before training reads any tensor.
+    seq_index_path = shard_dir / "sequence_index.json"
+    if seq_index_path.is_file():
+        try:
+            seq_index = json.loads(seq_index_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise ShardContractViolation(
+                f"{seq_index_path}: unreadable sequence_index.json: {exc}"
+            ) from exc
+        if isinstance(seq_index, dict):
+            for bucket_name, entry in seq_index.items():
+                if not isinstance(entry, dict):
+                    continue
+                for key, expected_sha in entry.items():
+                    if not (key.endswith("_sha256") and isinstance(expected_sha, str)):
+                        continue
+                    stem = key.removesuffix("_sha256")
+                    member = shard_dir / f"{bucket_name}_{stem}.npy"
+                    if not member.is_file():
+                        member = shard_dir / f"{stem}.npy"
+                    if member.is_file() and _file_sha256(member) != expected_sha:
+                        raise ShardContractViolation(
+                            f"{member}: sha256 mismatch against {seq_index_path} "
+                            "(tampered shard payload)"
+                        )
+    return data, header

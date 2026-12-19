@@ -65,7 +65,10 @@ a caller holding ``q̂`` cannot skip it.
 
 from __future__ import annotations
 
+import functools
 import math
+import operator
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import numpy as np
@@ -74,22 +77,144 @@ from .schema_mirror import CHOICE, MAX_OPTIONS, MIN_OPTIONS, RESERVED_NOUL_ROWS,
 from .tristate import NotRun, Ran, TriState
 
 __all__ = [
+    "ABSTAIN_ALL_NOUL_MARGIN",
     "CHOICE",
     "MAX_OPTIONS",
     "MIN_OPTIONS",
     "RESERVED_NOUL_ROWS",
     "SCORE",
     "SPAN",
+    "WILSON_Z",
     "CalibrationEntryFit",
+    "calibrate_coral",
+    "coral_ordinal_loss_numpy",
+    "disjoint_three_way_split",
     "ece_gate",
     "expected_calibration_error",
+    "family_letters_key",
     "fit_entry",
     "fit_noul_margin",
+    "fit_span_temperature",
     "fit_table",
     "fit_temperature",
     "letters_key",
     "probability_cutoff_from_nonconformity",
+    "wilson_lower_bound",
 ]
+
+#: One-sided 95% normal quantile (``Phi^{-1}(0.95)``) for :func:`wilson_lower_bound`.
+WILSON_Z: float = 1.6448536269514722
+#: Abstain-all sentinel for ``noul_margin`` (``> 1.0``), returned when no threshold satisfies
+#: the finite-sample precision lower bound.
+ABSTAIN_ALL_NOUL_MARGIN: float = 2.0
+
+
+def disjoint_three_way_split(n: int) -> tuple[list[int], list[int], list[int]]:
+    """Partition ``0..n`` into three deterministic, order-preserving, disjoint subsets
+    ``(temp_idx, margin_idx, conformal_idx)`` matching Rust's ``disjoint_three_way_split``."""
+    if n < 3:
+        raise ValueError(
+            f"need at least 3 rows for disjoint temperature, margin, and conformal splits, got {n}"
+        )
+    temp: list[int] = []
+    margin: list[int] = []
+    conformal: list[int] = []
+    for i in range(n):
+        r = i % 3
+        if r == 0:
+            temp.append(i)
+        elif r == 1:
+            margin.append(i)
+        else:
+            conformal.append(i)
+    return temp, margin, conformal
+
+
+def wilson_lower_bound(successes: int, trials: int, z: float = WILSON_Z) -> float:
+    """Finite-sample Wilson score lower confidence bound, bit-exact with Rust."""
+    if trials == 0:
+        return 0.0
+    n = float(trials)
+    p = float(successes) / n
+    z2 = z * z
+    denom = 1.0 + z2 / n
+    center = p + z2 / (2.0 * n)
+    half = z * math.sqrt((p * (1.0 - p) + z2 / (4.0 * n)) / n)
+    return max(0.0, (center - half) / denom)
+
+
+def family_letters_key(family: str, kind: str, rows: int) -> str:
+    """Canonical per-family table key ``"{family}|{kind}:{rows}"``, matching Rust."""
+    if not family:
+        raise ValueError("family must be non-empty")
+    return f"{family}|{letters_key(kind, rows)}"
+
+
+def _sigmoid(x: float) -> float:
+    if x >= 0.0:
+        return 1.0 / (1.0 + math.exp(-x))
+    e = math.exp(x)
+    return e / (1.0 + e)
+
+
+def calibrate_coral(
+    logits: Sequence[float], temperature: float, conformal_quantile: float = 1.0
+) -> tuple[list[float], int, float, list[int]]:
+    """Bit-exact Python mirror of Rust's ``calibration::calibrate_coral``."""
+    if len(logits) < 3:
+        raise ValueError(
+            f"CORAL score slot needs at least 3 rows (2 bins + noul), got {len(logits)}"
+        )
+    noul_row = len(logits) - RESERVED_NOUL_ROWS
+    scaled = [float(v) / temperature for v in logits]
+    q: list[float] = []
+    running = _sigmoid(scaled[0])
+    q.append(running)
+    for s in scaled[1:noul_row]:
+        running = min(running, _sigmoid(s))
+        q.append(running)
+    p_raw: list[float] = [max(0.0, q[j] - q[j + 1]) for j in range(noul_row - 1)]
+    p_raw.append(max(0.0, q[noul_row - 1]))
+    p_raw.append(_sigmoid(scaled[noul_row]))
+    total = functools.reduce(operator.add, p_raw)
+    probs = [p / total for p in p_raw]
+    top = 0
+    for i, p in enumerate(probs):
+        if p > probs[top]:
+            top = i
+    second = 0.0
+    for i, p in enumerate(probs):
+        if i != top and p > second:
+            second = p
+    members = [i for i, p in enumerate(probs) if p >= conformal_quantile]
+    if top not in members:
+        members = sorted([*members, top])
+    return probs, top, probs[top] - second, members
+
+
+def coral_ordinal_loss_numpy(logits: np.ndarray, targets: np.ndarray) -> float:
+    """Pure-NumPy cumulative CORAL binary cross-entropy loss over ``[N, K + 1]`` logits.
+
+    Column ``K`` is the reserved ``noul`` row. For ordinal target ``y < K``, cumulative targets
+    are ``t[j] = 1`` for ``j <= y`` and ``0`` for ``j > y``, with ``t[K] = 0``. For ``y == K``
+    (abstain), ``t[0..K] = 0`` and ``t[K] = 1``.
+    """
+    z = np.asarray(logits, dtype=np.float64)
+    y = np.asarray(targets, dtype=np.int64)
+    if z.ndim != 2 or z.shape[0] == 0 or z.shape[1] < 3:
+        raise ValueError(f"logits must be [N, K+1] with N >= 1 and K >= 2, got {z.shape}")
+    if y.shape != (z.shape[0],):
+        raise ValueError(f"targets shape {y.shape} does not match {z.shape[0]} rows")
+    noul_row = z.shape[1] - 1
+    if int(y.min()) < 0 or int(y.max()) > noul_row:
+        raise ValueError(f"targets out of range [0, {noul_row}]")
+    cols = np.arange(noul_row, dtype=np.int64)[None, :]
+    is_noul = y == noul_row
+    ord_t = ((~is_noul)[:, None] & (cols <= y[:, None])).astype(np.float64)
+    t = np.concatenate([ord_t, is_noul[:, None].astype(np.float64)], axis=1)
+    # Numerically stable BCE with logits: max(z, 0) - z * t + log(1 + exp(-|z|))
+    bce = np.maximum(z, 0.0) - z * t + np.log1p(np.exp(-np.abs(z)))
+    return float(bce.mean())
 
 # The schema constants are imported from `qd_train.schema_mirror` and re-exported through
 # `__all__` above, so existing `from .calibration_fit import CHOICE` sites keep working.
@@ -262,27 +387,30 @@ def fit_span_temperature(
     """
     if not (len(start) == len(end) == len(gold_start) == len(gold_end)) or not start:
         raise ValueError("start/end/gold_start/gold_end must be equal-length and non-empty")
-    rows: list[np.ndarray] = []
-    golds: list[int] = []
+    pairs: list[tuple[np.ndarray, int, np.ndarray, int]] = []
     for s, e, gs, ge in zip(start, end, gold_start, gold_end, strict=True):
-        for z, g in ((s, gs), (e, ge)):
-            z = np.asarray(z, dtype=np.float64)
+        zs = np.asarray(s, dtype=np.float64)
+        ze = np.asarray(e, dtype=np.float64)
+        for z, g in ((zs, gs), (ze, ge)):
             if z.ndim != 1 or len(z) < 2 or not np.isfinite(z).all():
                 raise ValueError("each pointer row must be 1-D, finite, with at least 2 rows")
             if not 0 <= int(g) < len(z):
                 raise ValueError(f"gold row {g} is outside {len(z)} pointer rows")
-            rows.append(z)
-            golds.append(int(g))
+        pairs.append((zs, int(gs), ze, int(ge)))
     if not 0.0 < lo < hi:
         raise ValueError(f"need 0 < lo < hi, got lo={lo} hi={hi}")
 
     def nll(t: float) -> float:
-        per_row = np.empty(len(rows), dtype=np.float64)
-        for i, (z, y) in enumerate(zip(rows, golds, strict=True)):
-            s = z / t
-            s = s - s.max()
-            per_row[i] = s[y] - np.log(np.exp(s).sum())
-        return float(-per_row.mean())
+        per_example = np.empty(len(pairs), dtype=np.float64)
+        for i, (zs, gs, ze, ge) in enumerate(pairs):
+            ss = zs / t
+            ss = ss - ss.max()
+            ll_s = ss[gs] - np.log(np.exp(ss).sum())
+            se = ze / t
+            se = se - se.max()
+            ll_e = se[ge] - np.log(np.exp(se).sum())
+            per_example[i] = ll_s + ll_e
+        return float(-per_example.mean())
 
     a, b = math.log(lo), math.log(hi)
     for _ in range(iters):
@@ -313,13 +441,11 @@ def probability_cutoff_from_nonconformity(q_hat: float) -> float:
 def fit_noul_margin(
     margins: np.ndarray, correct: np.ndarray, *, target_precision: float = 0.95
 ) -> float:
-    """Smallest margin at which answering reaches ``target_precision``.
+    """Smallest margin at which the retained set's Wilson lower bound reaches ``target_precision``.
 
-    Abstention is only worth anything if the answers that survive it are better than the
-    ones that do not. This sweeps the observed margins and returns the lowest threshold
-    whose retained set is accurate enough; if no threshold reaches the target, it returns
-    the largest observed margin, which abstains on everything but one — a refusal to
-    pretend, not a silent fallback to 0.
+    When no threshold satisfies the finite-sample Wilson score lower confidence bound at
+    :data:`WILSON_Z`, returns :data:`ABSTAIN_ALL_NOUL_MARGIN` (``> 1.0``) so the runtime abstains
+    on every row instead of retaining a single noisy maximum-margin row.
     """
     m = np.asarray(margins, dtype=np.float64)
     c = np.asarray(correct, dtype=bool)
@@ -334,9 +460,10 @@ def fit_noul_margin(
 
     for thr in np.unique(m):
         keep = m >= thr
-        if keep.any() and c[keep].mean() >= target_precision:
+        kept = int(keep.sum())
+        if kept > 0 and wilson_lower_bound(int(c[keep].sum()), kept, WILSON_Z) >= target_precision:
             return float(thr)
-    return float(m.max())
+    return ABSTAIN_ALL_NOUL_MARGIN
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,8 +472,8 @@ class CalibrationEntryFit:
 
     Field names and ranges match ``calibration.rs`` so that :meth:`to_json` deserialises
     there directly. ``CalibrationEntry::validate`` rejects a non-finite or non-positive
-    temperature and anything outside ``[0, 1]`` for the other two; the same checks run here
-    so a bad fit fails where it is produced rather than where it is loaded.
+    temperature, ``conformal_quantile`` outside ``[0, 1]``, and negative or non-finite
+    ``noul_margin`` (accepting ``> 1.0`` abstain-all sentinels).
     """
 
     temperature: float
@@ -356,10 +483,12 @@ class CalibrationEntryFit:
     def __post_init__(self) -> None:
         if not (math.isfinite(self.temperature) and self.temperature > 0.0):
             raise ValueError(f"temperature must be finite and > 0, got {self.temperature}")
-        for name in ("conformal_quantile", "noul_margin"):
-            v = getattr(self, name)
-            if not (math.isfinite(v) and 0.0 <= v <= 1.0):
-                raise ValueError(f"{name} must be finite and in [0, 1], got {v}")
+        if not (math.isfinite(self.conformal_quantile) and 0.0 <= self.conformal_quantile <= 1.0):
+            raise ValueError(
+                f"conformal_quantile must be finite and in [0, 1], got {self.conformal_quantile}"
+            )
+        if not (math.isfinite(self.noul_margin) and self.noul_margin >= 0.0):
+            raise ValueError(f"noul_margin must be finite and >= 0, got {self.noul_margin}")
 
     def to_json(self) -> dict[str, float]:
         return {
@@ -392,6 +521,7 @@ def fit_table(
     name: str,
     letters: dict[tuple[str, int], CalibrationEntryFit],
     span: CalibrationEntryFit | None = None,
+    by_family: dict[tuple[str, str, int], CalibrationEntryFit] | None = None,
 ) -> dict[str, object]:
     """Assemble the JSON ``CalibrationTable`` deserialises from.
 
@@ -405,8 +535,14 @@ def fit_table(
     out: dict[str, dict[str, float]] = {}
     for (kind, rows), entry in letters.items():
         out[letters_key(kind, rows)] = entry.to_json()
-    return {
+    table: dict[str, object] = {
         "name": name,
         "letters": dict(sorted(out.items())),
         "span": None if span is None else span.to_json(),
     }
+    if by_family:
+        fam_out: dict[str, dict[str, float]] = {}
+        for (family, kind, rows), entry in by_family.items():
+            fam_out[family_letters_key(family, kind, rows)] = entry.to_json()
+        table["by_family"] = dict(sorted(fam_out.items()))
+    return table

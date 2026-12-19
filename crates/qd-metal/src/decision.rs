@@ -59,8 +59,10 @@ use crate::tokenizer::QwenTokenizer;
 
 pub const DEFAULT_T: [usize; 3] = [512, 2048, 8192];
 pub const DEFAULT_K: usize = 4;
-pub const DEFAULT_ITERS: usize = 7;
-pub const DEFAULT_WARMUP: usize = 2;
+pub const DEFAULT_ITERS: usize = 15;
+pub const DEFAULT_WARMUP: usize = 3;
+pub const DEFAULT_BOOTSTRAP_RESAMPLES: usize = 2000;
+pub const DEFAULT_NOISE_FLOOR_SAMPLES: usize = 50;
 
 /// The options a slot of `k` offers: the four defect classes the product asks first, then
 /// neutral labels up to the contract's 16.
@@ -620,21 +622,138 @@ pub fn run_decision(model: &Model, p: &DecisionPrompt, answers: &[u32]) -> Resul
 }
 
 pub fn median(v: &[f64]) -> f64 {
-    let mut s = v.to_vec();
-    s.sort_by(f64::total_cmp);
-    let n = s.len();
-    if n == 0 {
-        return f64::NAN;
-    }
-    if n % 2 == 1 {
-        s[n / 2]
-    } else {
-        (s[n / 2 - 1] + s[n / 2]) / 2.0
-    }
+    percentile(v, 0.50)
 }
 
 pub fn min(v: &[f64]) -> f64 {
     v.iter().copied().fold(f64::INFINITY, f64::min)
+}
+
+/// Linear-interpolated percentile at `q` in `[0.0, 1.0]`. Returns `NaN` on empty input.
+pub fn percentile(v: &[f64], q: f64) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    percentile_sorted(&s, q)
+}
+
+fn percentile_sorted(s: &[f64], q: f64) -> f64 {
+    let n = s.len();
+    if n == 0 {
+        return f64::NAN;
+    }
+    if n == 1 {
+        return s[0];
+    }
+    let pos = q.clamp(0.0, 1.0) * (n - 1) as f64;
+    let lo = pos.floor() as usize;
+    let hi = pos.ceil() as usize;
+    if lo == hi {
+        s[lo]
+    } else {
+        s[lo] + (pos - lo as f64) * (s[hi] - s[lo])
+    }
+}
+
+/// 95th percentile of `v`.
+pub fn p95(v: &[f64]) -> f64 {
+    percentile(v, 0.95)
+}
+
+/// Interquartile range (`Q75 - Q25`) of `v`.
+pub fn iqr(v: &[f64]) -> f64 {
+    if v.is_empty() {
+        return f64::NAN;
+    }
+    let mut s = v.to_vec();
+    s.sort_by(f64::total_cmp);
+    percentile_sorted(&s, 0.75) - percentile_sorted(&s, 0.25)
+}
+
+/// Deterministic 95% percentile bootstrap confidence interval for the median.
+pub fn bootstrap_median_ci95(v: &[f64], resamples: usize, seed: u64) -> (f64, f64) {
+    if v.is_empty() {
+        return (f64::NAN, f64::NAN);
+    }
+    if v.len() == 1 || resamples == 0 {
+        let m = median(v);
+        return (m, m);
+    }
+    let n = v.len();
+    let mut state = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
+    let mut next_u64 = || -> u64 {
+        state = state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    };
+    let mut draw = vec![0.0f64; n];
+    let mut boot = Vec::with_capacity(resamples);
+    for _ in 0..resamples {
+        for slot in &mut draw {
+            let idx = (next_u64() as usize) % n;
+            *slot = v[idx];
+        }
+        draw.sort_by(f64::total_cmp);
+        boot.push(percentile_sorted(&draw, 0.50));
+    }
+    boot.sort_by(f64::total_cmp);
+    (
+        percentile_sorted(&boot, 0.025),
+        percentile_sorted(&boot, 0.975),
+    )
+}
+
+/// Measured host timer/scheduling noise floor in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NoiseFloor {
+    pub samples: usize,
+    pub min_ms: f64,
+    pub median_ms: f64,
+    pub p95_ms: f64,
+    pub iqr_ms: f64,
+}
+
+/// Measure host timer jitter over `samples` short back-to-back timer probes.
+pub fn measure_noise_floor_ms(samples: usize) -> NoiseFloor {
+    let n = samples.max(5);
+    let mut deltas = Vec::with_capacity(n);
+    for _ in 0..n {
+        let t0 = Instant::now();
+        std::hint::black_box(0u64);
+        deltas.push(t0.elapsed().as_secs_f64() * 1e3);
+    }
+    NoiseFloor {
+        samples: n,
+        min_ms: min(&deltas),
+        median_ms: median(&deltas),
+        p95_ms: p95(&deltas),
+        iqr_ms: iqr(&deltas),
+    }
+}
+
+/// Structured Metal `Numerics::Exact` metadata recording subnormal flush-to-zero behavior and
+/// fixed-order op scope (mirrors `ojas-metal/src/backend.rs`).
+pub fn metal_exact_numerics_metadata() -> Value {
+    json!({
+        "backend": "ojas-metal",
+        "subnormal_mode": "flush_to_zero",
+        "subnormals_flushed_to_zero": true,
+        "exact_ops": [
+            "linear_forward",
+            "linear_backward",
+            "linear_backward_input",
+            "linear_backward_weight",
+            "linear_bias_forward",
+            "conv2d_forward",
+        ],
+        "caveat": "Apple GPU fixed-order GEMMs flush subnormals to zero under Numerics::Exact \
+                   and cover only linear_* plus non-depthwise conv2d_forward; subnormal-sensitive \
+                   parity diffs against CPU Exact are expected.",
+    })
 }
 
 /// Every timed sample of one arm at one `T`.
@@ -798,6 +917,30 @@ pub fn build_row(args: &DecisionArgs, results: &[TResult], ctx: &RunContext) -> 
             "tessl GpuRuntime device",
         ),
     );
+    let nf = measure_noise_floor_ms(DEFAULT_NOISE_FLOOR_SAMPLES);
+    m.insert(
+        "host.noise_floor_ms".into(),
+        tri(
+            true,
+            json!({
+                "samples": nf.samples,
+                "min_ms": ledger::float(nf.min_ms)?,
+                "median_ms": ledger::float(nf.median_ms)?,
+                "p95_ms": ledger::float(nf.p95_ms)?,
+                "iqr_ms": ledger::float(nf.iqr_ms)?,
+            }),
+            "measured host timer noise floor (ms)",
+        )
+        .with_coverage(nf.samples as u64, nf.samples as u64),
+    );
+    m.insert(
+        "metal.numerics_exact".into(),
+        tri(
+            true,
+            metal_exact_numerics_metadata(),
+            "Metal Numerics::Exact subnormal flush-to-zero behavior and supported-op scope",
+        ),
+    );
     for t in results {
         let p = &t.prompt;
         let tk = format!("decision.t{}", p.target);
@@ -832,12 +975,22 @@ pub fn build_row(args: &DecisionArgs, results: &[TResult], ctx: &RunContext) -> 
             let total = col(&|s: &Sample| s.total_ms);
             let n = a.samples.len() as u64;
             let stats = |name: &str, v: &[f64], what: &str| -> Result<(String, TriState)> {
+                let (ci_lo, ci_hi) = bootstrap_median_ci95(v, DEFAULT_BOOTSTRAP_RESAMPLES, 0);
                 Ok((
                     format!("{ak}.{name}"),
                     tri(
                         true,
-                        json!({"min": ledger::float(min(v))?, "median": ledger::float(median(v))?}),
-                        format!("{what}; min and median of {n} interleaved samples (ms)"),
+                        json!({
+                            "min": ledger::float(min(v))?,
+                            "median": ledger::float(median(v))?,
+                            "p95": ledger::float(p95(v))?,
+                            "iqr": ledger::float(iqr(v))?,
+                            "ci95_low": ledger::float(ci_lo)?,
+                            "ci95_high": ledger::float(ci_hi)?,
+                        }),
+                        format!(
+                            "{what}; min, median, p95, IQR, and 95% bootstrap CI of {n} interleaved samples (ms)"
+                        ),
                     )
                     .with_coverage(n, n),
                 ))
@@ -1276,7 +1429,7 @@ mod tests {
         ]))
         .unwrap();
         assert_eq!(a.ts, vec![512, 2048, 8192]);
-        assert_eq!((a.k, a.iters, a.warmup), (4, 7, 2));
+        assert_eq!((a.k, a.iters, a.warmup), (4, 15, 3));
         assert_eq!(
             a.arms.iter().map(Arm::name).collect::<Vec<_>>(),
             ["product"]
@@ -1390,12 +1543,23 @@ mod tests {
     }
 
     #[test]
-    fn statistics_are_min_and_median() {
+    fn statistics_are_min_median_p95_iqr_and_bootstrap_ci() {
         let v = [5.0, 1.0, 3.0, 2.0, 4.0, 7.0, 6.0];
         assert_eq!(min(&v), 1.0);
         assert_eq!(median(&v), 4.0);
         assert_eq!(median(&[1.0, 3.0]), 2.0);
         assert!(median(&[]).is_nan());
+        assert!((p95(&v) - 6.7).abs() < 1e-9);
+        assert!((iqr(&v) - 3.0).abs() < 1e-9);
+        let (lo, hi) = bootstrap_median_ci95(&v, 1000, 42);
+        assert!(lo <= 4.0 && 4.0 <= hi && lo >= 1.0 && hi <= 7.0);
+        assert_eq!(bootstrap_median_ci95(&v, 1000, 42), (lo, hi));
+        let nf = measure_noise_floor_ms(20);
+        assert_eq!(nf.samples, 20);
+        assert!(nf.min_ms >= 0.0 && nf.median_ms >= nf.min_ms && nf.p95_ms >= nf.median_ms);
+        let meta = metal_exact_numerics_metadata();
+        assert_eq!(meta["subnormal_mode"], "flush_to_zero");
+        assert_eq!(meta["subnormals_flushed_to_zero"], true);
     }
 
     /// `--runtime` picks the constructor and the row says which. The default is the worker's and

@@ -44,7 +44,7 @@ sys.path.insert(0, str(REPO / "tools"))
 from ft_linear_control import Refused, find_row  # noqa: E402
 
 from qd_train.ledger import Environment, Ledger, Protocol, RunRecorder  # noqa: E402
-from qd_train.tristate import Ran  # noqa: E402
+from qd_train.tristate import NotRun, Ran  # noqa: E402
 
 #: Bounds the binary's run. The probe reads two JSONL files; minutes means something is wrong.
 PROBE_TIMEOUT_S: Final[int] = 600
@@ -121,9 +121,15 @@ def report_metrics(report: dict[str, object]) -> dict[str, Ran]:
         out[f"{prefix}.below_fitted_margin"] = Ran(
             passed=True, value=int(population["below_fitted_margin"]), n=n, n_total=n,
             detail="val choice rows (gold-noul excluded) the fitted margin would abstain on")
-        out[f"{prefix}.retained_precision"] = Ran(
-            passed=True, value=float(body["retained_precision"]), n=n, n_total=n,
-            detail="accuracy over the rows the fitted margin keeps")
+        precision = body["retained_precision"]
+        # Since #48 the fit may return the abstain-all sentinel (no threshold met the Wilson
+        # bound): the fitted margin then keeps no row, and there is no precision to report.
+        out[f"{prefix}.retained_precision"] = (
+            NotRun(reason="the fitted margin keeps no row (abstain-all), so there is no precision")
+            if precision is None
+            else Ran(passed=True, value=float(precision), n=n, n_total=n,
+                     detail="accuracy over the rows the fitted margin keeps")
+        )
         out.update(_quantile_metrics(prefix, population["margin_quantiles"], n))
     return out
 

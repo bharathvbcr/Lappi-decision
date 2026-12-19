@@ -268,6 +268,12 @@
       "key": "org/a-train::a.py|72dcf61488047a5558db8a6e48a5d68b",
       "repo": "org/a-train",
       "split_rank": 0,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='ta') value_ta_1 =",
         "= compute(step=1, tag='ta') value_ta_2 =",
@@ -311,6 +317,12 @@
       "key": "org/b-val::a.py|72dcf61488047a5558db8a6e48a5d68b",
       "repo": "org/b-val",
       "split_rank": 1,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='ta') value_ta_1 =",
         "= compute(step=1, tag='ta') value_ta_2 =",
@@ -354,6 +366,12 @@
       "key": "org/c-train::a.py|ffc86031c5e9f5bae25c000b548e0c69",
       "repo": "org/c-train",
       "split_rank": 0,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='tb') value_tb_1 =",
         "= compute(step=1, tag='tb') value_tb_2 =",
@@ -397,6 +415,12 @@
       "key": "org/d-heldout::a.py|ffc86031c5e9f5bae25c000b548e0c69",
       "repo": "org/d-heldout",
       "split_rank": 2,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='tb') value_tb_1 =",
         "= compute(step=1, tag='tb') value_tb_2 =",
@@ -440,6 +464,12 @@
       "key": "org/e-val::a.py|ffc86031c5e9f5bae25c000b548e0c69",
       "repo": "org/e-val",
       "split_rank": 1,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='tb') value_tb_1 =",
         "= compute(step=1, tag='tb') value_tb_2 =",
@@ -483,6 +513,12 @@
       "key": "org/f-train::a.py|c1c09ae8935787f8b3383bb3516f6c28",
       "repo": "org/f-train",
       "split_rank": 0,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='tb') value_tb_1 =",
         "= compute(step=1, tag='tb') value_tb_2 =",
@@ -529,6 +565,12 @@
       "key": "org/g::x.py|8d8a60940817036adaf95ada2b0df11d",
       "repo": "org/g",
       "split_rank": 0,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='tc') value_tc_1 =",
         "= compute(step=1, tag='tc') value_tc_2 =",
@@ -572,6 +614,12 @@
       "key": "org/g::y.py|8d8a60940817036adaf95ada2b0df11d",
       "repo": "org/g",
       "split_rank": 0,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='tc') value_tc_1 =",
         "= compute(step=1, tag='tc') value_tc_2 =",
@@ -615,6 +663,12 @@
       "key": "org/h::a.py|7c09da59a88900b09ab80b89d846f026",
       "repo": "org/h",
       "split_rank": 0,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='td') value_td_1 =",
         "= compute(step=1, tag='td') value_td_2 =",
@@ -658,6 +712,16 @@
       "key": "org/i-train::a.py|623b1ffb92d89664c7542cfa3d14f4cb",
       "repo": "org/i-train",
       "split_rank": 2,
+      "labels": [
+        [
+          "8152f129693661dcc9e1e8357f0a1cc987d3b616ada551e02c31a7e284c596e0",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ],
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='te') value_te_1 =",
         "= compute(step=1, tag='te') value_te_2 =",
@@ -701,6 +765,12 @@
       "key": "org/j-val::a.py|623b1ffb92d89664c7542cfa3d14f4cb",
       "repo": "org/j-val",
       "split_rank": 1,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
       "shingles": [
         "= compute(step=0, tag='te') value_te_1 =",
         "= compute(step=1, tag='te') value_te_2 =",
@@ -739,6 +809,104 @@
         "value_te_7 = compute(step=7, tag='te') value_te_8",
         "value_te_8 = compute(step=8, tag='te') value_te_9"
       ]
+    },
+    {
+      "key": "org/k-train::a.py|c9f931a5d19507249b415ecfe59983d1",
+      "repo": "org/k-train",
+      "split_rank": 0,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "066bcbc6441653bdf7f61ccb7a4067098c23201328d8c5efd48d610e16b382b9"
+        ]
+      ],
+      "shingles": [
+        "= compute(step=0, tag='tf') value_tf_1 =",
+        "= compute(step=1, tag='tf') value_tf_2 =",
+        "= compute(step=2, tag='tf') value_tf_3 =",
+        "= compute(step=3, tag='tf') value_tf_4 =",
+        "= compute(step=4, tag='tf') value_tf_5 =",
+        "= compute(step=5, tag='tf') value_tf_6 =",
+        "= compute(step=6, tag='tf') value_tf_7 =",
+        "= compute(step=7, tag='tf') value_tf_8 =",
+        "= compute(step=8, tag='tf') value_tf_9 =",
+        "compute(step=0, tag='tf') value_tf_1 = compute(step=1,",
+        "compute(step=1, tag='tf') value_tf_2 = compute(step=2,",
+        "compute(step=2, tag='tf') value_tf_3 = compute(step=3,",
+        "compute(step=3, tag='tf') value_tf_4 = compute(step=4,",
+        "compute(step=4, tag='tf') value_tf_5 = compute(step=5,",
+        "compute(step=5, tag='tf') value_tf_6 = compute(step=6,",
+        "compute(step=6, tag='tf') value_tf_7 = compute(step=7,",
+        "compute(step=7, tag='tf') value_tf_8 = compute(step=8,",
+        "compute(step=8, tag='tf') value_tf_9 = compute(step=9,",
+        "tag='tf') value_tf_1 = compute(step=1, tag='tf')",
+        "tag='tf') value_tf_2 = compute(step=2, tag='tf')",
+        "tag='tf') value_tf_3 = compute(step=3, tag='tf')",
+        "tag='tf') value_tf_4 = compute(step=4, tag='tf')",
+        "tag='tf') value_tf_5 = compute(step=5, tag='tf')",
+        "tag='tf') value_tf_6 = compute(step=6, tag='tf')",
+        "tag='tf') value_tf_7 = compute(step=7, tag='tf')",
+        "tag='tf') value_tf_8 = compute(step=8, tag='tf')",
+        "tag='tf') value_tf_9 = compute(step=9, tag='tf')",
+        "value_tf_0 = compute(step=0, tag='tf') value_tf_1",
+        "value_tf_1 = compute(step=1, tag='tf') value_tf_2",
+        "value_tf_2 = compute(step=2, tag='tf') value_tf_3",
+        "value_tf_3 = compute(step=3, tag='tf') value_tf_4",
+        "value_tf_4 = compute(step=4, tag='tf') value_tf_5",
+        "value_tf_5 = compute(step=5, tag='tf') value_tf_6",
+        "value_tf_6 = compute(step=6, tag='tf') value_tf_7",
+        "value_tf_7 = compute(step=7, tag='tf') value_tf_8",
+        "value_tf_8 = compute(step=8, tag='tf') value_tf_9"
+      ]
+    },
+    {
+      "key": "org/k-val::a.py|c9f931a5d19507249b415ecfe59983d1",
+      "repo": "org/k-val",
+      "split_rank": 1,
+      "labels": [
+        [
+          "82cad40585bd25742018bc86d0cc3e09b5695c502517dab309d14c099d19bc9c",
+          "321865d89a24695672f2882c76d836cffc6fea3861af41817937d968e7c44630"
+        ]
+      ],
+      "shingles": [
+        "= compute(step=0, tag='tf') value_tf_1 =",
+        "= compute(step=1, tag='tf') value_tf_2 =",
+        "= compute(step=2, tag='tf') value_tf_3 =",
+        "= compute(step=3, tag='tf') value_tf_4 =",
+        "= compute(step=4, tag='tf') value_tf_5 =",
+        "= compute(step=5, tag='tf') value_tf_6 =",
+        "= compute(step=6, tag='tf') value_tf_7 =",
+        "= compute(step=7, tag='tf') value_tf_8 =",
+        "= compute(step=8, tag='tf') value_tf_9 =",
+        "compute(step=0, tag='tf') value_tf_1 = compute(step=1,",
+        "compute(step=1, tag='tf') value_tf_2 = compute(step=2,",
+        "compute(step=2, tag='tf') value_tf_3 = compute(step=3,",
+        "compute(step=3, tag='tf') value_tf_4 = compute(step=4,",
+        "compute(step=4, tag='tf') value_tf_5 = compute(step=5,",
+        "compute(step=5, tag='tf') value_tf_6 = compute(step=6,",
+        "compute(step=6, tag='tf') value_tf_7 = compute(step=7,",
+        "compute(step=7, tag='tf') value_tf_8 = compute(step=8,",
+        "compute(step=8, tag='tf') value_tf_9 = compute(step=9,",
+        "tag='tf') value_tf_1 = compute(step=1, tag='tf')",
+        "tag='tf') value_tf_2 = compute(step=2, tag='tf')",
+        "tag='tf') value_tf_3 = compute(step=3, tag='tf')",
+        "tag='tf') value_tf_4 = compute(step=4, tag='tf')",
+        "tag='tf') value_tf_5 = compute(step=5, tag='tf')",
+        "tag='tf') value_tf_6 = compute(step=6, tag='tf')",
+        "tag='tf') value_tf_7 = compute(step=7, tag='tf')",
+        "tag='tf') value_tf_8 = compute(step=8, tag='tf')",
+        "tag='tf') value_tf_9 = compute(step=9, tag='tf')",
+        "value_tf_0 = compute(step=0, tag='tf') value_tf_1",
+        "value_tf_1 = compute(step=1, tag='tf') value_tf_2",
+        "value_tf_2 = compute(step=2, tag='tf') value_tf_3",
+        "value_tf_3 = compute(step=3, tag='tf') value_tf_4",
+        "value_tf_4 = compute(step=4, tag='tf') value_tf_5",
+        "value_tf_5 = compute(step=5, tag='tf') value_tf_6",
+        "value_tf_6 = compute(step=6, tag='tf') value_tf_7",
+        "value_tf_7 = compute(step=7, tag='tf') value_tf_8",
+        "value_tf_8 = compute(step=8, tag='tf') value_tf_9"
+      ]
     }
   ],
   "cases": [
@@ -753,8 +921,8 @@
       "max_pairs": 5000000,
       "expect": {
         "truncated": false,
-        "n_candidate_pairs": 9,
-        "n_cross_repo_pairs": 8,
+        "n_candidate_pairs": 10,
+        "n_cross_repo_pairs": 9,
         "n_within_repo_pairs": 1,
         "clusters": [
           {
@@ -779,6 +947,14 @@
               "org/j-val::a.py|623b1ffb92d89664c7542cfa3d14f4cb"
             ],
             "min_edge_jaccard_bits": 4607182418800017408
+          },
+          {
+            "kept": null,
+            "dropped": [
+              "org/k-train::a.py|c9f931a5d19507249b415ecfe59983d1",
+              "org/k-val::a.py|c9f931a5d19507249b415ecfe59983d1"
+            ],
+            "min_edge_jaccard_bits": 4607182418800017408
           }
         ]
       }
@@ -794,8 +970,8 @@
       "max_pairs": 5000000,
       "expect": {
         "truncated": false,
-        "n_candidate_pairs": 9,
-        "n_cross_repo_pairs": 8,
+        "n_candidate_pairs": 10,
+        "n_cross_repo_pairs": 9,
         "n_within_repo_pairs": 1,
         "clusters": [
           {
@@ -825,6 +1001,14 @@
             "kept": "org/i-train::a.py|623b1ffb92d89664c7542cfa3d14f4cb",
             "dropped": [
               "org/j-val::a.py|623b1ffb92d89664c7542cfa3d14f4cb"
+            ],
+            "min_edge_jaccard_bits": 4607182418800017408
+          },
+          {
+            "kept": null,
+            "dropped": [
+              "org/k-train::a.py|c9f931a5d19507249b415ecfe59983d1",
+              "org/k-val::a.py|c9f931a5d19507249b415ecfe59983d1"
             ],
             "min_edge_jaccard_bits": 4607182418800017408
           }
