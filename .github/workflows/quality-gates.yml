@@ -23,35 +23,21 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-
-      - name: Set up uv and Python dev environment
-        uses: astral-sh/setup-uv@v5
-        with:
-          enable-cache: true
-
-      - name: Sync Python dev dependencies
-        run: uv sync --extra dev
-
-      - name: Create out-of-scope sibling manifest stubs for Cargo workspace resolution
-        # Five workspace crates (qd-heads, qd-metal, qd-span-extract, qd-train, qd-train-metal)
-        # declare path dependencies on sibling checkouts (../ojas/* and ../tessl) that are out of
-        # scope for Linux CI. Minimal stub manifests in the parent directory let Cargo parse the
-        # workspace without modifying Cargo.toml or Cargo.lock; `qd-gate-run --profile ci` only
-        # compiles, lints, formats, and tests the portable crates.
+      - name: Checkout pinned sibling ojas and create tessl manifest stubs
+        # `qd-export`, `qd-train`, and `qd-preflight` depend on portable pure-Rust crates
+        # from the sibling `../ojas` checkout pinned in `upstream.lock.json`.
+        # `tessl` is macOS Metal-only and out of scope for Linux CI; minimal stub manifests
+        # let Cargo parse the workspace without modifying Cargo.toml or Cargo.lock.
         run: |
+          set -euo pipefail
           parent="$(dirname "$GITHUB_WORKSPACE")"
-          for crate in ojas-core ojas-io ojas-metal ojas-model ojas-qwen35 ojas-train; do
-            mkdir -p "$parent/ojas/$crate/src"
-            cat > "$parent/ojas/$crate/Cargo.toml" <<EOF
-          [package]
-          name = "$crate"
-          version = "0.1.0"
-          edition = "2024"
-          EOF
-            : > "$parent/ojas/$crate/src/lib.rs"
-          done
+          ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
+          ojas_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["revision"])')"
+          rm -rf "$parent/ojas"
+          git init "$parent/ojas"
+          git -C "$parent/ojas" remote add origin "$ojas_url"
+          git -C "$parent/ojas" fetch --depth 1 origin "$ojas_rev"
+          git -C "$parent/ojas" checkout --detach FETCH_HEAD
           mkdir -p "$parent/ojas/extensions/tessl/src"
           cat > "$parent/ojas/extensions/tessl/Cargo.toml" <<'EOF'
           [package]
@@ -68,6 +54,17 @@ jobs:
           edition = "2024"
           EOF
           : > "$parent/tessl/src/lib.rs"
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Set up uv and Python dev environment
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Sync Python dev dependencies
+        run: uv sync --extra dev
 
       - name: Run portable quality gates via qd-gate-run (--profile ci)
         # Preserves native tri-state exit codes: 0 PASS, 1 FAILED, 3 NotRun.

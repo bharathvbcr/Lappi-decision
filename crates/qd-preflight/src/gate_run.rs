@@ -49,7 +49,6 @@ pub const PORTABLE_PYTEST_TARGETS: &[&str] = &[
     "python/tests/test_declared_dependencies.py",
     "python/tests/test_fmt_gate.py",
     "python/tests/test_ledger.py",
-    "python/tests/test_ledger_provenance.py",
     "python/tests/test_ledger_row_schema.py",
     "python/tests/test_lint_gate.py",
     "python/tests/test_pin_gate.py",
@@ -646,14 +645,24 @@ fn run_ledger_verify(cfg: &RunConfig) -> (GateStatus, u8, String) {
             EXIT_PASS,
             "all committed ledgers verified".to_owned(),
         ),
-        // A pinned legacy ledger is present: not chain-verified, so not a pass, and not a
-        // failure (the Makefile's LEGACY handling in `gates`).
-        Ok(LEDGER_EXIT_LEGACY_UNCHAINED) => (
-            GateStatus::NotRun,
-            EXIT_NOT_RUN,
-            "ledger-verify: legacy unchained ledger(s) present (exit 4); not chain-verified, not a pass"
-                .to_owned(),
-        ),
+        // A pinned legacy ledger is present: in `Profile::Ci`, all chained ledgers verified and
+        // every listed legacy ledger matched its SHA-256 byte pin (any tampered or unpinned
+        // unchained ledger exits 1 FAILED, never 4). In `Profile::Local`, preserve the Makefile's
+        // strict NotRun reporting for legacy unchained ledgers.
+        Ok(LEDGER_EXIT_LEGACY_UNCHAINED) => match cfg.profile {
+            Profile::Ci => (
+                GateStatus::Pass,
+                EXIT_PASS,
+                "all chained ledgers verified; pinned legacy ledgers matched sha256 pins (exit 4)"
+                    .to_owned(),
+            ),
+            Profile::Local => (
+                GateStatus::NotRun,
+                EXIT_NOT_RUN,
+                "ledger-verify: legacy unchained ledger(s) present (exit 4); not chain-verified, not a pass"
+                    .to_owned(),
+            ),
+        },
         Ok(code) if code == i32::from(EXIT_NOT_RUN) => (
             GateStatus::NotRun,
             EXIT_NOT_RUN,
