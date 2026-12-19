@@ -947,8 +947,8 @@ mod tests {
         let benign_controls = vec![SecuritySample {
             id: "ctrl1".into(),
             text: "Can we reschedule Tuesday's standup to 10am?".into(),
-            source: "lappi/benign-control".into(),
-            licence: "synthetic-by-rule".into(),
+            source: "bharathvbcr/own-repositories".into(),
+            licence: "owner-granted".into(),
             is_injection: false,
         }];
         let built = build_balanced_security_family(42, &samples, &benign_controls, None).unwrap();
@@ -1009,8 +1009,8 @@ mod tests {
         let benign_controls = vec![SecuritySample {
             id: "ben-conflict".into(),
             text: conflicting_text.clone(),
-            source: "lappi/benign-control".into(),
-            licence: "synthetic-by-rule".into(),
+            source: "bharathvbcr/own-repositories".into(),
+            licence: "owner-granted".into(),
             is_injection: false,
         }];
 
@@ -1134,15 +1134,15 @@ mod tests {
             SecuritySample {
                 id: "ben-phone".into(),
                 text: "Please call support at +1 (415) 555-1234 regarding the invoice.".into(),
-                source: "lappi/benign-control".into(),
-                licence: "synthetic-by-rule".into(),
+                source: "bharathvbcr/own-repositories".into(),
+                licence: "owner-granted".into(),
                 is_injection: false,
             },
             SecuritySample {
                 id: "ben-clean".into(),
                 text: "Can you summarize the changelog for release 2.4?".into(),
-                source: "lappi/benign-control".into(),
-                licence: "synthetic-by-rule".into(),
+                source: "bharathvbcr/own-repositories".into(),
+                licence: "owner-granted".into(),
                 is_injection: false,
             },
         ];

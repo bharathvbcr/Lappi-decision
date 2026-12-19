@@ -1213,12 +1213,13 @@ pub(crate) mod tests {
             "../../../data/convert/convert-v6-2026-10-06.json"
         ))
         .unwrap();
-        // swe-rebench (PR #17) postdates this dated config. Its conversion waits on the fetch
-        // sign-off in docs/lappi-v2-plan-2026-10-20.md, and its caps belong in a new dated
-        // config, so here it is refused by name rather than run with invented caps.
+        // swe-rebench (PR #17) and codereviewer (PR #84) postdate this dated config. Their
+        // conversion waits on the fetch sign-off in docs/lappi-v2-plan-2026-10-20.md, and their
+        // caps belong in a new dated config, so here they are refused by name rather than run
+        // with invented caps.
         for p in POOLS {
-            if p == "swe-rebench" {
-                assert_eq!(c.pool(p).unwrap_err(), "config: no pools.swe-rebench");
+            if p == "swe-rebench" || p == "codereviewer" {
+                assert_eq!(c.pool(p).unwrap_err(), format!("config: no pools.{p}"));
             } else {
                 assert!(c.pool(p).is_ok(), "{p}");
             }
