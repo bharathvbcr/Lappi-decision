@@ -124,7 +124,7 @@ def test_every_family_renders_through_the_shard_builder_abstain_rows_included(
     header = write_shards(
         path, train, out_dir=out, remap=ts.byte_remap(), tokenize=ts.byte_tokenize,
         token_offsets=ts.byte_offsets, config=config, repo_root=tmp_path,
-        allow_not_run_snapshot=True,
+        allow_not_run_snapshot=True, model_architecture="hybrid_gdn",
     )
     assert header.n_sequences == len(train)
     index = json.loads((out / "sequence_index.json").read_text())

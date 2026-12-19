@@ -1679,13 +1679,13 @@ def checkpoint_vocab_rows(*, tokenizer_len: int, model: str = MODEL) -> int:
 def infer_model_architecture(model: str) -> str:
     """Return the ``ShardHeader.model_architecture`` contract for ``model``.
 
-    Returns ``""`` for the default ``Qwen/Qwen3.5-2B-Base`` so existing v4/v5 shard headers
-    and hashes stay identical. For any other model (e.g. ``Qwen/Qwen3-8B``), inspects its
-    config, refuses MoE/sparse architectures, and returns ``"dense"`` when there are zero
-    linear-attention layers or ``"hybrid_gdn"`` otherwise.
+    Returns ``"hybrid_gdn"`` for the default ``Qwen/Qwen3.5-2B-Base`` so newly written v7
+    shards declare an explicit architecture. For any other model (e.g. ``Qwen/Qwen3-8B``),
+    inspects its config, refuses MoE/sparse architectures, and returns ``"dense"`` when there
+    are zero linear-attention layers or ``"hybrid_gdn"`` otherwise.
     """
     if model == MODEL:
-        return ""
+        return "hybrid_gdn"
     try:
         from transformers import AutoConfig
     except ModuleNotFoundError:

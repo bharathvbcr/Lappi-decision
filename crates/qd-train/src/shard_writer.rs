@@ -43,9 +43,9 @@ use crate::npz;
 use crate::pyjson;
 use crate::shards::{
     COVERAGE_NAME, GOLD_ROLE, HEADER_NAME, LOSS_WEIGHT_NAME, NO_SPAN, OFFSETS_NAME, REMAP_FORMAT,
-    REMAP_NAME, SEQUENCE_INDEX_FORMAT, SEQUENCE_INDEX_NAME, SLOT_CHOICE, SLOT_SCORE, SLOT_SPAN,
-    SPAN_CHECK_NAME, SUPERVISION_NAME, ShardError, ShardHeader, TOKENS_NAME, WindowProvenance,
-    bucket_for, encode_loss_weights, sha256_parts,
+    REMAP_NAME, SEQUENCE_INDEX_FORMAT, SEQUENCE_INDEX_NAME, SHARD_EXPLICIT_MODEL_ARCHITECTURES,
+    SLOT_CHOICE, SLOT_SCORE, SLOT_SPAN, SPAN_CHECK_NAME, SUPERVISION_NAME, ShardError, ShardHeader,
+    TOKENS_NAME, WindowProvenance, bucket_for, encode_loss_weights, sha256_parts,
 };
 use crate::tristate::TriState;
 
@@ -108,6 +108,9 @@ pub struct WriterPins {
     pub created_at: String,
     /// Bucket boundaries; `None` chooses them by [`choose_buckets`].
     pub buckets: Option<Vec<u64>>,
+    /// Model architecture family contract (`"hybrid_gdn"` or `"dense"`). Required on newly
+    /// written v7 shards; an empty or unknown value is refused.
+    pub model_architecture: String,
 }
 
 /// One write: where the set goes, the manifest it is bound to, and the door it passes.
@@ -301,6 +304,16 @@ fn build(
         return Err(refuse(
             at,
             format!("vocab_size {} is not in [1, {}]", pins.vocab_size, i32::MAX),
+        ));
+    }
+    if !SHARD_EXPLICIT_MODEL_ARCHITECTURES.contains(&pins.model_architecture.as_str()) {
+        return Err(refuse(
+            at,
+            format!(
+                "model_architecture {:?} is not one of {SHARD_EXPLICIT_MODEL_ARCHITECTURES:?}: \
+                 newly written v7 shards require an explicit model architecture",
+                pins.model_architecture
+            ),
         ));
     }
     // Content binding is all or nothing: a set bound by content for some rows and by id for
@@ -538,8 +551,8 @@ fn build(
             .map(|(_, d)| d.clone())
             .unwrap_or_default(),
         window: pins.window.clone(),
-        // The Rust writer writes Qwen3.5 hybrid sets only: legacy-empty, hashed as before (PR #22).
-        model_architecture: String::new(),
+        packed: false,
+        model_architecture: pins.model_architecture.clone(),
     };
     // The reader's own parse: a header it would refuse is never written.
     let header_value = header
