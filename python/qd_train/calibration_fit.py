@@ -187,8 +187,6 @@ def calibrate_coral(
         if i != top and p > second:
             second = p
     members = [i for i, p in enumerate(probs) if p >= conformal_quantile]
-    if top not in members:
-        members = sorted([*members, top])
     return probs, top, probs[top] - second, members
 
 
