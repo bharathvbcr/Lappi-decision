@@ -489,9 +489,55 @@ fn the_version_door_stops_a_later_version_that_leaks_and_never_touches_a_held_ou
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// The exact bytes Vani's exporter (`internal/eval/doorprint.go`, `ExportDoorFingerprints`)
+/// writes in `TestExportDoorFingerprintFile` with `VANI_DOOR_EXPORT_OUT` set, at Vani
+/// 6b6681da: one posting, key `held-1`, [`VANI_EXPORT_TEXT`], seed `DoorSeed` (20260919).
+/// Vani's test pins the same file's digest (8e55d0f3...), its first signature value and its
+/// 9 n-grams. Committed so the format contract is checked on every host, not only where the
+/// sibling Vani checkout and Go are present ([`vani_export_loads_through_the_posting_door`]).
+const VANI_EXPORT_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/vani-door-export-6b6681da.json"
+);
+/// The posting text of Vani's `TestExportDoorFingerprintFile`.
+const VANI_EXPORT_TEXT: &str = "The senior platform engineer builds reliable systems for the team in the city office every week";
+
+fn vani_checkout() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/Vani")
+}
+
 #[test]
+fn vani_export_fixture_loads_through_the_posting_door_and_is_the_door_rust_builds() {
+    let dir = scratch("vani-fixture");
+    let path = dir.join("heldout").join("signatures.json");
+    let bytes = std::fs::read(VANI_EXPORT_FIXTURE).expect("the committed Vani export");
+    std::fs::write(&path, &bytes).unwrap();
+    let door = PostingDoor::load(&path).expect("the door loads Vani's file");
+    assert_eq!(door.len(), 1);
+    assert_eq!(door.seed(), 20260919);
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        doc["digest"],
+        "8e55d0f35df37ecc6c88a45abe67073d30bbeaa952233d987e67d8336efe711d"
+    );
+    assert_eq!(doc["entries"][0]["key"], "held-1");
+    assert_eq!(doc["entries"][0]["n_ngrams"], 9);
+    assert_eq!(doc["entries"][0]["signature"][0], "01c5dece6d155d9f");
+    // Go and Rust sign the same text into the same document: every field, every value.
+    let built = PostingDoor::build(
+        20260919,
+        &[("held-1".to_owned(), VANI_EXPORT_TEXT.to_owned())],
+    )
+    .unwrap();
+    assert_eq!(built.to_json(), doc);
+    assert_eq!(door.to_json(), built.to_json());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+#[ignore = "needs the sibling Vani checkout (../../../../apps/Vani from this crate) and go; run with --ignored"]
 fn vani_export_loads_through_the_posting_door() {
-    let vani = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../../apps/Vani");
+    let vani = vani_checkout();
     assert!(
         vani.join("go.mod").is_file(),
         "Vani checkout at {}",
@@ -514,6 +560,13 @@ fn vani_export_loads_through_the_posting_door() {
     assert!(status.success(), "Vani fingerprint export failed");
     let door = PostingDoor::load(&path).expect("the door loads Vani's file");
     assert!(!door.is_empty());
+    // The live export is still the committed fixture's bytes; if Vani's format moved on, the
+    // fixture (and the always-run test over it) must move with it.
+    assert_eq!(
+        std::fs::read(&path).unwrap(),
+        std::fs::read(VANI_EXPORT_FIXTURE).unwrap(),
+        "Vani's export differs from {VANI_EXPORT_FIXTURE}"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
