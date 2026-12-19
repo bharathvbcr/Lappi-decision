@@ -173,10 +173,23 @@ pub fn draws(n_clusters: &[usize]) -> Vec<Vec<Vec<usize>>> {
         .collect()
 }
 
-/// ECE over `(probability, row index, correct)`: rows sorted by probability ascending, ties by
-/// row index; bin i takes sorted rows `floor(i n / 15)` to `floor((i + 1) n / 15) - 1`; a bin
-/// with no row is skipped. `None` on no row.
-pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
+/// Equal-width 15-bin ECE (`ece_ew15`, canonical gated ECE metric shared with `qd-runtime`
+/// and Python `qd_train.calibration_fit`). `None` on no row.
+pub fn ece_ew15(rows: &[(f64, usize, bool)]) -> Option<f64> {
+    if rows.is_empty() {
+        return None;
+    }
+    let conf: Vec<f64> = rows.iter().map(|r| r.0).collect();
+    let ok: Vec<bool> = rows.iter().map(|r| r.2).collect();
+    qd_runtime::eval_metrics::ece_ew(&conf, &ok, ECE_BINS)
+        .ok()
+        .map(|(v, _)| v)
+}
+
+/// Equal-mass 15-bin ECE (`ece_em15`) over `(probability, row index, correct)`: rows sorted by
+/// probability ascending, ties by row index; bin i takes sorted rows `floor(i n / 15)` to
+/// `floor((i + 1) n / 15) - 1`; a bin with no row is skipped. `None` on no row.
+pub fn ece_em15(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
     let n = rows.len();
     if n == 0 {
         return None;
@@ -194,6 +207,12 @@ pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
         e += (bin.len() as f64 / n as f64) * (acc - conf).abs();
     }
     Some(e)
+}
+
+/// Alias for [`ece_em15`] kept for registered J4 step-11 amendment compatibility.
+/// For the canonical gated equal-width ECE metric, call [`ece_ew15`].
+pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
+    ece_em15(rows)
 }
 
 /// A class's operating point on test: answered = top-1 is the class and its calibrated
@@ -273,6 +292,12 @@ pub struct SeedMetrics {
     pub recall: Vec<Vec<(Option<f64>, Point, bool)>>,
     pub ece_raw: Option<f64>,
     pub ece_cal: Option<f64>,
+    /// Canonical gated equal-width 15-bin ECE (`ece_ew15`), raw and calibrated.
+    pub ece_ew15_raw: Option<f64>,
+    pub ece_ew15_cal: Option<f64>,
+    /// Equal-mass 15-bin ECE (`ece_em15`), raw and calibrated.
+    pub ece_em15_raw: Option<f64>,
+    pub ece_em15_cal: Option<f64>,
 }
 
 /// `thresholds[t][h]`: the seed's val threshold for headline option `h` at target `t`.
@@ -331,12 +356,20 @@ pub fn seed_metrics(
             )
         })
         .collect();
+    let ece_ew15_raw = ece_ew15(&raw);
+    let ece_ew15_cal = ece_ew15(&cal);
+    let ece_em15_raw = ece_em15(&mut raw);
+    let ece_em15_cal = ece_em15(&mut cal);
     SeedMetrics {
         macro_f1: m.value,
         per_class_f1: m.per_option,
         recall,
-        ece_raw: ece(&mut raw),
-        ece_cal: ece(&mut cal),
+        ece_raw: ece_em15_raw,
+        ece_cal: ece_em15_cal,
+        ece_ew15_raw,
+        ece_ew15_cal,
+        ece_em15_raw,
+        ece_em15_cal,
     }
 }
 

@@ -105,6 +105,8 @@ impl Metric {
 pub struct Bundle {
     pub macro_f1: Option<f64>,
     pub ece_cal: Option<f64>,
+    pub ece_ew15_cal: Option<f64>,
+    pub ece_em15_cal: Option<f64>,
     pub f1: Vec<Option<f64>>,
     pub recall90: Vec<Option<f64>>,
 }
@@ -169,6 +171,8 @@ fn arm_bundle(
             Bundle {
                 macro_f1: (!idx.is_empty() && m.macro_f1.is_finite()).then_some(m.macro_f1),
                 ece_cal: m.ece_cal,
+                ece_ew15_cal: m.ece_ew15_cal,
+                ece_em15_cal: m.ece_em15_cal,
                 f1: hl.iter().map(|&o| m.per_class_f1[o]).collect(),
                 recall90: m.recall.iter().map(|r| r[0].0).collect(),
             }
@@ -184,6 +188,8 @@ fn mean_bundle(per: &[Bundle], h: usize) -> Bundle {
     Bundle {
         macro_f1: col(&|b| b.macro_f1),
         ece_cal: col(&|b| b.ece_cal),
+        ece_ew15_cal: col(&|b| b.ece_ew15_cal),
+        ece_em15_cal: col(&|b| b.ece_em15_cal),
         f1: (0..h).map(|i| col(&|b| b.f1[i])).collect(),
         recall90: (0..h).map(|i| col(&|b| b.recall90[i])).collect(),
     }
@@ -196,6 +202,8 @@ fn haiku_bundle(idx: &[usize], set: &SetData, spec: &Spec) -> Bundle {
     Bundle {
         macro_f1: (m.covered > 0 && m.macro_f1.is_finite()).then_some(m.macro_f1),
         ece_cal: None,
+        ece_ew15_cal: None,
+        ece_em15_cal: None,
         f1: hl.iter().map(|&o| m.per_class_f1[o]).collect(),
         recall90: vec![None; hl.len()],
     }
@@ -937,6 +945,8 @@ fn cell_points(e: &mut Engine<'_>, spec: &Spec, cell: usize) -> Result<Value, St
             both.insert(
                 if b1 { "b1" } else { "all" }.into(),
                 json!({"n": n, "macro_f1": col(&|b| b.macro_f1), "ece_after": col(&|b| b.ece_cal),
+                    "ece_ew15_after": col(&|b| b.ece_ew15_cal),
+                    "ece_em15_after": col(&|b| b.ece_em15_cal),
                     "per_class_f1": hl.iter().enumerate().map(|(h, x)| json!({"class": x.1, "f1": col(&|b| b.f1[h])})).collect::<Vec<_>>(),
                     "recall_at_p90": hl.iter().enumerate().map(|(h, x)| json!({"class": x.1, "recall": col(&|b| b.recall90[h])})).collect::<Vec<_>>(),
                     "mean_bundle_macro_f1": m.macro_f1}),
