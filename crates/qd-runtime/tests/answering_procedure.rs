@@ -1214,11 +1214,15 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
         noul_margin: 0.01,
     };
     let job_table = CalibrationTable::new("strict-job").with_slot("role_fit", job_entry);
-    let job_scores = vec![SlotScore {
-        slot: "role_fit".to_string(),
-        logits: vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-        temperature: 1.5,
-    }];
+    let job_scores = vec![
+        SlotScore::from_entry(
+            "role_fit",
+            vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            &job_entry,
+            false,
+        )
+        .unwrap(),
+    ];
     let runtime = ScriptedLogits::runtime(vec![], Some(job_scores), job_table, HeadRegistry::new());
     let job_req = common::request_with_slots(
         common::SAMPLE_CONTEXT.as_bytes(),
@@ -1327,11 +1331,8 @@ fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature(
     let expected = calibrate("role_fit", &raw_logits, &entry).unwrap();
 
     let table = CalibrationTable::new("job-scale").with_slot("role_fit", entry);
-    let scores = vec![SlotScore {
-        slot: "role_fit".to_string(),
-        logits: raw_logits.clone(),
-        temperature: 2.0,
-    }];
+    let scores =
+        vec![SlotScore::from_entry("role_fit", raw_logits.clone(), &entry, false).unwrap()];
     let runtime = ScriptedLogits::runtime(vec![], Some(scores), table.clone(), HeadRegistry::new());
     let job_req = common::request_with_slots(
         common::SAMPLE_CONTEXT.as_bytes(),
@@ -1348,15 +1349,37 @@ fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature(
     );
 
     // Temperature mismatch between SlotScore and CalibrationTable must still be rejected.
-    let bad_scores = vec![SlotScore {
-        slot: "role_fit".to_string(),
-        logits: raw_logits,
+    let bad_entry = CalibrationEntry {
         temperature: 1.0,
-    }];
-    let runtime = ScriptedLogits::runtime(vec![], Some(bad_scores), table, HeadRegistry::new());
+        ..entry
+    };
+    let bad_scores =
+        vec![SlotScore::from_entry("role_fit", raw_logits.clone(), &bad_entry, false).unwrap()];
+    let runtime =
+        ScriptedLogits::runtime(vec![], Some(bad_scores), table.clone(), HeadRegistry::new());
     let req = common::validated(&job_req);
     match runtime.answer(&req, None) {
         Response::Error(_) => {}
         other => panic!("expected backend error on temperature mismatch, got {other:?}"),
     }
+
+    // OOD posting vector must trigger noul abstention even when logits clear noul_margin.
+    let ood_scores =
+        vec![SlotScore::from_entry("role_fit", raw_logits.clone(), &entry, true).unwrap()];
+    let runtime =
+        ScriptedLogits::runtime(vec![], Some(ood_scores), table.clone(), HeadRegistry::new());
+    let ans = answer_of(&runtime, &job_req, "role_fit");
+    assert!(ans.noul, "OOD job slot must abstain: {ans:?}");
+    assert_eq!(ans.value, None);
+    assert_eq!(ans.conformal_set, None);
+
+    // Low margin (< noul_margin) must trigger noul abstention.
+    let low_margin_logits = vec![0.1f32, 0.05, 0.0, 0.0, 0.0, 0.0];
+    let low_scores =
+        vec![SlotScore::from_entry("role_fit", low_margin_logits, &entry, false).unwrap()];
+    let runtime = ScriptedLogits::runtime(vec![], Some(low_scores), table, HeadRegistry::new());
+    let ans = answer_of(&runtime, &job_req, "role_fit");
+    assert!(ans.noul, "low margin job slot must abstain: {ans:?}");
+    assert_eq!(ans.value, None);
+    assert_eq!(ans.conformal_set, None);
 }

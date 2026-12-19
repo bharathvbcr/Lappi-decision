@@ -51,34 +51,33 @@ fn the_bootstrap_uniform_is_numpys_default_rng_random() {
 }
 
 #[test]
-fn ece_uses_equal_mass_bins_sorted_with_ties_by_row() {
-    // 30 rows: bin i holds sorted rows 2i and 2i+1.
-    let mut rows: Vec<(f64, usize, bool)> = (0..30)
-        .map(|i| (((i * 7) % 30) as f64 / 30.0, i, i % 3 == 0))
+fn ece_uses_fixed_width_bins_and_requires_min_samples() {
+    // Below ECE_MIN_SAMPLES (100), ECE returns None.
+    let mut small: Vec<(f64, usize, bool)> = (0..99)
+        .map(|i| (((i * 7) % 99) as f64 / 99.0, i, i % 3 == 0))
         .collect();
-    let mut sorted = rows.clone();
-    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-    let mut want = 0.0;
-    for b in sorted.chunks(2) {
-        let conf = (b[0].0 + b[1].0) / 2.0;
-        let acc = b.iter().filter(|r| r.2).count() as f64 / 2.0;
-        want += (2.0 / 30.0) * (acc - conf).abs();
-    }
-    assert!((ece(&mut rows).unwrap() - want).abs() < 1e-15);
-    // Fewer than 15 rows: empty bins are skipped; each of 3 rows is its own bin.
-    let mut three = vec![(0.9, 2, true), (0.6, 0, false), (0.6, 1, true)];
-    let e = ece(&mut three).unwrap();
-    assert!((e - (0.6 + 0.4 + 0.1) / 3.0).abs() < 1e-15, "{e}");
+    assert!(ece(&mut small).is_none());
     assert!(ece(&mut []).is_none());
+
+    // At 150 rows, metrics::ece matches qd_runtime::calibration_fit::ece within tolerance.
+    let mut rows: Vec<(f64, usize, bool)> = (0..150)
+        .map(|i| (((i * 13) % 150) as f64 / 149.0, i, i % 4 != 0))
+        .collect();
+    let conf: Vec<f64> = rows.iter().map(|r| r.0).collect();
+    let ok: Vec<bool> = rows.iter().map(|r| r.2).collect();
+    let (runtime_ece, _) =
+        qd_runtime::calibration_fit::expected_calibration_error(&conf, &ok, metrics::ECE_BINS)
+            .unwrap();
+    let got = ece(&mut rows).unwrap();
+    assert!(
+        (got - runtime_ece).abs() < 1e-12,
+        "got={got}, runtime={runtime_ece}"
+    );
 }
 
 #[test]
-fn seed_ece_breaks_ties_by_row_index_not_by_draw_order() {
-    // 30 rows, every probability 0.5: rows 0..15 right, 15..30 wrong. Sorted by row index, each
-    // 2-row bin but {14, 15} is all right or all wrong, so ECE is 14 bins x (1/15 x 0.5) = 7/15.
-    // A resample that lists rows interleaved must not pair a right row with a wrong one in every
-    // bin (position order would give ECE 0).
-    let rows: Vec<metrics::Row> = (0..30)
+fn seed_ece_is_order_invariant_above_min_samples() {
+    let rows: Vec<metrics::Row> = (0..120)
         .map(|i| metrics::Row {
             row: i,
             slot: "s".into(),
@@ -88,23 +87,28 @@ fn seed_ece_breaks_ties_by_row_index_not_by_draw_order() {
             reference: 0,
         })
         .collect();
-    let seeds: Vec<Vec<metrics::SeedRec>> = (0..30)
+    let seeds: Vec<Vec<metrics::SeedRec>> = (0..120)
         .map(|i| {
             vec![metrics::SeedRec {
                 seed: 0,
-                top1: usize::from(i >= 15),
+                top1: usize::from(i >= 90),
                 p_raw: 0.5,
                 p_cal: 0.5,
             }]
         })
         .collect();
-    let interleaved: Vec<usize> = (0..15).flat_map(|i| [i, i + 15]).collect();
-    let ascending: Vec<usize> = (0..30).collect();
-    for idx in [&interleaved, &ascending] {
-        let m = metrics::seed_metrics(idx, &seeds, &rows, 0, 2, &[], &[]);
-        for e in [m.ece_raw.unwrap(), m.ece_cal.unwrap()] {
-            assert!((e - 7.0 / 15.0).abs() < 1e-12, "{e}");
-        }
+    let interleaved: Vec<usize> = (0..60).flat_map(|i| [i, i + 60]).collect();
+    let ascending: Vec<usize> = (0..120).collect();
+    let m_int = metrics::seed_metrics(&interleaved, &seeds, &rows, 0, 2, &[], &[]);
+    let m_asc = metrics::seed_metrics(&ascending, &seeds, &rows, 0, 2, &[], &[]);
+    // All 120 rows have confidence 0.5 and 90/120 = 0.75 accuracy => |0.75 - 0.5| = 0.25.
+    for e in [
+        m_int.ece_raw.unwrap(),
+        m_int.ece_cal.unwrap(),
+        m_asc.ece_raw.unwrap(),
+        m_asc.ece_cal.unwrap(),
+    ] {
+        assert!((e - 0.25).abs() < 1e-12, "{e}");
     }
 }
 

@@ -1221,10 +1221,15 @@ pub fn freeze(inp: &FreezeInputs<'_>) -> Result<Value, String> {
             temperatures
                 .entry(seed.to_string())
                 .or_insert_with(|| json!({}))[&spec.slot] = t.clone();
-            per_seed.push(
-                json!({"seed": seed, "temperature": t, "val_macro_f1": c.macro_f1,
-                "per_option_f1": c.per_option_f1, "thresholds": c.classes}),
-            );
+            per_seed.push(crate::calib_report::per_seed_val_report_json(
+                seed,
+                t,
+                c.macro_f1,
+                &c.per_option_f1,
+                &c.classes,
+                c.report.as_ref(),
+                &c.dual_thresholds,
+            ));
         }
         report_slots.insert(spec.slot.clone(), json!({"per_seed": per_seed}));
     }

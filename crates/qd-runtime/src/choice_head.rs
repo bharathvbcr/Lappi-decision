@@ -6,7 +6,8 @@
 //! Calibration is [`CalibrationTable::lookup_named_slot`], so two slots with six rows do not
 //! share an entry.
 
-use crate::calibration::CalibrationTable;
+use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate};
+use crate::schema::RESERVED_NOUL_ROWS;
 use crate::slot_contract::{
     FIXTURE_V2_SHA256, SlotContract, contract_by_fixture_sha256, default_v1,
 };
@@ -33,13 +34,49 @@ pub struct ChoiceHead {
     pub prompt_hash: Option<String>,
 }
 
-/// One slot's full-precision raw unscaled logits, and the calibration temperature that downstream
-/// [`crate::calibration::calibrate`] will scale them by.
+/// One slot's full-precision raw unscaled logits, its calibration entry parameters, and the
+/// calibrated decision summary (winner, margin, split-conformal set, OOD status, and abstention
+/// flag) computed through [`crate::calibration::calibrate`] and [`CalibrationTable::feature_ood`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotScore {
     pub slot: String,
     pub logits: Vec<f32>,
     pub temperature: f64,
+    pub conformal_quantile: f64,
+    pub noul_margin: f64,
+    pub top: usize,
+    pub margin: f64,
+    pub conformal_set: Vec<usize>,
+    pub ood: bool,
+    pub abstained: bool,
+}
+
+impl SlotScore {
+    /// Calibrate raw unscaled `logits` against `entry` and construct a [`SlotScore`].
+    pub fn from_entry(
+        slot: impl Into<String>,
+        logits: Vec<f32>,
+        entry: &CalibrationEntry,
+        ood: bool,
+    ) -> Result<Self, String> {
+        let slot = slot.into();
+        let cal = calibrate(&slot, &logits, entry).map_err(|e| e.to_string())?;
+        let noul_row = logits.len().saturating_sub(RESERVED_NOUL_ROWS);
+        let abstained =
+            ood || cal.top == noul_row || cal.set.is_empty() || cal.margin < entry.noul_margin;
+        Ok(Self {
+            slot,
+            logits,
+            temperature: entry.temperature,
+            conformal_quantile: entry.conformal_quantile,
+            noul_margin: entry.noul_margin,
+            top: cal.top,
+            margin: cal.margin,
+            conformal_set: cal.set,
+            ood,
+            abstained,
+        })
+    }
 }
 
 impl ChoiceHead {
@@ -177,6 +214,7 @@ pub fn score_posting_with_contract(
     }
     let slots = contract.slot_names();
     let mut out = Vec::with_capacity(slots.len());
+    let mut cached_ood: Option<bool> = None;
     for slot in slots {
         let head = heads
             .iter()
@@ -187,11 +225,18 @@ pub fn score_posting_with_contract(
             .lookup_named_slot(slot, head.rows)
             .map_err(|e| e.to_string())?;
         let logits = head.logits(vector)?;
-        out.push(SlotScore {
-            slot: slot.to_owned(),
-            logits,
-            temperature: entry.temperature,
-        });
+        let is_ood = match cached_ood {
+            Some(v) => v,
+            None => {
+                let v = match table.feature_ood() {
+                    Some(detector) => detector.is_ood(vector).map_err(|e| e.to_string())?,
+                    None => false,
+                };
+                cached_ood = Some(v);
+                v
+            }
+        };
+        out.push(SlotScore::from_entry(slot, logits, entry, is_ood)?);
     }
     Ok(out)
 }
@@ -396,5 +441,75 @@ mod tests {
             err.contains("domain_fit") && err.contains("v1-4slot"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn score_posting_enforces_noul_margin_conformal_set_and_feature_ood() {
+        use crate::calibration::{FeatureOodDetector, PrecisionMatrix};
+
+        // Construct heads where option 0 wins clearly on vector [1.0, 0.0].
+        let mut heads = four(Some("prompt-a"));
+        for h in &mut heads {
+            h.weight = vec![0.0; h.rows * h.hidden];
+            h.bias = vec![0.0; h.rows];
+            // Row 0 responds strongly to x[0].
+            h.weight[0] = 6.0;
+        }
+
+        // 1. In-distribution, high margin, non-empty conformal set -> answered (not abstained).
+        let ood_detector = FeatureOodDetector::RelativeMahalanobis {
+            dim: 2,
+            mean: vec![1.0, 0.0],
+            precision: PrecisionMatrix::Diagonal {
+                diag: vec![1.0, 1.0],
+            },
+            background_mean: None,
+            background_precision: None,
+            conformal_threshold: 4.0,
+            conformal_alpha: 0.1,
+            calibration_n: 100,
+        };
+        let tbl = table().with_feature_ood(ood_detector);
+        let scores = score_posting(&heads, &[1.0, 0.0], &tbl, Some("prompt-a")).unwrap();
+        for s in &scores {
+            assert!(!s.ood, "{} should be in-distribution", s.slot);
+            assert!(!s.abstained, "{} should not abstain: {s:?}", s.slot);
+            assert_eq!(s.top, 0);
+            assert!(!s.conformal_set.is_empty());
+            assert!(s.margin >= s.noul_margin);
+        }
+
+        // 2. Low margin (margin < noul_margin) triggers abstention.
+        let low_margin_scores =
+            score_posting(&heads, &[0.05, 0.0], &tbl, Some("prompt-a")).unwrap();
+        for s in &low_margin_scores {
+            assert!(!s.ood);
+            assert!(s.margin < s.noul_margin, "{s:?}");
+            assert!(s.abstained, "low margin must abstain for {}", s.slot);
+        }
+
+        // 3. Empty conformal set triggers abstention even when margin >= noul_margin.
+        let strict_conformal = tbl.clone().with_slot(
+            "role_fit",
+            CalibrationEntry {
+                temperature: 1.5,
+                conformal_quantile: 0.9999,
+                noul_margin: 0.01,
+            },
+        );
+        let scores =
+            score_posting(&heads, &[1.0, 0.0], &strict_conformal, Some("prompt-a")).unwrap();
+        let role = &scores[0];
+        assert_eq!(role.slot, "role_fit");
+        assert!(role.conformal_set.is_empty(), "{role:?}");
+        assert!(role.margin >= role.noul_margin, "{role:?}");
+        assert!(role.abstained, "empty conformal set must abstain: {role:?}");
+
+        // 4. OOD posting vector triggers abstention even when logits have huge margin.
+        let ood_scores = score_posting(&heads, &[10.0, 10.0], &tbl, Some("prompt-a")).unwrap();
+        for s in &ood_scores {
+            assert!(s.ood, "far vector must be flagged OOD for {}", s.slot);
+            assert!(s.abstained, "OOD vector must abstain for {}", s.slot);
+        }
     }
 }
