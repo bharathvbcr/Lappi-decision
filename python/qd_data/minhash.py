@@ -55,21 +55,33 @@ import functools
 import hashlib
 import math
 import re
+import struct
+import subprocess
+import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
+
+from .code_screen import prep_binary
 
 __all__ = [
     "DEFAULT_FALSE_NEGATIVE_WEIGHT",
     "DEFAULT_FALSE_POSITIVE_WEIGHT",
     "MERSENNE_PRIME",
+    "SHINGLE_CODE_V1",
+    "SHINGLE_MODES",
+    "SHINGLE_WHITESPACE",
     "BandConfig",
     "MinHasher",
     "ShingleResult",
+    "ShingleUnavailable",
     "candidate_pairs",
     "choose_bands",
     "estimate_jaccard",
     "exact_jaccard",
     "shingle",
+    "shingle_many",
 ]
 
 #: 2**61 - 1. The permutation family is ``(a*h + b) mod p`` over this prime, which is
@@ -83,6 +95,25 @@ MERSENNE_PRIME: Final[int] = (1 << 61) - 1
 DEFAULT_MAX_DOC_BYTES: Final[int] = 262_144
 
 _WS: Final[re.Pattern[str]] = re.compile(r"\s+")
+
+#: Whitespace-normalised token shingles, computed here: v5's and v6's dedupe and split.
+SHINGLE_WHITESPACE: Final[str] = "whitespace"
+#: Code-aware token shingles (PR #35's intent): diff markers and comments stripped, code
+#: operators kept as tokens, short patches as bigrams. Computed only by ``qd-prep shingle``
+#: (``crates/qd-prep/src/shingle.rs``); this module is its fail-closed client.
+SHINGLE_CODE_V1: Final[str] = "code-v1"
+SHINGLE_MODES: Final[tuple[str, ...]] = (SHINGLE_WHITESPACE, SHINGLE_CODE_V1)
+
+_SHINGLE_REQUEST_MAGIC: Final[bytes] = b"QDPSHIN1"
+_SHINGLE_REPLY_MAGIC: Final[bytes] = b"QDPSHOK1"
+_SHINGLE_MODE_CODES: Final[dict[str, int]] = {SHINGLE_CODE_V1: 1}
+#: Request bytes per ``qd-prep shingle`` call, under its 1 GiB bound.
+_SHINGLE_CHUNK_BYTES: Final[int] = 256 << 20
+_SHINGLE_TIMEOUT_S: Final[float] = 600.0
+
+
+class ShingleUnavailable(RuntimeError):
+    """``qd-prep shingle`` could not run or answered malformed: there is no Python fallback."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +133,14 @@ def shingle(
     *,
     k: int,
     max_doc_bytes: int = DEFAULT_MAX_DOC_BYTES,
+    mode: str = SHINGLE_WHITESPACE,
 ) -> ShingleResult:
-    """Whitespace-normalised token ``k``-shingles.
+    """Token ``k``-shingles; ``mode`` names the tokeniser (:data:`SHINGLE_MODES`).
+
+    ``code-v1`` is :func:`shingle_many`'s, one document at a time; what follows is
+    ``whitespace``, the default.
+
+    Whitespace-normalised token ``k``-shingles.
 
     Normalisation collapses every run of whitespace to a single space and nothing
     else. Case is **kept**: the duplicates this is hunting are vendored trees, forks
@@ -115,6 +152,8 @@ def shingle(
     duplicate of every other short row under Jaccard's 0/0 convention, which is the
     quiet hole this avoids.
     """
+    if mode != SHINGLE_WHITESPACE:
+        return shingle_many((text,), k=k, max_doc_bytes=max_doc_bytes, mode=mode)[0]
     if k < 1:
         raise ValueError(f"shingle size must be >= 1, got {k}")
     if max_doc_bytes < 1:
@@ -141,6 +180,112 @@ def shingle(
         truncated=truncated,
         n_tokens=len(tokens),
     )
+
+
+def shingle_many(
+    texts: Sequence[str],
+    *,
+    k: int,
+    max_doc_bytes: int = DEFAULT_MAX_DOC_BYTES,
+    mode: str = SHINGLE_WHITESPACE,
+    binary: Path | None = None,
+) -> list[ShingleResult]:
+    """:func:`shingle` of every text, in order. ``code-v1`` is one ``qd-prep shingle`` call per
+    chunk of documents; a missing binary, a refusal (an unassigned code point, say) or a
+    malformed reply raises :class:`ShingleUnavailable`."""
+    if mode == SHINGLE_WHITESPACE:
+        return [shingle(t, k=k, max_doc_bytes=max_doc_bytes) for t in texts]
+    if mode not in _SHINGLE_MODE_CODES:
+        raise ValueError(f"shingle mode {mode!r}; known: {SHINGLE_MODES}")
+    if k < 1:
+        raise ValueError(f"shingle size must be >= 1, got {k}")
+    if max_doc_bytes < 1:
+        raise ValueError(f"max_doc_bytes must be >= 1, got {max_doc_bytes}")
+    if not texts:
+        return []
+    try:
+        exe = prep_binary(binary)
+    except RuntimeError as exc:
+        raise ShingleUnavailable(str(exc)) from exc
+    out: list[ShingleResult] = []
+    chunk: list[bytes] = []
+    size = 32
+    for text in texts:
+        if not isinstance(text, str):
+            raise TypeError(f"shingle_many takes str, got {type(text).__name__}")
+        raw = text.encode("utf-8")
+        if chunk and size + 4 + len(raw) > _SHINGLE_CHUNK_BYTES:
+            out.extend(_shingle_chunk(exe, chunk, k=k, max_doc_bytes=max_doc_bytes, mode=mode))
+            chunk, size = [], 32
+        chunk.append(raw)
+        size += 4 + len(raw)
+    out.extend(_shingle_chunk(exe, chunk, k=k, max_doc_bytes=max_doc_bytes, mode=mode))
+    return out
+
+
+def _shingle_chunk(
+    exe: Path, docs: list[bytes], *, k: int, max_doc_bytes: int, mode: str
+) -> list[ShingleResult]:
+    request = b"".join([
+        _SHINGLE_REQUEST_MAGIC,
+        struct.pack("<IIQQ", _SHINGLE_MODE_CODES[mode], k, max_doc_bytes, len(docs)),
+        struct.pack(f"<{len(docs)}I", *map(len, docs)),
+        *docs,
+    ])
+    with tempfile.TemporaryDirectory(prefix="qd-prep-shingle-") as tmp:
+        src, dst = Path(tmp) / "request.bin", Path(tmp) / "reply.bin"
+        src.write_bytes(request)
+        try:
+            done = subprocess.run(
+                [str(exe), "shingle", "--input", str(src), "--output", str(dst)],
+                capture_output=True, text=True, timeout=_SHINGLE_TIMEOUT_S, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ShingleUnavailable(f"{exe} shingle could not run: {exc}") from exc
+        if done.returncode != 0:
+            raise ShingleUnavailable(
+                f"{exe} shingle exited {done.returncode}: {done.stderr.strip()[-1000:]}"
+            )
+        if not dst.is_file():
+            raise ShingleUnavailable(f"{exe} shingle exited 0 without writing {dst}")
+        reply = dst.read_bytes()
+    return _decode_shingle_reply(reply, len(docs), exe)
+
+
+def _decode_shingle_reply(reply: bytes, n_docs: int, exe: Path) -> list[ShingleResult]:
+    def bad(why: str) -> ShingleUnavailable:
+        return ShingleUnavailable(f"{exe} shingle reply: {why}")
+
+    if len(reply) < 16 or reply[:8] != _SHINGLE_REPLY_MAGIC:
+        raise bad(f"does not start with {_SHINGLE_REPLY_MAGIC!r}")
+    (n,) = struct.unpack_from("<Q", reply, 8)
+    if n != n_docs:
+        raise bad(f"{n} documents for {n_docs} sent")
+    at = 16
+    out: list[ShingleResult] = []
+    for i in range(n):
+        if at + 13 > len(reply):
+            raise bad(f"truncated at document {i}")
+        flag, n_tokens, n_sh = struct.unpack_from("<BQI", reply, at)
+        at += 13
+        if flag not in (0, 1):
+            raise bad(f"document {i} truncated flag is {flag}")
+        if at + 4 * n_sh > len(reply):
+            raise bad(f"truncated in document {i}'s shingle lengths")
+        lengths = struct.unpack_from(f"<{n_sh}I", reply, at)
+        at += 4 * n_sh
+        shingles: list[bytes] = []
+        for length in lengths:
+            if at + length > len(reply):
+                raise bad(f"truncated in document {i}'s shingles")
+            shingles.append(reply[at : at + length])
+            at += length
+        out.append(ShingleResult(
+            shingles=frozenset(shingles), truncated=bool(flag), n_tokens=n_tokens
+        ))
+    if at != len(reply):
+        raise bad(f"{len(reply) - at} trailing byte(s)")
+    return out
 
 
 class MinHasher:

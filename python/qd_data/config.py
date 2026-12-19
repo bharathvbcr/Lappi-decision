@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Final
 
 from .licences import DEFAULT_LICENCE_CONFIG, AdapterVisibility, LicenceConfig
+from .minhash import SHINGLE_MODES, SHINGLE_WHITESPACE
 from .sources import (
     AUDIT_PROFILE,
     AUDIT_TASK_FAMILIES,
@@ -126,6 +127,12 @@ class DataConfig:
 
     dedupe_threshold: float = 0.8
     shingle_size: int = 5
+    #: The near-duplicate tokeniser (``qd_data.minhash.SHINGLE_MODES``) dedupe and split shingle
+    #: with. ``whitespace`` under both v5's and v6's rules; ``code-v1`` (diff markers and
+    #: comments stripped, ``qd-prep shingle``) is opt-in until a build turns it on. In
+    #: :meth:`fingerprint` only when it is not ``whitespace``, so every config before it
+    #: fingerprints as it did.
+    shingle_mode: str = SHINGLE_WHITESPACE
     num_perm: int = 128
 
     #: Repo-level split fractions. They are stated separately and must sum to 1.0:
@@ -243,6 +250,8 @@ class DataConfig:
             raise ValueError(f"dedupe_threshold must be in (0, 1], got {self.dedupe_threshold}")
         if self.shingle_size < 1:
             raise ValueError(f"shingle_size must be >= 1, got {self.shingle_size}")
+        if self.shingle_mode not in SHINGLE_MODES:
+            raise ValueError(f"shingle_mode is {self.shingle_mode!r}; known: {SHINGLE_MODES}")
         if self.num_perm < 16 or self.num_perm % 2:
             raise ValueError(f"num_perm must be an even int >= 16, got {self.num_perm}")
         if not 0.0 < self.train_fraction < 1.0:
@@ -341,6 +350,8 @@ class DataConfig:
             body["dedupe_keep_rule"] = self.dedupe_keep_rule
         if self.dedupe_within_repo:
             body["dedupe_within_repo"] = True
+        if self.shingle_mode != SHINGLE_WHITESPACE:
+            body["shingle_mode"] = self.shingle_mode
         if self.lsh_min_agreement_permille:
             body["lsh_min_agreement_permille"] = self.lsh_min_agreement_permille
         if self.benchmark_eval_splits_are_targets:

@@ -35,6 +35,8 @@
 //!   `qd_prep::spancheck`) -> `QDPSCOK1`, each span sequence's line-start candidates, gold
 //!   positions or the refusal, as `qd_train.shards._span_token_positions` finds them before it
 //!   decodes.
+//! - `qd-prep shingle --input IN --output OUT`: a `QDPSHIN1` request (see `qd_prep::shingle`) ->
+//!   `QDPSHOK1`, code-aware token shingles for `qd_data.minhash.shingle(..., mode="code-v1")`.
 //! - `qd-prep screen --input IN --output OUT`: a `QDPSRN01` request (see `qd_prep::code_screen`)
 //!   -> `QDPSOK01`, deterministic per-record secret and PII refusal verdicts for Python pipelines.
 //! - `qd-prep synth --config C [--target NAME=FILE ...] --out-dir DIR`: decision rows
@@ -97,7 +99,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use qd_prep::{code_screen, containment, decisions, dedupe, linwire, lsh, spancheck, wire};
+use qd_prep::{
+    code_screen, containment, decisions, dedupe, linwire, lsh, shingle, spancheck, wire,
+};
 use qd_prep::{natural_bugs, own_repos, own_swift};
 
 /// Threads are bounded whatever the host reports.
@@ -165,6 +169,9 @@ enum Command {
     /// Batched reject-on-match secret and PII screening (`QDPSRN01` -> `QDPSOK01`), the single
     /// Rust screening boundary for Python ingestion and shard pipelines (`qd_prep::code_screen`).
     Screen(Io),
+    /// Code-aware token shingles (`QDPSHIN1` -> `QDPSHOK1`), the `code-v1` mode of
+    /// qd_data.minhash.shingle (`qd_prep::shingle`).
+    Shingle(Io),
     /// Decision rows synthesised by rule for callers with no usable real data (the email
     /// sorter, Jarvis, tool selection), split by template, leak-checked and decontaminated
     /// (`qd_prep::synth`).
@@ -944,6 +951,7 @@ fn main() -> ExitCode {
         Command::NaturalBugs(io) => run_natural_bugs(io),
         Command::Spancheck(io) => run(io, spancheck::MAX_INPUT_BYTES, spancheck::run_spancheck),
         Command::Screen(io) => run(io, code_screen::MAX_INPUT_BYTES, code_screen::run_screen),
+        Command::Shingle(io) => run(io, shingle::MAX_INPUT_BYTES, shingle::run_shingle),
         Command::Synth(io) => run_synth(io),
         Command::Convert(io) => run_convert(io),
         Command::Allocate(io) => run_allocate(io),

@@ -81,12 +81,13 @@ from .config import (
     DataConfig,
 )
 from .minhash import (
+    SHINGLE_WHITESPACE,
     BandConfig,
     MinHasher,
     candidate_pairs,
     choose_bands,
     exact_jaccard,
-    shingle,
+    shingle_many,
 )
 from .rows import DataRow
 from .schema import canonical_json
@@ -286,6 +287,8 @@ class DedupeReport:
     n_conflicting_gold_dropped_rows: int = 0
     #: ``config.dedupe_within_repo``. Reported only when enabled, so v5 manifests stay unchanged.
     dedupe_within_repo: bool = False
+    #: ``config.shingle_mode``. Reported only when it is not ``whitespace``, as above.
+    shingle_mode: str = SHINGLE_WHITESPACE
 
     @property
     def n_exact_content_rows(self) -> int:
@@ -322,6 +325,8 @@ class DedupeReport:
             body["dedupe_keep_rule"] = self.keep_rule
         if self.dedupe_within_repo:
             body["dedupe_within_repo"] = True
+        if self.shingle_mode != SHINGLE_WHITESPACE:
+            body["shingle_mode"] = self.shingle_mode
         if self.band_config.min_agreement_permille:
             body["lsh_min_agreement_permille"] = self.band_config.min_agreement_permille
         if self.exact_content_rows_by_family:
@@ -544,6 +549,7 @@ def dedupe(
             max_candidate_pairs=bound,
             keep_rule=config.dedupe_keep_rule,
             dedupe_within_repo=config.dedupe_within_repo,
+            shingle_mode=config.shingle_mode,
         )
 
     policies = {r.row_id: near_duplicate_policy(r) for r in rows}
@@ -573,8 +579,11 @@ def dedupe(
     shingled: dict[str, frozenset[bytes]] = {}
     signatures: dict[str, tuple[int, ...]] = {}
     n_truncated = 0
-    for key, unit in sorted(searched.items()):
-        sh = shingle(unit.text, k=config.shingle_size)
+    ordered = sorted(searched.items())
+    shingled_all = shingle_many(
+        [unit.text for _, unit in ordered], k=config.shingle_size, mode=config.shingle_mode
+    )
+    for (key, _unit), sh in zip(ordered, shingled_all, strict=True):
         if not sh.shingles:
             # DataRow.__post_init__ refuses empty dedupe_text, so this is unreachable
             # for a validly constructed row. Refuse loudly rather than skip silently.
@@ -746,6 +755,7 @@ def dedupe(
         n_conflicting_gold_dropped_units=len(conflicting_units),
         n_conflicting_gold_dropped_rows=len(conflicting_rows),
         dedupe_within_repo=config.dedupe_within_repo,
+        shingle_mode=config.shingle_mode,
     )
 
 
@@ -829,3 +839,5 @@ def _exact_content_clusters(
         conflicting_units,
         conflicting_rows,
     )
+
+

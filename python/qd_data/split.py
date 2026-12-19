@@ -62,7 +62,7 @@ from .dedupe import (
     near_duplicate_policy,
     text_digest,
 )
-from .minhash import MinHasher, candidate_pairs, exact_jaccard, shingle
+from .minhash import MinHasher, candidate_pairs, exact_jaccard, shingle_many
 from .rows import DataRow
 from .sources import PINNED_SPLIT_KEY
 
@@ -833,7 +833,11 @@ def _crossing_near_duplicates(
     ``only_pairs_touching`` restricts the crossing pairs to those with an end in that set of
     unit ids (the file-level check asks only about pairs with a composed side)."""
     hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
-    sh = {uid: shingle(text, k=config.shingle_size).shingles for uid, text in texts.items()}
+    uids = list(texts)
+    shingled = shingle_many(
+        [texts[u] for u in uids], k=config.shingle_size, mode=config.shingle_mode
+    )
+    sh = {uid: s.shingles for uid, s in zip(uids, shingled, strict=True)}
     sigs = {uid: hasher.signature(s) for uid, s in sh.items()}
     cands, truncated = candidate_pairs(
         sigs, config=band_config_for(config), max_pairs=max_candidate_pairs
@@ -1030,3 +1034,4 @@ def _cross_split_near_duplicates(
         + lsh_prefilter_note(band_config)
         + scope_note,
     )
+

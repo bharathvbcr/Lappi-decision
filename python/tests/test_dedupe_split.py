@@ -710,3 +710,27 @@ def test_exact_content_conflicting_gold_drops_all_members() -> None:
     assert report.n_conflicting_gold_dropped_units == 4
     assert report.n_conflicting_gold_dropped_rows == 4
 
+
+def test_code_v1_shingles_see_through_diff_markers_that_whitespace_shingles_miss() -> None:
+    """PR #35's intent, through qd-prep: the same function as plain source in one repo and as an
+    all-added diff hunk in another is one near-duplicate under ``shingle_mode="code-v1"``; the
+    default whitespace shingles read ``+def`` and ``def`` as different tokens and miss it."""
+    body = code_body("cv1", lines=30)
+    hunk = "\n".join("+" + line for line in body.split("\n"))
+    rows = [_row("plain", repo="org/one", text=body), _row("hunk", repo="org/two", text=hunk)]
+    whitespace = dedupe(rows, config=_v6())
+    assert whitespace.n_cross_repo_pairs == 0 and len(whitespace.kept) == 2
+    assert "shingle_mode" not in whitespace.to_json()
+    code = dedupe(rows, config=dataclasses.replace(_v6(), shingle_mode="code-v1"))
+    assert code.n_cross_repo_pairs == 1 and len(code.kept) == 1
+    assert code.to_json()["shingle_mode"] == "code-v1"
+
+
+def test_shingle_mode_reaches_the_fingerprint_only_when_it_is_not_whitespace() -> None:
+    assert "shingle_mode" not in _v6().fingerprint()
+    assert "shingle_mode" not in DataConfig.legacy_v5().fingerprint()
+    assert dataclasses.replace(_v6(), shingle_mode="code-v1").fingerprint()["shingle_mode"] == (
+        "code-v1"
+    )
+    with pytest.raises(ValueError, match="shingle_mode"):
+        dataclasses.replace(_v6(), shingle_mode="tokens")
