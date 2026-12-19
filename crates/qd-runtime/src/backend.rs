@@ -270,6 +270,15 @@ pub trait DecisionBackend: Send + Sync {
     /// real token of the prefill. The four job-choice heads read that same vector.
     fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError>;
 
+    /// Optional post-final-norm hidden vector for `feature_ood` scoring on the registered route.
+    ///
+    /// Defaults to `Ok(None)` so backends that do not expose a hidden row fail closed whenever
+    /// `feature_ood` is configured in the calibration table.
+    fn final_hidden_row(&self, snapshot: &StateSnapshot) -> Result<Option<Vec<f32>>, BackendError> {
+        let _ = snapshot;
+        Ok(None)
+    }
+
     /// Score the four job-choice heads on the posting vector this prefill kept.
     ///
     /// The default refuses. A backend that has not loaded the heads leaves letter decode as it

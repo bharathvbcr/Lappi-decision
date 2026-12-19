@@ -1098,16 +1098,14 @@ pub fn calibrate_coral(
         .fold(0.0f64, f64::max);
     let margin = probs[top] - second;
 
-    let mut set: Vec<usize> = probs
+    // No row clearing the quantile is an empty set, which the answer procedure abstains on.
+    // Forcing `top` in here would make that abstention unreachable.
+    let set: Vec<usize> = probs
         .iter()
         .enumerate()
         .filter(|(_, p)| **p >= entry.conformal_quantile)
         .map(|(i, _)| i)
         .collect();
-    if !set.contains(&top) {
-        set.push(top);
-        set.sort_unstable();
-    }
 
     let (band, should_abstain) = evaluate_decision_band(&probs, top, margin, entry);
 
@@ -1221,6 +1219,26 @@ mod tests {
                 "accepted bad noul_margin {bad_margin}"
             );
         }
+    }
+
+    #[test]
+    fn calibrate_coral_emits_empty_set_when_no_row_clears_quantile() {
+        let e = CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.95,
+            noul_margin: 0.05,
+            ..Default::default()
+        };
+        // Predicts bin 2 (index 1) with high margin (> 0.05) but top prob < 0.95.
+        let cal = calibrate_coral("severity", &[4.0, 1.5, -1.0, -4.0, -4.0], &e).unwrap();
+        assert_ne!(cal.top, 4);
+        assert!(cal.probs[cal.top] < e.conformal_quantile);
+        assert!(cal.margin >= e.noul_margin);
+        assert!(
+            cal.set.is_empty(),
+            "calibrate_coral must not force top into conformal set when no row clears quantile: {:?}",
+            cal.set
+        );
     }
 
     #[test]
