@@ -363,7 +363,7 @@ def test_read_exclusions_verifies_normalization_version_and_required_benchmark_t
 
     # When all required benchmark targets are recorded as enforced with 0 remaining hits, accepted.
     req = list(required_benchmark_target_names())
-    assert "target:humaneval-test" in req and "target:cvebench-test" in req
+    assert "target:humaneval" in req and "target:cve-bench" in req and "target:swe-bench" in req
 
     def _add_all_targets(a: dict) -> None:
         a["corpus"] = v6_corpus

@@ -431,9 +431,13 @@ pub fn norm_word_ngrams(text: &str, n: usize, hasher: &Keyed) -> Result<Vec<u64>
     word_ngrams(&normalized, n, hasher)
 }
 
-/// Whether a source row's family is code, the only rows the lexical-normalized tier scans.
+/// Whether a source row's family is code-bearing (`code.*`, `pr.*`, `swe.*`, or `security.*`),
+/// the rows the lexical-normalized tier scans.
 fn is_code_family(family: &str) -> bool {
     family.starts_with("code.")
+        || family.starts_with("pr.")
+        || family.starts_with("swe.")
+        || family.starts_with("security.")
 }
 
 /// `target_digest`: sha256 over `key \x1f text \x1e` for every row in key order.
@@ -871,12 +875,13 @@ impl Request<'_> {
                                 }
                             }
                         }
-                        // 2. Pure-Rust lexical-normalized word n-gram containment, for code rows
-                        // only (family `code.*`). Prose has no comments or literals to normalize,
-                        // and `#`, `//` and quotes in it are not comment or string syntax:
-                        // normalizing templated prose (synthetic emails) collapsed distinct rows
-                        // onto held-out targets and excluded every candidate. Prose is still
-                        // scanned by the raw tier above, exactly as before this tier existed.
+                        // 2. Pure-Rust lexical-normalized word n-gram containment, for code-bearing
+                        // rows (`code.*`, `pr.*`, `swe.*`, and `security.*`). Prose has no
+                        // comments or literals to normalize, and `#`, `//` and quotes in it are
+                        // not comment or string syntax: normalizing templated prose (synthetic
+                        // emails) collapsed distinct rows onto held-out targets and excluded every
+                        // candidate. Prose is still scanned by the raw tier above, exactly as
+                        // before this tier existed.
                         if !ng.is_empty() && is_code_family(rows[r].family) {
                             let nindex = &norm_indexes[&scan.target];
                             norm_counts.clear();
@@ -1736,6 +1741,61 @@ def has_close_elements(numbers: List[float], threshold: float) -> bool:
         assert!(att.contains("\"version\": \"lex-norm-v1\""), "{att}");
         assert!(att.contains("\"target:humaneval-test\""), "{att}");
         assert!(att.contains("\"clean\": true"), "{att}");
+    }
+
+    #[test]
+    fn lex_norm_covers_pr_swe_and_security_families_and_skips_prose() {
+        assert!(is_code_family("code.defect_class"));
+        assert!(is_code_family("pr.review"));
+        assert!(is_code_family("swe.patch"));
+        assert!(is_code_family("security.vuln"));
+        assert!(!is_code_family("intent.domain"));
+        assert!(!is_code_family("email.reply"));
+
+        let target_code = r#"
+def verify_token(secret, payload):
+    # original hmac check
+    if not secret or not payload:
+        return "missing_input"
+    expected = compute_mac(secret, payload, 32)
+    return expected == payload
+"#;
+        let modified_code = r#"
+def verify_token(secret, payload):
+    # rewritten comment one
+    if not secret or not payload:
+        # rewritten comment two
+        return "different_error_message_here"
+    # rewritten comment three
+    expected = compute_mac(secret, payload, 9999)
+    # rewritten comment four
+    return expected == payload
+"#;
+        let unrelated = "def parse_csv(raw):\n    return [c.strip() for c in raw.split(',')]\n";
+        let rows = [
+            (0, "s-pr", "sid-pr", "pr.review", modified_code),
+            (0, "s-swe", "sid-swe", "swe.patch", modified_code),
+            (0, "s-sec", "sid-sec", "security.vuln", modified_code),
+            (0, "s-prose", "sid-prose", "intent.domain", modified_code),
+            (0, "s-clean", "sid-clean", "pr.review", unrelated),
+            (1, "t-0", "tid-0", "target:cyberseceval", target_code),
+        ];
+        let buf = request(
+            &["train", "target:cyberseceval"],
+            &[(0, 1, true)],
+            &[("identity_disjoint", 2), ("near_duplicate_disjoint", 2)],
+            &rows,
+        );
+        let w = run(&buf, 2).expect("runs");
+        let excluded: std::collections::BTreeSet<&str> = std::str::from_utf8(&w.exclusions)
+            .expect("utf8")
+            .lines()
+            .collect();
+        assert!(excluded.contains("sid-pr"), "{excluded:?}");
+        assert!(excluded.contains("sid-swe"), "{excluded:?}");
+        assert!(excluded.contains("sid-sec"), "{excluded:?}");
+        assert!(!excluded.contains("sid-prose"), "{excluded:?}");
+        assert!(!excluded.contains("sid-clean"), "{excluded:?}");
     }
 
     #[test]

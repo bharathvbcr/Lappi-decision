@@ -216,7 +216,7 @@ def test_read_exclusions_requires_valid_ast_normalization_metadata(tmp_path: Pat
     # Missing an enforced benchmark suite
     def missing_bench(att: dict[str, Any]) -> None:
         att["ast_normalization"]["enforced_benchmarks"] = [
-            b for b in REQUIRED_ENFORCED_BENCHMARKS if b != "cvebench-test"
+            b for b in REQUIRED_ENFORCED_BENCHMARKS if b != "cve-bench"
         ]
 
     with pytest.raises(ExclusionRefusal, match="missing required benchmark"):
@@ -228,13 +228,18 @@ def test_read_exclusions_requires_valid_ast_normalization_metadata(tmp_path: Pat
 
 def test_all_seven_code_and_security_suites_registered_and_sha_checked(tmp_path: Path) -> None:
     expected_code_sec = {
+        "princeton-nlp/SWE-bench": "swe-bench",
+        "princeton-nlp/SWE-bench_Lite": "swe-bench-lite",
+        "czlll/Loc-Bench_V1": "loc-bench-v1",
         "openai/openai_humaneval": "humaneval",
         "google-research-datasets/mbpp": "mbpp",
         "bigcode/bigcodebench": "bigcodebench",
         "livecodebench/code_generation_lite": "livecodebench",
-        "meta-llama/CyberSecEval": "cyberseceval",
+        "meta-llama/PurpleLlama-CyberSecEval": "cyberseceval",
         "Virtue-AI-HUB/SecCodePLT": "seccodeplt",
-        "uiuc-kang-lab/cve-bench": "cvebench",
+        "uiuc-kang-lab/cve-bench": "cve-bench",
+        "microsoft/CodeReviewer": "codereviewer",
+        "zenodo/TSSB-3M": "tssb-3m",
     }
     for dataset, prefix in expected_code_sec.items():
         assert dataset in CODE_SEC_BENCHMARK_TARGET_SPLITS
@@ -269,10 +274,11 @@ def test_all_seven_code_and_security_suites_registered_and_sha_checked(tmp_path:
     cve_path: Path | None = None
     for dataset, splits in CODE_SEC_BENCHMARK_TARGET_SPLITS.items():
         for split_name in sorted(splits):
+            fn_slug = BENCHMARK_TARGET_PREFIX[dataset].replace("-", "_")
             p = add_suite(dataset, split_name, [
                 {
                     "task_id": f"{dataset}:0",
-                    "prompt": f"def solve_{BENCHMARK_TARGET_PREFIX[dataset]}(x):\n    return x\n",
+                    "prompt": f"def solve_{fn_slug}(x):\n    return x\n",
                 },
             ])
             if dataset == "uiuc-kang-lab/cve-bench":
@@ -282,9 +288,9 @@ def test_all_seven_code_and_security_suites_registered_and_sha_checked(tmp_path:
     record.write_text(json.dumps(entries), encoding="utf-8")
 
     targets = {t.name: t for t in benchmark_target_sets(record)}
-    for prefix in expected_code_sec.values():
-        assert f"{prefix}-test" in targets
-        assert len(targets[f"{prefix}-test"].rows) == 1
+    for name in expected_code_sec.values():
+        assert name in targets
+        assert len(targets[name].rows) >= 1
 
     # Tampering with a code/security suite cache is refused via SHA-256 check.
     assert cve_path is not None

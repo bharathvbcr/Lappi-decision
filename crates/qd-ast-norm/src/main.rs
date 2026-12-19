@@ -7,7 +7,8 @@ use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
 use qd_ast_norm::{
-    NORMALIZATION_PIPELINE_MODE, containment, grammar_versions, normalize_with_hint,
+    COVERED_CODE_FAMILIES, NORMALIZATION_PIPELINE_MODE, containment, grammar_versions,
+    is_ast_normalized_family, normalize_with_hint,
 };
 use serde::{Deserialize, Serialize};
 
@@ -51,6 +52,8 @@ struct InputRow {
     text: String,
     #[serde(default)]
     lang: Option<String>,
+    #[serde(default)]
+    family: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -92,6 +95,7 @@ fn run(args: Args) -> Result<(), String> {
                 "mode": NORMALIZATION_PIPELINE_MODE,
                 "grammar_versions": grammar_versions(),
                 "languages": ["rust", "go", "python", "typescript", "swift"],
+                "covered_families": COVERED_CODE_FAMILIES,
             });
             println!("{doc}");
             Ok(())
@@ -106,14 +110,27 @@ fn run(args: Args) -> Result<(), String> {
                     }
                     let row: InputRow =
                         serde_json::from_str(line).map_err(|e| format!("invalid JSON: {e}"))?;
-                    let hint = row.lang.as_deref().or(lang.as_deref());
-                    let norm = normalize_with_hint(&row.text, hint);
-                    let rec = OutputRow {
-                        id: row.id,
-                        text: norm.canonical_text,
-                        mode: norm.mode.as_str().to_string(),
-                        language: norm.language.map(|l| l.as_str().to_string()),
-                        token_count: norm.tokens.len(),
+                    let rec = if let Some(fam) = row.family.as_deref()
+                        && !is_ast_normalized_family(fam)
+                    {
+                        let token_count = row.text.split_whitespace().count();
+                        OutputRow {
+                            id: row.id,
+                            text: row.text,
+                            mode: "passthrough".to_string(),
+                            language: None,
+                            token_count,
+                        }
+                    } else {
+                        let hint = row.lang.as_deref().or(lang.as_deref());
+                        let norm = normalize_with_hint(&row.text, hint);
+                        OutputRow {
+                            id: row.id,
+                            text: norm.canonical_text,
+                            mode: norm.mode.as_str().to_string(),
+                            language: norm.language.map(|l| l.as_str().to_string()),
+                            token_count: norm.tokens.len(),
+                        }
                     };
                     serde_json::to_writer(&mut *out, &rec).map_err(|e| e.to_string())?;
                     out.write_all(b"\n").map_err(|e| e.to_string())?;

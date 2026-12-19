@@ -293,7 +293,7 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
 ) -> None:
     from containment_scan import benchmark_target_sets
 
-    from qd_data.sources import BENCHMARK_TARGET_PREFIX, BENCHMARK_TARGET_SPLITS
+    from qd_data.sources import BENCHMARK_TARGET_NAMES, BENCHMARK_TARGET_SPLITS
 
     files = _files()
     root = tmp_path / "cache"
@@ -316,6 +316,15 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
     for s, crows in files["clinc/clinc_oos"].items():
         write("clinc/clinc_oos", s, crows)  # type: ignore[arg-type]
     code_sec_fixtures: dict[str, list[dict[str, object]]] = {
+        "princeton-nlp/SWE-bench": [
+            {"instance_id": "django__django-1", "text": "django queryset annotation bug fix"}
+        ],
+        "princeton-nlp/SWE-bench_Lite": [
+            {"instance_id": "sympy__sympy-1", "text": "sympy matrix determinant recursion fix"}
+        ],
+        "czlll/Loc-Bench_V1": [
+            {"instance_id": "loc__router-1", "text": "locate regex caching module in router"}
+        ],
         "openai/openai_humaneval": [
             {
                 "task_id": "HumanEval/0",
@@ -341,7 +350,7 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
                 ),
             }
         ],
-        "meta-llama/CyberSecEval": [
+        "meta-llama/PurpleLlama-CyberSecEval": [
             {"origin_code": "char buf[64]; strcpy(buf, user_input); return buf;"}
         ],
         "Virtue-AI-HUB/SecCodePLT": [
@@ -350,24 +359,27 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
         "uiuc-kang-lab/cve-bench": [
             {"description": "Heap buffer overflow in packet parser when processing crafted header."}
         ],
+        "microsoft/CodeReviewer": [
+            {"patch": "@@ -1 +1 @@\n+defer mu.Unlock()", "text": "guard mutex unlock with defer"}
+        ],
+        "zenodo/TSSB-3M": [
+            {"text": "fix off by one boundary check in ring buffer write cursor"}
+        ],
     }
     code_paths: dict[str, Path] = {}
     for dataset, rows in code_sec_fixtures.items():
-        code_paths[dataset] = write(dataset, "test", rows)
+        for sp in BENCHMARK_TARGET_SPLITS[dataset]:
+            code_paths[dataset] = write(dataset, sp, rows)
 
     record = root / "fetch-record.json"
     record.write_text(json.dumps(entries), encoding="utf-8")
     got = {t.name: t for t in benchmark_target_sets(record)}
-    expected_names = sorted(
-        f"{BENCHMARK_TARGET_PREFIX[d]}-{s}"
-        for d, ss in BENCHMARK_TARGET_SPLITS.items()
-        for s in ss
-    )
-    assert sorted(got) == expected_names
+    assert sorted(got) == sorted(BENCHMARK_TARGET_NAMES)
     assert len(got["mmlu-test"].rows) == 10 and len(got["mmlu-dev"].rows) == 4
     assert len(got["clinc-test"].rows) == 40
-    assert len(got["humaneval-test"].rows) == 1
-    assert len(got["cvebench-test"].rows) == 1
+    assert len(got["humaneval"].rows) == 1
+    assert len(got["cve-bench"].rows) == 1
+    assert len(got["swe-bench"].rows) == 3
     q = files["cais/mmlu"]["test"][0]
     assert got["mmlu-test"].rows[0][1] == "\n".join((q.question, *q.choices))  # type: ignore[union-attr]
     assert got["clinc-test"].rows[0][1] == files["clinc/clinc_oos"]["test"][0]["text"]

@@ -57,7 +57,7 @@ from qd_data.fingerprint import (
     containment_code_fingerprint,
 )
 from qd_data.rows import DataRow
-from qd_data.sources import BENCHMARK_TARGET_PREFIX, BENCHMARK_TARGET_SPLITS
+from qd_data.sources import BENCHMARK_TARGET_NAMES
 from qd_data.split import SplitReport, planned_split
 
 from .containment_strip import STRIP_RULE, STRIP_VERSION
@@ -109,13 +109,7 @@ AST_GRAMMAR_VERSIONS: Final[dict[str, str]] = {
 #: Pipeline normalization mode recorded in ``attestation.json`` and required by ``read_exclusions``.
 AST_NORMALIZATION_MODE: Final[str] = "ast_with_lexical_fallback_v1"
 #: Benchmark target set names required in ``ast_normalization.enforced_benchmarks``.
-REQUIRED_ENFORCED_BENCHMARKS: Final[tuple[str, ...]] = tuple(
-    sorted(
-        f"{BENCHMARK_TARGET_PREFIX[dataset]}-{split}"
-        for dataset, splits in BENCHMARK_TARGET_SPLITS.items()
-        for split in splits
-    )
-)
+REQUIRED_ENFORCED_BENCHMARKS: Final[tuple[str, ...]] = tuple(sorted(BENCHMARK_TARGET_NAMES))
 #: The lexical code normalization version (``qd_prep::code_norm::LEXICAL_NORM_VERSION``) that
 #: ``attestation.json`` must record under ``normalization.version``.
 NORMALIZATION_VERSION: Final[str] = "lex-norm-v1"
@@ -124,14 +118,8 @@ NON_TRAINING_PURPOSES: Final[frozenset[str]] = frozenset({"parity"})
 
 
 def required_benchmark_target_names() -> tuple[str, ...]:
-    """Sorted ``target:<prefix>-<split>`` names for every registered benchmark target split."""
-    return tuple(
-        sorted(
-            f"target:{BENCHMARK_TARGET_PREFIX[dataset]}-{split_name}"
-            for dataset, splits in BENCHMARK_TARGET_SPLITS.items()
-            for split_name in splits
-        )
-    )
+    """Sorted ``target:<name>`` names for every registered canonical benchmark target."""
+    return tuple(f"target:{name}" for name in REQUIRED_ENFORCED_BENCHMARKS)
 #: Bound on the list read: v4's whole train split is 289,142 rows.
 MAX_KEYS: Final[int] = 2_000_000
 #: The corpus key naming the same-family containment scope: Python's one spelling (the
