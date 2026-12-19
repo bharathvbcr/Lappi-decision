@@ -53,6 +53,9 @@ path = "src/bin/qd_caller_records.rs"
 # Adding one would be a new dependency for capability std already has.
 [dependencies]
 base64.workspace = true
+# Host-neutral deterministic calibration engine from sibling ojas checkout (no Metal/tessl).
+ojas-calibrate = { path = "../../../ojas/ojas-calibrate" }
+ojas-core = { path = "../../../ojas/ojas-core" }
 # The admission check's language facts: the path map and the languages the pool held. A
 # workspace crate whose only dependency is serde, so no grammar is linked into the runtime.
 qd-lang = { path = "../qd-lang" }

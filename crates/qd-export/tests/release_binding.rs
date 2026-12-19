@@ -209,9 +209,12 @@ fn a_same_shaped_config_from_another_revision_is_refused_at_load() {
 
     // The hole this closes: the serving loader alone reads the swapped config without complaint,
     // because every shape it checks is unchanged.
-    let loaded = qd_metal::config::ModelConfig::load(&fx.out)
-        .expect("qd-metal's own config check accepts a same-shaped config");
-    assert_eq!(loaded.rope_theta, 1_000_000.0);
+    #[cfg(target_os = "macos")]
+    {
+        let loaded = qd_metal::config::ModelConfig::load(&fx.out)
+            .expect("qd-metal's own config check accepts a same-shaped config");
+        assert_eq!(loaded.rope_theta, 1_000_000.0);
+    }
 
     let err = Release::open(&fx.out).expect_err("a config the tower was not exported with");
     assert_eq!(err.kind, ReleaseRefusalKind::ConfigMismatch, "{err}");

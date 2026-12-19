@@ -2,6 +2,8 @@
 //! (AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md). Written only for a set
 //! with at least one death row and no logits row, once per set, after the frozen row.
 
+#![cfg(target_os = "macos")]
+
 use std::path::{Path, PathBuf};
 
 use qd_heads::heldout::{LedgerLine, ledger_lines};

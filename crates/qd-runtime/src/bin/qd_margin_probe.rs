@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 
 use clap::Parser;
 use qd_runtime::calibration::{CalibrationEntry, calibrate};
+use qd_runtime::calibration_fit;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -125,34 +126,14 @@ fn in_half_a(key: &str, row_id: &str) -> bool {
     h.finalize()[0] % 2 == 0
 }
 
-/// `fit_noul_margin`, exactly: sweep the distinct observed margins ascending and return the
-/// first whose retained set (`margin >= thr`) reaches `target`; if none does, the largest
-/// observed margin. Pinned to the Python reference by `test_margin_probe_parity.py`.
+/// `fit_noul_margin` over the probe's items: the runtime's own
+/// [`qd_runtime::calibration_fit::fit_noul_margin`] (the Wilson-bound sweep, abstain-all sentinel
+/// [`calibration_fit::ABSTAIN_ALL_NOUL_MARGIN`] when no threshold satisfies it), never a second copy. Pinned to the
+/// Python reference by `test_margin_probe_parity.py`.
 fn fit_noul_margin(items: &[Item], target: f64) -> Result<f64> {
-    ensure!(!items.is_empty(), "no items to fit a margin on");
-    ensure!(
-        target > 0.0 && target <= 1.0,
-        "target precision must be in (0, 1], got {target}"
-    );
-    let mut sorted: Vec<f64> = items.iter().map(|i| i.margin).collect();
-    ensure!(
-        sorted.iter().all(|m| m.is_finite()),
-        "a margin is non-finite"
-    );
-    sorted.sort_by(f64::total_cmp);
-    sorted.dedup();
-    for thr in &sorted {
-        let (kept, right) = items
-            .iter()
-            .filter(|i| i.margin >= *thr)
-            .fold((0usize, 0usize), |(k, r), i| {
-                (k + 1, r + usize::from(i.correct))
-            });
-        if kept > 0 && (right as f64) / (kept as f64) >= target {
-            return Ok(*thr);
-        }
-    }
-    Ok(*sorted.last().expect("non-empty"))
+    let margins: Vec<f64> = items.iter().map(|i| i.margin).collect();
+    let correct: Vec<bool> = items.iter().map(|i| i.correct).collect();
+    calibration_fit::fit_noul_margin(&margins, &correct, target)
 }
 
 /// Nearest-rank quantiles over the margins, keyed `p00`..`p100`.
@@ -340,6 +321,7 @@ fn main() -> std::process::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use qd_runtime::calibration_fit::ABSTAIN_ALL_NOUL_MARGIN;
 
     fn items(pairs: &[(f64, bool)]) -> Vec<Item> {
         pairs
@@ -352,16 +334,23 @@ mod tests {
     }
 
     #[test]
-    fn fit_returns_the_lowest_margin_reaching_the_target() {
-        let it = items(&[(0.1, false), (0.2, false), (0.5, true), (0.9, true)]);
-        assert_eq!(fit_noul_margin(&it, 0.95).unwrap(), 0.5);
+    fn fit_returns_the_lowest_margin_whose_wilson_bound_reaches_the_target() {
+        // Ten wrong rows at 0.1 and forty right at 0.6. At 0.1 the retained precision is 0.8,
+        // whose Wilson lower bound is below 0.8; at 0.6 it is 40/40, bound 1/(1+z^2/40) ~ 0.937.
+        let mut pairs = vec![(0.1, false); 10];
+        pairs.extend(vec![(0.6, true); 40]);
+        let it = items(&pairs);
+        assert_eq!(fit_noul_margin(&it, 0.8).unwrap(), 0.6);
         assert_eq!(fit_noul_margin(&it, 0.5).unwrap(), 0.1);
     }
 
     #[test]
-    fn fit_returns_the_largest_margin_when_nothing_reaches_the_target() {
+    fn fit_abstains_on_everything_when_no_threshold_meets_the_bound() {
+        // Two right rows of four: 2/2 retained has a Wilson bound ~0.42, short of 0.95.
+        let it = items(&[(0.1, false), (0.2, false), (0.5, true), (0.9, true)]);
+        assert_eq!(fit_noul_margin(&it, 0.95).unwrap(), ABSTAIN_ALL_NOUL_MARGIN);
         let it = items(&[(0.3, false), (0.7, false)]);
-        assert_eq!(fit_noul_margin(&it, 0.95).unwrap(), 0.7);
+        assert_eq!(fit_noul_margin(&it, 0.95).unwrap(), ABSTAIN_ALL_NOUL_MARGIN);
     }
 
     #[test]

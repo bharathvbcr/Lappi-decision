@@ -1,8 +1,9 @@
 //! The qd-metal serve entry for the four job-choice heads.
 //!
 //! One prefill produces one posting vector (the tower's final-norm state at the last real
-//! token). Each slot head reads that vector at full precision and is scaled by its own
-//! calibration entry. The bind, the dot product and the refusal live in
+//! token). Each slot head reads that vector at full precision and returns raw unscaled logits
+//! paired with its calibration entry's temperature so `calibrate()` applies temperature scaling
+//! once. The bind, the dot product and the refusal live in
 //! [`qd_runtime::choice_head`]; [`ServedChoices::score`] is what the Metal worker calls from
 //! `score_job_slots` and from decode. No int8 or int4 head is accepted.
 //!
@@ -30,7 +31,8 @@ pub struct ServedChoices {
 }
 
 impl ServedChoices {
-    /// The four calibrated scores for one posting vector.
+    /// The four raw unscaled slot scores (with each slot's calibration temperature) for one
+    /// posting vector.
     pub fn score(&self, posting: &[f32]) -> Result<Vec<SlotScore>, String> {
         score_prefill(
             &self.heads,
@@ -40,7 +42,7 @@ impl ServedChoices {
         )
     }
 
-    /// This slot's calibrated logits, when `slot` is one of the four. `Ok(None)` for any other
+    /// This slot's raw unscaled logits, when `slot` is one of the four. `Ok(None)` for any other
     /// slot name, so letter decode stays in charge of it.
     pub fn slot_logits(
         &self,
@@ -343,17 +345,20 @@ mod tests {
         assert_eq!(scores[3].logits.len(), 6);
         assert_eq!(scores[1].logits.len(), 5);
         assert_eq!(scores[2].logits.len(), 5);
-        // Same weights, same vector, different temperatures: the scaled logits differ.
-        assert_ne!(scores[0].logits[0], scores[3].logits[0]);
-        let raw = 0.25f64 * 0.25 + 0.25 * -0.5;
-        let scaled = f64::from(scores[0].logits[0]) * scores[0].temperature;
+        // Same weights, same vector: raw unscaled logits match across slots with different
+        // temperatures, and temperature scaling is applied once in `calibrate()`.
+        assert_eq!(scores[0].logits[0], scores[3].logits[0]);
+        let raw = (0.25f64 * 0.25 + 0.25 * -0.5) as f32;
         assert!(
-            (scaled - raw).abs() < 1e-5,
-            "role_fit logit was not divided by its own temperature: {scaled} vs {raw}"
+            (scores[0].logits[0] - raw).abs() < 1e-6,
+            "role_fit logit must be raw unscaled: {} vs {raw}",
+            scores[0].logits[0]
         );
 
         let before = snapshot.state.as_bytes().to_vec();
-        for score in &scores {
+        let served = served();
+        let table = table();
+        for (head, score) in served.heads.iter().zip(&scores) {
             let query = SlotQuery {
                 slot_name: &score.slot,
                 suffix: "\nAnswer:",
@@ -363,8 +368,19 @@ mod tests {
             let logits = backend
                 .decode_slot(&mut snapshot, &query, DecodeMode::ReadOnly)
                 .unwrap();
+            let raw_logits = head.logits(&posting).unwrap();
+            assert_eq!(logits.values, raw_logits);
             assert_eq!(logits.values, score.logits);
             assert_eq!(snapshot.state.as_bytes(), before.as_slice());
+
+            let entry = table
+                .lookup_named_slot(&score.slot, score.logits.len())
+                .unwrap();
+            let via_decode =
+                qd_runtime::calibration::calibrate(&score.slot, &logits.values, entry).unwrap();
+            let via_raw =
+                qd_runtime::calibration::calibrate(&score.slot, &raw_logits, entry).unwrap();
+            assert_eq!(via_decode, via_raw);
         }
     }
 

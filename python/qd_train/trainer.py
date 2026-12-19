@@ -120,7 +120,7 @@ from typing import Any, Final, Literal, Protocol, runtime_checkable
 
 import numpy as np
 
-from .artifacts import NO_SPAN, SLOT_LM, SLOT_SPAN, SPAN_ABSTAIN, Batch
+from .artifacts import NO_SPAN, SLOT_LM, SLOT_SCORE, SLOT_SPAN, SPAN_ABSTAIN, Batch
 from .ledger import RunRecorder
 from .run_control import (
     AccumulationGroup,
@@ -142,6 +142,7 @@ __all__ = [
     "Objective",
     "PermutationRefusal",
     "Progress",
+    "ScoreSupervision",
     "SpanScoringStep",
     "SpanSupervision",
     "Supervision",
@@ -264,6 +265,41 @@ class SpanSupervision:
 
 
 @dataclass(frozen=True, slots=True)
+class ScoreSupervision:
+    """The ordinal score rows of a batch and their gold tokens.
+
+    ``SLOT_SCORE`` rows are ordinal ratings trained with cumulative CORAL-style binary
+    cross-entropy rather than unordered softmax over the vocabulary. They travel here
+    instead of in ``Supervision.mask`` so the step computes the cumulative ordinal loss
+    over the ordered score tokens and ``noul``.
+    """
+
+    rows: np.ndarray
+    query_index: np.ndarray
+    target_token: np.ndarray
+
+    def __post_init__(self) -> None:
+        shapes = {
+            "rows": self.rows.shape,
+            "query_index": self.query_index.shape,
+            "target_token": self.target_token.shape,
+        }
+        if len(set(shapes.values())) != 1:
+            raise TrainerContractViolation(f"score arrays must share one shape, got {shapes}")
+        if self.rows.ndim != 1:
+            raise TrainerContractViolation(f"score arrays must be 1-D, got {self.rows.shape}")
+        if self.rows.size == 0:
+            raise TrainerContractViolation(
+                "ScoreSupervision with no rows; absent and empty are different facts, so a "
+                "batch with no score rows carries score=None rather than an empty channel"
+            )
+
+    @property
+    def n_scores(self) -> int:
+        return int(self.rows.size)
+
+
+@dataclass(frozen=True, slots=True)
 class Supervision:
     """What of one batch is supervised, split by the kind of answer it has.
 
@@ -275,12 +311,17 @@ class Supervision:
     rows. Those rows are absent from ``mask`` on purpose: their only available letter is
     ``noul``, so supervising them as letters trains the span head to abstain always, which
     is ``GAP-S4-SPAN-GOLD-HAS-NO-BATCH-CHANNEL`` exactly.
+
+    ``score`` is the **ordinal** channel, present only when the batch has ``SLOT_SCORE``
+    rows. Those rows are excluded from ``mask`` so they are trained with cumulative
+    CORAL-style ordinal loss rather than unordered softmax.
     """
 
     targets: np.ndarray
     mask: np.ndarray
     n_supervised: int
     span: SpanSupervision | None = None
+    score: ScoreSupervision | None = None
 
     def __post_init__(self) -> None:
         if self.targets.shape != self.mask.shape:
@@ -295,17 +336,21 @@ class Supervision:
                 f"n_supervised says {self.n_supervised} but the mask has {counted} true "
                 "positions; the count and the mask are two statements of one fact"
             )
-        if self.n_supervised <= 0 and self.span is None:
+        if self.n_supervised <= 0 and self.span is None and self.score is None:
             raise TrainerContractViolation(
-                "no position in this batch is supervised, by letter or by span. A loss "
+                "no position in this batch is supervised, by letter, score or span. A loss "
                 "averaged over zero positions is 0/0, and a batch that contributes nothing "
                 "was still paid for."
             )
 
     @property
     def n_answers(self) -> int:
-        """Supervised letter positions plus span rows -- what the batch actually teaches."""
-        return self.n_supervised + (self.span.n_spans if self.span is not None else 0)
+        """Supervised letter positions plus score and span rows."""
+        return (
+            self.n_supervised
+            + (self.span.n_spans if self.span is not None else 0)
+            + (self.score.n_scores if self.score is not None else 0)
+        )
 
 
 def _prediction_grid(batch: Batch) -> tuple[np.ndarray, np.ndarray, int]:
@@ -411,6 +456,8 @@ def ft_supervision(batch: Batch) -> Supervision:
     positions, _, _ = _prediction_grid(batch)
     kinds = batch.slot_kind.astype(np.int64)
     is_span = kinds == SLOT_SPAN
+    is_score = kinds == SLOT_SCORE
+    is_choice = ~(is_span | is_score)
 
     lm_rows = np.flatnonzero(kinds == SLOT_LM)
     if lm_rows.size:  # pragma: no cover - Batch.__post_init__ refuses this
@@ -422,13 +469,24 @@ def ft_supervision(batch: Batch) -> Supervision:
         )
 
     query = batch.target_index.astype(np.int64)[:, None]
-    mask = (positions == query) & (~is_span)[:, None]
+    mask = (positions == query) & is_choice[:, None]
     _refuse_unsupervised_rows(
         mask,
         batch,
         "FT (the letter channel supervises exactly Batch.target_index)",
-        must_be_supervised=~is_span,
+        must_be_supervised=is_choice,
     )
+
+    score: ScoreSupervision | None = None
+    if bool(is_score.any()):
+        score_rows = np.flatnonzero(is_score)
+        score_query = batch.target_index.astype(np.int64)[score_rows]
+        score_targets = batch.tokens[score_rows, score_query + 1].astype(np.int64)
+        score = ScoreSupervision(
+            rows=score_rows,
+            query_index=score_query,
+            target_token=score_targets,
+        )
 
     span: SpanSupervision | None = None
     if bool(is_span.any()):
@@ -455,7 +513,11 @@ def ft_supervision(batch: Batch) -> Supervision:
             raise TrainerContractViolation("a SLOT_SPAN row carries NO_SPAN as its gold span")
 
     return Supervision(
-        targets=batch.tokens[:, 1:], mask=mask, n_supervised=int(mask.sum()), span=span
+        targets=batch.tokens[:, 1:],
+        mask=mask,
+        n_supervised=int(mask.sum()),
+        span=span,
+        score=score,
     )
 
 
@@ -848,7 +910,9 @@ def _train_loop(
             group.add(float(loss), where=f"epoch {epoch}, batch {batch.index}")
 
             micro_batches += 1
-            supervised_tokens += supervision.n_supervised
+            supervised_tokens += supervision.n_supervised + (
+                supervision.score.n_scores if supervision.score is not None else 0
+            )
             span_rows += supervision.span.n_spans if supervision.span is not None else 0
             total_positions += int(batch.tokens.size)
             padded_positions += int(batch.tokens.size) - int(batch.lengths.sum())

@@ -143,7 +143,11 @@ pub(crate) fn is_shape_key(key: &str) -> bool {
 /// takes, and that lookup answers. `N` must be the decimal the runtime formats back (no sign, no
 /// leading zero, fits `usize`), because the runtime builds its key from the request's row count,
 /// never from text a manifest wrote.
-fn runtime_lookup(table: &CalibrationTable, key: &str) -> std::result::Result<(), String> {
+fn runtime_lookup(
+    table: &CalibrationTable,
+    family: &str,
+    key: &str,
+) -> std::result::Result<(), String> {
     // A release records only keys the runtime's reader accepts, and a request cannot produce any
     // other (`choice:0` has no decode rows): a table entry for one is an entry nothing can reach,
     // and the release that recorded the shape would be refused at open.
@@ -175,7 +179,7 @@ fn runtime_lookup(table: &CalibrationTable, key: &str) -> std::result::Result<()
         None => return Err(format!("{key} is not span, choice:N or score:N")),
     };
     table
-        .lookup(key, kind, rows)
+        .lookup(Some(family), key, kind, rows)
         .map(|_| ())
         .map_err(|refusal| refusal.to_string())
 }
@@ -305,7 +309,7 @@ pub(crate) fn check(
                 let key = key.as_str();
                 // The runtime's own lookup decides whether the table has the entry, not a string
                 // comparison of keys: a key the runtime would never build (`choice:04`) is no entry.
-                runtime_lookup(table, key).map_err(|why| {
+                runtime_lookup(table, family, key).map_err(|why| {
                     refuse(
                         k,
                         format!(
@@ -330,7 +334,11 @@ pub(crate) fn check(
                     )?;
                     checked.insert("span".to_string(), json!(v));
                 } else {
-                    let ece = report.pointer(&format!("/entries/{key}/scored/ece_after"));
+                    let family_key = format!("{family}|{key}");
+                    let ece = report
+                        .get("entries")
+                        .and_then(|e| e.get(&family_key).or_else(|| e.get(key)))
+                        .and_then(|e| e.pointer("/scored/ece_after"));
                     let v = check_ece(&format!("{family}/{key}"), ece)?;
                     checked.insert(key.to_string(), json!(v));
                 }

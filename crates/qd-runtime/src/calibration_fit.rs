@@ -43,7 +43,23 @@
 
 use std::collections::BTreeMap;
 
-use crate::calibration::{CalibrationEntry, Calibrator, ConformalMode, calibrate};
+// ojas-calibrate is the canonical owner of Platt, isotonic and dual-threshold fitting, which
+// this module re-exports. The temperature search and the ECE stay the bit-exact port of
+// `calibration_fit.py` above: ojas-calibrate's damped-Newton temperature fit lands up to 0.06
+// away from the oracle's ternary search on flat objectives (a single-class entry, fifty spans),
+// which test_calib_fit_parity.py's equality catches, so swapping them is a numerics decision of
+// its own, not a refactor.
+pub use ojas_calibrate::{
+    BinningStrategy, CalibrationReport, Calibrator, DecisionOutcome, DualThresholdObjective,
+    DualThresholdPolicy, DualThresholdSolution, DualThresholdSolver, IsotonicCalibrator,
+    PlattConfig, PlattScaler, ReliabilityBin, RiskCoveragePoint, TemperatureConfig,
+    TemperatureScaler,
+};
+use ojas_core::Budget;
+
+use crate::calibration::{
+    CalibrationEntry, Calibrator as EntryCalibrator, ConformalMode, calibrate,
+};
 use crate::schema::RESERVED_NOUL_ROWS;
 use serde_json::{Value, json};
 
@@ -63,6 +79,12 @@ pub const ECE_THRESHOLD: f64 = 0.05;
 pub const DEFAULT_ALPHA: f64 = 0.1;
 /// `fit_noul_margin`'s default retained-set precision.
 pub const DEFAULT_TARGET_PRECISION: f64 = 0.95;
+/// One-sided 95% normal quantile (`Phi^{-1}(0.95)`) for `wilson_lower_bound`.
+pub const WILSON_Z: f64 = 1.6448536269514722;
+/// Abstain-all sentinel for `noul_margin` (`> 1.0`), returned when no threshold achieves the
+/// finite-sample precision lower bound. Because `margin = p_top - p_second <= 1.0`, every row
+/// satisfies `margin < ABSTAIN_ALL_NOUL_MARGIN` and abstains.
+pub const ABSTAIN_ALL_NOUL_MARGIN: f64 = 2.0;
 
 /// numpy's `PW_BLOCKSIZE`.
 const PAIRWISE_BLOCK: usize = 128;
@@ -75,6 +97,42 @@ macro_rules! ensure {
             return Err(format!($($arg)+));
         }
     };
+}
+
+/// Partition `0..n` into three deterministic, order-preserving, disjoint index subsets
+/// `(temp_idx, margin_idx, conformal_idx)` so temperature scaling, `noul_margin` selection, and
+/// split-conformal quantile estimation never share rows.
+pub fn disjoint_three_way_split(n: usize) -> Result<(Vec<usize>, Vec<usize>, Vec<usize>)> {
+    ensure!(
+        n >= 3,
+        "need at least 3 rows for disjoint temperature, margin, and conformal splits, got {n}"
+    );
+    let mut temp = Vec::with_capacity(n.div_ceil(3));
+    let mut margin = Vec::with_capacity(n / 3 + 1);
+    let mut conformal = Vec::with_capacity(n / 3);
+    for i in 0..n {
+        match i % 3 {
+            0 => temp.push(i),
+            1 => margin.push(i),
+            _ => conformal.push(i),
+        }
+    }
+    Ok((temp, margin, conformal))
+}
+
+/// Finite-sample Wilson score lower confidence bound for `successes` out of `trials` at
+/// critical value `z` (one-sided 95% when `z = WILSON_Z`).
+pub fn wilson_lower_bound(successes: usize, trials: usize, z: f64) -> f64 {
+    if trials == 0 {
+        return 0.0;
+    }
+    let n = trials as f64;
+    let p = successes as f64 / n;
+    let z2 = z * z;
+    let denom = 1.0 + z2 / n;
+    let center = p + z2 / (2.0 * n);
+    let half = z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt();
+    ((center - half) / denom).max(0.0)
 }
 
 /// numpy's float64 pairwise summation, exactly (`DOUBLE_pairwise_sum` in `loops_utils.h.src`).
@@ -221,6 +279,13 @@ struct NllRows<'a> {
     gold: &'a [usize],
 }
 
+fn calibration_budget(elements: usize) -> Budget {
+    let bytes = (elements.saturating_mul(std::mem::size_of::<f64>()))
+        .saturating_mul(16)
+        .saturating_add(1 << 20);
+    Budget::new(bytes as u64)
+}
+
 /// Reused buffers for [`nll`], so 400 evaluations allocate once.
 struct NllScratch {
     shifted: Vec<f64>,
@@ -347,11 +412,9 @@ pub fn temperature_only(temperature: f64) -> CalibrationEntry {
 }
 
 /// `fit_noul_margin`: the smallest observed margin whose retained set (`margin >= thr`) reaches
-/// `target` precision; if none does, the largest observed margin.
-///
-/// The Python sweeps `np.unique(margins)` and recomputes the retained set each time, which is
-/// quadratic; this sorts once and walks suffix counts. The counts are integers and the ratio is
-/// the same IEEE division, so the returned threshold is the same number.
+/// `target` precision under the finite-sample Wilson score lower confidence bound ([`WILSON_Z`]);
+/// if no threshold satisfies the bound, returns [`ABSTAIN_ALL_NOUL_MARGIN`] (`> 1.0`) so the
+/// runtime abstains on every row rather than retaining a noisy single maximum-margin row.
 pub fn fit_noul_margin(margins: &[f64], correct: &[bool], target: f64) -> Result<f64> {
     ensure!(
         !margins.is_empty(),
@@ -381,7 +444,7 @@ pub fn fit_noul_margin(margins: &[f64], correct: &[bool], target: f64) -> Result
         let thr = margins[order[i]];
         let kept = n - i;
         let right = total_right - right_below;
-        if (right as f64) / (kept as f64) >= target {
+        if wilson_lower_bound(right, kept, WILSON_Z) >= target {
             return Ok(thr);
         }
         while i < n && margins[order[i]] == thr {
@@ -389,7 +452,7 @@ pub fn fit_noul_margin(margins: &[f64], correct: &[bool], target: f64) -> Result
             i += 1;
         }
     }
-    Ok(margins[order[n - 1]])
+    Ok(ABSTAIN_ALL_NOUL_MARGIN)
 }
 
 /// `split_conformal_threshold`: `q̂` on the **nonconformity** scale, from each row's `p(gold)`.
@@ -484,6 +547,32 @@ pub fn expected_calibration_error(
     Ok((ece, populated))
 }
 
+/// Fit a binary Platt logistic calibrator through `ojas-calibrate`.
+pub fn fit_platt(logits: &[f64], labels: &[bool], config: &PlattConfig) -> Result<PlattScaler> {
+    let budget = calibration_budget(logits.len());
+    PlattScaler::fit(logits, labels, config, &budget)
+        .map_err(|e| format!("ojas-calibrate PlattScaler::fit: {e}"))
+}
+
+/// Fit a non-parametric PAVA isotonic calibrator through `ojas-calibrate`.
+pub fn fit_isotonic(scores: &[f64], labels: &[bool]) -> Result<IsotonicCalibrator> {
+    let budget = calibration_budget(scores.len() * 4);
+    IsotonicCalibrator::fit(scores, labels, &budget)
+        .map_err(|e| format!("ojas-calibrate IsotonicCalibrator::fit: {e}"))
+}
+
+/// Solve an optimal `(t_low, t_high)` selective-classification abstain band through
+/// `ojas-calibrate`'s [`DualThresholdSolver`].
+pub fn solve_dual_threshold(
+    probs: &[f64],
+    labels: &[bool],
+    objective: &DualThresholdObjective,
+) -> Result<DualThresholdSolution> {
+    let budget = calibration_budget(probs.len() * 8 + objective.max_candidates * 4);
+    DualThresholdSolver::solve(probs, labels, objective, &budget)
+        .map_err(|e| format!("ojas-calibrate DualThresholdSolver::solve: {e}"))
+}
+
 /// What `ece_gate` returns, as data.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EceState {
@@ -544,6 +633,9 @@ pub fn ece_state(confidence: &[f64], correct: &[bool]) -> Result<EceState> {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EntryFit {
     pub n: usize,
+    pub n_temp: usize,
+    pub n_margin: usize,
+    pub n_conformal: usize,
     pub temperature: TemperatureFit,
     /// `q̂`, nonconformity scale. Reported; never written into the table.
     pub nonconformity_quantile: f64,
@@ -564,20 +656,45 @@ impl EntryFit {
     }
 }
 
-/// Fit one entry: the temperature on the rows' NLL, then — on the rows read through
-/// [`calibrate`] at that temperature — `noul_margin` on the margins at `target_precision`, and
-/// the conformal cutoff as `1 - q̂` at `alpha`.
+/// Fit one entry on three disjoint splits ([`disjoint_three_way_split`]):
+/// * `temp_idx` fits the temperature by NLL,
+/// * `margin_idx` (scored at that temperature, excluding `top == noul_row`) fits `noul_margin`
+///   via the Wilson lower bound at `target_precision`, and
+/// * `conf_idx` (scored at that temperature) fits the split-conformal cutoff `1 - q̂` at `alpha`.
 pub fn fit_entry(rows: &LetterRows, alpha: f64, target_precision: f64) -> Result<EntryFit> {
-    let temperature = fit_temperature(rows)?;
-    let scored = score_rows(rows, &temperature_only(temperature.temperature))?;
-    let margins: Vec<f64> = scored.iter().map(|s| s.margin).collect();
-    let correct: Vec<bool> = scored.iter().map(|s| s.correct).collect();
-    let p_gold: Vec<f64> = scored.iter().map(|s| s.p_gold).collect();
-    let noul_margin = fit_noul_margin(&margins, &correct, target_precision)?;
+    let (temp_idx, margin_idx, conf_idx) = disjoint_three_way_split(rows.len())?;
+    let temp_rows = rows.subset(&temp_idx)?;
+    let margin_rows = rows.subset(&margin_idx)?;
+    let conf_rows = rows.subset(&conf_idx)?;
+
+    let temperature = fit_temperature(&temp_rows)?;
+    let t_only = temperature_only(temperature.temperature);
+
+    let noul_row = rows.width() - RESERVED_NOUL_ROWS;
+    let scored_margin = score_rows(&margin_rows, &t_only)?;
+    let mut margins = Vec::with_capacity(scored_margin.len());
+    let mut correct = Vec::with_capacity(scored_margin.len());
+    for s in &scored_margin {
+        if s.top != noul_row {
+            margins.push(s.margin);
+            correct.push(s.correct);
+        }
+    }
+    let noul_margin = if margins.is_empty() {
+        ABSTAIN_ALL_NOUL_MARGIN
+    } else {
+        fit_noul_margin(&margins, &correct, target_precision)?
+    };
+
+    let scored_conf = score_rows(&conf_rows, &t_only)?;
+    let p_gold: Vec<f64> = scored_conf.iter().map(|s| s.p_gold).collect();
     let nonconformity_quantile = split_conformal_nonconformity(&p_gold, alpha)?;
     let conformal_quantile = probability_cutoff_from_nonconformity(nonconformity_quantile)?;
     entry_fit(
         rows.len(),
+        temp_idx.len(),
+        margin_idx.len(),
+        conf_idx.len(),
         temperature,
         nonconformity_quantile,
         conformal_quantile,
@@ -586,8 +703,12 @@ pub fn fit_entry(rows: &LetterRows, alpha: f64, target_precision: f64) -> Result
 }
 
 /// The checks every fitted entry passes, and the [`EntryFit`] they describe.
+#[allow(clippy::too_many_arguments)]
 fn entry_fit(
     n: usize,
+    n_temp: usize,
+    n_margin: usize,
+    n_conformal: usize,
     temperature: TemperatureFit,
     nonconformity_quantile: f64,
     conformal_quantile: f64,
@@ -598,17 +719,19 @@ fn entry_fit(
         "temperature must be finite and > 0, got {}",
         temperature.temperature
     );
-    for (name, v) in [
-        ("conformal_quantile", conformal_quantile),
-        ("noul_margin", noul_margin),
-    ] {
-        ensure!(
-            v.is_finite() && (0.0..=1.0).contains(&v),
-            "{name} must be finite and in [0, 1], got {v}"
-        );
-    }
+    ensure!(
+        conformal_quantile.is_finite() && (0.0..=1.0).contains(&conformal_quantile),
+        "conformal_quantile must be finite and in [0, 1], got {conformal_quantile}"
+    );
+    ensure!(
+        noul_margin.is_finite() && noul_margin >= 0.0,
+        "noul_margin must be finite and >= 0, got {noul_margin}"
+    );
     Ok(EntryFit {
         n,
+        n_temp,
+        n_margin,
+        n_conformal,
         temperature,
         nonconformity_quantile,
         conformal_quantile,
@@ -714,27 +837,84 @@ impl SpanRows {
     }
 }
 
-/// The span entry's temperature: one, because `answer.rs` reads both pointers through the one
-/// span entry. The NLL is over `2n` pointer rows interleaved `start_0, end_0, start_1, ...`, each
-/// at its own gold — `calibration_fit.py::fit_span_temperature`.
-pub fn fit_span_temperature(rows: &SpanRows) -> Result<TemperatureFit> {
-    let mut z = Vec::new();
-    let mut bounds = Vec::with_capacity(2 * rows.len());
-    let mut gold = Vec::with_capacity(2 * rows.len());
+/// Per-example joint span log-likelihood under one temperature: for each span example `i`,
+/// `log P_start(gold_start_i | T) + log P_end(gold_end_i | T)`, averaged over the `n` examples.
+fn span_joint_nll(
+    rows: &SpanRows,
+    t: f64,
+    shifted: &mut [f64],
+    exps: &mut [f64],
+    per_example: &mut [f64],
+) -> f64 {
+    let row_ll = |scores: &[f32], gold: usize, shifted: &mut [f64], exps: &mut [f64]| -> f64 {
+        let width = scores.len();
+        let mut max = f64::from(scores[0]) / t;
+        for (dst, &raw) in shifted[..width].iter_mut().zip(scores) {
+            let v = f64::from(raw) / t;
+            *dst = v;
+            if v > max {
+                max = v;
+            }
+        }
+        for (dst, e) in shifted[..width].iter_mut().zip(exps.iter_mut()) {
+            *dst -= max;
+            *e = dst.exp();
+        }
+        let log_sum = pairwise_sum(&exps[..width]).ln();
+        shifted[gold] - log_sum
+    };
     for i in 0..rows.len() {
-        for (scores, g) in [
-            (&rows.start[i], rows.gold_start[i]),
-            (&rows.end[i], rows.gold_end[i]),
-        ] {
-            bounds.push((z.len(), scores.len()));
-            z.extend(scores.iter().map(|v| f64::from(*v)));
-            gold.push(g);
+        let ll_s = row_ll(&rows.start[i], rows.gold_start[i], shifted, exps);
+        let ll_e = row_ll(&rows.end[i], rows.gold_end[i], shifted, exps);
+        per_example[i] = ll_s + ll_e;
+    }
+    -(pairwise_sum(per_example) / per_example.len() as f64)
+}
+
+/// The span entry's temperature: one, because `answer.rs` reads both pointers through the one
+/// span entry. Minimizes per-example joint NLL `-(1/n) * sum_i (log P_start(gs_i) + log P_end(ge_i))`
+/// over the `n` span examples — `calibration_fit.py::fit_span_temperature`.
+pub fn fit_span_temperature(rows: &SpanRows) -> Result<TemperatureFit> {
+    ensure!(!rows.is_empty(), "span rows must be non-empty, got 0 rows");
+    let widest = (0..rows.len()).map(|i| rows.width(i)).max().unwrap_or(0);
+    let mut shifted = vec![0.0; widest];
+    let mut exps = vec![0.0; widest];
+    let mut per_example = vec![0.0; rows.len()];
+    let (lo, hi) = (TEMPERATURE_LO.ln(), TEMPERATURE_HI.ln());
+    let (mut a, mut b) = (lo, hi);
+    for _ in 0..TEMPERATURE_ITERS {
+        let m1 = a + (b - a) / 3.0;
+        let m2 = b - (b - a) / 3.0;
+        if span_joint_nll(rows, m1.exp(), &mut shifted, &mut exps, &mut per_example)
+            < span_joint_nll(rows, m2.exp(), &mut shifted, &mut exps, &mut per_example)
+        {
+            b = m2;
+        } else {
+            a = m1;
         }
     }
-    search_temperature(&NllRows {
-        z,
-        bounds,
-        gold: &gold,
+    let temperature = ((a + b) / 2.0).exp();
+    ensure!(
+        temperature.is_finite() && temperature > 0.0,
+        "the temperature search produced {temperature}"
+    );
+    let at_fit = span_joint_nll(rows, temperature, &mut shifted, &mut exps, &mut per_example);
+    Ok(TemperatureFit {
+        temperature,
+        at_lower_bound: span_joint_nll(
+            rows,
+            TEMPERATURE_LO,
+            &mut shifted,
+            &mut exps,
+            &mut per_example,
+        ) <= at_fit,
+        at_upper_bound: span_joint_nll(
+            rows,
+            TEMPERATURE_HI,
+            &mut shifted,
+            &mut exps,
+            &mut per_example,
+        ) <= at_fit,
     })
 }
 
@@ -758,12 +938,17 @@ pub struct SpanScore {
     /// Each pointer's `p(gold)`, and whether its conformal set holds the gold.
     pub p_gold_start: f64,
     pub p_gold_end: f64,
+    /// Joint gold probability `p_gold_start * p_gold_end` for per-example conformal scoring.
+    pub p_gold_joint: f64,
     pub gold_in_set_start: bool,
     pub gold_in_set_end: bool,
-    /// Each pointer's top probability after the entry's temperature: what ECE bins, as a letter
-    /// row's [`RowScore::confidence`] is. A pointer is a choice over the context's rows.
+    /// Whether the joint `(start, end)` gold is in the per-example conformal set.
+    pub gold_in_set: bool,
+    /// Each pointer's top probability after the entry's temperature.
     pub p_top_start: f64,
     pub p_top_end: f64,
+    /// Joint top probability `p_top_start * p_top_end`: what per-example span ECE bins.
+    pub p_top_joint: f64,
     /// Whether each pointer's winning row is its gold row (the abstention row included).
     pub start_hit: bool,
     pub end_hit: bool,
@@ -798,6 +983,15 @@ pub fn score_span_rows(rows: &SpanRows, entry: &CalibrationEntry) -> Result<Vec<
         let end = calibrate("calibration-fit", &rows.end[i], entry).map_err(|e| e.to_string())?;
         let abstains_by_rule = start.top == noul || end.top == noul || end.top < start.top;
         let gold_abstains = gs == noul;
+        let p_gold_start = start.probs[gs];
+        let p_gold_end = end.probs[ge];
+        let p_gold_joint = p_gold_start * p_gold_end;
+        let p_top_start = start.probs[start.top];
+        let p_top_end = end.probs[end.top];
+        let p_top_joint = p_top_start * p_top_end;
+        let start_hit = start.top == gs;
+        let end_hit = end.top == ge;
+        let gold_in_set = p_gold_joint >= entry.conformal_quantile || (start_hit && end_hit);
         out.push(SpanScore {
             start: start.top,
             end: end.top,
@@ -806,43 +1000,38 @@ pub fn score_span_rows(rows: &SpanRows, entry: &CalibrationEntry) -> Result<Vec<
             correct: if abstains_by_rule {
                 gold_abstains
             } else {
-                (start.top, end.top) == (gs, ge)
+                start_hit && end_hit
             },
             gold_abstains,
-            p_gold_start: start.probs[gs],
-            p_gold_end: end.probs[ge],
+            p_gold_start,
+            p_gold_end,
+            p_gold_joint,
             gold_in_set_start: start.set.contains(&gs),
             gold_in_set_end: end.set.contains(&ge),
-            p_top_start: start.probs[start.top],
-            p_top_end: end.probs[end.top],
-            start_hit: start.top == gs,
-            end_hit: end.top == ge,
+            gold_in_set,
+            p_top_start,
+            p_top_end,
+            p_top_joint,
+            start_hit,
+            end_hit,
         });
     }
     Ok(out)
 }
 
-/// The span entry's calibration check (Fable Q4, 2026-10-18): the letter check applied to what a
-/// pointer is, a choice over rows. Confidence is each pointer's top probability after the fitted
-/// temperature, correct is that pointer hitting its gold row, and both pointers are pooled
-/// (2n samples, as [`fit_span_entry`] pools `p(gold)` for the conformal cutoff). The registered
-/// constants of [`ece_state`] apply unchanged: [`ECE_BINS`], [`ECE_THRESHOLD`], and not run
-/// below [`ECE_MIN_SAMPLES`] samples. No threshold is set here.
+/// The span entry's calibration check over `n` joint `(start, end)` span examples.
+/// Confidence is each example's joint top probability `p_top_start * p_top_end` after the fitted
+/// temperature, and correctness is exact joint match `start_hit && end_hit`. Enforces
+/// [`ECE_MIN_SAMPLES`] on true span example count `n` (so 50 spans do not pass as 100 pointers).
 pub fn span_ece_state(scored: &[SpanScore]) -> Result<EceState> {
-    let mut confidence = Vec::with_capacity(2 * scored.len());
-    let mut correct = Vec::with_capacity(2 * scored.len());
-    for s in scored {
-        confidence.extend([s.p_top_start, s.p_top_end]);
-        correct.extend([s.start_hit, s.end_hit]);
-    }
+    let confidence: Vec<f64> = scored.iter().map(|s| s.p_top_joint).collect();
+    let correct: Vec<bool> = scored.iter().map(|s| s.start_hit && s.end_hit).collect();
     ece_state(&confidence, &correct)
 }
 
 /// What scoring span rows with fitted parameters measured, by `answer.rs`'s span rule: the
 /// report's `span.scored` section. `ece_after` is [`span_ece_state`] over the scored rows, which
 /// is where `qd-export`'s gate reads a span entry's check (`/span/scored/ece_after`).
-/// `pointer_conformal_coverage` is reported, not gated: its target `1 - alpha` is not a
-/// registered gate.
 pub fn summarise_spans(
     scored: &[Option<(SpanScore, CalibrationEntry)>],
     how: &str,
@@ -861,6 +1050,7 @@ pub fn summarise_spans(
             json!(num as f64 / den as f64)
         }
     };
+    let spans_covered = count(&|s, _| s.gold_in_set);
     let pointers_covered = rows
         .iter()
         .map(|(s, _)| usize::from(s.gold_in_set_start) + usize::from(s.gold_in_set_end))
@@ -885,30 +1075,48 @@ pub fn summarise_spans(
         "answered_precision": ratio(answered_correct, answered),
         "served_correct": count(&|s, e| s.served_correct(e.noul_margin)),
         "served_accuracy": ratio(count(&|s, e| s.served_correct(e.noul_margin)), n),
+        "span_conformal_coverage": ratio(spans_covered, n),
         "pointer_conformal_coverage": ratio(pointers_covered, 2 * n),
     }))
 }
 
-/// Fit the span entry: the temperature on both pointers' NLL ([`fit_span_temperature`]); then, on
-/// the rows read at that temperature, `noul_margin` on `min(start.margin, end.margin)` against
-/// each row's verdict ([`SpanScore::correct`]) at `target_precision`, as a letter entry's is on
-/// its margin; and the conformal cutoff as `1 - q̂` at `alpha` over both pointers' `p(gold)`,
-/// interleaved as the NLL is. A span answer carries no conformal set (`answer.rs` serves
-/// `null`), so that cutoff is fitted for the table's shape and read by nothing yet.
+/// Fit the span entry on three disjoint splits ([`disjoint_three_way_split`]):
+/// * `temp_idx` fits temperature via per-example joint NLL ([`fit_span_temperature`]),
+/// * `margin_idx` (excluding `abstains_by_rule`) fits `noul_margin` via the Wilson lower bound,
+/// * `conf_idx` fits the split-conformal cutoff `1 - q̂` over per-example joint `p_gold_joint`.
 pub fn fit_span_entry(rows: &SpanRows, alpha: f64, target_precision: f64) -> Result<EntryFit> {
-    let temperature = fit_span_temperature(rows)?;
-    let scored = score_span_rows(rows, &temperature_only(temperature.temperature))?;
-    let margins: Vec<f64> = scored.iter().map(|s| s.margin).collect();
-    let correct: Vec<bool> = scored.iter().map(|s| s.correct).collect();
-    let p_gold: Vec<f64> = scored
-        .iter()
-        .flat_map(|s| [s.p_gold_start, s.p_gold_end])
-        .collect();
-    let noul_margin = fit_noul_margin(&margins, &correct, target_precision)?;
-    let nonconformity_quantile = split_conformal_nonconformity(&p_gold, alpha)?;
+    let (temp_idx, margin_idx, conf_idx) = disjoint_three_way_split(rows.len())?;
+    let temp_rows = rows.subset(&temp_idx)?;
+    let margin_rows = rows.subset(&margin_idx)?;
+    let conf_rows = rows.subset(&conf_idx)?;
+
+    let temperature = fit_span_temperature(&temp_rows)?;
+    let t_only = temperature_only(temperature.temperature);
+
+    let scored_margin = score_span_rows(&margin_rows, &t_only)?;
+    let mut margins = Vec::with_capacity(scored_margin.len());
+    let mut correct = Vec::with_capacity(scored_margin.len());
+    for s in &scored_margin {
+        if !s.abstains_by_rule {
+            margins.push(s.margin);
+            correct.push(s.correct);
+        }
+    }
+    let noul_margin = if margins.is_empty() {
+        ABSTAIN_ALL_NOUL_MARGIN
+    } else {
+        fit_noul_margin(&margins, &correct, target_precision)?
+    };
+
+    let scored_conf = score_span_rows(&conf_rows, &t_only)?;
+    let p_gold_joint: Vec<f64> = scored_conf.iter().map(|s| s.p_gold_joint).collect();
+    let nonconformity_quantile = split_conformal_nonconformity(&p_gold_joint, alpha)?;
     let conformal_quantile = probability_cutoff_from_nonconformity(nonconformity_quantile)?;
     entry_fit(
         rows.len(),
+        temp_idx.len(),
+        margin_idx.len(),
+        conf_idx.len(),
         temperature,
         nonconformity_quantile,
         conformal_quantile,
@@ -987,8 +1195,11 @@ fn log_odds_f64(p: f64) -> f64 {
 ///
 /// For 2-class rows, uses raw logit difference `z_0 - z_1` against `gold == 0`; for K > 2,
 /// uses top-1 log-odds `log(p_top / (1 - p_top))` against `top == gold`.
-pub fn fit_platt(rows: &LetterRows) -> Result<(f64, f64)> {
-    ensure!(!rows.is_empty(), "fit_platt requires at least one row");
+pub fn fit_letter_platt(rows: &LetterRows) -> Result<(f64, f64)> {
+    ensure!(
+        !rows.is_empty(),
+        "fit_letter_platt requires at least one row"
+    );
     let t1 = temperature_only(1.0);
     let mut xs = Vec::with_capacity(rows.len());
     let mut ys = Vec::with_capacity(rows.len());
@@ -1165,7 +1376,7 @@ pub fn fit_dual_thresholds(
         "max_reject_error must be in [0, 1]"
     );
 
-    let t_high = fit_noul_margin(confidence, correct, target_accept_precision)?;
+    let t_high = fit_noul_margin(confidence, correct, target_accept_precision)?.min(1.0);
 
     let mut order: Vec<usize> = (0..confidence.len()).collect();
     order.sort_by(|a, b| confidence[*a].total_cmp(&confidence[*b]));
@@ -1370,19 +1581,28 @@ pub fn fit_entry_with_options(
     target_precision: f64,
     opts: &FitOptions,
 ) -> Result<ExtendedEntryFit> {
+    if opts.calibrator == CalibratorKind::Temperature
+        && opts.conformal == ConformalKind::Split
+        && !opts.fit_dual_thresholds
+        && opts.class_precision_target.is_none()
+    {
+        let base = fit_entry(rows, alpha, target_precision)?;
+        let entry = base.entry();
+        return Ok(ExtendedEntryFit { base, entry });
+    }
     let temperature = fit_temperature(rows)?;
     let calibrator = match opts.calibrator {
-        CalibratorKind::Temperature => Calibrator::Temperature,
+        CalibratorKind::Temperature => EntryCalibrator::Temperature,
         CalibratorKind::Platt => {
-            let (slope, intercept) = fit_platt(rows)?;
-            Calibrator::Platt { slope, intercept }
+            let (slope, intercept) = fit_letter_platt(rows)?;
+            EntryCalibrator::Platt { slope, intercept }
         }
         CalibratorKind::IsotonicPava => {
             let base_scored = score_rows(rows, &temperature_only(temperature.temperature))?;
             let conf: Vec<f64> = base_scored.iter().map(|s| s.confidence).collect();
             let corr: Vec<bool> = base_scored.iter().map(|s| s.correct).collect();
             let knots = fit_isotonic_pava(&conf, &corr)?;
-            Calibrator::IsotonicPava { knots }
+            EntryCalibrator::IsotonicPava { knots }
         }
     };
 
@@ -1473,6 +1693,9 @@ pub fn fit_entry_with_options(
     };
 
     let base = entry_fit(
+        rows.len(),
+        rows.len(),
+        rows.len(),
         rows.len(),
         TemperatureFit {
             temperature: base_temp,
@@ -1607,20 +1830,44 @@ mod tests {
     }
 
     #[test]
-    fn noul_margin_is_the_lowest_margin_reaching_the_target_or_the_largest() {
+    fn disjoint_three_way_split_partitions_indices_without_overlap() {
+        assert!(disjoint_three_way_split(0).is_err());
+        assert!(disjoint_three_way_split(2).is_err());
+        let (t, m, c) = disjoint_three_way_split(10).unwrap();
+        assert_eq!(t, vec![0, 3, 6, 9]);
+        assert_eq!(m, vec![1, 4, 7]);
+        assert_eq!(c, vec![2, 5, 8]);
+        let mut all = [t, m, c].concat();
+        all.sort_unstable();
+        assert_eq!(all, (0..10).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn noul_margin_uses_wilson_lower_bound_and_abstains_all_when_unattainable() {
+        // Small sample (2/2 correct): empirical precision is 1.0, but Wilson lower bound is
+        // 2 / (2 + z^2) ≈ 0.425 < 0.95, so it abstains on all rows (> 1.0).
         let m = [0.1, 0.2, 0.5, 0.9];
         let c = [false, false, true, true];
-        assert_eq!(fit_noul_margin(&m, &c, 0.95).unwrap(), 0.5);
-        assert_eq!(fit_noul_margin(&m, &c, 0.5).unwrap(), 0.1);
+        assert_eq!(
+            fit_noul_margin(&m, &c, 0.95).unwrap(),
+            ABSTAIN_ALL_NOUL_MARGIN
+        );
+        assert!(fit_noul_margin(&m, &c, 0.95).unwrap() > 1.0);
+        // All wrong -> abstain-all sentinel (> 1.0), never max(margins).
         assert_eq!(
             fit_noul_margin(&[0.3, 0.7], &[false, false], 0.95).unwrap(),
-            0.7
+            ABSTAIN_ALL_NOUL_MARGIN
         );
-        // Ties are one threshold: both 0.2s are kept or dropped together.
-        let m = [0.2, 0.2, 0.4];
-        let c = [true, false, true];
-        assert_eq!(fit_noul_margin(&m, &c, 0.6).unwrap(), 0.2);
-        assert_eq!(fit_noul_margin(&m, &c, 0.7).unwrap(), 0.4);
+        // With 100 all-correct high-margin rows (Wilson lower bound ≈ 0.974 >= 0.95) and 20
+        // low-margin wrong rows, the threshold lands at the start of the high-margin block.
+        let mut margins = vec![0.1; 20];
+        let mut correct = vec![false; 20];
+        margins.extend(std::iter::repeat_n(0.8, 100));
+        correct.extend(std::iter::repeat_n(true, 100));
+        assert_eq!(fit_noul_margin(&margins, &correct, 0.95).unwrap(), 0.8);
+        // With a lower target (0.75) that the whole set achieves (100/120 -> Wilson ≈ 0.770),
+        // the threshold is 0.1.
+        assert_eq!(fit_noul_margin(&margins, &correct, 0.75).unwrap(), 0.1);
         assert!(fit_noul_margin(&[], &[], 0.95).is_err());
         assert!(fit_noul_margin(&[0.1], &[true], 0.0).is_err());
         assert!(fit_noul_margin(&[f64::NAN], &[true], 0.9).is_err());
@@ -1638,6 +1885,7 @@ mod tests {
         for (skill, sharpness, weak) in [(0.45, 2.0f32, true), (0.97, 3.0f32, false)] {
             let r = synthetic(2000, 5, skill, sharpness, 7);
             let fit = fit_entry(&r, alpha, DEFAULT_TARGET_PRECISION).unwrap();
+            assert_eq!(fit.n_temp + fit.n_margin + fit.n_conformal, r.len());
             assert_eq!(fit.conformal_quantile, 1.0 - fit.nonconformity_quantile);
             assert_eq!(
                 fit.nonconformity_quantile > 0.5,
@@ -1650,8 +1898,10 @@ mod tests {
                 "q_hat {} sits too near 0.5 to tell the scales apart",
                 fit.nonconformity_quantile
             );
-            let served = score_rows(&r, &fit.entry()).unwrap();
-            let covered = served.iter().filter(|s| s.gold_in_set).count() as f64 / r.len() as f64;
+            let (_, _, conf_idx) = disjoint_three_way_split(r.len()).unwrap();
+            let served = score_rows(&r.subset(&conf_idx).unwrap(), &fit.entry()).unwrap();
+            let covered =
+                served.iter().filter(|s| s.gold_in_set).count() as f64 / conf_idx.len() as f64;
             assert!(
                 covered >= 1.0 - alpha,
                 "coverage {covered} at skill {skill}"
@@ -1661,9 +1911,9 @@ mod tests {
                     conformal_quantile: fit.nonconformity_quantile,
                     ..fit.entry()
                 };
-                let wrong_served = score_rows(&r, &wrong).unwrap();
-                let wrong_cov =
-                    wrong_served.iter().filter(|s| s.gold_in_set).count() as f64 / r.len() as f64;
+                let wrong_served = score_rows(&r.subset(&conf_idx).unwrap(), &wrong).unwrap();
+                let wrong_cov = wrong_served.iter().filter(|s| s.gold_in_set).count() as f64
+                    / conf_idx.len() as f64;
                 assert!(
                     wrong_cov < 1.0 - alpha,
                     "weak model, wrong cutoff covers {wrong_cov}"
@@ -1796,7 +2046,7 @@ mod tests {
             EceState::Ran {
                 value, n, passed, ..
             } => {
-                assert_eq!(n, 800, "two pointers per row, pooled");
+                assert_eq!(n, 400, "one joint sample per span example");
                 assert!(passed && value <= ECE_THRESHOLD, "ECE {value}");
             }
             other => panic!("{other:?}"),
@@ -1813,14 +2063,15 @@ mod tests {
     }
 
     #[test]
-    fn a_span_fit_over_too_few_pointers_is_not_run_rather_than_passed() {
+    fn a_span_fit_over_too_few_examples_is_not_run_rather_than_passed() {
         let state = |per: usize| {
             let rows = grouped_spans(&[(0.7, 14)], per);
             span_ece_state(&score_span_rows(&rows, &temperature_only(1.0)).unwrap()).unwrap()
         };
-        // 49 rows = 98 pointer samples, one under ECE_MIN_SAMPLES.
-        assert!(matches!(state(49), EceState::NotRun { .. }));
-        assert!(matches!(state(50), EceState::Ran { n: 100, .. }));
+        // 50 and 99 span examples are under ECE_MIN_SAMPLES = 100.
+        assert!(matches!(state(50), EceState::NotRun { .. }));
+        assert!(matches!(state(99), EceState::NotRun { .. }));
+        assert!(matches!(state(100), EceState::Ran { n: 100, .. }));
     }
 
     #[test]
@@ -1835,8 +2086,9 @@ mod tests {
             .collect();
         let summary = summarise_spans(&scored, "in_sample").unwrap();
         assert_eq!(summary["ece_after"]["state"], "ran");
-        assert_eq!(summary["ece_after"]["n"], 800);
+        assert_eq!(summary["ece_after"]["n"], 400);
         assert_eq!(summary["ece_after"]["threshold"], ECE_THRESHOLD);
+        assert!(summary["span_conformal_coverage"].is_number());
         assert!(summary["pointer_conformal_coverage"].is_number());
         let none = summarise_spans(&[None, None], "in_sample").unwrap();
         assert_eq!(none["ece_after"]["state"], "not_run");
@@ -1884,18 +2136,21 @@ mod tests {
         }
         let fit = fit_span_entry(&rows, DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION).unwrap();
         assert_eq!(fit.n, 400);
+        assert_eq!(fit.n_temp + fit.n_margin + fit.n_conformal, 400);
         let t = fit.temperature.temperature;
         assert!(
             !fit.temperature.at_lower_bound && !fit.temperature.at_upper_bound,
             "{t}"
         );
-        // The NLL at the fit is no worse than a little either side of it.
+        // The NLL on the temperature split at the fit is no worse than a little either side.
+        let (temp_idx, margin_idx, _) = disjoint_three_way_split(rows.len()).unwrap();
+        let temp_rows = rows.subset(&temp_idx).unwrap();
         let ragged = |t: f64| {
             let mut sum = 0.0;
-            for i in 0..rows.len() {
+            for i in 0..temp_rows.len() {
                 for (z, g) in [
-                    (&rows.start[i], rows.gold_start[i]),
-                    (&rows.end[i], rows.gold_end[i]),
+                    (&temp_rows.start[i], temp_rows.gold_start[i]),
+                    (&temp_rows.end[i], temp_rows.gold_end[i]),
                 ] {
                     let c = calibrate("t", z, &temperature_only(t)).unwrap();
                     sum -= c.probs[g].ln();
@@ -1904,15 +2159,21 @@ mod tests {
             sum
         };
         assert!(ragged(t) <= ragged(t * 1.05) && ragged(t) <= ragged(t / 1.05));
-        // The fitted margin reaches the target on the rows it was fitted on, or abstains on all
-        // but the widest: fit_noul_margin's contract.
-        let scored = score_span_rows(&rows, &fit.entry()).unwrap();
-        let retained: Vec<&SpanScore> = scored
+        // On the margin split, either every answered row abstains (> 1.0) or the retained
+        // answered set meets the Wilson lower bound >= target.
+        let scored = score_span_rows(&rows.subset(&margin_idx).unwrap(), &fit.entry()).unwrap();
+        let answered: Vec<&SpanScore> = scored
             .iter()
-            .filter(|s| s.margin >= fit.noul_margin)
+            .filter(|s| s.answered(fit.noul_margin))
             .collect();
-        let right = retained.iter().filter(|s| s.correct).count();
-        assert!(right as f64 / retained.len() as f64 >= DEFAULT_TARGET_PRECISION);
+        if fit.noul_margin > 1.0 {
+            assert!(answered.is_empty());
+        } else {
+            let right = answered.iter().filter(|s| s.correct).count();
+            assert!(
+                wilson_lower_bound(right, answered.len(), WILSON_Z) >= DEFAULT_TARGET_PRECISION
+            );
+        }
         assert!((0.0..=1.0).contains(&fit.conformal_quantile));
     }
 
@@ -1930,7 +2191,10 @@ mod tests {
             ..FitOptions::default()
         };
         let p_fit = fit_entry_with_options(&r, 0.1, 0.90, &platt_opts).unwrap();
-        assert!(matches!(p_fit.entry.calibrator, Calibrator::Platt { .. }));
+        assert!(matches!(
+            p_fit.entry.calibrator,
+            EntryCalibrator::Platt { .. }
+        ));
         assert!(matches!(
             p_fit.entry.conformal_mode,
             ConformalMode::Adaptive { .. }
@@ -1960,7 +2224,7 @@ mod tests {
         };
         let i_fit = fit_entry_with_options(&r, 0.1, 0.90, &iso_opts).unwrap();
         match &i_fit.entry.calibrator {
-            Calibrator::IsotonicPava { knots } => {
+            EntryCalibrator::IsotonicPava { knots } => {
                 assert!(!knots.is_empty());
                 for w in knots.windows(2) {
                     assert!(w[0].0 <= w[1].0 && w[0].1 <= w[1].1);
@@ -1989,5 +2253,30 @@ mod tests {
             assert!(w[0].0 <= w[1].0, "x not monotonic: {knots:?}");
             assert!(w[0].1 <= w[1].1, "y not monotonic: {knots:?}");
         }
+    }
+
+    #[test]
+    fn ojas_calibrate_platt_isotonic_and_dual_threshold_work() {
+        let budget = calibration_budget(64);
+        let logits = [-3.0, -2.0, -1.0, -0.4, 0.4, 1.0, 2.0, 3.0];
+        let labels = [false, false, false, false, true, true, true, true];
+        let platt = fit_platt(&logits, &labels, &PlattConfig::default()).unwrap();
+        let p = platt.calibrate(&[-2.5, 2.5], &budget).unwrap();
+        assert!(p[0] < p[1]);
+        let wrapped = Calibrator::Platt(platt);
+        let json = wrapped.to_json();
+        assert_eq!(Calibrator::from_json(&json).unwrap(), wrapped);
+
+        let scores = [0.05, 0.15, 0.3, 0.45, 0.55, 0.7, 0.85, 0.95];
+        let iso = fit_isotonic(&scores, &labels).unwrap();
+        let pi = iso.calibrate(&[0.1, 0.9], &budget).unwrap();
+        assert!(pi[0] <= pi[1]);
+
+        let sol =
+            solve_dual_threshold(&scores, &labels, &DualThresholdObjective::default()).unwrap();
+        assert!(sol.policy.t_low() <= sol.policy.t_high());
+        let pt = sol.policy.evaluate(&scores, &labels).unwrap();
+        assert!(pt.accepted_count + pt.abstained_count <= scores.len());
+        assert!((0.0..=1.0).contains(&pt.coverage));
     }
 }

@@ -48,8 +48,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use qd_preflight::pool_policy::{
-    J5_EXCEPTION_ID, J5_EXPORT_FORMAT, J5_FAMILIES, QUICK2_EXCEPTION_ID, VaniRow,
-    check_cloud_train_rows, is_exact_vani_agreed,
+    J5_EXCEPTION_ID, J5_EXPORT_FORMAT, QUICK2_EXCEPTION_ID, VaniRow, check_cloud_train_rows,
+    is_exact_vani_agreed,
 };
 use qd_prep::files;
 use qd_prep::heldout::{check_held_out_path, refuse_training_input};
@@ -58,6 +58,7 @@ use qd_prep::redact::residual;
 use qd_prep::sha256::sha256_hex;
 use qd_prep::synth_career::{self, Spec};
 use qd_prep::vani_pool::VANI_AGREED_SOURCE;
+use qd_runtime::slot_contract::{CONTRACT_V1_4SLOT, SlotContract, contract_by_id, default_v1};
 use qd_span_extract::posting_features::cut_verbatim;
 use serde_json::{Value, json};
 
@@ -193,7 +194,7 @@ struct GatePins {
     n_slot: BTreeMap<String, u64>,
 }
 
-fn gate_pins(reg: &Value) -> Result<Option<GatePins>, String> {
+fn gate_pins(reg: &Value, contract: &SlotContract) -> Result<Option<GatePins>, String> {
     let Some(g) = reg.pointer(QUICK2_GATE_PINS) else {
         return Ok(None);
     };
@@ -202,16 +203,20 @@ fn gate_pins(reg: &Value) -> Result<Option<GatePins>, String> {
         .get("n_slot_after_filter")
         .and_then(Value::as_object)
         .ok_or("the gate pins state no n_slot_after_filter object")?;
+    let families = contract.families();
     let mut n_slot = BTreeMap::new();
-    for family in J5_FAMILIES {
+    for family in &families {
         let n = counts
-            .get(family)
+            .get(*family)
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("the gate pins state no integer count for {family}"))?;
-        n_slot.insert(family.to_owned(), n);
+        n_slot.insert((*family).to_owned(), n);
     }
-    if counts.len() != J5_FAMILIES.len() {
-        return Err("the gate pins count a family outside the four".into());
+    if counts.len() != families.len() {
+        return Err(format!(
+            "the gate pins count a family outside slot contract {:?}",
+            contract.contract_id
+        ));
     }
     Ok(Some(GatePins {
         generated: at("floor_rows_jsonl_sha256")?,
@@ -297,8 +302,17 @@ pub(crate) fn registration_row_pins(path: &Path) -> Result<(Pins, String), Strin
     Ok((row_pins(&reg)?, sha))
 }
 
-fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
+fn registration_contract(reg: &Value) -> Result<&'static SlotContract, String> {
+    match reg.get("slot_contract") {
+        None | Some(Value::Null) => Ok(default_v1()),
+        Some(Value::String(id)) => contract_by_id(id),
+        Some(_) => Err("the registration's slot_contract is not a string".into()),
+    }
+}
+
+fn read_registration(path: &Path) -> Result<(Bound, Pins, String, &'static SlotContract), String> {
     let (reg, registration_sha256) = load_registration(path)?;
+    let contract = registration_contract(&reg)?;
     let bound = match reg["exception"].as_str() {
         Some(J5_EXCEPTION_ID) => Bound::J5,
         Some(QUICK2_EXCEPTION_ID) => Bound::Quick2,
@@ -310,7 +324,7 @@ fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
     };
     let pins = Pins {
         gate: match bound {
-            Bound::Quick2 => gate_pins(&reg)?,
+            Bound::Quick2 => gate_pins(&reg, contract)?,
             Bound::J5 => None,
         },
         quick2_in_force: bound == Bound::Quick2
@@ -321,7 +335,7 @@ fn read_registration(path: &Path) -> Result<(Bound, Pins, String), String> {
                 == Some(QUICK2_EXCEPTION_ID),
         ..row_pins(&reg)?
     };
-    Ok((bound, pins, registration_sha256))
+    Ok((bound, pins, registration_sha256, contract))
 }
 
 /// `Err` unless `bytes` hash to `want`.
@@ -336,14 +350,17 @@ fn held_to_pin(what: &str, bytes: &[u8], want: &str) -> Result<(), String> {
     }
 }
 
-/// The slot (`role_fit`) of a family (`career.jd_role_fit`), only for the four.
+/// The slot (`role_fit`, `domain_fit`, ...) of a family under `contract`.
+pub(crate) fn slot_of_family_for_contract<'a>(
+    contract: &'a SlotContract,
+    family: &str,
+) -> Result<&'a str, String> {
+    contract.slot_of_family(family)
+}
+
+/// The slot (`role_fit`) of a family (`career.jd_role_fit`) under the v1 four-slot contract.
 pub(crate) fn slot_of_family(family: &str) -> Result<&str, String> {
-    if !J5_FAMILIES.contains(&family) {
-        return Err("a family outside the four career.jd slots".into());
-    }
-    family
-        .strip_prefix("career.jd_")
-        .ok_or_else(|| "a family outside the four career.jd slots".into())
+    slot_of_family_for_contract(default_v1(), family)
 }
 
 fn spec_for<'a>(specs: &'a [Spec], family: &str) -> Result<&'a Spec, String> {
@@ -456,10 +473,8 @@ pub(crate) fn for_each_pool_row<'s>(
             return Err(format!("{at}: split is not train"));
         }
         let family = text_of(&v, "family_id", &at)?;
-        let slot_name = slot_of_family(&family)
-            .map_err(|e| format!("{at}: {e}"))?
-            .to_owned();
-        if v["slot"].as_str() != Some(slot_name.as_str()) {
+        let spec = spec_for(specs, &family).map_err(|e| format!("{at}: {e}"))?;
+        if v["slot"].as_str() != Some(spec.slot.as_str()) {
             return Err(format!("{at}: slot disagrees with family_id"));
         }
         let source_id = text_of(&v, "source_id", &at)?;
@@ -470,7 +485,6 @@ pub(crate) fn for_each_pool_row<'s>(
         {
             return Err(format!("{at}: source is not exactly {VANI_AGREED_SOURCE}"));
         }
-        let spec = spec_for(specs, &family).map_err(|e| format!("{at}: {e}"))?;
         let label_name = text_of(&v, "label", &at)?;
         let label = spec
             .options
@@ -636,13 +650,10 @@ pub(crate) fn for_each_floor_row<'s>(
         let at = format!("{pool} rows line {}", n + 1);
         let v: Value = serde_json::from_str(raw).map_err(|_| format!("{at}: not JSON"))?;
         let family = text_of(&v, "family", &at)?;
-        let slot_name = slot_of_family(&family)
-            .map_err(|e| format!("{at}: {e}"))?
-            .to_owned();
-        if v["slot"].as_str() != Some(slot_name.as_str()) {
+        let spec = spec_for(specs, &family).map_err(|e| format!("{at}: {e}"))?;
+        if v["slot"].as_str() != Some(spec.slot.as_str()) {
             return Err(format!("{at}: slot disagrees with family"));
         }
-        let spec = spec_for(specs, &family).map_err(|e| format!("{at}: {e}"))?;
         let label = usize::try_from(
             v["class_index"]
                 .as_u64()
@@ -791,7 +802,7 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             index.display()
         ));
     }
-    let (bound, pins, registration_sha256) = read_registration(io.registration)?;
+    let (bound, pins, registration_sha256, contract) = read_registration(io.registration)?;
     let scope = io.rows.scope();
     if !bound.admits(scope) {
         return Err(format!(
@@ -811,7 +822,7 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
         .map_err(|_| "the tokenizer.json cannot be parsed".to_owned())?;
     let letters = zero_shot::letter_ids(&tok)?;
     let added = zero_shot::added_ids(&tok);
-    let specs = synth_career::fixture()?;
+    let specs = synth_career::fixture_for_contract(contract)?;
 
     let mut rows = match &io.rows {
         Rows::Train(pool) => real_rows(pool, &pins, &tok, &added, &letters, &specs, 0)?,
@@ -872,7 +883,7 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
             if bound == Bound::Quick2 {
                 c["tokens"] = json!(tokens);
             }
-            let manifest = json!({
+            let mut manifest = json!({
                 "format": J5_EXPORT_FORMAT,
                 "exception": exception,
                 "registration": registration,
@@ -892,6 +903,10 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
                 "files": files_entry,
                 "code_commit": io.code_commit,
             });
+            if contract.contract_id != CONTRACT_V1_4SLOT {
+                manifest["slot_contract"] = json!(contract.contract_id);
+                manifest["fixture_version"] = json!(contract.fixture_version);
+            }
             // Only a train scope reaches the door: J5's synthetic scopes are refused there as stopped
             // anyway, and the door admits rows_scope train only.
             let checked_manifest = if scope == "train" {
@@ -933,7 +948,7 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
                 p["gate_filtered_rows_sha256"] = json!(gp.filtered);
                 c["dropped_as_j4_floor"] = json!(dropped);
             }
-            json!({
+            let mut manifest = json!({
                 "format": J5_EXPORT_FORMAT,
                 "exception": Value::Null,
                 "registration": QUICK2_REGISTRATION_REL,
@@ -946,7 +961,12 @@ pub fn run(io: &Inputs<'_>) -> Result<Summary, String> {
                 "counts": c,
                 "files": files_entry,
                 "code_commit": io.code_commit,
-            })
+            });
+            if contract.contract_id != CONTRACT_V1_4SLOT {
+                manifest["slot_contract"] = json!(contract.contract_id);
+                manifest["fixture_version"] = json!(contract.fixture_version);
+            }
+            manifest
         }
     };
 
