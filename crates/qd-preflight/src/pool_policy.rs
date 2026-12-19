@@ -515,6 +515,7 @@ const MAX_POLICY_BYTES: u64 = 16 << 20;
 /// Closed set of valid task domains in the policy contract.
 pub const KNOWN_DOMAINS: &[&str] = &[
     "code_audit",
+    "security",
     "general_chat",
     "knowledge_qa",
     "intent_routing",

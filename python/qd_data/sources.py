@@ -622,9 +622,18 @@ _AUDIT_SOURCES: Final[tuple[Source, ...]] = (
         domains=("pr_review", "code"),
         profiles=(AUDIT_PROFILE,),
         archive_sha256_pins=(
-            ("Diff_Quality_Estimation.zip", PENDING_SHA256_PIN),
-            ("Code_Refinement.zip", PENDING_SHA256_PIN),
-            ("Comment_Generation.zip", PENDING_SHA256_PIN),
+            (
+                "Diff_Quality_Estimation.zip",
+                "86d054de47741cb358c8a17ab55b6191356fc63e44010c864dd790481f41fff5",
+            ),
+            (
+                "Code_Refinement.zip",
+                "46d7ed18388847b9a3e70db78e1d3e1cd29b874f9db3c14f11ab26d3abc54a8b",
+            ),
+            (
+                "Comment_Generation.zip",
+                "ae01141e1b7bf4174e2b40178f1b8ca099a0eb487ca607f5b8f1d19d6a86470a",
+            ),
         ),
     ),
     Source(
