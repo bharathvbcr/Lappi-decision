@@ -88,7 +88,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Parser;
-use qd_runtime::calibration_fit::{ECE_BINS, ECE_THRESHOLD, EceState, ece_state, pairwise_sum};
+use qd_runtime::calibration_fit::{
+    ECE_BINS, ECE_THRESHOLD, EceState, HardPrStratification, RiskCoveragePoint,
+    SelectivePredictionSummary, ece_state, hard_pr_abstention_concentration, pairwise_sum,
+    selective_prediction_summary,
+};
 use qd_runtime::schema::{
     MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind,
 };
@@ -201,6 +205,7 @@ struct Letter {
     argmax: usize,
     confidence: f64,
     entropy: f64,
+    is_hard: Option<bool>,
 }
 
 impl Letter {
@@ -464,6 +469,21 @@ fn letter_line(line: &Map<String, Value>, kind: SlotKind, at: &str) -> Result<Le
                 .ok_or_else(|| format!("{at}: `row_logits` holds a non-finite or non-number value"))
         })
         .collect::<Result<_>>()?;
+    let is_hard = if let Some(v) = line.get("is_hard") {
+        match v.as_bool() {
+            Some(b) => Some(b),
+            None if v.is_null() => None,
+            None => return Err(format!("{at}: `is_hard` is not a boolean")),
+        }
+    } else if let Some(v) = line.get("difficulty") {
+        match v.as_str() {
+            Some(s) => Some(s.eq_ignore_ascii_case("hard")),
+            None if v.is_null() => None,
+            None => return Err(format!("{at}: `difficulty` is not a string")),
+        }
+    } else {
+        None
+    };
     let (probs, argmax, confidence, entropy) = distribution(&logits);
     Ok(Letter {
         row_id: str_field(line, "row_id", at)?.to_string(),
@@ -482,6 +502,7 @@ fn letter_line(line: &Map<String, Value>, kind: SlotKind, at: &str) -> Result<Le
         argmax,
         confidence,
         entropy,
+        is_hard,
     })
 }
 
@@ -833,6 +854,226 @@ fn selective_risk_checks(
         }
     }
     Ok(())
+}
+
+/// Top-2 probability margin `p_top - p_second` for difficulty stratification fallback.
+fn top2_margin(probs: &[f64]) -> f64 {
+    let mut best = f64::NEG_INFINITY;
+    let mut second = f64::NEG_INFINITY;
+    for &p in probs {
+        if p > best {
+            second = best;
+            best = p;
+        } else if p > second {
+            second = p;
+        }
+    }
+    if second.is_finite() {
+        (best - second).max(0.0)
+    } else {
+        best.max(0.0)
+    }
+}
+
+fn risk_coverage_point_json(pt: &RiskCoveragePoint) -> Value {
+    json!({
+        "threshold": pt.t_high,
+        "coverage": pt.coverage,
+        "abstention_rate": pt.abstention_rate,
+        "selective_risk": pt.selective_risk,
+        "accepted_count": pt.accepted_count,
+        "abstained_count": pt.abstained_count,
+        "errors": pt.false_positives,
+    })
+}
+
+fn stratification_json(s: &HardPrStratification) -> Value {
+    json!({
+        "concentration": s.concentration,
+        "hard_abstention_share": s.hard_abstention_share,
+        "hard_base_rate": s.hard_base_rate,
+        "hard_abstention_rate": s.hard_abstention_rate,
+        "easy_abstention_rate": s.easy_abstention_rate,
+        "overall_abstention_rate": s.overall_abstention_rate,
+        "hard_count": s.hard_count,
+        "easy_count": s.easy_count,
+        "hard_abstained": s.hard_abstained,
+        "easy_abstained": s.easy_abstained,
+        "total_abstained": s.total_abstained,
+        "total_count": s.total_count,
+        "stratification_source": s.stratification_source,
+    })
+}
+
+/// Compute pooled selective-prediction metrics (`aurc`, `e_aurc`, `risk_coverage_curve`,
+/// `hard_pr_abstention_concentration`, and `selective_risk_grid`) over in-distribution choice rows.
+fn selective_prediction_section(
+    rows: &[&Letter],
+    indist: &BTreeMap<String, (bool, Option<String>)>,
+) -> Result<(
+    Option<SelectivePredictionSummary>,
+    Option<HardPrStratification>,
+    Value,
+)> {
+    // Last-write-wins by row_id to match `in_distribution` and `confident_answers`.
+    let mut by_id: BTreeMap<&str, &Letter> = BTreeMap::new();
+    for &l in rows {
+        if !matches!(l.kind, SlotKind::Choice) || l.expected_abstain {
+            continue;
+        }
+        by_id.insert(l.row_id.as_str(), l);
+    }
+
+    let mut confidences = Vec::with_capacity(by_id.len());
+    let mut correct = Vec::with_capacity(by_id.len());
+    let mut margins = Vec::with_capacity(by_id.len());
+    let mut abstained = Vec::with_capacity(by_id.len());
+    let mut explicit_hard: Vec<bool> = Vec::with_capacity(by_id.len());
+    let mut all_have_explicit_hard = !by_id.is_empty();
+    let mut grid_rows: Vec<(f64, bool)> = Vec::new();
+
+    for (row_id, l) in &by_id {
+        let p_top = l.probs[l.top];
+        let is_abs = indist
+            .get(*row_id)
+            .map(|(a, _)| *a)
+            .unwrap_or(l.top == l.noul_row);
+        confidences.push(p_top);
+        correct.push(l.correct);
+        margins.push(top2_margin(&l.probs));
+        abstained.push(is_abs);
+        if let Some(h) = l.is_hard {
+            explicit_hard.push(h);
+        } else {
+            all_have_explicit_hard = false;
+        }
+        if !is_abs {
+            grid_rows.push((p_top, l.correct));
+        }
+    }
+
+    let mut grid_map = Map::new();
+    for tau in SELECTIVE_RISK_GRID {
+        let answered: Vec<bool> = grid_rows
+            .iter()
+            .filter(|(p, _)| *p >= tau)
+            .map(|r| r.1)
+            .collect();
+        let key = format!("p_top_ge_{tau:.2}");
+        if answered.is_empty() {
+            grid_map.insert(
+                key,
+                not_run(format!(
+                    "no in-distribution choice row answered at p_top >= {tau:.2}"
+                )),
+            );
+        } else {
+            let wrong = answered.iter().filter(|ok| !**ok).count();
+            grid_map.insert(
+                key,
+                share(
+                    wrong,
+                    answered.len(),
+                    format!("wrong among answered rows at p_top >= {tau:.2} (report-only)"),
+                ),
+            );
+        }
+    }
+
+    if confidences.is_empty() {
+        let empty_reason = "no in-distribution choice rows available for selective prediction";
+        return Ok((
+            None,
+            None,
+            json!({
+                "aurc": not_run(empty_reason),
+                "e_aurc": not_run(empty_reason),
+                "oracle_aurc": not_run(empty_reason),
+                "risk_coverage_curve": not_run(empty_reason),
+                "hard_pr_abstention_concentration": not_run(empty_reason),
+                "hard_pr_stratification": Value::Null,
+                "selective_risk_grid": {
+                    "cutoffs": SELECTIVE_RISK_GRID,
+                    "pooled": Value::Object(grid_map),
+                },
+            }),
+        ));
+    }
+
+    let summary = selective_prediction_summary(&confidences, &correct)?;
+    let strat = hard_pr_abstention_concentration(
+        &margins,
+        &abstained,
+        if all_have_explicit_hard {
+            Some(&explicit_hard)
+        } else {
+            None
+        },
+    )?;
+
+    let curve_json: Vec<Value> = summary.curve.iter().map(risk_coverage_point_json).collect();
+    let n = confidences.len();
+    let conc_val = match strat.concentration {
+        Some(c) => ran(
+            json!(c),
+            strat.hard_abstained,
+            strat.total_abstained,
+            format!(
+                "hard-PR abstention concentration {c:.4} ({}/{} abstentions on hard PRs vs \
+                 {}/{} hard base rate; source={})",
+                strat.hard_abstained,
+                strat.total_abstained,
+                strat.hard_count,
+                strat.total_count,
+                strat.stratification_source
+            ),
+        ),
+        None => not_run(format!(
+            "cannot compute hard-PR abstention concentration (abstained={}, hard={})",
+            strat.total_abstained, strat.hard_count
+        )),
+    };
+
+    let body = json!({
+        "aurc": ran(
+            json!(summary.aurc),
+            n,
+            n,
+            format!(
+                "AURC {:.6} across {} RiskCoveragePoint operating points (report-only)",
+                summary.aurc,
+                summary.curve.len()
+            ),
+        ),
+        "e_aurc": ran(
+            json!(summary.e_aurc),
+            n,
+            n,
+            format!(
+                "E-AURC {:.6} (oracle AURC {:.6}; report-only)",
+                summary.e_aurc, summary.oracle_aurc
+            ),
+        ),
+        "oracle_aurc": ran(
+            json!(summary.oracle_aurc),
+            n,
+            n,
+            "finite-sample oracle AURC for the observed error rate (report-only)",
+        ),
+        "risk_coverage_curve": ran(
+            Value::Array(curve_json),
+            summary.curve.len(),
+            n,
+            "full tie-grouped risk-coverage curve built from ojas_calibrate::RiskCoveragePoint",
+        ),
+        "hard_pr_abstention_concentration": conc_val,
+        "hard_pr_stratification": stratification_json(&strat),
+        "selective_risk_grid": {
+            "cutoffs": SELECTIVE_RISK_GRID,
+            "pooled": Value::Object(grid_map),
+        },
+    });
+    Ok((Some(summary), Some(strat), body))
 }
 
 /// What was compared with the eval row, and what could not be.
@@ -1240,6 +1481,63 @@ fn report_row(file: &VerdictFile, row: &EvalRow, suite: Option<&Vec<SuiteLine>>)
     if !asked.is_empty() {
         selective_risk_checks(&mut checks, &indist, &confident_answers(&file.letters))?;
     }
+    let (sp_summary, sp_strat, mut selective_prediction) =
+        selective_prediction_section(&letters, &indist)?;
+    if let Some(summary) = &sp_summary {
+        let n = summary.curve.last().map_or(0, |p| p.accepted_count);
+        if checks
+            .recorded("metrics", "selective_prediction.aurc")
+            .is_some()
+        {
+            checks.value(
+                "metrics",
+                "selective_prediction.aurc",
+                summary.aurc,
+                Some(n),
+            )?;
+        }
+        if checks
+            .recorded("metrics", "selective_prediction.e_aurc")
+            .is_some()
+        {
+            checks.value(
+                "metrics",
+                "selective_prediction.e_aurc",
+                summary.e_aurc,
+                Some(n),
+            )?;
+        }
+    }
+    if let Some(strat) = &sp_strat
+        && let Some(conc) = strat.concentration
+        && checks
+            .recorded(
+                "metrics",
+                "selective_prediction.hard_pr_abstention_concentration",
+            )
+            .is_some()
+    {
+        checks.value(
+            "metrics",
+            "selective_prediction.hard_pr_abstention_concentration",
+            conc,
+            Some(strat.total_abstained),
+        )?;
+    }
+    let sp_family = per_family(&fams, missing, total_lines, |f| {
+        let mine: Vec<&Letter> = letters
+            .iter()
+            .copied()
+            .filter(|l| l.family.as_deref() == Some(f))
+            .collect();
+        match selective_prediction_section(&mine, &indist) {
+            Ok((_, _, val)) => val,
+            Err(e) => not_run(e),
+        }
+    });
+    if let Some(obj) = selective_prediction.as_object_mut() {
+        obj.insert("per_family".into(), sp_family);
+    }
     let mut ood_suite = Map::new();
     let mut needle_suite = Map::new();
     if let Some(lines) = suite {
@@ -1569,6 +1867,7 @@ fn report_row(file: &VerdictFile, row: &EvalRow, suite: Option<&Vec<SuiteLine>>)
             "note": "report-only: the degenerate_head control is unchanged; sigma is the binomial standard error under the gold marginal",
             "slots": Value::Object(slots),
         },
+        "selective_prediction": selective_prediction,
     }))
 }
 
@@ -2301,6 +2600,7 @@ mod tests {
             argmax,
             confidence,
             entropy,
+            is_hard: None,
         }
     }
 
