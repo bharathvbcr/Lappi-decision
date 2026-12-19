@@ -406,5 +406,6 @@ def test_the_writer_refuses_rows_and_a_header_that_disagree(tmp_path: Path) -> N
                 tokenize=list,
                 config=CONFIG,
                 repo_root=REPO,  # type: ignore[arg-type]
+                model_architecture="hybrid_gdn",
                 **kwargs,  # type: ignore[arg-type]
             )

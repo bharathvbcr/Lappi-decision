@@ -288,6 +288,9 @@ struct ShardsIo {
     /// sha256 of the exclusion list the rows passed through. Required, as above.
     #[arg(long)]
     exclusions_sha256: String,
+    /// Model architecture family contract (`hybrid_gdn` or `dense`). Required on v7 shards.
+    #[arg(long)]
+    model_architecture: String,
     /// Admit a manifest whose snapshot status is not_run, deliberately.
     #[arg(long)]
     allow_not_run_snapshot: bool,
@@ -929,6 +932,7 @@ fn run_shards(io: &ShardsIo) -> Result<String, String> {
         corpus_rev: io.corpus_rev.clone(),
         exclusions_sha256: io.exclusions_sha256.clone(),
         created_at: ws::utc_now_isoformat()?,
+        model_architecture: io.model_architecture.clone(),
         out: &io.out,
     })?;
     Ok(ws::describe(&header))

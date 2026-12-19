@@ -131,6 +131,8 @@ pub const SHARD_PURPOSES: [&str; 2] = ["", "parity"];
 /// for SAFETY-2), `"hybrid_gdn"` is hybrid Gated DeltaNet + full attention, and `"dense"` is
 /// a pure dense causal-LM transformer with zero recurrent GDN state.
 pub const SHARD_MODEL_ARCHITECTURES: [&str; 3] = ["", "hybrid_gdn", "dense"];
+/// Explicit model architecture values required on newly written v7 shards (non-empty).
+pub const SHARD_EXPLICIT_MODEL_ARCHITECTURES: [&str; 2] = ["hybrid_gdn", "dense"];
 
 const MAX_SMALL_JSON_BYTES: u64 = 4 << 20;
 const MAX_SUPERVISION_BYTES: u64 = 8 << 30;
@@ -249,6 +251,10 @@ pub struct ShardHeader {
     /// `qd-window-rows` pre-pass, ruling R8); `None` for every set written without one. Hashed
     /// only when set, tagged and last.
     pub window: Option<WindowProvenance>,
+    /// Whether sequences in this shard set are packed (multiple examples per row).
+    /// SAFETY-2: only `"dense"` shards may set `packed: true`; hybrid GDN and legacy headers
+    /// refuse it. Hashed in v7 when true (`packed:true`).
+    pub packed: bool,
     /// Model architecture family contract ([`SHARD_MODEL_ARCHITECTURES`]); empty for every
     /// set written before the field existed (treated as hybrid GDN for SAFETY-2). Hashed only
     /// when non-empty.
@@ -536,6 +542,7 @@ impl ShardHeader {
                 .get("window")
                 .map(WindowProvenance::from_json)
                 .transpose()?,
+            packed,
             model_architecture,
         };
         header.validate()?;
@@ -726,6 +733,15 @@ impl ShardHeader {
                 self.model_architecture
             ));
         }
+        if self.packed && self.model_architecture != "dense" {
+            return Err(
+                "packed=True is refused. docs/plan-corrections.md SAFETY-2: packing is \
+                 unsupported for the hybrid -- a GDN layer carries recurrent state along \
+                 the sequence, so two examples in one row bleed state across the boundary \
+                 and no attention mask expresses a reset."
+                    .to_owned(),
+            );
+        }
         Ok(())
     }
 
@@ -749,7 +765,7 @@ impl ShardHeader {
             "total_tokens": self.total_tokens,
             "max_seq_len": self.max_seq_len,
             "buckets": self.buckets,
-            "packed": false,
+            "packed": self.packed,
             "dtype": TOKEN_DTYPE,
             "created_at": created_at,
             "code_fingerprint": Value::Object(fp),
@@ -791,6 +807,9 @@ impl ShardHeader {
         }
         if let Some(w) = &self.window {
             obj.insert("window".into(), w.to_json());
+        }
+        if !self.model_architecture.is_empty() {
+            obj.insert("model_architecture".into(), json!(self.model_architecture));
         }
         obj.insert("shard_hash".into(), json!(self.shard_hash()?));
         Ok(out)
@@ -870,6 +889,12 @@ impl ShardHeader {
         // Tagged and last, as in Python: empty (legacy) hashes to nothing.
         if !self.model_architecture.is_empty() {
             parts.push(format!("model_architecture:{}", self.model_architecture).into_bytes());
+        }
+        // Tagged and last (v7), as in Python: unpacked (false) hashes to nothing so every
+        // archived v4/v5/v6 unpacked header still verifies unchanged, while packed=true produces
+        // a distinct hash and toggling packed in header.json fails verification.
+        if self.packed {
+            parts.push(b"packed:true".to_vec());
         }
         let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
         Ok(sha256_parts(&refs))
@@ -1404,7 +1429,11 @@ fn shard_trainable(
         ),
         (
             "shard_not_packed".to_owned(),
-            TriState::passed(false, "SAFETY-2"),
+            TriState::ran(!header.packed, header.packed).with_detail(if header.packed {
+                "SAFETY-2: packed dense shard (refused on hybrid GDN bases)"
+            } else {
+                "SAFETY-2"
+            }),
         ),
         (
             "held_out_families_configured".to_owned(),

@@ -42,7 +42,7 @@ def snapshot(tmp_path):
 
 
 GOLDEN = Path(__file__).resolve().parent / "data" / "shards_all_one_golden.json"
-VOLATILE_HEADER_KEYS = ("created_at", "code_fingerprint", "shard_hash")
+VOLATILE_HEADER_KEYS = ("created_at", "code_fingerprint", "shard_hash", "model_architecture")
 
 
 def _digests(directory: Path) -> dict[str, str]:
@@ -52,6 +52,7 @@ def _digests(directory: Path) -> dict[str, str]:
         raw = p.read_bytes()
         if p.name == "header.json":
             header = json.loads(raw)
+            assert header["model_architecture"] == "hybrid_gdn"
             for key in VOLATILE_HEADER_KEYS:
                 header.pop(key, None)
             raw = json.dumps(header, sort_keys=True).encode()
