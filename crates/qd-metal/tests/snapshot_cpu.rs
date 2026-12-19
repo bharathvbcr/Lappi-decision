@@ -6,6 +6,8 @@
 //! cargo test --release -p qd-metal --test snapshot_cpu -- --ignored
 //! ```
 
+#![cfg(target_os = "macos")]
+
 use std::time::Instant;
 
 use qd_metal::config::{LayerKind, ModelConfig};

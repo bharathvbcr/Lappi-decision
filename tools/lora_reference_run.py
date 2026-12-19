@@ -106,7 +106,13 @@ from qd_train.backbone import (
     load_text_tower,
     remap_text_tower,
 )
-from qd_train.data_access import _file_sha256, assert_path_not_held_out, open_training_data
+from qd_train.data_access import (
+    PreflightRefusal,
+    _file_sha256,
+    assert_path_not_held_out,
+    open_training_data,
+    run_training_preflight,
+)
 from qd_train.heads import SpanPointerHead
 from qd_train.ledger import (
     SHARD_NOT_COVERED_METRIC,
@@ -198,6 +204,11 @@ class LoraRunConfig:
     #: Path to the preflight attestation JSON emitted by ``qd-train-launch`` (or via
     #: ``QD_PREFLIGHT_ATTESTATION``).
     preflight_attestation: Path | None = None
+    #: Benchmark targets (`NAME=FILE`) passed to `qd-train-data --target` by the shared preflight.
+    preflight_targets: tuple[str, ...] = ()
+    #: Optional binary overrides for `qd-train-data` and `qd-preflight`.
+    train_data_bin: Path | None = None
+    preflight_bin: Path | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -476,16 +487,32 @@ def _validate_inputs_with_attestation(cfg: LoraRunConfig) -> tuple[DataConfig, s
     check_purpose(cfg)
     config = check_data_rules(cfg.data_config if cfg.data_config is not None else DataConfig())
     check_not_held_out(cfg, config)
-    check_prereg_bound(cfg)
+    shard_dir = cfg.out / "shards" / "train"
+    try:
+        run_training_preflight(
+            train_shards=shard_dir,
+            benchmark_targets=cfg.preflight_targets,
+            repo_root=REPO,
+            run_target=this_host(),
+            manifest=cfg.manifest,
+            prereg=cfg.prereg,
+            shard_dir=shard_dir,
+            require_prereg=True,
+            train_data_bin=cfg.train_data_bin,
+            preflight_bin=cfg.preflight_bin,
+            prereg_bind_bin=cfg.prereg_bind_bin,
+        )
+    except PreflightRefusal as exc:
+        raise PreregBindRefusal(str(exc)) from exc
     attestation_sha256 = check_preflight_attestation(cfg)
     return config, attestation_sha256
 
 
 def validate_inputs(cfg: LoraRunConfig) -> DataConfig:
     """The single entry check, before any file is opened or tensor read: device/dtype pair,
-    bounds, outputs not yet present, v6 data rules, rule 3 over every path, the
-    pre-registration binding (``qd-prereg-bind``), and the preflight attestation. Returns the
-    v6 ``DataConfig`` it checked with."""
+    bounds, outputs not yet present, v6 data rules, rule 3 over every path, the shared preflight
+    gate (``qd-train-data`` + ``qd-preflight`` + ``qd-prereg-bind``), the pre-registration
+    binding, and the preflight attestation. Returns the v6 ``DataConfig`` it checked with."""
     config, _attestation_sha256 = _validate_inputs_with_attestation(cfg)
     return config
 
@@ -779,6 +806,12 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
     p.add_argument("--preflight-attestation", type=Path, default=None,
                    help="path to the preflight attestation JSON emitted by qd-train-launch "
                         "(or set QD_PREFLIGHT_ATTESTATION)")
+    p.add_argument("--preflight-target", action="append", default=[], metavar="NAME=FILE",
+                   help="benchmark target passed to qd-train-data --target NAME=FILE (repeatable)")
+    p.add_argument("--train-data-bin", type=Path, default=None,
+                   help="optional override path to the qd-train-data binary")
+    p.add_argument("--preflight-bin", type=Path, default=None,
+                   help="optional override path to the qd-preflight binary")
     a = p.parse_args(argv)
     return LoraRunConfig(
         out=a.out, backbone=a.backbone, tokenizer_json=a.tokenizer_json,
@@ -790,6 +823,9 @@ def parse_args(argv: Sequence[str] | None) -> LoraRunConfig:
         expect_rev=a.expect_rev, expect_base_sha256=a.expect_base_sha256, tag=a.tag,
         prereg_bind_bin=a.prereg_bind_bin, prereg=a.prereg, purpose=a.purpose,
         preflight_attestation=a.preflight_attestation,
+        preflight_targets=tuple(a.preflight_target),
+        train_data_bin=a.train_data_bin,
+        preflight_bin=a.preflight_bin,
     )
 
 

@@ -6,6 +6,8 @@
 //! manifest format `qd-export` writes (`qd-release.v2`, binding the prompt format the tower was
 //! trained on), read by the same `Release::open`.
 
+#![cfg(target_os = "macos")]
+
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};

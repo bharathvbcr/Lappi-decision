@@ -242,12 +242,20 @@ def decontaminate(
     code_k: int = DEFAULT_CODE_K,
     threshold: float = DEFAULT_THRESHOLD,
     qd_prep_bin: Path | None = None,
+    families: Mapping[str, str] | None = None,
+    target_families: Mapping[str, Mapping[str, str]] | None = None,
 ) -> DecontamReport:
     """Compare every replay row against every row of every target set using ``qd-prep``.
 
     Delegates directly to ``qd-prep containment`` so replay decontamination uses the exact
     same code-aware tokenizer, short code k-grams, and line-level short-target matching as
     pool builders and preflight.
+
+    ``families`` (replay row id -> family id) and ``target_families`` (target set -> row id ->
+    family id) give ``qd-prep`` each row's real family. A row without one is sent as family
+    ``replay`` (replay rows) or its set name (target rows), as before. The family matters:
+    ``qd-prep``'s lexical-normalized tier (``lex-norm-v1``) scans ``code.*`` source rows only,
+    so a caller that knows its rows are code must say so to get that tier.
     """
     if n < 1 or not (0.0 < threshold <= 1.0):
         raise ReplayRefusal(f"n={n} threshold={threshold} is not a containment test")
@@ -313,14 +321,14 @@ def decontaminate(
                 fh.write(struct.pack("<I", 0))
                 _pack_str(fh, rid)
                 _pack_str(fh, rid)
-                _pack_str(fh, "replay")
+                _pack_str(fh, (families or {}).get(rid, "replay"))
                 _pack_str(fh, text)
             for ti, name in enumerate(target_names, start=1):
                 for tid, text in targets[name].items():
                     fh.write(struct.pack("<I", ti))
                     _pack_str(fh, tid)
                     _pack_str(fh, tid)
-                    _pack_str(fh, name)
+                    _pack_str(fh, ((target_families or {}).get(name) or {}).get(tid, name))
                     _pack_str(fh, text)
 
         try:

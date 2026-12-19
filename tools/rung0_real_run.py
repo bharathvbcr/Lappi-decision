@@ -97,7 +97,13 @@ from qd_train.byte_decider import ByteDeciderConfig  # noqa: E402
 from qd_train.byte_train import Rung0Model, Rung0Step, train_rung0  # noqa: E402
 from qd_train.calibration_fit import ece_gate  # noqa: E402
 from qd_train.control_cache import control_key, load_control, store_control  # noqa: E402
-from qd_train.data_access import assert_path_not_held_out, open_training_data  # noqa: E402
+from qd_train.data_access import (  # noqa: E402
+    PreflightRefusal,
+    admit_shard_directory,
+    assert_path_not_held_out,
+    open_training_data,
+    run_training_preflight,
+)
 from qd_train.eval_harness import (  # noqa: E402
     PERMUTATION_CONSISTENCY_FLOOR as PERMUTATION_CONSISTENCY_FLOOR,
 )
@@ -1732,6 +1738,31 @@ def main(argv: Sequence[str] | None = None) -> int:
             "(or set QD_PREFLIGHT_ATTESTATION)"
         ),
     )
+    parser.add_argument(
+        "--shards",
+        type=Path,
+        default=None,
+        help=(
+            "optional shard directory admitted via open_training_data and assert_shard_trainable "
+            "(requires --manifest-in)"
+        ),
+    )
+    parser.add_argument(
+        "--preflight-target",
+        action="append",
+        default=[],
+        metavar="NAME=FILE",
+        help="benchmark target passed to qd-train-data --target NAME=FILE (repeatable)",
+    )
+    parser.add_argument(
+        "--prereg",
+        type=Path,
+        default=None,
+        help="preregistration JSON bound via qd-prereg-bind before training",
+    )
+    parser.add_argument("--train-data-bin", type=Path, default=None)
+    parser.add_argument("--preflight-bin", type=Path, default=None)
+    parser.add_argument("--prereg-bind-bin", type=Path, default=None)
     args = parser.parse_args(argv)
 
     # Decided from argv, before the corpus is built and before any GPU time is spent.
@@ -1774,7 +1805,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     # Both or neither. A corpus without its manifest has no data_snapshot_hash, and a run
     # that invented one would put a fabricated value in the protocol every later comparison
     # is made against.
-    if bool(args.examples) != bool(args.manifest_in):
+    if args.shards is None and bool(args.examples) != bool(args.manifest_in):
         raise SystemExit(
             "--examples and --manifest-in go together: the examples are what is trained on "
             "and the manifest is what the protocol's data_snapshot_hash is taken from. One "
@@ -1794,18 +1825,70 @@ def main(argv: Sequence[str] | None = None) -> int:
     manifest_path = (
         args.manifest_in if args.manifest_in is not None else (args.out / "manifest.json")
     )
-    shard_dir = args.examples.parent if args.examples is not None else args.out
+    attestation_shard_dir = (
+        args.shards
+        if args.shards is not None
+        else (args.examples.parent if args.examples is not None else args.out)
+    )
     try:
         attestation = verify_preflight_attestation(
             args.preflight_attestation,
             expected_trainer="rung0_real_run",
             manifest_path=manifest_path,
-            shard_dir=shard_dir,
+            shard_dir=attestation_shard_dir,
         )
     except PreflightAttestationRefusal as exc:
         raise SystemExit(f"preflight attestation refused: {exc}") from exc
     print(f"preflight attestation: {attestation.attestation_sha256}")
-    validate_training_doors(manifest_path, shard_dir)
+    validate_training_doors(manifest_path, attestation_shard_dir)
+
+    data_cfg = DataConfig()
+    # Route shard directories through open_training_data + assert_shard_trainable so no raw
+    # shard file is ever read directly (refuses held-out, tampered, or manifest-less shards).
+    shard_dir: Path | None = args.shards
+    if (
+        shard_dir is None
+        and args.examples is not None
+        and (args.examples / "header.json").is_file()
+    ):
+        shard_dir = args.examples
+    if shard_dir is not None:
+        admit_shard_directory(
+            shard_dir,
+            manifest=args.manifest_in,
+            config=data_cfg,
+            repo_root=REPO,
+            run_target=this_host(),
+        )
+    elif args.manifest_in is not None and args.manifest_in.is_file():
+        raw_manifest = json.loads(args.manifest_in.read_text(encoding="utf-8"))
+        if isinstance(raw_manifest, dict) and "entries" in raw_manifest and "split" in raw_manifest:
+            open_training_data(
+                args.manifest_in,
+                config=data_cfg,
+                repo_root=REPO,
+                run_target=this_host(),
+            )
+
+    # Enforce shared training preflight (qd-train-data + qd-preflight + optional qd-prereg-bind)
+    # before reading examples/shards or starting training.
+    train_shards_arg = shard_dir or args.examples or args.out
+    try:
+        run_training_preflight(
+            train_shards=train_shards_arg,
+            benchmark_targets=args.preflight_target,
+            repo_root=REPO,
+            run_target=this_host(),
+            manifest=args.manifest_in,
+            examples=args.examples if (args.examples and args.examples.is_file()) else None,
+            prereg=args.prereg,
+            shard_dir=shard_dir,
+            train_data_bin=args.train_data_bin,
+            preflight_bin=args.preflight_bin,
+            prereg_bind_bin=args.prereg_bind_bin,
+        )
+    except PreflightRefusal as exc:
+        raise SystemExit(f"preflight refused: {exc}") from exc
 
     if args.examples:
         print(f"corpus: reading a pre-generated set from {args.examples}")
