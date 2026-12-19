@@ -33,6 +33,7 @@ pub mod arm_d;
 pub mod binn;
 #[cfg(target_os = "macos")]
 pub mod binn_heldout;
+pub mod calib_report;
 #[cfg(target_os = "macos")]
 pub mod decisions;
 #[cfg(target_os = "macos")]
@@ -47,7 +48,6 @@ pub mod heldout;
 pub mod j5_export;
 #[cfg(target_os = "macos")]
 pub mod load;
-#[cfg(target_os = "macos")]
 pub mod metrics;
 #[cfg(target_os = "macos")]
 pub mod quick2_score;

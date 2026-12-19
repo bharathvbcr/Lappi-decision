@@ -44,7 +44,7 @@ use crate::backend::{
     validate_logits,
 };
 use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
-use crate::choice_head::{SLOTS, SlotScore};
+use crate::choice_head::SlotScore;
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
 use crate::registry::{HeadRegistry, RegisteredHead, gemv};
@@ -55,6 +55,7 @@ use crate::schema::{
     AnswerEnvelope, ConformalSet, DecisionRequest, RESERVED_NOUL_ROWS, Route, SlotAnswer, SlotKind,
     SlotSpec, SlotValue, SpanValue,
 };
+use crate::slot_contract::v2_five_slot;
 
 /// How many rows a `span` slot's pointer head ranges over: one per line start in *this* context,
 /// plus the reserved `noul` row.
@@ -257,9 +258,13 @@ pub fn answer(
     check_deadline(ctx.deadline)?;
     let mut snapshot = ctx.backend.snapshot(&handle)?;
 
-    // The four job slots are the heads on the posting vector, not letter rows. A backend that
-    // has not loaded those heads returns `Unavailable` and the letter path below is unchanged.
-    let job_scores = if head.is_none() && plans.iter().any(|p| SLOTS.contains(&p.spec.name())) {
+    // The career job-choice slots are the heads on the posting vector, not letter rows. A backend
+    // that has not loaded those heads returns `Unavailable` and the letter path below is unchanged.
+    let job_scores = if head.is_none()
+        && plans
+            .iter()
+            .any(|p| v2_five_slot().contains_slot(p.spec.name()))
+    {
         match ctx.backend.score_job_slots(&snapshot) {
             Ok(scores) => Some(scores),
             Err(BackendError::Unavailable { .. }) => None,
@@ -336,7 +341,7 @@ fn job_choice_answer(
         return Ok(None);
     };
     let name = plan.spec.name();
-    if !SLOTS.contains(&name) {
+    if !v2_five_slot().contains_slot(name) {
         return Ok(None);
     }
     let SlotSpec::Choice { options, .. } = plan.spec else {
@@ -352,13 +357,21 @@ fn job_choice_answer(
             .iter()
             .find(|s| s.slot == name)
             .ok_or_else(|| BackendError::DecodeFailed {
-                detail: format!("the four job-choice heads returned no score for {name}"),
+                detail: format!("the job-choice heads returned no score for {name}"),
             })?;
-    if score.temperature != plan.entry.temperature {
+    if score.temperature != plan.entry.temperature
+        || score.conformal_quantile != plan.entry.conformal_quantile
+        || score.noul_margin != plan.entry.noul_margin
+    {
         return Err(BackendError::DecodeFailed {
             detail: format!(
-                "{name}: head temperature {} is not the release table's {}",
-                score.temperature, plan.entry.temperature
+                "{name}: head calibration (T={}, q={}, margin={}) is not the release table's (T={}, q={}, margin={})",
+                score.temperature,
+                score.conformal_quantile,
+                score.noul_margin,
+                plan.entry.temperature,
+                plan.entry.conformal_quantile,
+                plan.entry.noul_margin,
             ),
         }
         .into());
@@ -373,7 +386,12 @@ fn job_choice_answer(
     }
     let cal = calibrate(name, &score.logits, &plan.entry)?;
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row
+        || cal.set.is_empty()
+        || cal.margin < plan.entry.noul_margin
+        || score.ood
+        || score.abstained
+    {
         return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
     }
     let value = options

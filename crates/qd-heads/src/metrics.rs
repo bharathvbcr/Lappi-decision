@@ -13,6 +13,7 @@ use serde_json::Value;
 pub const RESAMPLES: usize = 2_000;
 pub const BOOTSTRAP_SEED: u64 = 20_261_111;
 pub const ECE_BINS: usize = 15;
+pub const ECE_MIN_SAMPLES: usize = 100;
 /// `metrics.decidability`: a headline class needs this many Sonnet-reference positives in a cell.
 pub const MIN_POSITIVES: usize = 100;
 pub const TARGETS: [f64; 2] = [0.90, 0.80];
@@ -173,25 +174,37 @@ pub fn draws(n_clusters: &[usize]) -> Vec<Vec<Vec<usize>>> {
         .collect()
 }
 
-/// ECE over `(probability, row index, correct)`: rows sorted by probability ascending, ties by
-/// row index; bin i takes sorted rows `floor(i n / 15)` to `floor((i + 1) n / 15) - 1`; a bin
-/// with no row is skipped. `None` on no row.
+/// Fixed-width 15-bin ECE over `(probability, row index, correct)` on `[0.0, 1.0]`, matching
+/// `qd_runtime::calibration_fit::ece` (`ECE_BINS = 15`, `ECE_MIN_SAMPLES = 100`). Returns `None`
+/// when `rows.len() < ECE_MIN_SAMPLES`.
 pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
     let n = rows.len();
-    if n == 0 {
+    if n < ECE_MIN_SAMPLES {
         return None;
     }
-    rows.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let step = 1.0 / ECE_BINS as f64;
+    let interior: Vec<f64> = (1..ECE_BINS).map(|i| i as f64 * step + 0.0).collect();
+    let mut sum_conf = [0.0f64; ECE_BINS];
+    let mut counts = [0usize; ECE_BINS];
+    let mut right = [0usize; ECE_BINS];
+    for &(conf, _, correct) in rows.iter() {
+        let bin = interior
+            .partition_point(|edge| *edge < conf)
+            .min(ECE_BINS - 1);
+        sum_conf[bin] += conf;
+        counts[bin] += 1;
+        right[bin] += usize::from(correct);
+    }
+    let total = n as f64;
     let mut e = 0.0;
-    for i in 0..ECE_BINS {
-        let (lo, hi) = (i * n / ECE_BINS, (i + 1) * n / ECE_BINS);
-        if hi <= lo {
+    for bin in 0..ECE_BINS {
+        let count = counts[bin];
+        if count == 0 {
             continue;
         }
-        let bin = &rows[lo..hi];
-        let conf: f64 = bin.iter().map(|r| r.0).sum::<f64>() / bin.len() as f64;
-        let acc = bin.iter().filter(|r| r.2).count() as f64 / bin.len() as f64;
-        e += (bin.len() as f64 / n as f64) * (acc - conf).abs();
+        let acc = right[bin] as f64 / count as f64;
+        let conf = sum_conf[bin] / count as f64;
+        e += (count as f64 / total) * (acc - conf).abs();
     }
     Some(e)
 }
@@ -489,4 +502,53 @@ pub fn resample_rows(
         out.extend(clusters[c].iter().copied().filter(|&i| keep(&rows[i])));
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ece_returns_none_below_min_samples() {
+        assert_eq!(ECE_BINS, qd_runtime::calibration_fit::ECE_BINS);
+        assert_eq!(
+            ECE_MIN_SAMPLES,
+            qd_runtime::calibration_fit::ECE_MIN_SAMPLES
+        );
+        assert!(ece(&mut []).is_none());
+        let mut thirty: Vec<(f64, usize, bool)> =
+            (0..30).map(|i| (i as f64 / 30.0, i, i % 2 == 0)).collect();
+        assert!(ece(&mut thirty).is_none());
+        let mut ninety_nine: Vec<(f64, usize, bool)> =
+            (0..99).map(|i| (i as f64 / 99.0, i, i % 3 != 0)).collect();
+        assert!(ece(&mut ninety_nine).is_none());
+    }
+
+    #[test]
+    fn ece_matches_qd_runtime_fixed_width_15_bins() {
+        for n in [100usize, 250] {
+            let mut rows: Vec<(f64, usize, bool)> = (0..n)
+                .map(|i| {
+                    let conf = if i == 0 {
+                        0.0
+                    } else if i == n - 1 {
+                        1.0
+                    } else {
+                        ((i * 17) % n) as f64 / n as f64
+                    };
+                    (conf, i, i % 5 != 0)
+                })
+                .collect();
+            let conf: Vec<f64> = rows.iter().map(|r| r.0).collect();
+            let ok: Vec<bool> = rows.iter().map(|r| r.2).collect();
+            let (want, _) =
+                qd_runtime::calibration_fit::expected_calibration_error(&conf, &ok, ECE_BINS)
+                    .expect("runtime ece");
+            let got = ece(&mut rows).expect("heads ece");
+            assert!(
+                (got - want).abs() < 1e-12,
+                "n={n}: qd-heads ece={got}, qd-runtime ece={want}"
+            );
+        }
+    }
 }
