@@ -225,6 +225,21 @@ class _FakeTok:
     tok = type("T", (), {"vocab_size": 1, "is_fast": True, "__len__": lambda self: 1})()
 
 
+def _empty_exclusion_list(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """#51 refuses a ``purpose='train'`` build with no ``--exclude-identity-keys`` before the
+    tokenizer loads (that refusal is tested in test_ast_fail_closed_decontam.py). These tests
+    read later refusals, so they hand in a crafted list naming no key, which ``read_exclusions``
+    verifies for real; only the corpus name it is bound to is fixed, as the split it would
+    name is stood in."""
+    from test_contrast_rows import _crafted_exclusions
+
+    crafted: dict[str, object] = {"test": "v6 data rules"}
+    bundle = tmp_path / "exclusion-bundle"
+    bundle.mkdir()
+    monkeypatch.setattr(pipeline, "name_corpus", lambda *_a, **_k: crafted)
+    return _crafted_exclusions(bundle, [], crafted)
+
+
 def _stubbed_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, **kw: Any
 ) -> pipeline.Measured:
@@ -234,6 +249,7 @@ def _stubbed_run(
     # The exclusion bundle (PR #35) is a precondition tested in test_pipeline_decontam_sidecar.py;
     # this test reads a later refusal, so the bundle check is stood in.
     monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
+    kw.setdefault("exclude_identity_keys", _empty_exclusion_list(monkeypatch, tmp_path))
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     monkeypatch.setattr(
         pipeline,
@@ -324,5 +340,6 @@ def test_a_v6_train_split_holding_an_mmlu_row_is_refused(
     monkeypatch.setattr(pipeline.RealTokenizer, "load", classmethod(lambda cls, **_: _FakeTok()))
     with pytest.raises(SystemExit, match=r"knowledge\.multiple_choice row\(s\) in the train"):
         pipeline.run(out=tmp_path, max_pairs=3, blank_line_runs=False, rev=PINNED,
-                     v6_data_rules=True)
+                     v6_data_rules=True,
+                     exclude_identity_keys=_empty_exclusion_list(monkeypatch, tmp_path))
     assert not (tmp_path / "shards").exists()
