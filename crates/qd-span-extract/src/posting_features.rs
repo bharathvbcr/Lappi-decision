@@ -201,20 +201,24 @@ pub fn prepare(
             if v["split"].as_str() != Some(split.name()) {
                 return Err(format!("{where_}: not a {} row", split.name()));
             }
-            let text_field = match split {
-                Split::Train => "context",
+            let desc_owned: String;
+            let text_value = match split {
+                Split::Train => str_of(&v, "context", &where_)?,
                 Split::Val => {
                     if v["task"].as_str() != Some(JD_TASK) {
                         return Err(format!("{where_}: not a {JD_TASK} line"));
                     }
-                    "description"
+                    desc_owned =
+                        qd_prep::vani_pool::screen_eval_text(str_of(&v, "description", &where_)?)
+                            .text;
+                    &desc_owned
                 }
             };
             let t = render_and_cut(
                 tok,
                 str_of(&v, "title", &where_)?,
                 str_of(&v, "location", &where_)?,
-                str_of(&v, text_field, &where_)?,
+                text_value,
             )
             .map_err(|e| format!("{where_}: {e}"))?;
             let feature = match at.get(&t.sha256) {
@@ -563,7 +567,7 @@ pub fn write_outputs(
         .collect();
     let render = match identity.source {
         TextSource::Real => {
-            "synth_career::render(title, location, text, \"\"); train text = pool row context (redacted), val text = line description (raw)"
+            "synth_career::render(title, location, text, \"\"); train and val both screened with vani_pool::TEXT_SCREEN_MODE"
         }
         TextSource::Synthetic => {
             "none: the floor row's context is the generator's rendered posting (Target roles header included), taken verbatim"
@@ -573,6 +577,7 @@ pub fn write_outputs(
         "format": FORMAT,
         "split": identity.split.name(),
         "source": identity.source.name(),
+        "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
         "report_sha256": identity.report_sha256,
         "inputs": inputs,
         "render": render,

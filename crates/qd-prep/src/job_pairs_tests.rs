@@ -472,6 +472,7 @@ fn bindings() -> Bindings {
         domain_fit_options: None,
         kb_fixture_sha256: KB_FIXTURE_SHA256.into(),
         kb_prompt_hash: "b".repeat(64),
+        kb_focused_prompt_hash: None,
         kb_digest_sha256: "d".repeat(64),
     }
 }
@@ -2008,5 +2009,121 @@ fn job_pairs_run_normalizes_employer_variants_and_uses_freeze_time_cutoff() {
     assert_eq!(test_rows["late-variant"]["stratum"], "known_employer");
     assert_eq!(test_rows["late-new"]["stratum"], "new_employer");
     make_writable(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn compact_plus_focus_kbmatch_prompt_hash_is_admitted_without_mixing_full_digest_rows() {
+    let dir = scratch("kb-focused-binding");
+    let (_, batches) = batches_for_test(&dir);
+    let mut b = bindings();
+    let full_hash = "b".repeat(64);
+    let focused_hash = "c".repeat(64);
+    b.kb_prompt_hash = full_hash.clone();
+    b.kb_focused_prompt_hash = Some(focused_hash.clone());
+
+    let prereg = dir.join("j1.json");
+    let write_prereg = |bindings_obj: Value| {
+        std::fs::write(
+            &prereg,
+            json!({
+                "format": "lappi-job-preregistration.v1",
+                "amendment_2026_11_11_j2_admission": {},
+                "bindings": bindings_obj,
+            })
+            .to_string(),
+        )
+        .unwrap();
+    };
+    write_prereg(json!({
+        "jd_fixture_sha256": b.jd_fixture_sha256,
+        "jd_prompt_hash": b.jd_prompt_hash,
+        "kbmatch_fixture_sha256": KB_FIXTURE_SHA256,
+        "kbmatch_prompt_hash": full_hash,
+        "kbmatch_focused_prompt_hash": focused_hash,
+        "kb_digest_sha256": b.kb_digest_sha256,
+    }));
+    let (loaded, _, _) = load_bindings(&prereg).unwrap();
+    assert_eq!(loaded.active_kb_prompt_hash(), focused_hash);
+
+    // Rejects mismatched kbmatch_fixture_sha256 even with focused prompt hash.
+    write_prereg(json!({
+        "jd_fixture_sha256": b.jd_fixture_sha256,
+        "jd_prompt_hash": b.jd_prompt_hash,
+        "kbmatch_fixture_sha256": "0".repeat(64),
+        "kbmatch_prompt_hash": full_hash,
+        "kbmatch_focused_prompt_hash": focused_hash,
+        "kb_digest_sha256": b.kb_digest_sha256,
+    }));
+    assert!(load_bindings(&prereg).is_err());
+
+    // Rejects malformed kbmatch_focused_prompt_hash or identical focused/full hash.
+    write_prereg(json!({
+        "jd_fixture_sha256": b.jd_fixture_sha256,
+        "jd_prompt_hash": b.jd_prompt_hash,
+        "kbmatch_fixture_sha256": KB_FIXTURE_SHA256,
+        "kbmatch_prompt_hash": full_hash,
+        "kbmatch_focused_prompt_hash": "not-64-hex",
+        "kb_digest_sha256": b.kb_digest_sha256,
+    }));
+    assert!(load_bindings(&prereg).is_err());
+
+    write_prereg(json!({
+        "jd_fixture_sha256": b.jd_fixture_sha256,
+        "jd_prompt_hash": b.jd_prompt_hash,
+        "kbmatch_fixture_sha256": KB_FIXTURE_SHA256,
+        "kbmatch_prompt_hash": full_hash,
+        "kbmatch_focused_prompt_hash": full_hash,
+        "kb_digest_sha256": b.kb_digest_sha256,
+    }));
+    assert!(load_bindings(&prereg).is_err());
+
+    // read_store admits compact-plus-focus rows and rejects full-digest and wrong-fixture rows.
+    let v1 = sha256_hex(b"text one");
+    let versions = versions_of(&[("k1", "text one")]);
+    let focused_row = json!({
+        "v": 1, "key": "k1", "model": SONNET, "at": "2026-11-10T03:10:00Z",
+        "task": KB_TASK, "prompt_hash": focused_hash, "fixture_sha": KB_FIXTURE_SHA256,
+        "kb_digest_sha": b.kb_digest_sha256, "text_sha256": v1,
+        "slots": {"kb_match": {"reading": "answered", "value": "core"}}
+    })
+    .to_string();
+    let full_row = json!({
+        "v": 1, "key": "k1", "model": HAIKU, "at": "2026-11-10T03:10:00Z",
+        "task": KB_TASK, "prompt_hash": full_hash, "fixture_sha": KB_FIXTURE_SHA256,
+        "kb_digest_sha": b.kb_digest_sha256, "text_sha256": v1,
+        "slots": {"kb_match": {"reading": "answered", "value": "partial"}}
+    })
+    .to_string();
+    let bad_fixture_row = json!({
+        "v": 1, "key": "k1", "model": HAIKU, "at": "2026-11-10T03:10:00Z",
+        "task": KB_TASK, "prompt_hash": focused_hash, "fixture_sha": "0".repeat(64),
+        "kb_digest_sha": b.kb_digest_sha256, "text_sha256": v1,
+        "slots": {"kb_match": {"reading": "answered", "value": "core"}}
+    })
+    .to_string();
+    let lines = [focused_row, full_row, bad_fixture_row].join("\n");
+    let mut tally = Tally::default();
+    let got = read_store(
+        lines.as_bytes(),
+        Source::Teacher,
+        &loaded,
+        &options(),
+        &versions,
+        &batches,
+        &mut tally,
+    )
+    .unwrap();
+    assert_eq!(
+        got.len(),
+        1,
+        "only the compact-plus-focus row should be admitted"
+    );
+    assert_eq!(got[0].model, SONNET);
+    assert_eq!(got[0].slots["kb_match"], "core");
+    let g = format!("teacher_store:{KB_TASK}");
+    assert_eq!(tally.get(&g, "admitted_row"), 1);
+    assert_eq!(tally.get(&g, "prompt_hash_not_bound"), 1);
+    assert_eq!(tally.get(&g, "fixture_sha_not_bound"), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }

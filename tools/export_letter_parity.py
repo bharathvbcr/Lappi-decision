@@ -244,7 +244,12 @@ def val_rows(run_out: Path, n: int) -> list[Row]:
 
     if not 0 < n <= MAX_ROWS:
         raise ParityRefusal(f"--rows {n} is outside (0, {MAX_ROWS}]")
-    reader = ShardReader(run_out / "shards" / "val", config=DataConfig(), repo_root=run_out)
+    reader = ShardReader(
+        run_out / "shards" / "val",
+        manifest=run_out / "data" / "pool" / "val.json",
+        config=DataConfig(),
+        repo_root=run_out,
+    )
     if reader.header.split != "val":
         raise ParityRefusal(f"{run_out}/shards/val declares split {reader.header.split!r}")
     rows: list[Row] = []

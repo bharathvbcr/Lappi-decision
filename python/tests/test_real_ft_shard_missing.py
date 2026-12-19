@@ -41,13 +41,16 @@ def test_the_reader_refuses_a_directory_with_no_header_naming_it_not_as_a_held_o
     existing directory with no header.json, and the reader's later open of it raised a
     ``HeldOutViolation`` ("not in the directory when it was swept"): a refusal, but one that
     accuses a set of rule 3 for the crime of being unbuilt. It is a missing file."""
+    from test_shards import _snapshot
+
     from qd_data.errors import HeldOutViolation
     from qd_train.shards import ShardReader
 
+    snap = _snapshot(tmp_path)
     empty = tmp_path / "train"
     empty.mkdir()
     with pytest.raises(FileNotFoundError, match=r"train/header\.json") as raised:
-        ShardReader(empty, config=DataConfig(), repo_root=REPO)
+        ShardReader(empty, manifest=snap.paths["train"], config=snap.config, repo_root=snap.root)
     assert not isinstance(raised.value, HeldOutViolation)
 
 

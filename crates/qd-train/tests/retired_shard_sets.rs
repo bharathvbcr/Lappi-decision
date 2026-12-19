@@ -39,7 +39,10 @@ fn header() -> Value {
 fn the_rust_constants_are_the_registry() {
     let reg = registry();
     let shard: BTreeSet<String> = RETIRED_SHARD_SETS.iter().map(|s| (*s).to_owned()).collect();
-    let snap: BTreeSet<String> = RETIRED_DATA_SNAPSHOTS.iter().map(|s| (*s).to_owned()).collect();
+    let snap: BTreeSet<String> = RETIRED_DATA_SNAPSHOTS
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
     assert_eq!(shard, column(&reg, "shard_hash"));
     assert_eq!(snap, column(&reg, "data_snapshot_hash"));
     assert_eq!(RETIRED_SHARD_SETS.len(), 3);
