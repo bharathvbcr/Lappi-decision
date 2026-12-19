@@ -6,7 +6,11 @@ members = ["crates/qd-ast-norm", "crates/qd-export", "crates/qd-heads", "crates/
 # these, cargo resolving a path dependency reached through either finds this root in its cache of
 # loaded workspace roots and inherits `workspace.package` from it instead of from ojas's own root
 # (python/tests/test_cargo_workspace_exclude.py).
-exclude = [".claude", "build"]
+#
+# crates/qd-cuda is out of the workspace until the ojas-cuda sibling it depends on
+# (`../../../ojas-cuda/ojas-cuda`) is pinned in upstream.lock.json and present in CI. As a member,
+# a missing path dependency fails every cargo command, `--exclude` included.
+exclude = [".claude", "build", "crates/qd-cuda"]
 
 [workspace.package]
 version = "0.1.0"
