@@ -34,6 +34,7 @@ sys.path.insert(0, str(REPO / "python"))
 import real_ft_run as rft  # noqa: E402
 import real_tokenizer_pipeline as pipeline  # noqa: E402
 from repo_git import resolve_rev  # noqa: E402
+from trainer_gates import clean_exclusions  # noqa: E402
 
 from qd_data.config import DataConfig  # noqa: E402
 from qd_data.general import (  # noqa: E402
@@ -136,13 +137,18 @@ def test_the_rebuild_is_the_pipelines_own_split_general_rows_and_replay_slice_in
         raise _ManifestsWritten
 
     monkeypatch.setattr(pipeline, "census", stop)
+    config = DataConfig()
+    # One clean scan's list, which the build and the trainer's rebuild both name (PR #59: a
+    # training build or rebuild without one is refused); it removes nothing.
+    listed = clean_exclusions(tmp_path / "scan", config=config, rev=rev, max_pairs=3,
+                              general_record=record)
     with pytest.raises(_ManifestsWritten):
         pipeline.run(out=out, max_pairs=3, blank_line_runs=False, rev=rev,
-                     general_record=record, replay_shards=True)
+                     general_record=record, replay_shards=True, exclude_identity_keys=listed)
 
-    config = DataConfig()
     splits = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config,
-                           general_record=record, replay_partition=True)
+                           general_record=record, replay_partition=True,
+                           exclude_identity_keys=listed)
     for name, rel in (("train", "data/pool/train.json"), ("val", "data/pool/val.json"),
                       ("heldout", "data/heldout/heldout.json")):
         assert sorted(r.row_id for r in splits[name]) == _manifest_ids(out / rel), name
@@ -160,11 +166,16 @@ def test_the_rebuild_is_the_pipelines_own_split_general_rows_and_replay_slice_in
 
     # The partition is load-bearing: without it the replay-only rows are gold-trained.
     unpartitioned = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config,
-                                  general_record=record)
+                                  general_record=record, exclude_identity_keys=listed)
     assert set(replay_ids) <= {r.row_id for r in unpartitioned["train"]}
     assert unpartitioned["val"] == splits["val"]
     # And without the record the rebuild is a different corpus altogether.
-    bare = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config)
+    bare = rft.ft_splits(
+        commitpackft=None, max_pairs=3, rev=rev, config=config,
+        exclude_identity_keys=clean_exclusions(
+            tmp_path / "scan-bare", config=config, rev=rev, max_pairs=3
+        ),
+    )
     assert not any(r.source_id == "cais/mmlu" for rows in bare.values() for r in rows)
 
 
@@ -363,7 +374,7 @@ class _Stop(Exception):
 
 
 def test_main_forwards_the_record_and_pairs_a_general_set_by_its_index(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, passing_preflight
 ) -> None:
     from types import SimpleNamespace
 
@@ -399,7 +410,7 @@ def test_main_forwards_the_record_and_pairs_a_general_set_by_its_index(
         rft.main(["--out", str(tmp_path), "--wall-clock-cap-s", "1800",
                   "--max-pairs", "7", "--rev", rev,
                   "--general-record", str(record), "--general-max-rows", "50",
-                  "--replay-partition"])
+                  "--replay-partition", *passing_preflight.argv])
     assert [(c["general_record"], c["general_max_rows"], c["replay_partition"])
             for c in calls] == [(record, 50, True)]
     assert [(f["general_datasets"], f["replay_partition"]) for f in facts] == [
@@ -418,7 +429,7 @@ EMPTY_DRAW_MESSAGE = "the replay draw is empty: 'never in the gold train split' 
 
 
 def assert_replay_rows_exist_are_marked_and_stay_out_of_train(
-    record: Path, *, repo_history: bool = False
+    record: Path, *, scan: Path, repo_history: bool = False
 ) -> None:
     """The check ``test_replay_rows_are_marked_and_never_in_the_gold_train_split`` makes, on any
     record. The negative half (no replay-only row in train) holds for an empty draw too, as it
@@ -427,15 +438,21 @@ def assert_replay_rows_exist_are_marked_and_stay_out_of_train(
     record that draws nothing and asserts it raises ``EMPTY_DRAW_MESSAGE``."""
     rev = resolve_rev(REPO, PINNED)
     config = DataConfig()
+    # The rebuild ``main`` trains on names its exclusion list (PR #59); ``scan`` holds a clean
+    # scan's, which removes nothing.
+    listed = clean_exclusions(scan, config=config, rev=rev, max_pairs=3,
+                              general_record=record, repo_history=repo_history)
     train, _val = rft.ft_split_rows(commitpackft=None, max_pairs=3, rev=rev,
                                     config=config, general_record=record,
-                                    replay_partition=True, repo_history=repo_history)
+                                    replay_partition=True, repo_history=repo_history,
+                                    exclude_identity_keys=listed)
     assert train
     assert not any(r.metadata.get(REPLAY_ROLE_KEY) == REPLAY_ONLY for r in train)
 
     unpartitioned, _ = rft.ft_split_rows(commitpackft=None, max_pairs=3, rev=rev,
                                          config=config, general_record=record,
-                                         repo_history=repo_history)
+                                         repo_history=repo_history,
+                                         exclude_identity_keys=listed)
     # Only the general families are partitioned (code rows, present with repo history, are not).
     drawn = partition_replay(
         [r for r in unpartitioned if r.family_id in REPLAY_FAMILIES], seed=config.seed
@@ -450,7 +467,9 @@ def assert_replay_rows_exist_are_marked_and_stay_out_of_train(
 def test_replay_rows_are_marked_and_never_in_the_gold_train_split(tmp_path: Path) -> None:
     """The mirror of the pipeline's own invariant, on the rebuild: every replay-only row
     carries its role, and none of them is in the train split ``main`` gold-trains on."""
-    assert_replay_rows_exist_are_marked_and_stay_out_of_train(_record(tmp_path))
+    assert_replay_rows_exist_are_marked_and_stay_out_of_train(
+        _record(tmp_path), scan=tmp_path / "scan"
+    )
 
 
 def test_v6_refuses_every_mmlu_test_row_so_the_replay_draw_has_nothing_to_draw_from() -> None:

@@ -18,7 +18,7 @@ const TARGETS: [&str; 5] = [
 ];
 
 /// (row id, source text, expected exact-short / code-aware hit).
-const CASES: [(&str, &str, bool); 11] = [
+const CASES: [(&str, &str, bool); 12] = [
     ("c1", "THANK  you", true),
     ("c2", "thank you.", true),
     ("c3", "please thank you", false),
@@ -38,6 +38,7 @@ const CASES: [(&str, &str, bool); 11] = [
         false,
     ),
     ("c11", "@@ -1,1 +1,1 @@\n+a != b  # comment", true),
+    ("c12", "prefix line\nSet a Timer!\nsuffix line", true),
 ];
 
 fn s(out: &mut Vec<u8>, v: &str) {

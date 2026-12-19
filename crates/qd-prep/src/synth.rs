@@ -168,6 +168,9 @@ pub struct Config {
     pub tools: Option<crate::synth_tools::ToolsConfig>,
     /// Present iff `kind` is `route`: the palette-route generator's pinned data file.
     pub route: Option<crate::synth_tools::RouteConfig>,
+    /// Optional for `kind` == `career`: slot contract ID (`v1-4slot` or `v2-5slot`); defaults to
+    /// `v1-4slot` (`fixture_version = 2`) when omitted.
+    pub slot_contract: Option<String>,
 }
 
 impl Config {
@@ -316,6 +319,18 @@ impl Config {
             (_, Some(_)) => return Err("config: a \"route\" object is only for kind route".into()),
             (_, None) => None,
         };
+        let slot_contract = match (kind, v.get("slot_contract")) {
+            (Kind::Career, Some(sc)) => Some(
+                sc.as_str()
+                    .ok_or("config: slot_contract is not a string")?
+                    .to_owned(),
+            ),
+            (Kind::Career, None) => None,
+            (_, Some(_)) => {
+                return Err("config: \"slot_contract\" is only for kind career".into());
+            }
+            (_, None) => None,
+        };
         Ok(Config {
             kind,
             seed: get_u64(&v, "seed", "config")?,
@@ -332,6 +347,7 @@ impl Config {
             probe,
             tools,
             route,
+            slot_contract,
         })
     }
 }
@@ -429,6 +445,15 @@ impl Draft {
         match self.gold {
             Gold::Option(i) => self.options[i].clone(),
             Gold::Noul => "noul".to_owned(),
+        }
+    }
+
+    /// Rendered context matching [`Candidate::rendered_context`].
+    fn rendered_context(&self) -> String {
+        if decisions::BARE_CONTEXT_FAMILIES.contains(&self.family_id) {
+            self.context.clone()
+        } else {
+            format!("{}\n\n{}", self.question, self.context)
         }
     }
 }
@@ -567,12 +592,13 @@ const NOUL_STATED_ZERO: [&str; 6] = [
 /// same list in the same order every time, so a row with the options shuffled is a prompt the app
 /// never sends. Every other family is shuffled per row (the PriDe lever). Vani sends each career
 /// family's options in the fixture's order.
-const CALLER_ORDER_FAMILIES: [&str; 5] = [
+const CALLER_ORDER_FAMILIES: [&str; 6] = [
     crate::synth_tools::ROUTE_FAMILY,
     crate::synth_career::ROLE_FIT_FAMILY,
     crate::synth_career::SPONSORSHIP_FAMILY,
     crate::synth_career::WORK_MODE_FAMILY,
     crate::synth_career::SENIORITY_FAMILY,
+    crate::synth_career::DOMAIN_FIT_FAMILY,
 ];
 
 /// Both sides go through one dedupe in one order (held-out first, then val, then train), so a
@@ -597,11 +623,29 @@ fn assemble_sides(cfg: &Config, drafts: &[Draft], heldout: bool) -> Result<Assem
         _ => 2,
     });
     let source_id = cfg.kind.source_id();
-    let mut seen = BTreeSet::new();
+    // Conflict-aware exact dedupe across all drafts (`heldout`, `val`, and `train`):
+    // any canonical prompt group with disagreeing gold labels is dropped whole.
+    let plan = pool::plan_exact_dedupe(
+        &order,
+        |(d, _)| pool::prompt_key(d.family_id, &d.rendered_context(), &d.options),
+        |(d, _)| pool::gold_class_of(&d.options, &d.gold),
+        |(_, side)| *side,
+    );
     let mut refused: BTreeMap<&'static str, usize> = BTreeMap::new();
     let mut kept_drafts: Vec<(&Draft, &'static str)> = Vec::new();
     let mut candidates = Vec::new();
-    for (d, side) in order {
+    for ((d, side), outcome) in order.into_iter().zip(plan.outcomes) {
+        match outcome {
+            pool::DedupeOutcome::ConflictingGold => {
+                *refused.entry("conflicting_gold_duplicate").or_default() += 1;
+                continue;
+            }
+            pool::DedupeOutcome::ExactDuplicate { .. } => {
+                *refused.entry("exact_duplicate").or_default() += 1;
+                continue;
+            }
+            pool::DedupeOutcome::Keep => {}
+        }
         let mut canonical = d.options.clone();
         canonical.sort();
         let digest = sha256_hex(
@@ -614,10 +658,6 @@ fn assemble_sides(cfg: &Config, drafts: &[Draft], heldout: bool) -> Result<Assem
             )
             .as_bytes(),
         );
-        if !seen.insert(digest.clone()) {
-            *refused.entry("exact_duplicate").or_default() += 1;
-            continue;
-        }
         if (side == HELDOUT) != heldout {
             if side == HELDOUT {
                 *refused.entry("heldout_template").or_default() += 1;
@@ -673,6 +713,7 @@ fn assemble_sides(cfg: &Config, drafts: &[Draft], heldout: bool) -> Result<Assem
     let report = json!({
         "templates": split_report,
         "refused": refused,
+        "conflicting_gold_duplicates_dropped": plan.conflicting_gold_duplicates_dropped,
         "context_bytes_by_class": length_stats(&kept_drafts),
     });
     Ok(Assembled { candidates, report })
@@ -1157,6 +1198,7 @@ pub(crate) mod tests {
             },
             tools: None,
             route: None,
+            slot_contract: None,
         }
     }
 
@@ -1618,6 +1660,42 @@ pub(crate) mod tests {
         assert_eq!(shared.len(), 1);
         assert_eq!(shared[0].split, "val");
         assert_eq!(b.report["refused"]["exact_duplicate"], 1);
+    }
+
+    #[test]
+    fn matching_drafts_with_different_gold_drop_both_instead_of_keeping_first() {
+        let mut ds = Vec::new();
+        for t in 0..4 {
+            ds.push(draft(&format!("t{t}"), "alpha", 0, &format!("ctx {t}")));
+        }
+        let c = cfg(Kind::Email);
+        let a = assemble(&c, &ds).unwrap();
+        let val_t = a
+            .candidates
+            .iter()
+            .find(|c| c.split == "val")
+            .unwrap()
+            .group_key
+            .clone();
+        let train_t = a
+            .candidates
+            .iter()
+            .find(|c| c.split == "train")
+            .unwrap()
+            .group_key
+            .clone();
+        // Same canonical prompt under two templates, disagreeing gold (0 vs 1): both must drop.
+        let mut conflict = ds.clone();
+        conflict.push(draft(&val_t, "alpha", 0, "ambiguous"));
+        conflict.push(draft(&train_t, "alpha", 1, "ambiguous"));
+        let b = assemble(&c, &conflict).unwrap();
+        assert!(
+            b.candidates.iter().all(|c| c.context != "ambiguous"),
+            "neither conflicting draft may survive"
+        );
+        assert_eq!(b.report["refused"]["conflicting_gold_duplicate"], 2);
+        assert_eq!(b.report["conflicting_gold_duplicates_dropped"], 2);
+        assert!(b.report["refused"].get("exact_duplicate").is_none());
     }
 
     /// The break-it-first pair's first half: a pool whose context names its label reads

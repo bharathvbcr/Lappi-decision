@@ -582,12 +582,24 @@ impl<'c> Acc<'c> {
             t.refuse(reason);
             return Ok(());
         }
-        let assigned = crate::pyunicode::check_assigned(&c.rendered_context()).is_ok()
+        let rendered = c.rendered_context();
+        let assigned = crate::pyunicode::check_assigned(&rendered).is_ok()
             && c.options
                 .iter()
                 .all(|o| crate::pyunicode::check_assigned(o).is_ok());
         if !assigned {
             t.refuse("unassigned_code_point");
+            return Ok(());
+        }
+        if let Some(refusal) = crate::code_screen::screen_code(&rendered)
+            .or_else(|| crate::code_screen::screen_code(&c.question))
+            .or_else(|| {
+                c.options
+                    .iter()
+                    .find_map(|o| crate::code_screen::screen_code(o))
+            })
+        {
+            t.refuse(refusal.reason());
             return Ok(());
         }
         t.kept += 1;
@@ -608,62 +620,23 @@ impl<'c> Acc<'c> {
 
 /// The gold's class: its option text, or `noul`.
 pub fn gold_class(c: &Candidate) -> &str {
-    match c.gold {
-        Gold::Option(i) => &c.options[i],
-        Gold::Noul => "noul",
-    }
+    pool::gold_class(c)
 }
 
 /// Drop duplicate ids (counted), then keep one row per exact content (family, rendered context,
-/// option set), preferring the val copy; content whose copies disagree on the gold is dropped
-/// whole. Returns the rows sorted by id and the counts.
+/// option set), preferring the higher-priority split (`heldout`, then `val`, then `train`) and
+/// earlier input order; content whose copies disagree on the gold is dropped whole. Returns the
+/// rows sorted by id and the counts.
 pub fn dedupe(mut rows: Vec<Candidate>) -> (Vec<Candidate>, Value) {
     rows.sort_by(|a, b| a.id.cmp(&b.id).then(a.split.cmp(b.split)));
     let before = rows.len();
     rows.dedup_by(|b, a| a.id == b.id);
     let duplicate_ids = before - rows.len();
-    let digest = |c: &Candidate| {
-        let mut opts = c.options.clone();
-        opts.sort();
-        sha256_hex(
-            format!(
-                "{}\u{1f}{}\u{1f}{}",
-                c.family_id,
-                c.rendered_context(),
-                opts.join("\u{1e}")
-            )
-            .as_bytes(),
-        )
-    };
-    let mut groups: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-    for (i, c) in rows.iter().enumerate() {
-        groups.entry(digest(c)).or_default().push(i);
-    }
-    let mut keep = vec![false; rows.len()];
-    let (mut exact, mut conflicting) = (0usize, 0usize);
-    for idx in groups.values() {
-        let classes: BTreeSet<&str> = idx.iter().map(|&i| gold_class(&rows[i])).collect();
-        if classes.len() > 1 {
-            conflicting += idx.len();
-            continue;
-        }
-        let pick = idx
-            .iter()
-            .copied()
-            .find(|&i| rows[i].split == "val")
-            .unwrap_or(idx[0]);
-        keep[pick] = true;
-        exact += idx.len() - 1;
-    }
-    let kept: Vec<Candidate> = rows
-        .into_iter()
-        .zip(keep)
-        .filter_map(|(c, k)| k.then_some(c))
-        .collect();
+    let (kept, plan) = pool::dedupe_candidates(rows);
     (
         kept,
-        json!({"duplicate_ids": duplicate_ids, "exact_duplicates": exact,
-               "conflicting_gold_duplicates_dropped": conflicting}),
+        json!({"duplicate_ids": duplicate_ids, "exact_duplicates": plan.exact_duplicates,
+               "conflicting_gold_duplicates_dropped": plan.conflicting_gold_duplicates_dropped}),
     )
 }
 

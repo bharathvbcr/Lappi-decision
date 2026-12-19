@@ -184,6 +184,9 @@ pub struct SlotQuery<'a> {
 pub struct Logits {
     pub kind: QueryKind,
     pub values: Vec<f32>,
+    /// Optional post-final-norm hidden vector at the slot's query token (width 2048 on Qwen3.5-2B),
+    /// exposed alongside logits for feature-space OOD scoring without mutating the snapshot.
+    pub final_hidden_row: Option<Vec<f32>>,
 }
 
 /// Whether the slot-isolation guarantee was checked, and what it found.
@@ -303,6 +306,23 @@ pub fn validate_logits(logits: &Logits, query: &SlotQuery<'_>) -> Result<(), Bac
                 slot: query.slot_name.to_string(),
                 row,
             });
+        }
+    }
+    if let Some(hidden) = &logits.final_hidden_row {
+        if hidden.is_empty() {
+            return Err(BackendError::DecodeFailed {
+                detail: format!("slot `{}`: final_hidden_row is empty", query.slot_name),
+            });
+        }
+        for (i, v) in hidden.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(BackendError::DecodeFailed {
+                    detail: format!(
+                        "slot `{}`: final_hidden_row[{i}] is not finite ({v})",
+                        query.slot_name
+                    ),
+                });
+            }
         }
     }
     Ok(())

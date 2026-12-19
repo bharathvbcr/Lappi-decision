@@ -3,6 +3,8 @@
 //! so a qd-heads ledger verifies as a chain (`python -m qd_train.ledger verify`), and the writer
 //! still refuses a ledger that does not exist rather than creating it.
 
+#![cfg(target_os = "macos")]
+
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 

@@ -54,6 +54,16 @@ base64 = "0.23"
 lto = "thin"
 codegen-units = 1
 
+# qd-prep's own code is compiled optimised in the dev (test) profile too; debug assertions and
+# overflow checks stay on. stress_v6's S8 tests run the debug qd-prep binary on the shipped synth
+# configs against a pre-registered 1800 s bound per run (CLI_LIMIT), sized from a release
+# measurement. Unoptimised, the email build at one thread took over 2400 s on the Linux VM (eight
+# threads: 1050 s; release: 200-280 s), so S8 email could not pass there. At opt-level 3 it takes
+# 264 s at one thread, and its examples.jsonl and manifest.json are byte-identical to release's.
+# Rust does not reassociate or fuse floating point at any opt-level, so no bit moves.
+[profile.dev.package.qd-prep]
+opt-level = 3
+
 # tessl main names ojas-core and ojas-io as versioned crates.io dependencies.
 # Neither crate is published; point both at the sibling ojas checkout (an older
 # tessl that path-depends on them simply leaves this patch unused).

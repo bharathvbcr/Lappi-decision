@@ -1878,6 +1878,7 @@ mod tests {
             "the unified pool::scan also catches short targets"
         );
         assert_eq!(tier(&v, "exact_short").sample_ids, vec!["r1".to_owned()]);
+        assert_eq!(tier(&v, "exact_short").hits, 1);
         assert_eq!(v.coverage.short_embedded_rows, 0);
     }
 

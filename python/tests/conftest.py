@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
+from trainer_gates import PassingPreflight, use_passing_preflight
 
 REPO = Path(__file__).resolve().parents[2]
 #: ``None`` where cargo is absent; the modules that need a cargo-built binary skip on it.
@@ -132,3 +133,15 @@ def release_check_bin() -> Path:
 def qd_bin() -> Path:
     """``qd`` (debug), the runtime binary the wire module's live probe drives."""
     return cargo_binary(QD_BIN_ENV, "qd-runtime", "qd", release=False)
+
+
+@pytest.fixture
+def passing_preflight(
+    tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> PassingPreflight:
+    """The shared training preflight (PR #55) passing for one test, through its own door:
+    ``trainer_gates.write_passing_preflight``'s stand-ins set in the environment variables
+    ``run_training_preflight`` reads, which a subprocess the test starts inherits. A trainer
+    run still needs ``--preflight-target`` (``passing_preflight.argv``): with none the gate
+    refuses, as it does for a real run."""
+    return use_passing_preflight(tmp_path_factory.mktemp("preflight") / "bins", monkeypatch)

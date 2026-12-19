@@ -21,6 +21,8 @@
 //! `rows-<path>.jsonl` and `expected-<path>.json` beside the tokenizer are pinned: the shard
 //! writer's follow-up checks its own ids against them from the same rows.
 
+#![cfg(target_os = "macos")]
+
 use std::path::{Path, PathBuf};
 
 use qd_metal::tokenizer::QwenTokenizer;

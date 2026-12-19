@@ -128,6 +128,46 @@ pub fn f32_tensor(shape: &[usize], seed: u64) -> Tensor {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+fn f32_to_bf16_bits_host(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let lsb = (bits >> 16) & 1;
+    let rounded = bits.wrapping_add(0x7fff + lsb);
+    (rounded >> 16) as u16
+}
+
+#[cfg(not(target_os = "macos"))]
+fn f32_to_f16_bits_host(x: f32) -> u16 {
+    let bits = x.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xff) as i32;
+    let frac = bits & 0x007f_ffff;
+    if exp == 0xff {
+        return sign | 0x7c00 | if frac != 0 { 0x0200 } else { 0 };
+    }
+    let half_exp = exp - 127 + 15;
+    if half_exp >= 31 {
+        return sign | 0x7c00;
+    }
+    if half_exp <= 0 {
+        if half_exp < -10 {
+            return sign;
+        }
+        let mant = (frac | 0x0080_0000) >> (1 - half_exp);
+        let round = (mant + 0x1000 + ((mant >> 13) & 1)) >> 13;
+        return sign | (round as u16);
+    }
+    let round = frac + 0x0fff + ((frac >> 13) & 1);
+    if round >= 0x0080_0000 {
+        let e = half_exp + 1;
+        if e >= 31 {
+            return sign | 0x7c00;
+        }
+        return sign | ((e as u16) << 10);
+    }
+    sign | ((half_exp as u16) << 10) | ((round >> 13) as u16)
+}
+
 pub fn bf16_tensor(shape: &[usize], seed: u64) -> Tensor {
     let n = shape.iter().product();
     Tensor {
@@ -135,7 +175,13 @@ pub fn bf16_tensor(shape: &[usize], seed: u64) -> Tensor {
         shape: shape.to_vec(),
         bytes: values(n, seed)
             .iter()
-            .flat_map(|x| tessl::tensor::f32_to_bf16_bits(*x).to_le_bytes())
+            .flat_map(|x| {
+                #[cfg(target_os = "macos")]
+                let bits = tessl::tensor::f32_to_bf16_bits(*x);
+                #[cfg(not(target_os = "macos"))]
+                let bits = f32_to_bf16_bits_host(*x);
+                bits.to_le_bytes()
+            })
             .collect(),
     }
 }
@@ -147,7 +193,13 @@ pub fn f16_tensor(shape: &[usize], seed: u64) -> Tensor {
         shape: shape.to_vec(),
         bytes: values(n, seed)
             .iter()
-            .flat_map(|x| tessl::tensor::f32_to_f16_bits(*x).to_le_bytes())
+            .flat_map(|x| {
+                #[cfg(target_os = "macos")]
+                let bits = tessl::tensor::f32_to_f16_bits(*x);
+                #[cfg(not(target_os = "macos"))]
+                let bits = f32_to_f16_bits_host(*x);
+                bits.to_le_bytes()
+            })
             .collect(),
     }
 }

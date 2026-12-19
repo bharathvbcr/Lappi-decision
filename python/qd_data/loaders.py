@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from .caller_records import assert_no_caller_records, jsonl_lines
+from .code_screen import json_string_leaves, screen_batch
 from .errors import QdRefusal
 from .rows import MAX_LOSS_WEIGHT
 from .sources import Reachability, source_by_id
@@ -582,6 +583,12 @@ def check_read_admitted(source_id: str, *, config_name: str, split_name: str) ->
             )
 
 
+def _screen_loaded_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Batch-screen loaded JSON rows through ``qd-prep screen``, dropping tainted rows."""
+    verdicts = screen_batch([json_string_leaves(row) for row in rows])
+    return [row for row, refusal in zip(rows, verdicts, strict=True) if refusal is None]
+
+
 def read_jsonl(
     path: Path,
     *,
@@ -627,7 +634,7 @@ def read_jsonl(
                     detail=f"{path}:{lineno}",
                 )
             out.append(obj)
-    return out, capped
+    return _screen_loaded_rows(out), capped
 
 
 def fetch_rows(
@@ -705,7 +712,7 @@ def fetch_rows(
                 )
             rows.append(inner)
         offset += len(page_rows)
-    return rows[:limit]
+    return _screen_loaded_rows(rows[:limit])
 
 
 def load_agentpack() -> list[dict[str, Any]]:

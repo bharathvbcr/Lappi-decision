@@ -30,7 +30,7 @@
 //! credential-shaped string in the diff, by `qd_runtime::caller_record::secret_like_prefix`),
 //! `empty_diff`, `context_over_bound` (a diff past [`decisions::MAX_CONTEXT_BYTES`], the
 //! 131,072-byte bound), `context_not_utf8`, `unassigned_code_point`, `repo_cap`,
-//! `exact_duplicate` and `conflicting_duplicate_label`. `context_not_utf8` departs from the ruling's "invalid UTF-8 is not a drop
+//! `exact_duplicate` and `conflicting_gold_duplicate`. `context_not_utf8` departs from the ruling's "invalid UTF-8 is not a drop
 //! rule": a pool row is a JSON string, which cannot hold bytes that are not UTF-8, and lossy
 //! conversion would train a byte string the app never sends. It is the departure, counted, and
 //! upheld in `AUDIT/board-sweep-2026-10-13/fable-commit-type-utf8-ruling.md` (2026-10-14): a
@@ -355,21 +355,6 @@ pub fn candidates(
     candidates_capped(view, seed, PER_REPO_CAP, heldout_blobs)
 }
 
-/// Deduplication state for a diff context hash.
-enum SeenDiff {
-    /// First commit seen for this diff context; may be retroactively dropped if a later commit
-    /// shares the diff with a different conventional-commit label.
-    Kept {
-        gold: usize,
-        out_idx: usize,
-        repo_idx: usize,
-        agent: bool,
-    },
-    /// At least two commits shared this diff with different labels; every commit with this diff
-    /// is dropped and counted under `conflicting_duplicate_label`.
-    Conflicting,
-}
-
 /// [`candidates`] with the per-repository cap named (tests use a small one).
 pub fn candidates_capped(
     view: &View,
@@ -380,10 +365,9 @@ pub fn candidates_capped(
     for t in &view.train {
         refuse_producer(view, t)?;
     }
-    let mut out: Vec<Option<Candidate>> = Vec::new();
-    let mut kept_total = 0usize;
-    let mut seen: BTreeMap<String, SeenDiff> = BTreeMap::new();
+    let mut collected: Vec<(usize, bool, Candidate)> = Vec::new();
     let mut tallies: Vec<(&TrainRepo, &'static str, Tally)> = Vec::with_capacity(view.train.len());
+    let mut per_repo = serde_json::Map::new();
     let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
     for (repo_idx, t) in view.train.iter().enumerate() {
         let split = if decisions::unit_draw(seed, &["commit-type-val", &t.slug]) < VAL_SHARE {
@@ -408,8 +392,9 @@ pub fn candidates_capped(
         }
         // Seeded order: the cap keeps the first PER_REPO_CAP that pass every other rule.
         eligible.sort_by_key(|(sha, ..)| decisions::keyed(seed, &["commit-type", &t.slug, sha]));
+        let mut taken = 0usize;
         for (sha, parent, _message, gold, agent) in eligible {
-            if tallies[repo_idx].2.kept >= per_repo_cap {
+            if taken >= per_repo_cap {
                 tallies[repo_idx].2.drop("repo_cap", agent);
                 continue;
             }
@@ -452,52 +437,6 @@ pub fn candidates_capped(
                 tallies[repo_idx].2.drop("unassigned_code_point", agent);
                 continue;
             }
-            let digest = sha256_hex(context.as_bytes());
-            match seen.get(&digest) {
-                Some(SeenDiff::Kept {
-                    gold: prev_gold, ..
-                }) if *prev_gold == gold => {
-                    tallies[repo_idx].2.drop("exact_duplicate", agent);
-                    continue;
-                }
-                Some(SeenDiff::Kept {
-                    gold: prev_gold,
-                    out_idx: prev_out_idx,
-                    repo_idx: prev_repo_idx,
-                    agent: prev_agent,
-                }) => {
-                    let (prev_gold, prev_out_idx, prev_repo_idx, prev_agent) =
-                        (*prev_gold, *prev_out_idx, *prev_repo_idx, *prev_agent);
-                    seen.insert(digest, SeenDiff::Conflicting);
-                    out[prev_out_idx] = None;
-                    kept_total -= 1;
-                    let prev_tally = &mut tallies[prev_repo_idx].2;
-                    prev_tally.kept -= 1;
-                    if prev_agent {
-                        prev_tally.kept_agent -= 1;
-                    } else {
-                        prev_tally.kept_human -= 1;
-                    }
-                    prev_tally.drop("conflicting_duplicate_label", prev_agent);
-                    if let Some(count) = by_type.get_mut(KNOWN_TYPES[prev_gold]) {
-                        *count -= 1;
-                        if *count == 0 {
-                            by_type.remove(KNOWN_TYPES[prev_gold]);
-                        }
-                    }
-                    tallies[repo_idx]
-                        .2
-                        .drop("conflicting_duplicate_label", agent);
-                    continue;
-                }
-                Some(SeenDiff::Conflicting) => {
-                    tallies[repo_idx]
-                        .2
-                        .drop("conflicting_duplicate_label", agent);
-                    continue;
-                }
-                None => {}
-            }
             let c = Candidate {
                 id: format!("commit-type:{}:{}", t.slug, &sha[..12]),
                 source_id: SOURCE,
@@ -519,32 +458,48 @@ pub fn candidates_capped(
                     t.repo, c.id
                 ));
             }
-            let out_idx = out.len();
-            seen.insert(
-                digest,
-                SeenDiff::Kept {
-                    gold,
-                    out_idx,
-                    repo_idx,
-                    agent,
-                },
-            );
-            let tally = &mut tallies[repo_idx].2;
-            tally.kept += 1;
-            if agent {
-                tally.kept_agent += 1;
-            } else {
-                tally.kept_human += 1;
-            }
-            *by_type.entry(KNOWN_TYPES[gold]).or_default() += 1;
-            out.push(Some(c));
-            kept_total += 1;
-            if kept_total > MAX_ROWS {
+            taken += 1;
+            collected.push((repo_idx, agent, c));
+            if collected.len() > MAX_ROWS {
                 return Err(format!("more than {MAX_ROWS} rows; refusing"));
             }
         }
     }
-    let mut per_repo = serde_json::Map::new();
+    // Shared conflict-aware exact dedupe across all collected candidates: group by canonical
+    // prompt key without `gold` or `group_key`, drop conflicting-gold groups whole, and keep the
+    // highest split-priority row among agreeing duplicates.
+    let plan = pool::plan_exact_dedupe(
+        &collected,
+        |(_, _, c)| pool::candidate_prompt_key(c),
+        |(_, _, c)| pool::gold_class(c),
+        |(_, _, c)| c.split,
+    );
+    let mut out: Vec<Candidate> = Vec::with_capacity(plan.kept);
+    for ((repo_idx, agent, c), outcome) in collected.into_iter().zip(plan.outcomes) {
+        match outcome {
+            pool::DedupeOutcome::Keep => {
+                let tally = &mut tallies[repo_idx].2;
+                tally.kept += 1;
+                if agent {
+                    tally.kept_agent += 1;
+                } else {
+                    tally.kept_human += 1;
+                }
+                if let Gold::Option(g) = c.gold {
+                    *by_type.entry(KNOWN_TYPES[g]).or_default() += 1;
+                }
+                out.push(c);
+            }
+            pool::DedupeOutcome::ExactDuplicate { .. } => {
+                tallies[repo_idx].2.drop("exact_duplicate", agent);
+            }
+            pool::DedupeOutcome::ConflictingGold => {
+                tallies[repo_idx]
+                    .2
+                    .drop("conflicting_gold_duplicate", agent);
+            }
+        }
+    }
     for (t, split, tally) in tallies {
         per_repo.insert(
             t.repo.clone(),
@@ -558,10 +513,11 @@ pub fn candidates_capped(
             }),
         );
     }
-    let out: Vec<Candidate> = out.into_iter().flatten().collect();
     let report = json!({
         "per_repo": per_repo,
         "kept_by_type": by_type,
+        "exact_duplicates": plan.exact_duplicates,
+        "conflicting_gold_duplicates_dropped": plan.conflicting_gold_duplicates_dropped,
         "per_repo_cap": per_repo_cap,
         "val_share": VAL_SHARE,
         "heldout_repos_not_read": view.heldout,
@@ -620,13 +576,17 @@ pub fn build_from_view(
         "noul_gold_selected": ex.noul,
         "gold_position": ex.gold_position,
         "val_without_train": ex.val_without_train,
+        "dedupe": {
+            "exact_duplicates": report["exact_duplicates"],
+            "conflicting_gold_duplicates_dropped": report["conflicting_gold_duplicates_dropped"],
+        },
         "generator": report,
         "decontamination": {
             "state": "not_run",
             "reason": "no target set exists for this family: its held-out eval is the held-out \
                        repositories' commit history, which this command never reads (rule 3). \
-                       Exact-content duplicates are dropped (`exact_duplicate`) and identical \
-                       diffs with conflicting labels are dropped whole (`conflicting_duplicate_label`).",
+                       Exact-content duplicates are dropped (`exact_duplicate`) and \
+                       conflicting-gold groups are dropped whole (`conflicting_gold_duplicate`).",
         },
         "allocation": pool::allocation(false, "candidates: no cap table has drawn from these \
                  rows; the v6 allocation over every pool decides what enters a mixture, and the \
@@ -787,6 +747,110 @@ mod tests {
     }
 
     #[test]
+    fn identical_diffs_with_different_commit_types_drop_both_rows() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let root = std::env::temp_dir().join(format!(
+            "qd-prep-ct-conflict-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let git = |dir: &Path, args: &[&str]| -> String {
+            let out = std::process::Command::new("git")
+                .current_dir(dir)
+                .env("GIT_AUTHOR_NAME", "T")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "T")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .args(args)
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).trim().to_owned()
+        };
+        let mk_repo = |name: &str| {
+            let dir = root.join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "-q", "-b", "main"]);
+            git(
+                &dir,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    &format!("https://github.com/owner/{name}.git"),
+                ],
+            );
+            dir
+        };
+        let commit = |dir: &Path, file: &str, body: &[u8], msg: &str| {
+            std::fs::write(dir.join(file), body).unwrap();
+            git(dir, &["add", file]);
+            git(dir, &["commit", "-q", "-m", msg]);
+            git(dir, &["rev-parse", "HEAD"])
+        };
+
+        let a = mk_repo("a");
+        commit(&a, "shared.txt", b"same diff\n", "feat: add shared");
+        let head_a = commit(&a, "unique.txt", b"only in a\n", "docs: add unique");
+        let b = mk_repo("b");
+        let head_b = commit(&b, "shared.txt", b"same diff\n", "fix: add shared");
+
+        let view = View {
+            code_root: root.clone(),
+            train: vec![
+                TrainRepo {
+                    repo: "a".to_owned(),
+                    slug: "owner/a".to_owned(),
+                    head: head_a,
+                },
+                TrainRepo {
+                    repo: "b".to_owned(),
+                    slug: "owner/b".to_owned(),
+                    head: head_b,
+                },
+            ],
+            heldout: Vec::new(),
+            all_repos: vec!["a".to_owned(), "b".to_owned()],
+            struck: Vec::new(),
+        };
+        let no_blobs = BTreeSet::new();
+        let (rows, report) = candidates(&view, 7, &no_blobs).unwrap();
+        assert_eq!(rows.len(), 1, "{report}");
+        assert_eq!(pool::gold_class(&rows[0]), "docs");
+        assert_eq!(report["conflicting_gold_duplicates_dropped"], 2, "{report}");
+        assert_eq!(report["exact_duplicates"], 0, "{report}");
+        assert_eq!(
+            report["per_repo"]["a"]["dropped"]["conflicting_gold_duplicate"], 1,
+            "{report}"
+        );
+        assert_eq!(
+            report["per_repo"]["b"]["dropped"]["conflicting_gold_duplicate"], 1,
+            "{report}"
+        );
+
+        let manifest_path = root.join("own-repos.json");
+        std::fs::write(&manifest_path, b"{}").unwrap();
+        let (_bytes, manifest) =
+            build_from_view(&view, &manifest_path, b"{}", 7, &no_blobs).unwrap();
+        assert_eq!(manifest["examples"], 1);
+        assert_eq!(
+            manifest["dedupe"]["conflicting_gold_duplicates_dropped"], 2,
+            "{manifest}"
+        );
+        assert_eq!(manifest["dedupe"]["exact_duplicates"], 0, "{manifest}");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
     fn identical_diffs_with_conflicting_labels_are_both_dropped_and_counted() {
         use std::fs;
         use std::process::Command;
@@ -893,11 +957,11 @@ mod tests {
         assert_eq!(rows.len(), 2, "{report}");
         assert!(rows.iter().all(|c| !c.context.contains("same.txt")));
         assert_eq!(
-            report["per_repo"]["r1"]["dropped"]["conflicting_duplicate_label"], 1,
+            report["per_repo"]["r1"]["dropped"]["conflicting_gold_duplicate"], 1,
             "{report}"
         );
         assert_eq!(
-            report["per_repo"]["r2"]["dropped"]["conflicting_duplicate_label"], 1,
+            report["per_repo"]["r2"]["dropped"]["conflicting_gold_duplicate"], 1,
             "{report}"
         );
         assert_eq!(

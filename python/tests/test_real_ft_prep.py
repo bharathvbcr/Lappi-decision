@@ -28,6 +28,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "tools"))
 
 import real_ft_run as rft  # noqa: E402
+from trainer_gates import use_passing_preflight  # noqa: E402
 
 from qd_data.config import DataConfig  # noqa: E402
 from qd_train import shards  # noqa: E402
@@ -138,9 +139,13 @@ def _run(monkeypatch, tmp_path, capsys, *, score: bool, val_labels, ood_labels=(
         argv += ["--seeds", "0", "--score-checkpoint", str(tmp_path / "epoch-seed0-cpu.json"),
                  "--ft-ledger", str(tmp_path / "ft.jsonl"), "--ft-row-id", "abcdefgh"]
     else:
-        argv += ["--seeds", "0", "--epoch", "--no-memorise"]
+        # A training run passes the shared preflight (PR #55) before it reads anything.
+        gate = use_passing_preflight(tmp_path / "preflight", monkeypatch)
+        argv += ["--seeds", "0", "--epoch", "--no-memorise", *gate.argv]
     with pytest.raises(_Stop):
         rft.main(argv)
+    if not score:
+        assert len(gate.calls()) == 1, "the training run did not go through the preflight"
     return calls, capsys.readouterr().out
 
 

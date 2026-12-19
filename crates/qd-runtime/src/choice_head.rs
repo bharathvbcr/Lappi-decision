@@ -7,14 +7,16 @@
 //! share an entry.
 
 use crate::calibration::CalibrationTable;
+use crate::slot_contract::{
+    FIXTURE_V2_SHA256, SlotContract, contract_by_fixture_sha256, default_v1,
+};
 
-/// The career fixture `synth_career::FIXTURE_SHA256`. qd-metal does not depend on qd-prep, so
-/// the pin is repeated here.
-pub const FIXTURE_SHA256: &str = "0cf04ad791d67fb04bf4e1c5be9b3206f61cf356dddf0a3054c9a8b5a13be47d";
+/// The career v1 fixture `synth_career::FIXTURE_SHA256`.
+pub const FIXTURE_SHA256: &str = FIXTURE_V2_SHA256;
 
 pub const DTYPE_F32: &str = "float32";
 
-/// Slot order of the career fixture.
+/// Slot order of the v1 career fixture.
 pub const SLOTS: [&str; 4] = ["role_fit", "sponsorship", "work_mode", "seniority"];
 
 /// One slot head. `weight` is `[rows, hidden]` row-major, `bias` is `[rows]`, both f32.
@@ -31,7 +33,8 @@ pub struct ChoiceHead {
     pub prompt_hash: Option<String>,
 }
 
-/// One slot's full-precision scores, and the calibration temperature that scaled them.
+/// One slot's full-precision raw unscaled logits, and the calibration temperature that downstream
+/// [`crate::calibration::calibrate`] will scale them by.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotScore {
     pub slot: String,
@@ -40,19 +43,41 @@ pub struct SlotScore {
 }
 
 impl ChoiceHead {
-    /// Refuse a head whose fixture binding does not match, a non-f32 dtype, or (for `role_fit`
-    /// only) a prompt hash that is missing or different.
+    /// Refuse a head whose fixture binding does not match a registered slot contract, a non-f32
+    /// dtype, or a prompt hash that is missing or different on a prompt-hash-bound slot
+    /// (`role_fit` under `v1-4slot`; `role_fit` and `domain_fit` under `v2-5slot`).
     pub fn bind(&self, prompt_hash: Option<&str>) -> Result<(), String> {
+        let contract = contract_by_fixture_sha256(&self.fixture_sha256).map_err(|_| {
+            format!(
+                "{}: fixture sha {:?} does not match any registered slot contract (v1: {FIXTURE_SHA256})",
+                self.slot, self.fixture_sha256
+            )
+        })?;
+        self.bind_for_contract(contract, prompt_hash)
+    }
+
+    /// Bind this head against a specific [`SlotContract`].
+    pub fn bind_for_contract(
+        &self,
+        contract: &SlotContract,
+        prompt_hash: Option<&str>,
+    ) -> Result<(), String> {
         if self.dtype != DTYPE_F32 {
             return Err(format!(
                 "{}: dtype {:?} is not full precision",
                 self.slot, self.dtype
             ));
         }
-        if self.fixture_sha256 != FIXTURE_SHA256 {
+        if self.fixture_sha256 != contract.fixture_sha256 {
             return Err(format!(
-                "{}: fixture sha {:?} does not match {FIXTURE_SHA256}",
-                self.slot, self.fixture_sha256
+                "{}: fixture sha {:?} does not match {} (contract {})",
+                self.slot, self.fixture_sha256, contract.fixture_sha256, contract.contract_id
+            ));
+        }
+        if !contract.contains_slot(&self.slot) {
+            return Err(format!(
+                "{}: slot is outside active slot contract {}",
+                self.slot, contract.contract_id
             ));
         }
         if self.rows == 0 || self.hidden == 0 {
@@ -71,11 +96,11 @@ impl ChoiceHead {
         if self.weight.iter().any(|v| !v.is_finite()) || self.bias.iter().any(|v| !v.is_finite()) {
             return Err(format!("{}: a weight is non-finite", self.slot));
         }
-        if self.slot == "role_fit" {
+        if contract.requires_prompt_hash(&self.slot) {
             match (self.prompt_hash.as_deref(), prompt_hash) {
                 (Some(want), Some(got)) if want == got && !want.is_empty() => {}
                 _ => {
-                    return Err("role_fit: prompt hash does not match".into());
+                    return Err(format!("{}: prompt hash does not match", self.slot));
                 }
             }
         }
@@ -109,31 +134,61 @@ impl ChoiceHead {
     }
 }
 
-/// Score one prefill's posting vector with the four heads. Each slot is scaled by its own
-/// calibration entry. A missing per-slot entry is a refusal, not a fall back to `choice:N`.
+/// Score one prefill's posting vector using the slot contract resolved from the heads' fixture
+/// digest (defaulting to `v1-4slot` when empty so missing-head errors stay identical), returning
+/// raw unscaled logits alongside each slot's calibration temperature for downstream
+/// [`crate::calibration::calibrate`]. A missing per-slot entry is a refusal, not a fall back to
+/// `choice:N`.
 pub fn score_posting(
     heads: &[ChoiceHead],
     vector: &[f32],
     table: &CalibrationTable,
     prompt_hash: Option<&str>,
 ) -> Result<Vec<SlotScore>, String> {
-    let mut out = Vec::with_capacity(SLOTS.len());
-    for slot in SLOTS {
+    let contract = match heads.first() {
+        Some(first) => contract_by_fixture_sha256(&first.fixture_sha256).map_err(|_| {
+            format!(
+                "{}: fixture sha {:?} does not match any registered slot contract (v1: {FIXTURE_SHA256})",
+                first.slot, first.fixture_sha256
+            )
+        })?,
+        None => default_v1(),
+    };
+    score_posting_with_contract(contract, heads, vector, table, prompt_hash)
+}
+
+/// Score one prefill's posting vector against an explicit [`SlotContract`]. Every head must
+/// belong to the contract, and every slot in the contract must have a bound head and calibration
+/// entry.
+pub fn score_posting_with_contract(
+    contract: &SlotContract,
+    heads: &[ChoiceHead],
+    vector: &[f32],
+    table: &CalibrationTable,
+    prompt_hash: Option<&str>,
+) -> Result<Vec<SlotScore>, String> {
+    for head in heads {
+        if !contract.contains_slot(&head.slot) {
+            return Err(format!(
+                "{}: slot is outside active slot contract {}",
+                head.slot, contract.contract_id
+            ));
+        }
+    }
+    let slots = contract.slot_names();
+    let mut out = Vec::with_capacity(slots.len());
+    for slot in slots {
         let head = heads
             .iter()
             .find(|h| h.slot == slot)
             .ok_or_else(|| format!("no head for {slot}"))?;
-        head.bind(prompt_hash)?;
+        head.bind_for_contract(contract, prompt_hash)?;
         let entry = table
             .lookup_named_slot(slot, head.rows)
             .map_err(|e| e.to_string())?;
-        let raw = head.logits(vector)?;
-        let logits = raw
-            .iter()
-            .map(|z| (f64::from(*z) / entry.temperature) as f32)
-            .collect();
+        let logits = head.logits(vector)?;
         out.push(SlotScore {
-            slot: (*slot).to_owned(),
+            slot: slot.to_owned(),
             logits,
             temperature: entry.temperature,
         });
@@ -242,10 +297,29 @@ mod tests {
         );
         let role = scores[0].temperature;
         let shared = table()
-            .lookup("other", crate::schema::SlotKind::Choice, 6)
+            .lookup(None, "other", crate::schema::SlotKind::Choice, 6)
             .unwrap()
             .temperature;
         assert_ne!(role, shared);
+    }
+
+    #[test]
+    fn score_posting_returns_raw_unscaled_logits_for_single_scaling_in_calibrate() {
+        let heads = four(Some("prompt-a"));
+        let vector = [0.25, -0.5];
+        let scores = score_posting(&heads, &vector, &table(), Some("prompt-a")).unwrap();
+        for (head, score) in heads.iter().zip(&scores) {
+            assert_eq!(score.slot, head.slot);
+            assert_eq!(
+                score.logits,
+                head.logits(&vector).unwrap(),
+                "score_posting must return raw unscaled logits for {}",
+                head.slot
+            );
+        }
+        // Same weights and input vector produce identical raw logits even when temperatures differ.
+        assert_ne!(scores[0].temperature, scores[3].temperature);
+        assert_eq!(scores[0].logits[0], scores[3].logits[0]);
     }
 
     #[test]
@@ -275,5 +349,52 @@ mod tests {
         heads[3].dtype = "int4".into();
         let err = score_posting(&heads, &[1.0, 1.0], &table(), Some("prompt-a")).unwrap_err();
         assert!(err.contains("full precision"), "{err}");
+    }
+
+    #[test]
+    fn five_slot_v2_contract_scores_domain_fit_and_enforces_prompt_hash() {
+        let v2 = crate::slot_contract::v2_five_slot();
+        let mut heads = vec![
+            head("role_fit", 6, DTYPE_F32, &v2.fixture_sha256, Some("p-v2")),
+            head("sponsorship", 5, DTYPE_F32, &v2.fixture_sha256, None),
+            head("work_mode", 5, DTYPE_F32, &v2.fixture_sha256, None),
+            head("seniority", 6, DTYPE_F32, &v2.fixture_sha256, None),
+            head("domain_fit", 5, DTYPE_F32, &v2.fixture_sha256, Some("p-v2")),
+        ];
+        let tbl = table().with_slot(
+            "domain_fit",
+            CalibrationEntry {
+                temperature: 1.3,
+                conformal_quantile: 0.25,
+                noul_margin: 0.12,
+            },
+        );
+        let scores = score_posting(&heads, &[1.0, 1.0], &tbl, Some("p-v2")).unwrap();
+        assert_eq!(scores.len(), 5);
+        assert_eq!(scores[4].slot, "domain_fit");
+        assert_eq!(scores[4].logits.len(), 5);
+
+        // Missing prompt_hash on domain_fit fails closed under v2.
+        heads[4].prompt_hash = None;
+        let err = score_posting(&heads, &[1.0, 1.0], &tbl, Some("p-v2")).unwrap_err();
+        assert!(
+            err.contains("domain_fit") && err.contains("prompt hash"),
+            "{err}"
+        );
+
+        // Passing a 5th head under v1-4slot fails closed.
+        heads[4].prompt_hash = Some("p-v2".into());
+        let err = score_posting_with_contract(
+            crate::slot_contract::default_v1(),
+            &heads,
+            &[1.0, 1.0],
+            &tbl,
+            Some("p-v2"),
+        )
+        .unwrap_err();
+        assert!(
+            err.contains("domain_fit") && err.contains("v1-4slot"),
+            "{err}"
+        );
     }
 }
