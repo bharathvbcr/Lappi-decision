@@ -639,7 +639,11 @@ def load_text_tower(
     if not snapshot.is_dir():
         raise BackboneContractViolation(f"{snapshot} is not a directory")
     try:
-        parsed_cfg = parse_qwen_config_file(snapshot / "config.json")
+        # The tie is checked below against the checkpoint's storage (`head_is_tied`), which
+        # names the contradiction or the untied head it found; a config-only refusal here would
+        # pre-empt that with a diagnosis that cannot see the storage. Every other allowlist and
+        # shape check still runs here.
+        parsed_cfg = parse_qwen_config_file(snapshot / "config.json", defer_tie_check=True)
     except ConfigRefused as exc:
         raise BackboneContractViolation(str(exc)) from exc
 
@@ -710,7 +714,9 @@ def load_text_tower(
     if not tied and not is_dense_qwen3:
         raise BackboneContractViolation(
             f"{snapshot}: the output head is untied from the embedding (config and storage "
-            "agree). This module trains the embedding as the head for qwen3_5 checkpoints."
+            "agree). This module trains the embedding as the head for qwen3_5 checkpoints and "
+            "has no untied head to load the checkpoint's into; loading it would silently "
+            "replace that head."
         )
     if is_dense_qwen3:
         unexpected_prefixes = sorted(

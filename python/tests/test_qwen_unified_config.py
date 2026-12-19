@@ -159,10 +159,20 @@ def test_fail_closed_refusal_across_all_python_parsers(
     except ModuleNotFoundError:
         backbone = None
     if backbone is not None:
-        with pytest.raises(ValueError, match=bad_key):
+        from qd_train.memory import ADAMW_FP32
+
+        # The backbone's refusals are its own typed BackboneContractViolation (not a ValueError),
+        # carrying the shared allowlist's message.
+        with pytest.raises(backbone.BackboneContractViolation, match=bad_key):
             backbone.text_tensor_index(ckpt)
-        with pytest.raises(ValueError, match=bad_key):
-            backbone.load_text_tower(ckpt)
+        with pytest.raises(backbone.BackboneContractViolation, match=bad_key):
+            backbone.load_text_tower(
+                ckpt,
+                gradient_checkpointing=True,
+                optimizer=ADAMW_FP32,
+                attn_implementation="eager",
+                dtype="fp32",
+            )
 
 
 def _write_header_only_safetensors(path: Path, shapes: dict[str, list[int]]) -> None:

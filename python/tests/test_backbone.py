@@ -2385,7 +2385,7 @@ def _tiny_dense_qwen3_snapshot(
         head_dim=8,
         tie_word_embeddings=tie,
     )
-    raw = cfg.to_dict()
+    raw = cfg.to_diff_dict()
     raw["architectures"] = ["Qwen3ForCausalLM"]
     if config_override:
         raw.update(config_override)
@@ -2518,7 +2518,7 @@ def test_dense_qwen3_moe_config_is_refused_by_load_text_tower(tmp_path):
         tie=False,
         config_override={"model_type": "qwen3_moe", "num_experts": 8},
     )
-    with pytest.raises(BackboneContractViolation, match="dense-only"):
+    with pytest.raises(BackboneContractViolation, match="num_experts"):
         load_text_tower(
             snap,
             gradient_checkpointing=True,

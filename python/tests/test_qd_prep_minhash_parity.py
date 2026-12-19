@@ -279,14 +279,23 @@ def test_ft_splits_dedupes_and_splits_inside_the_native_block(
 # -- the adapter refuses, loudly, everything that is not a working binary ---------------
 
 
+def _rows_built_with_the_binary(prep_bin: Path, monkeypatch: pytest.MonkeyPatch):
+    """The corpus rows, built while the variable names the binary: `build_mixture` screens code
+    rows through qd-prep (PR #60's screen, the stage before dedupe), so the rows are made first
+    and only `native_minhash` -- the subject -- meets the missing or broken variable."""
+    monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(prep_bin))
+    return _corpus_rows()
+
+
 def test_without_the_variable_nothing_is_signed_and_the_run_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+    prep_bin: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The Python MinHasher is the oracle, never a fallback."""
+    rows = _rows_built_with_the_binary(prep_bin, monkeypatch)
     monkeypatch.delenv(pipeline.PREP_BIN_ENV, raising=False)
     with (
         pytest.raises(SystemExit, match=r"QD_PREP_BIN is unset.*cargo build --release -p qd-prep"),
-        pipeline.native_minhash(_corpus_rows(), config=CONFIG),
+        pipeline.native_minhash(rows, config=CONFIG),
     ):
         raise AssertionError("the block ran without a binary")
     assert dedupe_module.MinHasher is MinHasher
@@ -294,12 +303,13 @@ def test_without_the_variable_nothing_is_signed_and_the_run_is_refused(
 
 @pytest.mark.parametrize("named", ["relative/qd-prep", "/no/such/qd-prep"])
 def test_a_binary_that_is_not_an_absolute_file_is_refused(
-    named: str, monkeypatch: pytest.MonkeyPatch
+    named: str, prep_bin: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    rows = _rows_built_with_the_binary(prep_bin, monkeypatch)
     monkeypatch.setenv(pipeline.PREP_BIN_ENV, named)
     with (
         pytest.raises(SystemExit, match="cargo build --release -p qd-prep"),
-        pipeline.native_minhash(_corpus_rows(), config=CONFIG),
+        pipeline.native_minhash(rows, config=CONFIG),
     ):
         pass
     assert dedupe_module.MinHasher is MinHasher
