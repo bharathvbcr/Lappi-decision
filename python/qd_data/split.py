@@ -62,7 +62,14 @@ from .dedupe import (
     near_duplicate_policy,
     text_digest,
 )
-from .minhash import MinHasher, candidate_pairs, exact_jaccard, shingle
+from .minhash import (
+    SHINGLE_WHITESPACE,
+    MinHasher,
+    candidate_pairs,
+    exact_jaccard,
+    shingle,
+    shingle_many,
+)
 from .rows import DataRow
 from .sources import PINNED_SPLIT_KEY
 
@@ -81,6 +88,7 @@ __all__ = [
     "SplitAssignment",
     "SplitReport",
     "assign_repo",
+    "canonical_repo_key",
     "commitpackft_repo_families",
     "composed_file_blocks",
     "content_disjoint_families",
@@ -232,6 +240,26 @@ def squad_title_repo_key(title: str) -> str:
     one repository's rows rather than as a cross-repo duplicate to drop.
     """
     return f"squad-title:{title}"
+
+
+def canonical_repo_key(repo_key: str) -> str:
+    """Canonical repository key for disjointness checks.
+
+    Strips synthetic decision prefixes (such as ``<family>-<split>:`` or
+    ``decision:commit-type:``) and commit suffixes (``@<sha>``) when the wrapped
+    identifier is a canonical ``owner/repo`` repository slug, so synthetic wrappers
+    cannot hide same-repository split leaks. Non-repository keys (such as MMLU
+    subjects, CSQA concepts, SQuAD titles, CLINC intents, or synthetic template keys)
+    are returned unchanged.
+    """
+    if repo_key.startswith("squad-title:"):
+        return repo_key
+    tail = repo_key.rsplit(":", 1)[-1]
+    base = tail.split("@", 1)[0]
+    parts = base.split("/")
+    if len(parts) == 2 and all(parts) and not any(ch.isspace() for ch in base):
+        return base
+    return repo_key
 
 
 def assign_repo(
@@ -529,7 +557,9 @@ def split(
         rows_by_split[a.split].append(by_id[a.row_id])
 
     repo_ok = _key_disjointness(
-        tuple(assignments), {r.row_id: r.repo_key for r in rows}, label="repo_key"
+        tuple(assignments),
+        {r.row_id: canonical_repo_key(r.repo_key) for r in rows},
+        label="repo_key",
     )
     identity_ok = _key_disjointness(
         tuple(assignments), {r.row_id: r.identity_key for r in rows}, label="identity_key"
@@ -810,7 +840,16 @@ def _crossing_near_duplicates(
     ``only_pairs_touching`` restricts the crossing pairs to those with an end in that set of
     unit ids (the file-level check asks only about pairs with a composed side)."""
     hasher = MinHasher(num_perm=config.num_perm, seed=config.seed)
-    sh = {uid: shingle(text, k=config.shingle_size).shingles for uid, text in texts.items()}
+    uids = list(texts)
+    # As in dedupe: whitespace through the module-level ``shingle`` (native_minhash's seam).
+    shingled = (
+        [shingle(texts[u], k=config.shingle_size) for u in uids]
+        if config.shingle_mode == SHINGLE_WHITESPACE
+        else shingle_many(
+            [texts[u] for u in uids], k=config.shingle_size, mode=config.shingle_mode
+        )
+    )
+    sh = {uid: s.shingles for uid, s in zip(uids, shingled, strict=True)}
     sigs = {uid: hasher.signature(s) for uid, s in sh.items()}
     cands, truncated = candidate_pairs(
         sigs, config=band_config_for(config), max_pairs=max_candidate_pairs
@@ -1007,3 +1046,4 @@ def _cross_split_near_duplicates(
         + lsh_prefilter_note(band_config)
         + scope_note,
     )
+

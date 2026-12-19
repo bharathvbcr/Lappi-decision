@@ -97,6 +97,7 @@ pub mod pyunicode;
 mod pyunicode_tables;
 pub mod redact;
 pub mod sha256;
+pub mod shingle;
 pub mod spancheck;
 pub mod synth;
 pub mod synth_career;

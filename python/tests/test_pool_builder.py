@@ -157,7 +157,7 @@ def test_selected_and_seen_are_both_carried(tmp_path: Path):
 
 
 def test_a_capped_walk_is_not_run_not_a_clean_pass(tmp_path: Path):
-    tree(tmp_path, {f"f{i}.py": "def f():\n    return 1\n" for i in range(10)})
+    tree(tmp_path, {f"f{i}.py": f"def f():\n    return {i}\n" for i in range(10)})
     report = build_pool(tmp_path, repo="r", licence=MIT, max_files=3)
     assert report.n_selected == 3
     assert isinstance(report.status, NotRun)
@@ -207,7 +207,7 @@ def test_a_capped_build_refuses_to_be_written(tmp_path: Path):
     """On disk a capped pool is indistinguishable from a complete one."""
     src = tmp_path / "src"
     src.mkdir()
-    tree(src, {f"f{i}.py": "def f():\n    return 1\n" for i in range(5)})
+    tree(src, {f"f{i}.py": f"def f():\n    return {i}\n" for i in range(5)})
     report = build_pool(src, repo="r", licence=MIT, max_files=2)
     with pytest.raises(ValueError, match="did not complete"):
         write_pool(report, tmp_path / "pool.jsonl")
@@ -270,6 +270,25 @@ def test_the_summary_renders_both_numbers_and_the_status(tmp_path: Path):
 
 
 def test_the_summary_of_a_capped_build_shows_it_did_not_complete(tmp_path: Path):
-    tree(tmp_path, {f"f{i}.py": "def f():\n    return 1\n" for i in range(5)})
+    tree(tmp_path, {f"f{i}.py": f"def f():\n    return {i}\n" for i in range(5)})
     report = build_pool(tmp_path, repo="r", licence=MIT, max_files=2)
     assert "capped sample" in report.summary()
+
+
+def test_exact_duplicate_file_contents_are_dropped_and_counted(tmp_path: Path):
+    body = "def helper(x):\n    return x + 1\n"
+    tree(
+        tmp_path,
+        {
+            "a.py": body,
+            "b.py": body,
+            "sub/c.py": body,
+            "unique.py": "def other():\n    return 2\n",
+        },
+    )
+    report = build_pool(tmp_path, repo="r", licence=MIT)
+    assert [r.path for r in report.records] == ["a.py", "unique.py"]
+    assert report.n_selected == 2
+    assert report.n_seen == 4
+    assert report.skipped["exact_duplicate"] == 2
+    assert "skipped exact_duplicate: 2" in report.summary()

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Final
 
 from .licences import DEFAULT_LICENCE_CONFIG, AdapterVisibility, LicenceConfig
+from .minhash import SHINGLE_MODES, SHINGLE_WHITESPACE
 from .sources import (
     AUDIT_PROFILE,
     AUDIT_TASK_FAMILIES,
@@ -126,6 +127,12 @@ class DataConfig:
 
     dedupe_threshold: float = 0.8
     shingle_size: int = 5
+    #: The near-duplicate tokeniser (``qd_data.minhash.SHINGLE_MODES``) dedupe and split shingle
+    #: with. ``whitespace`` under both v5's and v6's rules; ``code-v1`` (diff markers and
+    #: comments stripped, ``qd-prep shingle``) is opt-in until a build turns it on. In
+    #: :meth:`fingerprint` only when it is not ``whitespace``, so every config before it
+    #: fingerprints as it did.
+    shingle_mode: str = SHINGLE_WHITESPACE
     num_perm: int = 128
 
     #: Repo-level split fractions. They are stated separately and must sum to 1.0:
@@ -146,6 +153,11 @@ class DataConfig:
     #: split-aware rule by default. In :meth:`fingerprint` only when it is not v5's, so a
     #: :meth:`legacy_v5` config hashes as v5's pinned manifests recorded it.
     dedupe_keep_rule: str = DEDUPE_KEEP_SPLIT_PRIORITY
+    #: Merge confirmed within-repo near-duplicate MinHash pairs (in addition to cross-repo
+    #: pairs). On by default in v6 to remove within-repo boilerplate; ``False`` in
+    #: :meth:`legacy_v5` to preserve historical v5 deduplication and pinned v5 manifests.
+    #: In :meth:`fingerprint` only when enabled, so :meth:`legacy_v5` fingerprints unchanged.
+    dedupe_within_repo: bool = True
     #: The LSH agreement prefilter, per mille of the banded signature; v6's by default, 0 is
     #: v5's (none). In :meth:`fingerprint` only when set: it can drop a confirmed pair whose
     #: estimate fell under it, so unlike the bound it can change the data.
@@ -238,6 +250,8 @@ class DataConfig:
             raise ValueError(f"dedupe_threshold must be in (0, 1], got {self.dedupe_threshold}")
         if self.shingle_size < 1:
             raise ValueError(f"shingle_size must be >= 1, got {self.shingle_size}")
+        if self.shingle_mode not in SHINGLE_MODES:
+            raise ValueError(f"shingle_mode is {self.shingle_mode!r}; known: {SHINGLE_MODES}")
         if self.num_perm < 16 or self.num_perm % 2:
             raise ValueError(f"num_perm must be an even int >= 16, got {self.num_perm}")
         if not 0.0 < self.train_fraction < 1.0:
@@ -260,6 +274,11 @@ class DataConfig:
         if self.dedupe_keep_rule not in DEDUPE_KEEP_RULES:
             raise ValueError(
                 f"dedupe_keep_rule is {self.dedupe_keep_rule!r}; known: {DEDUPE_KEEP_RULES}"
+            )
+        if not isinstance(self.dedupe_within_repo, bool):
+            raise TypeError(
+                "dedupe_within_repo must be bool, got "
+                f"{type(self.dedupe_within_repo).__name__}"
             )
         permille = self.lsh_min_agreement_permille
         if not isinstance(permille, int) or isinstance(permille, bool) or not 0 <= permille <= 1000:
@@ -329,6 +348,10 @@ class DataConfig:
             body["profile"] = self.profile
         if self.dedupe_keep_rule != DEDUPE_KEEP_LEXICAL:
             body["dedupe_keep_rule"] = self.dedupe_keep_rule
+        if self.dedupe_within_repo:
+            body["dedupe_within_repo"] = True
+        if self.shingle_mode != SHINGLE_WHITESPACE:
+            body["shingle_mode"] = self.shingle_mode
         if self.lsh_min_agreement_permille:
             body["lsh_min_agreement_permille"] = self.lsh_min_agreement_permille
         if self.benchmark_eval_splits_are_targets:
@@ -349,6 +372,7 @@ class DataConfig:
             return replace(
                 self,
                 dedupe_keep_rule=DEDUPE_KEEP_SPLIT_PRIORITY,
+                dedupe_within_repo=True,
                 lsh_min_agreement_permille=V6_LSH_MIN_AGREEMENT_PERMILLE,
                 benchmark_eval_splits_are_targets=True,
                 pairwise_length_band=V6_PAIRWISE_LENGTH_BAND,
@@ -358,6 +382,7 @@ class DataConfig:
         return replace(
             self,
             dedupe_keep_rule=DEDUPE_KEEP_LEXICAL,
+            dedupe_within_repo=False,
             lsh_min_agreement_permille=0,
             benchmark_eval_splits_are_targets=False,
             pairwise_length_band=None,

@@ -1,0 +1,519 @@
+{
+  "generated_by": "python/tests/test_qd_prep_shingle_parity.py::build_fixture",
+  "mode": "code-v1",
+  "isspace_ranges": [
+    [
+      9,
+      13
+    ],
+    [
+      28,
+      32
+    ],
+    [
+      133,
+      133
+    ],
+    [
+      160,
+      160
+    ],
+    [
+      5760,
+      5760
+    ],
+    [
+      8192,
+      8202
+    ],
+    [
+      8232,
+      8233
+    ],
+    [
+      8239,
+      8239
+    ],
+    [
+      8287,
+      8287
+    ],
+    [
+      12288,
+      12288
+    ]
+  ],
+  "cases": [
+    {
+      "name": "patch-a",
+      "text": "@@ -10,2 +10,2 @@\n+if a != b:\n+    return x <= y  # guard bounds\n",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "!= b : return x",
+          ": return x <= y",
+          "a != b : return",
+          "b : return x <=",
+          "if a != b :"
+        ],
+        "truncated": false,
+        "n_tokens": 9
+      }
+    },
+    {
+      "name": "patch-b",
+      "text": "--- a/foo.py\n+++ b/foo.py\n-if a != b:\n-    return x <= y  // different comment\n",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "!= b : return x",
+          ": return x <= y",
+          "a != b : return",
+          "b : return x <=",
+          "if a != b :"
+        ],
+        "truncated": false,
+        "n_tokens": 9
+      }
+    },
+    {
+      "name": "operator-flip",
+      "text": "if a == b:\n    return x < y\n",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          ": return x < y",
+          "== b : return x",
+          "a == b : return",
+          "b : return x <",
+          "if a == b :"
+        ],
+        "truncated": false,
+        "n_tokens": 9
+      }
+    },
+    {
+      "name": "short-patch",
+      "text": "+a != b  # fix",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "!= b",
+          "a !="
+        ],
+        "truncated": false,
+        "n_tokens": 3
+      }
+    },
+    {
+      "name": "short-plain",
+      "text": "a != b",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "!= b",
+          "a !="
+        ],
+        "truncated": false,
+        "n_tokens": 3
+      }
+    },
+    {
+      "name": "short-words",
+      "text": "just three words",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "just three words"
+        ],
+        "truncated": false,
+        "n_tokens": 3
+      }
+    },
+    {
+      "name": "block-comment",
+      "text": "int a; /* one\n two */ int b;\n",
+      "k": 3,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "; int b",
+          "a ; int",
+          "int a ;",
+          "int b ;"
+        ],
+        "truncated": false,
+        "n_tokens": 6
+      }
+    },
+    {
+      "name": "block-unterminated",
+      "text": "x = 1 /* open\nstill open\n",
+      "k": 3,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "x = 1"
+        ],
+        "truncated": false,
+        "n_tokens": 3
+      }
+    },
+    {
+      "name": "block-at-end",
+      "text": "y /*\n",
+      "k": 1,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "y"
+        ],
+        "truncated": false,
+        "n_tokens": 1
+      }
+    },
+    {
+      "name": "crlf-diff",
+      "text": "diff --git a/x b/x\r\nindex 1..2 100644\r\n@@ -1 +1 @@ ctx(\r\n-old = 1\r\n+new = 2\r\n",
+      "k": 2,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "( old",
+          "1 new",
+          "= 1",
+          "= 2",
+          "ctx (",
+          "new =",
+          "old ="
+        ],
+        "truncated": false,
+        "n_tokens": 8
+      }
+    },
+    {
+      "name": "marker-lookalikes",
+      "text": "+++x\n---y\n@@ no close\n++z\n--w\n-- v\n",
+      "k": 1,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "+",
+          "++",
+          "-",
+          "--",
+          "v",
+          "w",
+          "x",
+          "y",
+          "z"
+        ],
+        "truncated": false,
+        "n_tokens": 12
+      }
+    },
+    {
+      "name": "quotes-escapes",
+      "text": "say \"a \\\" # kept\" # dropped\nnext 'b // kept' // gone",
+      "k": 2,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "\" #",
+          "\" a",
+          "\" next",
+          "# kept",
+          "' b",
+          "// kept",
+          "\\ \"",
+          "a \\",
+          "b //",
+          "kept \"",
+          "kept '",
+          "next '",
+          "say \""
+        ],
+        "truncated": false,
+        "n_tokens": 14
+      }
+    },
+    {
+      "name": "apostrophe-prose",
+      "text": "don't # stop here\nthe next line",
+      "k": 2,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "# stop",
+          "' t",
+          "don '",
+          "here the",
+          "next line",
+          "stop here",
+          "t #",
+          "the next"
+        ],
+        "truncated": false,
+        "n_tokens": 9
+      }
+    },
+    {
+      "name": "operators",
+      "text": "a <<= b >>= c ... d ..= e ?. f ?? g := h -> i => j :: k === l !== m ** n **= o //= p && q || r ++ s -- t ^= u %= v |= w &= x .. y",
+      "k": 3,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "!== m **",
+          "** n **=",
+          "-> i =>",
+          "... d ..=",
+          "..= e ?.",
+          ":: k ===",
+          ":= h ->",
+          "<<= b >>=",
+          "=== l !==",
+          "=> j ::",
+          ">>= c ...",
+          "?. f ??",
+          "?? g :=",
+          "a <<= b",
+          "b >>= c",
+          "c ... d",
+          "d ..= e",
+          "e ?. f",
+          "f ?? g",
+          "g := h",
+          "h -> i",
+          "i => j",
+          "j :: k",
+          "k === l",
+          "l !== m",
+          "m ** n",
+          "n **= o"
+        ],
+        "truncated": false,
+        "n_tokens": 29
+      }
+    },
+    {
+      "name": "unicode-words",
+      "text": "naïve café über 数据 ٣٤ ½ x² ǅ ⅷ _under_",
+      "k": 2,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "café über",
+          "naïve café",
+          "x² ǅ",
+          "½ x²",
+          "über 数据",
+          "ǅ ⅷ",
+          "٣٤ ½",
+          "ⅷ _under_",
+          "数据 ٣٤"
+        ],
+        "truncated": false,
+        "n_tokens": 10
+      }
+    },
+    {
+      "name": "unicode-spaces",
+      "text": "a b　c\u001fde f​g᠎h",
+      "k": 2,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "a b",
+          "b c",
+          "c d",
+          "d e",
+          "e f",
+          "f ​",
+          "g ᠎",
+          "᠎ h",
+          "​ g"
+        ],
+        "truncated": false,
+        "n_tokens": 10
+      }
+    },
+    {
+      "name": "marks-and-symbols",
+      "text": "é a⃝ ✓ → €5 ­",
+      "k": 2,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "5 ­",
+          "a ⃝",
+          "e ́",
+          "́ a",
+          "€ 5",
+          "⃝ ✓",
+          "→ €",
+          "✓ →"
+        ],
+        "truncated": false,
+        "n_tokens": 9
+      }
+    },
+    {
+      "name": "comment-only-hash",
+      "text": "# a note only",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "# a note only"
+        ],
+        "truncated": false,
+        "n_tokens": 4
+      }
+    },
+    {
+      "name": "comment-only-slashes",
+      "text": "// a note only",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "// a",
+          "a note",
+          "note only"
+        ],
+        "truncated": false,
+        "n_tokens": 4
+      }
+    },
+    {
+      "name": "comment-only-block",
+      "text": "/* a note */",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "* a note * /",
+          "/ * a note *"
+        ],
+        "truncated": false,
+        "n_tokens": 6
+      }
+    },
+    {
+      "name": "blank",
+      "text": " \t\n　 ",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [],
+        "truncated": false,
+        "n_tokens": 0
+      }
+    },
+    {
+      "name": "backslash-line",
+      "text": "a = \\\nb \\ c",
+      "k": 2,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "= \\",
+          "\\ b",
+          "\\ c",
+          "a =",
+          "b \\"
+        ],
+        "truncated": false,
+        "n_tokens": 6
+      }
+    },
+    {
+      "name": "prose",
+      "text": "The northern valley survey recorded that the river moved two kilometres east over a century, cutting channels through farmland and leaving lakes behind.",
+      "k": 5,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          ", cutting channels through farmland",
+          "The northern valley survey recorded",
+          "a century , cutting channels",
+          "and leaving lakes behind .",
+          "century , cutting channels through",
+          "channels through farmland and leaving",
+          "cutting channels through farmland and",
+          "east over a century ,",
+          "farmland and leaving lakes behind",
+          "kilometres east over a century",
+          "moved two kilometres east over",
+          "northern valley survey recorded that",
+          "over a century , cutting",
+          "recorded that the river moved",
+          "river moved two kilometres east",
+          "survey recorded that the river",
+          "that the river moved two",
+          "the river moved two kilometres",
+          "through farmland and leaving lakes",
+          "two kilometres east over a",
+          "valley survey recorded that the"
+        ],
+        "truncated": false,
+        "n_tokens": 25
+      }
+    },
+    {
+      "name": "truncated-multibyte",
+      "text": "éééééééééé",
+      "k": 1,
+      "max_doc_bytes": 5,
+      "expect": {
+        "shingles": [
+          "éé"
+        ],
+        "truncated": true,
+        "n_tokens": 1
+      }
+    },
+    {
+      "name": "truncated-mid-token",
+      "text": "alpha beta gamma delta",
+      "k": 5,
+      "max_doc_bytes": 12,
+      "expect": {
+        "shingles": [
+          "alpha beta g"
+        ],
+        "truncated": true,
+        "n_tokens": 3
+      }
+    },
+    {
+      "name": "k-one",
+      "text": "f(x) + g[y];",
+      "k": 1,
+      "max_doc_bytes": 262144,
+      "expect": {
+        "shingles": [
+          "(",
+          ")",
+          "+",
+          ";",
+          "[",
+          "]",
+          "f",
+          "g",
+          "x",
+          "y"
+        ],
+        "truncated": false,
+        "n_tokens": 10
+      }
+    }
+  ]
+}

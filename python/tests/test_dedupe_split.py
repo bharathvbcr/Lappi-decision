@@ -136,8 +136,8 @@ def test_a_vendored_copy_in_a_second_repo_is_removed_before_splitting() -> None:
 
 
 def test_within_repo_near_duplicates_are_counted_and_kept() -> None:
-    """Same repo means same side of the split, so dropping them removes data without
-    removing a leak -- and for SQuAD it would remove almost everything."""
+    """Under legacy_v5 (dedupe_within_repo=False), within-repo near-duplicates are counted
+    and kept to preserve historical v5 manifest behavior."""
     config = DataConfig.legacy_v5()
     shared = code_body("dup", lines=30)
     rows = [
@@ -148,7 +148,26 @@ def test_within_repo_near_duplicates_are_counted_and_kept() -> None:
     report = dedupe(list(mixture.rows), config=config)
     assert report.n_within_repo_pairs >= 1
     assert report.n_dropped_rows == 0
+    assert "dedupe_within_repo" not in report.to_json()
     assert "within one repo and were kept" in report.status.detail  # type: ignore[union-attr]
+
+
+def test_within_repo_near_duplicates_are_merged_under_v6_deterministically() -> None:
+    """Under v6 (dedupe_within_repo=True), confirmed within-repo pairs are merged into clusters
+    independent of input order while still recording n_within_repo_pairs."""
+    config = _v6()
+    shared = code_body("dup-v6", lines=30)
+    rows = [
+        _row("r1", repo="org/one", text=shared, path="x.py"),
+        _row("r2", repo="org/one", text=shared + "\n    extra = 1", path="y.py"),
+    ]
+    first = dedupe(rows, config=config)
+    second = dedupe(list(reversed(rows)), config=config)
+    assert first.n_within_repo_pairs == second.n_within_repo_pairs == 1
+    assert first.n_cross_repo_pairs == second.n_cross_repo_pairs == 0
+    assert [r.row_id for r in first.kept] == [r.row_id for r in second.kept] == ["r1"]
+    assert first.to_json()["dedupe_within_repo"] is True
+    assert "within one repo and were merged" in first.status.detail  # type: ignore[union-attr]
 
 
 def test_dedupe_of_an_empty_corpus_is_not_run_not_a_clean_pass() -> None:
@@ -281,10 +300,12 @@ def test_the_v6_rules_reach_the_fingerprint_and_v5_fingerprints_as_it_did() -> N
                "train_fraction", "val_fraction", "admitted_by_human"}
     assert set(DataConfig.legacy_v5().fingerprint()) == v5_keys
     v6 = _v6().fingerprint()
-    assert set(v6) - v5_keys == {"dedupe_keep_rule", "lsh_min_agreement_permille",
+    assert set(v6) - v5_keys == {"dedupe_keep_rule", "dedupe_within_repo",
+                                 "lsh_min_agreement_permille",
                                  "benchmark_eval_splits_are_targets",
                                  "commitpackft_repo_partition", "pairwise_length_band"}
-    assert (v6["dedupe_keep_rule"], v6["lsh_min_agreement_permille"]) == ("split_priority", 650)
+    assert (v6["dedupe_keep_rule"], v6["dedupe_within_repo"],
+            v6["lsh_min_agreement_permille"]) == ("split_priority", True, 650)
     for bad in ({"dedupe_keep_rule": "newest"}, {"lsh_min_agreement_permille": 1001},
                 {"lsh_min_agreement_permille": True}):
         with pytest.raises(ValueError):
@@ -689,3 +710,27 @@ def test_exact_content_conflicting_gold_drops_all_members() -> None:
     assert report.n_conflicting_gold_dropped_units == 4
     assert report.n_conflicting_gold_dropped_rows == 4
 
+
+def test_code_v1_shingles_see_through_diff_markers_that_whitespace_shingles_miss() -> None:
+    """PR #35's intent, through qd-prep: the same function as plain source in one repo and as an
+    all-added diff hunk in another is one near-duplicate under ``shingle_mode="code-v1"``; the
+    default whitespace shingles read ``+def`` and ``def`` as different tokens and miss it."""
+    body = code_body("cv1", lines=30)
+    hunk = "\n".join("+" + line for line in body.split("\n"))
+    rows = [_row("plain", repo="org/one", text=body), _row("hunk", repo="org/two", text=hunk)]
+    whitespace = dedupe(rows, config=_v6())
+    assert whitespace.n_cross_repo_pairs == 0 and len(whitespace.kept) == 2
+    assert "shingle_mode" not in whitespace.to_json()
+    code = dedupe(rows, config=dataclasses.replace(_v6(), shingle_mode="code-v1"))
+    assert code.n_cross_repo_pairs == 1 and len(code.kept) == 1
+    assert code.to_json()["shingle_mode"] == "code-v1"
+
+
+def test_shingle_mode_reaches_the_fingerprint_only_when_it_is_not_whitespace() -> None:
+    assert "shingle_mode" not in _v6().fingerprint()
+    assert "shingle_mode" not in DataConfig.legacy_v5().fingerprint()
+    assert dataclasses.replace(_v6(), shingle_mode="code-v1").fingerprint()["shingle_mode"] == (
+        "code-v1"
+    )
+    with pytest.raises(ValueError, match="shingle_mode"):
+        dataclasses.replace(_v6(), shingle_mode="tokens")

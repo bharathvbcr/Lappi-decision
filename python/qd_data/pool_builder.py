@@ -28,6 +28,7 @@ clean pass, because a capped walk is not a complete one and the two must not rea
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections import Counter
 from collections.abc import Iterator
@@ -199,6 +200,7 @@ def build_pool(
 
     records: list[PoolRecord] = []
     skipped: Counter[str] = Counter()
+    seen_digests: set[str] = set()
     seen = 0
     capped = False
 
@@ -214,6 +216,13 @@ def build_pool(
             if refusal is not None:
                 skipped[refusal] += 1
                 continue
+            # Exact-content dedupe after the screen: a byte-identical copy (vendored file,
+            # duplicated helper) is one record, the first the walk reaches.
+            digest = hashlib.sha256(p_source.encode("utf-8")).hexdigest()
+            if digest in seen_digests:
+                skipped["exact_duplicate"] += 1
+                continue
+            seen_digests.add(digest)
             records.append(PoolRecord(id=f"{repo}:{p_rel}", repo=repo, path=p_rel, source=p_source))
             if max_files is not None and len(records) >= max_files:
                 capped = True

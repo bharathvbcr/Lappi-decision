@@ -4,8 +4,10 @@
 //! digest of their text), signs its shingle set, bands the signatures
 //! (`qd_data.minhash.candidate_pairs`, with v6's agreement prefilter when one is set), confirms
 //! each candidate with an exact Jaccard over the two shingle sets, and unions every confirmed
-//! pair whose units sit in different repos -- a pair inside one repo is counted, never merged,
-//! because one repo is one side of the split. In each connected component one unit survives:
+//! pair whose units sit in different repos. A confirmed pair inside one repo is always counted;
+//! it is merged only when the request's `dedupe_within_repo` flag is set
+//! (`qd_data.config.DataConfig.dedupe_within_repo`, v6's default), because one repo is one side
+//! of the split and v5 kept such pairs. In each connected component one unit survives:
 //!
 //! - rule 0, `lexical` (v5): the bytewise-smallest unit key;
 //! - rule 1, `split_priority` (v6, GAP-QD-DATA-DEDUPE-KEEP-RULE-LEXICAL-SPLIT-BLIND-2026-10-03):
@@ -17,10 +19,11 @@
 //! exact-content path stay in Python, which owns them; this computes what the reference
 //! computes from them. Python is the oracle: `python/tests/test_qd_prep_dedupe_parity.py`.
 //!
-//! Request (`QDPDDIN2`), little-endian throughout:
+//! Request (`QDPDDIN3`), little-endian throughout:
 //!
 //! ```text
 //! magic 8 | threshold f64 | bands u32 | rows u32 | min_agreement_permille u32 | keep_rule u32
+//!         | dedupe_within_repo u8 (0 = count only, 1 = also merge; any other value is refused)
 //!         | max_pairs u64 | n_units u64
 //!         | n_units x u32 key lengths | the keys' bytes, concatenated
 //!         | n_units x u32 repo lengths | the repos' bytes, concatenated
@@ -30,7 +33,8 @@
 //!         | a complete QDPMHIN1 request (see `crate::wire`) whose document i is unit i
 //! ```
 //!
-//! Reply (`QDPDDOK2`):
+//! Reply (`QDPDDOK3`; the layout `QDPDDOK2` had, with `n_cross_repo_pairs` counting only the
+//! confirmed pairs across repos whether or not within-repo pairs were merged):
 //!
 //! ```text
 //! magic 8 | truncated u8 | n_candidate_pairs u64 | n_cross_repo_pairs u64
@@ -45,6 +49,10 @@
 //! component is dropped (`kept = None`, all members in `dropped`). A truncated candidate search
 //! still clusters the pairs it found, as the reference does before it reports `NotRun`; the flag
 //! says so.
+//!
+//! Versions: `QDPDDIN1` had neither label digests nor the within-repo flag; `QDPDDIN2` added the
+//! label digests (PR #61); `QDPDDIN3` adds the flag (PR #53). Both older requests are refused by
+//! name: a reader that guessed a missing field would change what a pinned request means.
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -52,9 +60,10 @@ use std::collections::{HashMap, HashSet};
 use crate::lsh;
 use crate::wire::{self, Cursor};
 
-pub const INPUT_MAGIC: &[u8; 8] = b"QDPDDIN2";
+pub const INPUT_MAGIC: &[u8; 8] = b"QDPDDIN3";
 pub const LEGACY_INPUT_MAGIC_V1: &[u8; 8] = b"QDPDDIN1";
-pub const OUTPUT_MAGIC: &[u8; 8] = b"QDPDDOK2";
+pub const LEGACY_INPUT_MAGIC_V2: &[u8; 8] = b"QDPDDIN2";
+pub const OUTPUT_MAGIC: &[u8; 8] = b"QDPDDOK3";
 /// The embedded MinHash request's bound plus room for the keys, repos and label digests.
 pub const MAX_INPUT_BYTES: u64 = wire::MAX_INPUT_BYTES + (1 << 30);
 /// Upper bound on total per-unit label digest entries in one request.
@@ -81,6 +90,8 @@ pub struct Request<'b> {
     pub rows: usize,
     pub min_agreement_permille: u32,
     pub keep_rule: u32,
+    /// Merge confirmed within-repo pairs as well as cross-repo ones.
+    pub dedupe_within_repo: bool,
     pub max_pairs: u64,
     pub keys: Vec<&'b [u8]>,
     pub repos: Vec<&'b [u8]>,
@@ -181,11 +192,11 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
     }
     let mut c = Cursor::new(buf);
     let magic = &buf[c.take(8, "the magic")?];
-    if magic == LEGACY_INPUT_MAGIC_V1 {
+    if magic == LEGACY_INPUT_MAGIC_V1 || magic == LEGACY_INPUT_MAGIC_V2 {
         return Err(format!(
             "unsupported dedupe protocol version {:?}; expected {:?} (per-unit label digests \
-             required for gold-label conflict checks)",
-            String::from_utf8_lossy(LEGACY_INPUT_MAGIC_V1),
+             for gold-label conflict checks and the dedupe_within_repo flag are required)",
+            String::from_utf8_lossy(magic),
             String::from_utf8_lossy(INPUT_MAGIC)
         ));
     }
@@ -224,6 +235,15 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
              {KEEP_SPLIT_PRIORITY} (split_priority)"
         ));
     }
+    let dedupe_within_repo = match buf[c.take(1, "dedupe_within_repo")?][0] {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(format!(
+                "dedupe_within_repo {other} is neither 0 (false) nor 1 (true)"
+            ));
+        }
+    };
     let max_pairs = c.u64("max_pairs")?;
     if max_pairs > lsh::MAX_PAIRS {
         return Err(format!(
@@ -273,6 +293,7 @@ pub fn parse(buf: &[u8]) -> Result<Request<'_>, String> {
         rows: rows as usize,
         min_agreement_permille,
         keep_rule,
+        dedupe_within_repo,
         max_pairs,
         keys,
         repos,
@@ -338,6 +359,7 @@ impl Request<'_> {
 
         let mut forest = UnionFind((0..n as u32).collect());
         let mut edges: Vec<(u32, u32, f64)> = Vec::new();
+        let mut n_cross = 0u64;
         let mut n_within = 0u64;
         for &(a, b) in &pairs {
             let (sa, sb) = (&sets[a as usize], &sets[b as usize]);
@@ -360,7 +382,11 @@ impl Request<'_> {
             }
             if self.repos[a as usize] == self.repos[b as usize] {
                 n_within += 1;
-                continue;
+                if !self.dedupe_within_repo {
+                    continue;
+                }
+            } else {
+                n_cross += 1;
             }
             edges.push((a, b, j));
             forest.union(a, b);
@@ -418,7 +444,7 @@ impl Request<'_> {
         Ok(Outcome {
             truncated,
             n_candidate_pairs: pairs.len() as u64,
-            n_cross_repo_pairs: edges.len() as u64,
+            n_cross_repo_pairs: n_cross,
             n_within_repo_pairs: n_within,
             clusters,
         })
@@ -443,7 +469,7 @@ impl Request<'_> {
     }
 }
 
-/// The reply's bytes (`QDPDDOK2`).
+/// The reply's bytes (`QDPDDOK3`).
 pub fn encode_output(outcome: &Outcome) -> Vec<u8> {
     let mut out = OUTPUT_MAGIC.to_vec();
     out.push(u8::from(outcome.truncated));
@@ -484,8 +510,8 @@ pub fn run_dedupe(buf: &[u8], threads: usize) -> Result<(Vec<u8>, String), Strin
         encode_output(&outcome),
         format!(
             "qd-prep dedupe: {} units, {} candidate pairs{}, {} cross-repo and {} within-repo \
-             confirmed, {} clusters ({conflicting} conflicting-gold) dropping {dropped} units \
-             ({} keep) on {threads} thread(s)",
+             confirmed (within-repo {}), {} clusters ({conflicting} conflicting-gold) dropping \
+             {dropped} units ({} keep) on {threads} thread(s)",
             request.keys.len(),
             outcome.n_candidate_pairs,
             if outcome.truncated {
@@ -495,6 +521,11 @@ pub fn run_dedupe(buf: &[u8], threads: usize) -> Result<(Vec<u8>, String), Strin
             },
             outcome.n_cross_repo_pairs,
             outcome.n_within_repo_pairs,
+            if request.dedupe_within_repo {
+                "merged"
+            } else {
+                "kept"
+            },
             outcome.clusters.len(),
             if request.keep_rule == KEEP_SPLIT_PRIORITY {
                 "split_priority"
@@ -509,13 +540,14 @@ pub fn run_dedupe(buf: &[u8], threads: usize) -> Result<(Vec<u8>, String), Strin
 mod tests {
     use super::*;
 
-    fn build_v2_request(
+    fn build_request(
         keys: &[&str],
         repos: &[&str],
         ranks: &[u8],
         labels: &[Vec<LabelDigest>],
         shingles: &[&[&str]],
         keep_rule: u32,
+        within: bool,
     ) -> Vec<u8> {
         let n = keys.len();
         let num_perm = 16usize;
@@ -524,6 +556,7 @@ mod tests {
         for v in [4u32, 4u32, 0u32, keep_rule] {
             out.extend_from_slice(&v.to_le_bytes());
         }
+        out.push(u8::from(within));
         out.extend_from_slice(&1_000u64.to_le_bytes());
         out.extend_from_slice(&(n as u64).to_le_bytes());
         for strings in [keys, repos] {
@@ -578,7 +611,7 @@ mod tests {
             "shingle_three",
             "shingle_four",
         ][..];
-        let req = build_v2_request(
+        let req = build_request(
             &["org/a::f.py|1", "org/b::f.py|1"],
             &["org/a", "org/b"],
             &[0, 1],
@@ -594,8 +627,9 @@ mod tests {
             ],
             &[shared, shared],
             KEEP_SPLIT_PRIORITY,
+            false,
         );
-        let parsed = parse(&req).expect("v2 request parses");
+        let parsed = parse(&req).expect("v3 request parses");
         let outcome = parsed.run(1).expect("dedupe runs");
         assert_eq!(outcome.clusters.len(), 1);
         assert_eq!(outcome.clusters[0].kept, None);
@@ -621,7 +655,7 @@ mod tests {
         ][..];
         // Unit 0 (train) carries task_a=yes, unit 1 (val) carries task_a=yes and task_b=other.
         // Shared task_a agrees and task_b is disjoint, so val (unit 1) survives.
-        let req = build_v2_request(
+        let req = build_request(
             &["org/a::f.py|1", "org/b::f.py|1"],
             &["org/a", "org/b"],
             &[0, 1],
@@ -643,6 +677,7 @@ mod tests {
             ],
             &[shared, shared],
             KEEP_SPLIT_PRIORITY,
+            false,
         );
         let outcome = parse(&req).unwrap().run(1).unwrap();
         assert_eq!(outcome.clusters.len(), 1);
@@ -656,15 +691,73 @@ mod tests {
     }
 
     #[test]
-    fn legacy_qdpddin1_requests_are_rejected_with_protocol_version_error() {
-        let mut buf = LEGACY_INPUT_MAGIC_V1.to_vec();
-        buf.extend_from_slice(&[0u8; 64]);
-        let err = parse(&buf).unwrap_err();
-        assert!(
-            err.contains("QDPDDIN1")
-                && err.contains("QDPDDIN2")
-                && err.contains("protocol version"),
-            "{err}"
+    fn legacy_qdpddin1_and_qdpddin2_requests_are_rejected_with_protocol_version_error() {
+        for legacy in [LEGACY_INPUT_MAGIC_V1, LEGACY_INPUT_MAGIC_V2] {
+            let mut buf = legacy.to_vec();
+            buf.extend_from_slice(&[0u8; 64]);
+            let err = parse(&buf).unwrap_err();
+            assert!(
+                err.contains(std::str::from_utf8(legacy).unwrap())
+                    && err.contains("QDPDDIN3")
+                    && err.contains("protocol version"),
+                "{err}"
+            );
+        }
+    }
+
+    /// One repo, two units with the same shingles: the pair is confirmed and counted within-repo
+    /// either way, and it is a cluster only when the request sets `dedupe_within_repo`.
+    #[test]
+    fn a_within_repo_pair_is_counted_always_and_merged_only_under_the_flag() {
+        let shared = &[
+            "shingle_one",
+            "shingle_two",
+            "shingle_three",
+            "shingle_four",
+        ][..];
+        let keys = ["org/a::f.py|1", "org/a::g.py|1", "org/b::h.py|1"];
+        let repos = ["org/a", "org/a", "org/b"];
+        let other = &["other_one", "other_two", "other_three", "other_four"][..];
+        let labels = [Vec::new(), Vec::new(), Vec::new()];
+        for within in [false, true] {
+            let req = build_request(
+                &keys,
+                &repos,
+                &[0, 0, 0],
+                &labels,
+                &[shared, shared, other],
+                KEEP_LEXICAL,
+                within,
+            );
+            let parsed = parse(&req).expect("v3 request parses");
+            assert_eq!(parsed.dedupe_within_repo, within);
+            let outcome = parsed.run(2).expect("dedupe runs");
+            assert_eq!(outcome.n_within_repo_pairs, 1, "within={within}");
+            assert_eq!(outcome.n_cross_repo_pairs, 0, "within={within}");
+            if within {
+                assert_eq!(
+                    outcome.clusters,
+                    vec![Cluster {
+                        kept: Some(0),
+                        dropped: vec![1],
+                        min_edge_jaccard: 1.0,
+                    }]
+                );
+            } else {
+                assert!(outcome.clusters.is_empty(), "{:?}", outcome.clusters);
+            }
+        }
+        let mut bad = build_request(
+            &keys,
+            &repos,
+            &[0, 0, 0],
+            &labels,
+            &[shared, shared, other],
+            KEEP_LEXICAL,
+            true,
         );
+        // magic 8 + threshold 8 + four u32s 16: the flag is byte 32.
+        bad[32] = 2;
+        assert!(parse(&bad).unwrap_err().contains("dedupe_within_repo"));
     }
 }

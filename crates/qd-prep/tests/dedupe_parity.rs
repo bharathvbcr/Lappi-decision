@@ -30,7 +30,7 @@ fn hex_bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The `QDPDDIN2` request for `case` over the fixture's units, as the Python test encodes it.
+/// The `QDPDDIN3` request for `case` over the fixture's units, as the Python test encodes it.
 fn request(fixture: &Value, case: &Value) -> Vec<u8> {
     let units = fixture["units"].as_array().expect("units");
     let family = &fixture["family"];
@@ -48,6 +48,11 @@ fn request(fixture: &Value, case: &Value) -> Vec<u8> {
     for name in ["bands", "rows", "min_agreement_permille", "keep_rule"] {
         out.extend_from_slice(&u32::try_from(field(name)).expect("u32").to_le_bytes());
     }
+    out.push(u8::from(
+        case["dedupe_within_repo"]
+            .as_bool()
+            .expect("dedupe_within_repo"),
+    ));
     out.extend_from_slice(&field("max_pairs").to_le_bytes());
     out.extend_from_slice(&(units.len() as u64).to_le_bytes());
     for name in ["key", "repo"] {
@@ -173,6 +178,8 @@ fn the_keep_rule_alone_moves_the_survivor_to_the_eval_copy() {
     let cases = fixture["cases"].as_array().expect("cases");
     let mut v6 = cases[1].clone();
     v6["keep_rule"] = Value::from(dedupe::KEEP_LEXICAL);
+    // v6 also merges the within-repo pair v5 only counts; v5's flag isolates the keep rule.
+    v6["dedupe_within_repo"] = Value::from(false);
     let got = dedupe::parse(&request(&fixture, &v6))
         .expect("parses")
         .run(2)
@@ -202,15 +209,20 @@ fn malformed_requests_are_refused() {
     let fixture: Value = serde_json::from_str(FIXTURE).expect("the fixture parses");
     let good = request(&fixture, &fixture["cases"][1]);
     assert!(dedupe::parse(&good).is_ok());
-    let mut legacy = good.clone();
-    legacy[..8].copy_from_slice(dedupe::LEGACY_INPUT_MAGIC_V1);
-    let legacy_err = dedupe::parse(&legacy).unwrap_err();
-    assert!(
-        legacy_err.contains("QDPDDIN1")
-            && legacy_err.contains("QDPDDIN2")
-            && legacy_err.contains("protocol version"),
-        "{legacy_err}"
-    );
+    for (old, name) in [
+        (dedupe::LEGACY_INPUT_MAGIC_V1, "QDPDDIN1"),
+        (dedupe::LEGACY_INPUT_MAGIC_V2, "QDPDDIN2"),
+    ] {
+        let mut legacy = good.clone();
+        legacy[..8].copy_from_slice(old);
+        let legacy_err = dedupe::parse(&legacy).unwrap_err();
+        assert!(
+            legacy_err.contains(name)
+                && legacy_err.contains("QDPDDIN3")
+                && legacy_err.contains("protocol version"),
+            "{legacy_err}"
+        );
+    }
     let mut magic = good.clone();
     magic[0] = b'X';
     assert!(
@@ -225,10 +237,17 @@ fn malformed_requests_are_refused() {
             .unwrap_err()
             .contains("follow the last")
     );
-    // threshold at offset 8, bands 16, rows 20, permille 24, keep_rule 28.
+    // threshold at offset 8, bands 16, rows 20, permille 24, keep_rule 28, dedupe_within_repo 32.
     let mut nan = good.clone();
     nan[8..16].copy_from_slice(&f64::NAN.to_bits().to_le_bytes());
     assert!(dedupe::parse(&nan).unwrap_err().contains("threshold"));
+    let mut bad_within = good.clone();
+    bad_within[32] = 2;
+    assert!(
+        dedupe::parse(&bad_within)
+            .unwrap_err()
+            .contains("dedupe_within_repo")
+    );
     let mut permille = good.clone();
     permille[24..28].copy_from_slice(&1001u32.to_le_bytes());
     assert!(
