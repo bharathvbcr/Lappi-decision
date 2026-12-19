@@ -308,6 +308,31 @@ pub fn verify_shard_dir(header: &Value, shard_dir: &Path) -> Result<String, Shar
     {
         parts.push(format!("purpose:{purpose}").into_bytes());
     }
+    if let Some(lw) = obj.get("loss_weight_sha256").and_then(Value::as_str)
+        && !lw.is_empty()
+    {
+        parts.push(format!("loss_weight_sha256:{lw}").into_bytes());
+    }
+    if let Some(window) = obj.get("window")
+        && !window.is_null()
+    {
+        let text = py_json_dumps_sorted(window);
+        parts.push(format!("window:{text}").into_bytes());
+    }
+    if let Some(arch) = obj.get("model_architecture").and_then(Value::as_str)
+        && !arch.is_empty()
+    {
+        parts.push(format!("model_architecture:{arch}").into_bytes());
+    }
+    let packed = match obj.get("packed") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
+    };
+    if packed {
+        parts.push(b"packed:true".to_vec());
+    }
 
     let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
     let recomputed = sha256_parts(&refs);
