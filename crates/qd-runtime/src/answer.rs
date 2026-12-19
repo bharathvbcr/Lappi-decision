@@ -44,7 +44,8 @@ use crate::backend::{
     validate_logits,
 };
 use crate::calibration::{
-    CalibrationEntry, CalibrationTable, FeatureOodDetector, calibrate, calibrate_coral,
+    CalibrationEntry, CalibrationEntryV2, CalibrationTable, FeatureOodDetector, calibrate,
+    calibrate_coral,
 };
 use crate::choice_head::{SLOTS, SlotScore};
 use crate::context::Context;
@@ -170,6 +171,7 @@ struct SlotPlan<'a> {
     render: &'a SlotRender,
     rows: usize,
     entry: CalibrationEntry,
+    v2_entry: Option<CalibrationEntryV2>,
 }
 
 /// Run the procedure.
@@ -245,11 +247,16 @@ pub fn answer(
         let entry = *ctx
             .calibration
             .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
+        let v2_entry = ctx
+            .calibration
+            .lookup_v2(Some(&request.task), spec.name(), spec.kind(), rows)
+            .cloned();
         plans.push(SlotPlan {
             spec,
             render: slot_render,
             rows,
             entry,
+            v2_entry,
         });
     }
 
@@ -409,6 +416,11 @@ fn job_choice_answer(
             expected: plan.rows,
             actual: cal.top,
         })?;
+    if let Some(v2) = &plan.v2_entry
+        && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(value))
+    {
+        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    }
     let set: Vec<String> = cal
         .set
         .iter()
@@ -489,6 +501,12 @@ fn answer_generic(
             if first_value != second_value || score < plan.entry.noul_margin {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
+            if let Some(v2) = &plan.v2_entry
+                && (v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(first_value))
+                    || v2.abstains_on_dual_threshold(cal2.probs[cal2.top], Some(second_value)))
+            {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
 
             let set: Vec<String> = cal
                 .set
@@ -532,6 +550,11 @@ fn answer_generic(
                     actual: plan.rows,
                 }
             })?;
+            if let Some(v2) = &plan.v2_entry
+                && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(&bin.to_string()))
+            {
+                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            }
             let set: Vec<u32> = cal
                 .set
                 .iter()
@@ -590,6 +613,12 @@ fn answer_generic(
                 }
             }
             if score < plan.entry.noul_margin {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
+            if let Some(v2) = &plan.v2_entry
+                && (v2.abstains_on_dual_threshold(start.probs[start.top], None)
+                    || v2.abstains_on_dual_threshold(end.probs[end.top], None))
+            {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             Ok((
@@ -671,6 +700,11 @@ fn answer_registered(
                     expected: plan.rows,
                     actual: cal.top,
                 })?;
+            if let Some(v2) = &plan.v2_entry
+                && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(value))
+            {
+                return Ok(SlotAnswer::abstained(cal.margin, false));
+            }
             let set: Vec<String> = cal
                 .set
                 .iter()
@@ -691,6 +725,11 @@ fn answer_registered(
                     actual: cal.top,
                 }
             })?;
+            if let Some(v2) = &plan.v2_entry
+                && v2.abstains_on_dual_threshold(cal.probs[cal.top], Some(&bin.to_string()))
+            {
+                return Ok(SlotAnswer::abstained(cal.margin, false));
+            }
             let set: Vec<u32> = cal
                 .set
                 .iter()

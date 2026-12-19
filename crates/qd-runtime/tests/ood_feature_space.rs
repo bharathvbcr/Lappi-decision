@@ -951,3 +951,177 @@ fn all_five_routes_fail_closed_when_feature_ood_configured_and_hidden_missing() 
         );
     }
 }
+
+#[test]
+fn calibration_entry_v2_enforces_dual_threshold_and_per_class_abstention_bands() {
+    // Load a v2 CalibrationTable with global [0.30, 0.80) band and stricter per-class
+    // [0.20, 0.96) band on "alpha".
+    let table = CalibrationTable::from_v1_or_v2_json(
+        r#"{
+            "name": "v2-dual-threshold-runtime",
+            "letters": {
+                "choice:4": {
+                    "schema_version": 2,
+                    "temperature": 1.0,
+                    "conformal_quantile": 0.10,
+                    "noul_margin": 0.01,
+                    "t_low": 0.30,
+                    "t_high": 0.80,
+                    "per_class_thresholds": {
+                        "alpha": { "t_low": 0.20, "t_high": 0.96 }
+                    }
+                }
+            },
+            "span": null
+        }"#,
+    )
+    .unwrap();
+    let caps = RenderCaps::default();
+    let registry = HeadRegistry::default();
+    let req = choice_request();
+
+    // Helper backend that always selects `target_option` on both passes with configurable
+    // logit gap `winner_logit` vs 0.0 on other options.
+    struct BandBackend {
+        inner: ReferenceBackend,
+        identity: BackendIdentity,
+        target: &'static str,
+        winner_logit: f32,
+    }
+    impl DecisionBackend for BandBackend {
+        fn identity(&self) -> &BackendIdentity {
+            &self.identity
+        }
+        fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+            self.inner.prefill(prefix)
+        }
+        fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+            self.inner.snapshot(handle)
+        }
+        fn decode_slot(
+            &self,
+            _snapshot: &mut StateSnapshot,
+            query: &SlotQuery<'_>,
+            _mode: DecodeMode,
+        ) -> Result<Logits, BackendError> {
+            let mut values = vec![0.0f32; query.rows];
+            let winner_row = query
+                .suffix
+                .lines()
+                .filter_map(|line| line.split_once(". "))
+                .enumerate()
+                .find_map(|(idx, (_letter, text))| (text == self.target).then_some(idx))
+                .unwrap_or(0);
+            values[winner_row] = self.winner_logit;
+            Ok(Logits {
+                kind: query.kind,
+                values,
+                final_hidden_row: None,
+            })
+        }
+        fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+            self.inner.pooled_features(snapshot)
+        }
+    }
+
+    let make_backend = |target: &'static str, winner_logit: f32| {
+        let inner = ReferenceBackend::new(true).declaring_calibration(table.hash());
+        let mut identity = inner.identity().clone();
+        identity.is_model = true;
+        identity.state_host_visible = true;
+        BandBackend {
+            inner,
+            identity,
+            target,
+            winner_logit,
+        }
+    };
+
+    // 1. "beta" with winner_logit = 1.5 -> softmax top prob ~0.60, inside global [0.30, 0.80)
+    //    -> abstains despite clearing noul_margin (0.01) and conformal_quantile (0.10).
+    let b_mid = make_backend("beta", 1.5);
+    let env_mid = answer(
+        &AnswerContext {
+            backend: &b_mid,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(
+        env_mid.slots["verdict"].noul,
+        "prob ~0.60 inside [0.30, 0.80) must abstain: {:?}",
+        env_mid.slots["verdict"]
+    );
+
+    // 2. "beta" with winner_logit = 3.0 -> softmax top prob ~0.87 >= global t_high (0.80)
+    //    -> answers "beta".
+    let b_high = make_backend("beta", 3.0);
+    let env_high = answer(
+        &AnswerContext {
+            backend: &b_high,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(!env_high.slots["verdict"].noul);
+    assert_eq!(
+        env_high.slots["verdict"].value,
+        Some(SlotValue::Choice("beta".to_string()))
+    );
+
+    // 3. "alpha" with winner_logit = 3.0 -> same prob ~0.87, which clears global t_high (0.80)
+    //    but falls inside per-class "alpha" band [0.20, 0.96) -> abstains!
+    let a_mid = make_backend("alpha", 3.0);
+    let env_a_mid = answer(
+        &AnswerContext {
+            backend: &a_mid,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(
+        env_a_mid.slots["verdict"].noul,
+        "per-class threshold [0.20, 0.96) for alpha must abstain at prob ~0.87: {:?}",
+        env_a_mid.slots["verdict"]
+    );
+
+    // 4. "alpha" with winner_logit = 5.0 -> softmax top prob ~0.98 >= per-class t_high (0.96)
+    //    -> answers "alpha".
+    let a_high = make_backend("alpha", 5.0);
+    let env_a_high = answer(
+        &AnswerContext {
+            backend: &a_high,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(!env_a_high.slots["verdict"].noul);
+    assert_eq!(
+        env_a_high.slots["verdict"].value,
+        Some(SlotValue::Choice("alpha".to_string()))
+    );
+}
