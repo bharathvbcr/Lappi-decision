@@ -4777,11 +4777,15 @@ def ft_split_report(
     from qd_train.exclusions import drop_before_dedupe
 
     rows, _drops, _dropped = drop_before_dedupe(mixture.rows, pre_dedupe_drops, config=config)
-    # Signed by crates/qd-prep (QD_PREP_BIN), byte-identical to qd_data.minhash, which is its
-    # parity oracle (pipeline.native_minhash): the signatures were most of this rebuild's time.
-    with pipeline.native_minhash(rows, config=config):
-        report = dedupe(list(rows), config=config)
-        return split(report, config=config)
+    # The pipeline's order since #90 (real_tokenizer_pipeline.run): dedupe runs in `qd-prep
+    # dedupe` and reads nothing from the native block, so the block holds split alone, over the
+    # rows dedupe kept, and is told so. Its signatures come from crates/qd-prep (QD_PREP_BIN),
+    # byte-identical to qd_data.minhash, which is its parity oracle (pipeline.native_minhash).
+    report = dedupe(list(rows), config=config)
+    with pipeline.native_minhash(report.kept, config=config) as block:
+        split_report = split(report, config=config)
+        block.split_only(split_report)
+    return split_report
 
 
 def ft_split_rows(
