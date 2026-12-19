@@ -1142,9 +1142,13 @@ fn run(args: &Args) -> Result<Outputs> {
                         sg.rows.len()
                     ));
                 } else {
-                    let ext =
-                        fit_entry_with_options(&sg.rows, args.alpha, args.target_precision, &fit_opts)
-                            .map_err(|e| format!("slot {}: {e}", sg.slot_name))?;
+                    let ext = fit_entry_with_options(
+                        &sg.rows,
+                        args.alpha,
+                        args.target_precision,
+                        &fit_opts,
+                    )
+                    .map_err(|e| format!("slot {}: {e}", sg.slot_name))?;
                     table_all = table_all.with_slot(&sg.slot_name, ext.entry.clone());
                     fitted_slots
                         .entry("all")
@@ -1180,7 +1184,9 @@ fn run(args: &Args) -> Result<Outputs> {
                             args.target_precision,
                             &fit_opts,
                         )
-                        .map_err(|e| format!("slot {} fold {}: {e}", sg.slot_name, fold.as_str()))?;
+                        .map_err(|e| {
+                            format!("slot {} fold {}: {e}", sg.slot_name, fold.as_str())
+                        })?;
                         let mut body = fit_json(&ext.base);
                         body["fitted"] = json!(true);
                         folds_json.insert(fold.as_str().to_string(), body);

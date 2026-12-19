@@ -46,8 +46,7 @@ pub struct ServedChoices {
 impl ServedChoices {
     /// Whether `slot` is served by this release's active [`SlotContract`].
     pub fn contains_slot(&self, slot: &str) -> bool {
-        self.contract.contains_slot(slot)
-            || (self.kb_match.is_some() && slot == KB_MATCH_SLOT)
+        self.contract.contains_slot(slot) || (self.kb_match.is_some() && slot == KB_MATCH_SLOT)
     }
 
     /// Raw unscaled slot scores (with each slot's calibration temperature) for one posting vector.
