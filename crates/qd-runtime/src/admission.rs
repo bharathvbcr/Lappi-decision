@@ -200,6 +200,8 @@ pub fn admit(
     admit_shape(&request.task, &request.slot_shape(), shapes)?;
     if request.task == DEFECT_CLASS_TASK {
         admit_defect_context(&request.context)
+    } else if request.task == crate::kb_match::KB_MATCH_TASK {
+        crate::kb_match::admit_kb_match_request(request).map(|_| ())
     } else {
         Ok(())
     }

@@ -14,15 +14,22 @@ use std::path::Path;
 
 use qd_runtime::calibration::CalibrationTable;
 use qd_runtime::choice_head::{ChoiceHead, SlotScore};
+use qd_runtime::kb_match::{KB_MATCH_PROBE_ROWS, KB_MATCH_SLOT, KbMatchHead, score_kb_match};
 use qd_runtime::slot_contract::{SlotContract, contract_by_fixture_sha256};
 
 /// `choice_heads.json` in a release directory.
 pub const HEADS_JSON: &str = "choice_heads.json";
 /// Little-endian f32 weights then bias, one slot after another, in active [`SlotContract`] order.
 pub const HEADS_F32: &str = "choice_heads.f32";
+/// Optional `kb_match_head.json` in a release directory.
+pub const KB_MATCH_HEAD_JSON: &str = "kb_match_head.json";
+/// Little-endian f32 weights then bias for `career.kb_match`.
+pub const KB_MATCH_HEAD_F32: &str = "kb_match_head.f32";
 const HEADS_VERSION: &str = "qd-choice-heads.v1";
+const KB_MATCH_HEAD_VERSION: &str = "qd-kb-match-head.v1";
 
-/// The contract-bound choice heads and the calibration table the worker scores with.
+/// The contract-defined choice heads, optional `kb_match` head, and calibration table the worker
+/// scores with.
 #[derive(Clone, Debug)]
 pub struct ServedChoices {
     pub contract: &'static SlotContract,
@@ -32,12 +39,15 @@ pub struct ServedChoices {
     /// `contract.requires_prompt_hash(slot)` is true (`role_fit`, and `domain_fit` under
     /// `v2-5slot`) refuses any other.
     pub prompt_hash: Option<String>,
+    /// Optional digest-bound full-precision head for `career.kb_match`.
+    pub kb_match: Option<KbMatchHead>,
 }
 
 impl ServedChoices {
     /// Whether `slot` is served by this release's active [`SlotContract`].
     pub fn contains_slot(&self, slot: &str) -> bool {
         self.contract.contains_slot(slot)
+            || (self.kb_match.is_some() && slot == KB_MATCH_SLOT)
     }
 
     /// Raw unscaled slot scores (with each slot's calibration temperature) for one posting vector.
@@ -49,6 +59,19 @@ impl ServedChoices {
             &self.table,
             self.prompt_hash.as_deref(),
         )
+    }
+
+    /// Score the `career.kb_match` head against `digest_sha256`, or return `Ok(None)` if this
+    /// release carries no `kb_match` head.
+    pub fn score_kb_match(
+        &self,
+        posting: &[f32],
+        digest_sha256: &str,
+    ) -> Result<Option<SlotScore>, String> {
+        let Some(head) = &self.kb_match else {
+            return Ok(None);
+        };
+        score_kb_match(head, posting, &self.table, digest_sha256).map(Some)
     }
 
     /// This slot's raw unscaled logits, when `slot` is in the active [`SlotContract`]. `Ok(None)`
@@ -83,6 +106,14 @@ impl ServedChoices {
                 bytes.extend_from_slice(&w.to_le_bytes());
             }
             for b in &head.bias {
+                bytes.extend_from_slice(&b.to_le_bytes());
+            }
+        }
+        if let Some(kb) = &self.kb_match {
+            for w in &kb.weight {
+                bytes.extend_from_slice(&w.to_le_bytes());
+            }
+            for b in &kb.bias {
                 bytes.extend_from_slice(&b.to_le_bytes());
             }
         }
@@ -187,6 +218,7 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
+    let slot_prompt_hashes = spec.get("prompt_hashes").and_then(|v| v.as_object());
     let weight_path = dir.join(HEADS_F32);
     let bytes =
         std::fs::read(&weight_path).map_err(|e| format!("{}: {e}", weight_path.display()))?;
@@ -220,6 +252,16 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
         let weight = values[at..at + n_weight].to_vec();
         let bias = values[at + n_weight..end].to_vec();
         at = end;
+        let bound_prompt_hash = if contract.requires_prompt_hash(slot) {
+            slot_prompt_hashes
+                .and_then(|m| m.get(*slot))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .or_else(|| prompt_hash.clone())
+        } else {
+            None
+        };
         heads.push(ChoiceHead {
             slot: (*slot).to_owned(),
             rows: n_rows,
@@ -228,11 +270,7 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
             bias,
             dtype: dtype.to_owned(),
             fixture_sha256: fixture.to_owned(),
-            prompt_hash: if contract.requires_prompt_hash(slot) {
-                prompt_hash.clone()
-            } else {
-                None
-            },
+            prompt_hash: bound_prompt_hash,
         });
     }
     if at != values.len() {
@@ -243,11 +281,13 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
             expected_slots.len()
         ));
     }
+    let kb_match = load_kb_match(dir, table, hidden)?;
     let served = ServedChoices {
         contract,
         heads,
         table: table.clone(),
         prompt_hash,
+        kb_match,
     };
     // Bind before the socket listens. A bad fixture, a non-finite weight, a missing
     // prompt_hash on a prompt-hash-bound slot, or a missing per-slot calibration entry refuses
@@ -255,6 +295,98 @@ pub fn load(dir: &Path, table: &CalibrationTable) -> Result<Option<ServedChoices
     let zeros = vec![0.0; hidden];
     let _bound = served.score(&zeros)?;
     Ok(Some(served))
+}
+
+/// Load optional `kb_match_head.json` + `kb_match_head.f32` beside `choice_heads.json`.
+fn load_kb_match(
+    dir: &Path,
+    table: &CalibrationTable,
+    expected_hidden: usize,
+) -> Result<Option<KbMatchHead>, String> {
+    let json_path = dir.join(KB_MATCH_HEAD_JSON);
+    if !json_path.is_file() {
+        return Ok(None);
+    }
+    let text =
+        std::fs::read_to_string(&json_path).map_err(|e| format!("{}: {e}", json_path.display()))?;
+    let spec: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", json_path.display()))?;
+    let version = spec.get("version").and_then(|v| v.as_str());
+    if version != Some(KB_MATCH_HEAD_VERSION) {
+        return Err(format!(
+            "{}: version is {version:?}, expected {KB_MATCH_HEAD_VERSION:?}",
+            json_path.display()
+        ));
+    }
+    let dtype = spec.get("dtype").and_then(|v| v.as_str()).unwrap_or("");
+    if dtype != qd_runtime::choice_head::DTYPE_F32 {
+        return Err(format!(
+            "kb_match head: dtype {dtype:?} is not full precision"
+        ));
+    }
+    let hidden =
+        spec.get("hidden")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| format!("{}: hidden is missing", json_path.display()))? as usize;
+    if hidden != expected_hidden {
+        return Err(format!(
+            "{}: hidden is {hidden}, expected {expected_hidden}",
+            json_path.display()
+        ));
+    }
+    let rows =
+        spec.get("rows")
+            .and_then(|v| v.as_u64())
+            .ok_or_else(|| format!("{}: rows is missing", json_path.display()))? as usize;
+    if rows != KB_MATCH_PROBE_ROWS {
+        return Err(format!(
+            "{}: rows is {rows}, expected {KB_MATCH_PROBE_ROWS}",
+            json_path.display()
+        ));
+    }
+    let digest = spec
+        .get("digest_sha256")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("{}: digest_sha256 is missing", json_path.display()))?;
+    let weight_path = dir.join(KB_MATCH_HEAD_F32);
+    let bytes =
+        std::fs::read(&weight_path).map_err(|e| format!("{}: {e}", weight_path.display()))?;
+    if bytes.len() % 4 != 0 {
+        return Err(format!(
+            "{}: {} bytes is not a whole number of f32 values",
+            weight_path.display(),
+            bytes.len()
+        ));
+    }
+    let values: Vec<f32> = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|c| f32::from_le_bytes(*c))
+        .collect();
+    let n_weight = rows
+        .checked_mul(hidden)
+        .ok_or_else(|| format!("{KB_MATCH_SLOT}: {rows} by {hidden} overflows"))?;
+    let expected_len = n_weight + rows;
+    if values.len() != expected_len {
+        return Err(format!(
+            "{}: expected {expected_len} f32 values, got {}",
+            weight_path.display(),
+            values.len()
+        ));
+    }
+    let head = KbMatchHead {
+        rows,
+        hidden,
+        weight: values[..n_weight].to_vec(),
+        bias: values[n_weight..].to_vec(),
+        dtype: dtype.to_owned(),
+        digest_sha256: digest.to_owned(),
+    };
+    let zeros = vec![0.0; hidden];
+    let _bound = score_kb_match(&head, &zeros, table, digest)?;
+    Ok(Some(head))
 }
 
 #[cfg(test)]
@@ -331,6 +463,7 @@ mod tests {
             ],
             table: table(),
             prompt_hash: Some("prompt-a".to_owned()),
+            kb_match: None,
         }
     }
 

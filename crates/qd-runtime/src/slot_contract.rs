@@ -209,6 +209,15 @@ pub fn contract_by_fixture_sha256(sha: &str) -> Result<&'static SlotContract, St
         .ok_or_else(|| format!("fixture sha {sha:?} does not match any registered slot contract"))
 }
 
+/// Whether `slot` belongs to any registered `career.jd_triage` slot contract (`v1-4slot` or
+/// `v2-5slot`).
+pub fn is_registered_slot(slot: &str) -> bool {
+    load_manifest()
+        .contracts
+        .iter()
+        .any(|c| c.contains_slot(slot))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

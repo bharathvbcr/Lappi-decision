@@ -63,6 +63,7 @@ mod deadline;
 pub mod ensemble;
 pub mod eval_metrics;
 pub mod fixtures;
+pub mod kb_match;
 pub mod oneshot;
 pub mod reference;
 pub mod refusal;

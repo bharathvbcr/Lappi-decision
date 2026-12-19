@@ -48,6 +48,7 @@ use crate::calibration::{
 };
 use crate::choice_head::SlotScore;
 use crate::context::Context;
+use crate::kb_match::{KB_MATCH_SLOT, KB_MATCH_TASK, admit_kb_match_request};
 use crate::refusal::{BackendError, QdError, Refusal};
 use crate::registry::{HeadRegistry, RegisteredHead, gemv};
 use crate::render::{
@@ -201,6 +202,12 @@ pub fn answer(
     let identity = ctx.backend.identity();
 
     // -- resolve every refusal before the first backend call --------------------------------
+    let kb_binding = if request.task == KB_MATCH_TASK {
+        Some(admit_kb_match_request(request)?)
+    } else {
+        None
+    };
+
     let head: Option<&RegisteredHead> = match request.route {
         Route::Generic => None,
         Route::Registered => Some(ctx.registry.resolve(&request.task, identity)?),
@@ -278,6 +285,21 @@ pub fn answer(
         None
     };
 
+    let kb_score = if head.is_none()
+        && let Some(binding) = &kb_binding
+    {
+        match ctx
+            .backend
+            .score_kb_match(&snapshot, &binding.digest_sha256)
+        {
+            Ok(score) => Some(score),
+            Err(BackendError::Unavailable { .. }) => None,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        None
+    };
+
     let (pooled, registered_hidden) = match head {
         Some(_) => {
             check_deadline(ctx.deadline)?;
@@ -300,6 +322,13 @@ pub fn answer(
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
+        if plan.spec.name() == KB_MATCH_SLOT
+            && let Some(score) = kb_score.as_ref()
+            && let Some(answer) = choice_head_answer(ctx, plan, score)?
+        {
+            slots.insert(plan.spec.name().to_string(), answer);
+            continue;
+        }
         if let Some(answer) = job_choice_answer(ctx, plan, job_scores.as_deref())? {
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
@@ -374,14 +403,6 @@ fn job_choice_answer(
     if !slot_contract::manifest().contains_slot(name) {
         return Ok(None);
     }
-    let SlotSpec::Choice { options, .. } = plan.spec else {
-        return Err(BackendError::DecodeFailed {
-            detail: format!(
-                "slot `{name}` is served by a job-choice head and is not a choice slot"
-            ),
-        }
-        .into());
-    };
     let score =
         scores
             .iter()
@@ -389,6 +410,22 @@ fn job_choice_answer(
             .ok_or_else(|| BackendError::DecodeFailed {
                 detail: format!("the job-choice heads returned no score for {name}"),
             })?;
+    choice_head_answer(ctx, plan, score)
+}
+
+/// Calibrate one raw posting-vector [`SlotScore`] into a [`SlotAnswer`].
+fn choice_head_answer(
+    ctx: &AnswerContext<'_>,
+    plan: &SlotPlan<'_>,
+    score: &SlotScore,
+) -> Result<Option<SlotAnswer>, QdError> {
+    let name = plan.spec.name();
+    let SlotSpec::Choice { options, .. } = plan.spec else {
+        return Err(BackendError::DecodeFailed {
+            detail: format!("slot `{name}` is served by a choice head and is not a choice slot"),
+        }
+        .into());
+    };
     if score.temperature != plan.entry.temperature {
         return Err(BackendError::DecodeFailed {
             detail: format!(

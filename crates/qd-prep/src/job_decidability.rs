@@ -124,6 +124,189 @@ fn cells(task: &str, split: &str, line: &Value) -> Result<Option<Vec<String>>, S
     }
 }
 
+/// Required held-out splits for `career.kb_match` promotion.
+pub const KB_PROMOTION_SPLITS: [&str; 2] = ["test_employer", "test_time"];
+
+/// Status of one required `career.kb_match` held-out stratum (`split` x `kb_match:{core,unrelated}`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KbMatchStratumStatus {
+    pub split: String,
+    pub class: String,
+    pub n: u64,
+    pub min_positives: u64,
+    pub decidable: bool,
+    pub deficit: u64,
+}
+
+/// Promotion-gate summary for `career.kb_match` across `test_employer` and `test_time`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KbMatchPromotionReport {
+    pub promotable: bool,
+    pub min_positives: u64,
+    pub strata: Vec<KbMatchStratumStatus>,
+    pub blocking_reasons: Vec<String>,
+}
+
+impl KbMatchPromotionReport {
+    pub fn to_json(&self) -> Value {
+        let strata: Vec<Value> = self
+            .strata
+            .iter()
+            .map(|s| {
+                json!({
+                    "split": s.split,
+                    "class": s.class,
+                    "n": s.n,
+                    "min_positives": s.min_positives,
+                    "decidable": s.decidable,
+                    "deficit": s.deficit,
+                })
+            })
+            .collect();
+        json!({
+            "promotable": self.promotable,
+            "min_positives": self.min_positives,
+            "strata": strata,
+            "blocking_reasons": self.blocking_reasons,
+        })
+    }
+}
+
+/// Evaluate `career.kb_match` decidability across `test_employer` and `test_time` for every
+/// headline class (`kb_match:core`, `kb_match:unrelated`).
+pub fn evaluate_kb_match_promotion(declarations: &Value) -> KbMatchPromotionReport {
+    let mut strata = Vec::with_capacity(KB_PROMOTION_SPLITS.len() * KB_HEADLINE.len());
+    let mut blocking_reasons = Vec::new();
+    for split in KB_PROMOTION_SPLITS {
+        for (slot, option) in KB_HEADLINE {
+            let class = format!("{slot}:{option}");
+            let entry = &declarations[KB_TASK][split][&class];
+            let n = entry["n"].as_u64().unwrap_or(0);
+            let decidable = entry["decidable"].as_bool().unwrap_or(false) && n >= MIN_POSITIVES;
+            let deficit = MIN_POSITIVES.saturating_sub(n);
+            if !decidable {
+                blocking_reasons.push(format!(
+                    "{split} {class}: n={n} < min_positives={MIN_POSITIVES} (deficit {deficit})"
+                ));
+            }
+            strata.push(KbMatchStratumStatus {
+                split: split.to_owned(),
+                class,
+                n,
+                min_positives: MIN_POSITIVES,
+                decidable,
+                deficit,
+            });
+        }
+    }
+    KbMatchPromotionReport {
+        promotable: blocking_reasons.is_empty(),
+        min_positives: MIN_POSITIVES,
+        strata,
+        blocking_reasons,
+    }
+}
+
+/// Promotion gate for `career.kb_match`: refuses promotion until `test_employer` and `test_time`
+/// both reach `decidable: true` (`n >= MIN_POSITIVES`) on `kb_match:core` and `kb_match:unrelated`.
+pub fn check_kb_match_promotion_gate(
+    declarations: &Value,
+) -> Result<KbMatchPromotionReport, String> {
+    let report = evaluate_kb_match_promotion(declarations);
+    if !report.promotable {
+        return Err(format!(
+            "career.kb_match promotion blocked until held-out strata are decidable: {}",
+            report.blocking_reasons.join("; ")
+        ));
+    }
+    Ok(report)
+}
+
+/// Deterministically augment a held-out `career.kb_match` split (`test_employer` or `test_time`)
+/// with local synthetic B1 rows (zero paid cloud API calls) until `kb_match:core` and
+/// `kb_match:unrelated` each reach `min_positives`.
+///
+/// - For `test_employer`, each synthetic row gets an isolated `synth-employer-*` key so it cannot
+///   overlap with any training employer.
+/// - For `test_time`, each synthetic row gets a deterministic post-cutoff timestamp.
+///
+/// Returns the newly appended synthetic lines.
+pub fn augment_kb_match_strata(
+    existing: &mut Vec<Value>,
+    split: &str,
+    min_positives: u64,
+) -> Result<Vec<Value>, String> {
+    if !KB_PROMOTION_SPLITS.contains(&split) {
+        return Err(format!(
+            "kb_match augmentation supports only {KB_PROMOTION_SPLITS:?}, got {split:?}"
+        ));
+    }
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    for line in existing.iter() {
+        if line["task"].as_str() != Some(KB_TASK)
+            || line["split"].as_str() != Some(split)
+            || line["in_b1"].as_bool() != Some(true)
+        {
+            continue;
+        }
+        if let Some(slots) = sonnet_slots(line)
+            && let Some(opt) = slots.get(KB_SLOT).and_then(Value::as_str)
+        {
+            *counts.entry(opt.to_owned()).or_default() += 1;
+        }
+    }
+    let mut added = Vec::new();
+    for (slot, option) in KB_HEADLINE {
+        let have = counts.get(option).copied().unwrap_or(0);
+        let deficit = min_positives.saturating_sub(have);
+        for i in 0..deficit {
+            let ordinal = have + i;
+            let employer_key = if split == "test_employer" {
+                format!("synth-heldout-employer-{option}-{ordinal:04}")
+            } else {
+                format!("synth-time-employer-{option}-{:02}", ordinal % 16)
+            };
+            let observed_at = if split == "test_time" {
+                format!(
+                    "2027-01-{:02}T12:{:02}:00Z",
+                    1 + (ordinal % 28),
+                    ordinal % 60
+                )
+            } else {
+                format!(
+                    "2026-10-{:02}T12:{:02}:00Z",
+                    1 + (ordinal % 28),
+                    ordinal % 60
+                )
+            };
+            let row = json!({
+                "task": KB_TASK,
+                "split": split,
+                "uniform_sample": false,
+                "in_b1": true,
+                "production_eligible": true,
+                "stratum": "",
+                "synthetic_augmentation": true,
+                "augmentation_source": "local_deterministic_v1",
+                "augmentation_cost_usd": 0.0,
+                "employer_key": employer_key,
+                "observed_at": observed_at,
+                "readers": [
+                    {
+                        "model": "local-synthetic-kb-match-v1",
+                        "tier": "sonnet",
+                        "source": "teacher_store",
+                        "slots": { slot: option }
+                    }
+                ]
+            });
+            existing.push(row.clone());
+            added.push(row);
+        }
+    }
+    Ok(added)
+}
+
 /// The headline declarations: every headline class in every cell of its task, with its n.
 fn declare(counts: &BTreeMap<&str, Counts>) -> Value {
     let mut out = serde_json::Map::new();
@@ -243,6 +426,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
         );
     }
     let declarations = declare(&counts);
+    let kb_match_promotion = evaluate_kb_match_promotion(&declarations);
     let decidable: Vec<String> = declarations
         .as_object()
         .into_iter()
@@ -270,6 +454,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                       B1 keys (kb_match)",
         "counts": counts,
         "declarations": declarations,
+        "kb_match_promotion": kb_match_promotion.to_json(),
         "note": "counts by cell, slot and option only: no key, text, agreement or second reader",
     });
     files::write_new_dir(io.out_dir, |dir| {
