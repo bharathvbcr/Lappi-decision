@@ -1102,7 +1102,8 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
     let cal2 = calibrate("verdict", &pass2_sharp, &strict_entry).unwrap();
     assert!(cal1.set.is_empty());
     assert!(!cal2.set.is_empty());
-    let table = CalibrationTable::new("strict").with_letters(SlotKind::Choice, 5, strict_entry.clone());
+    let table =
+        CalibrationTable::new("strict").with_letters(SlotKind::Choice, 5, strict_entry.clone());
     let runtime = ScriptedLogits::runtime(
         vec![pass1_empty.clone(), pass2_sharp.clone()],
         None,

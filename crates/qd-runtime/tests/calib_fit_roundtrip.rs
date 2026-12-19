@@ -723,7 +723,11 @@ fn code_defect_class_span_clears_calibration_entry_missing_when_fitted() {
     let bytes = std::fs::read(dir.join("fit").join("table.json")).expect("table");
     let table: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");
     table.validate().expect("validates");
-    assert!(table.lookup(None, "defect_span", SlotKind::Span, 10).is_ok());
+    assert!(
+        table
+            .lookup(None, "defect_span", SlotKind::Span, 10)
+            .is_ok()
+    );
 
     let runtime = runtime_with(table);
     let req = request(json!([

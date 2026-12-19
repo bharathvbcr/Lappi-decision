@@ -49,7 +49,9 @@ pub use ojas_calibrate::{
 };
 use ojas_core::{Budget, exp_f64, ln_f64};
 
-use crate::calibration::{CalibrationEntry, calibrate};
+use crate::calibration::{
+    CalibrationEntry, Calibrator as EntryCalibrator, ConformalMode, calibrate,
+};
 use crate::schema::RESERVED_NOUL_ROWS;
 use serde_json::{Value, json};
 
@@ -687,7 +689,8 @@ fn entry_fit(
     })
 }
 
-/// Fit per-class `p_cal` operating points for each non-`noul` row in `rows` at `target_precision`,
+/// Fit per-class `p_cal` operating points for each non-`noul` row in `rows`, read through
+/// `scoring` (temperature and post-hoc calibrator; its thresholds are not read), at `target_precision`,
 /// mirroring `qd-train::posting_head::metrics::class_threshold` (maximize recall subject to
 /// precision >= target, breaking ties by higher threshold).
 ///
@@ -697,19 +700,15 @@ fn entry_fit(
 /// not attached.
 pub fn fit_class_thresholds(
     rows: &LetterRows,
-    temperature: f64,
+    scoring: &CalibrationEntry,
     target_precision: f64,
     min_positives: usize,
 ) -> Result<std::collections::BTreeMap<String, f64>> {
     ensure!(
-        temperature.is_finite() && temperature > 0.0,
-        "temperature must be finite and > 0, got {temperature}"
-    );
-    ensure!(
         target_precision.is_finite() && target_precision > 0.0 && target_precision <= 1.0,
         "target_precision must be in (0, 1], got {target_precision}"
     );
-    let scored = score_rows(rows, &temperature_only(temperature))?;
+    let scored = score_rows(rows, scoring)?;
     let n_options = rows.width().saturating_sub(RESERVED_NOUL_ROWS);
     let mut out = std::collections::BTreeMap::new();
     for option in 0..n_options {
@@ -753,7 +752,8 @@ pub fn fit_class_thresholds(
     Ok(out)
 }
 
-/// Fit dual calibrated-probability thresholds `(t_low, t_high)` on `rows` at `temperature`:
+/// Fit dual calibrated-probability thresholds `(t_low, t_high)` on `rows` read through `scoring`
+/// (temperature and post-hoc calibrator; its thresholds are not read):
 ///
 /// - `t_high`: lowest candidate top-1 `p_cal` whose retained predictions (`p_cal >= t_high`)
 ///   achieve precision `>= t_high_target_precision` (defaults to `1.0` if unattainable).
@@ -761,14 +761,10 @@ pub fn fit_class_thresholds(
 ///   achieve precision `>= t_low_target_precision` (clamped to `<= t_high`).
 pub fn fit_dual_thresholds(
     rows: &LetterRows,
-    temperature: f64,
+    scoring: &CalibrationEntry,
     t_low_target_precision: f64,
     t_high_target_precision: f64,
 ) -> Result<(f64, f64)> {
-    ensure!(
-        temperature.is_finite() && temperature > 0.0,
-        "temperature must be finite and > 0, got {temperature}"
-    );
     ensure!(
         t_low_target_precision.is_finite()
             && t_low_target_precision > 0.0
@@ -786,7 +782,7 @@ pub fn fit_dual_thresholds(
             "t_low_target_precision ({t_low_target_precision}) must be <= t_high_target_precision ({t_high_target_precision})"
         ));
     }
-    let scored = score_rows(rows, &temperature_only(temperature))?;
+    let scored = score_rows(rows, scoring)?;
     let mut cands: Vec<f64> = scored.iter().map(|s| s.confidence).collect();
     cands.sort_by(f64::total_cmp);
     cands.dedup();
@@ -1196,6 +1192,298 @@ pub fn fit_span_entry(rows: &SpanRows, alpha: f64, target_precision: f64) -> Res
         conformal_quantile,
         noul_margin,
     )
+}
+
+/// Which post-hoc calibrator to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CalibratorKind {
+    #[default]
+    Temperature,
+    Platt,
+    IsotonicPava,
+}
+
+/// Which conformal prediction set method to fit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ConformalKind {
+    #[default]
+    Split,
+    Weighted,
+    Adaptive,
+}
+
+/// Options for [`fit_entry_with_options`]. The default is [`fit_entry`], exactly: temperature
+/// scaling and split conformal. Dual and per-class thresholds are fitted afterwards, on the fitted
+/// entry, by [`fit_dual_thresholds`] and [`fit_class_thresholds`].
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct FitOptions {
+    pub calibrator: CalibratorKind,
+    pub conformal: ConformalKind,
+    /// Importance weights, one per row of the rows being fitted, for [`ConformalKind::Weighted`].
+    /// `None` weights every row 1.
+    pub weights: Option<Vec<f64>>,
+}
+
+/// An entry fitted with a calibrator and a conformal mode: the split bookkeeping ([`EntryFit`])
+/// and the runtime entry it describes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExtendedEntryFit {
+    pub base: EntryFit,
+    pub entry: CalibrationEntry,
+}
+
+/// The Platt feature [`calibrate`] reads for one row at temperature 1: the logit difference for
+/// a 2-row decode, otherwise the top row's log-odds; and whether that top row is gold.
+fn platt_feature(logits: &[f32], gold: usize) -> Result<(f64, bool)> {
+    if logits.len() == 2 {
+        return Ok((f64::from(logits[0]) - f64::from(logits[1]), gold == 0));
+    }
+    let cal = calibrate("platt-fit", logits, &temperature_only(1.0)).map_err(|e| e.to_string())?;
+    let p = cal.probs[cal.top].clamp(1e-12, 1.0 - 1e-12);
+    Ok(((p / (1.0 - p)).ln(), cal.top == gold))
+}
+
+/// Fit the runtime's Platt entry on `rows` through `ojas-calibrate` ([`fit_platt`]). Refuses a
+/// non-positive slope, which the runtime entry cannot hold (it would invert the confidence order).
+pub fn fit_platt_rows(rows: &LetterRows) -> Result<(f64, f64)> {
+    ensure!(!rows.is_empty(), "fit_platt_rows requires at least one row");
+    let mut xs = Vec::with_capacity(rows.len());
+    let mut ys = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let (x, y) = platt_feature(rows.row(i), rows.gold(i))?;
+        xs.push(x);
+        ys.push(y);
+    }
+    let platt = fit_platt(&xs, &ys, &PlattConfig::default())?;
+    let (slope, intercept) = (platt.slope(), platt.intercept());
+    ensure!(
+        slope.is_finite() && slope > 0.0 && intercept.is_finite(),
+        "Platt fit produced slope {slope}, intercept {intercept}; the runtime needs a finite slope > 0"
+    );
+    Ok((slope, intercept))
+}
+
+/// Fit isotonic (PAVA) knots on top-1 confidence against correctness through `ojas-calibrate`
+/// ([`fit_isotonic`]), in the `(x, y)` shape [`EntryCalibrator::IsotonicPava`] stores.
+pub fn fit_isotonic_knots(confidence: &[f64], correct: &[bool]) -> Result<Vec<(f64, f64)>> {
+    let iso = fit_isotonic(confidence, correct)?;
+    Ok(iso
+        .x_knots()
+        .iter()
+        .copied()
+        .zip(iso.y_knots().iter().copied())
+        .collect())
+}
+
+/// Covariate-shift-weighted split-conformal nonconformity quantile (Tibshirani et al. 2019).
+///
+/// Returns `(q_hat_w, ess, max_weight)`.
+pub fn weighted_split_conformal_nonconformity(
+    p_gold: &[f64],
+    weights: &[f64],
+    alpha: f64,
+) -> Result<(f64, f64, f64)> {
+    ensure!(
+        !p_gold.is_empty(),
+        "weighted conformal requires at least one row"
+    );
+    ensure!(
+        p_gold.len() == weights.len(),
+        "p_gold/weights length mismatch: {} vs {}",
+        p_gold.len(),
+        weights.len()
+    );
+    ensure!(
+        p_gold.iter().all(|p| p.is_finite()),
+        "non-finite probability in weighted conformal"
+    );
+    ensure!(
+        weights.iter().all(|w| w.is_finite() && *w > 0.0),
+        "importance weights must be finite and > 0"
+    );
+    ensure!(
+        alpha > 0.0 && alpha < 1.0,
+        "alpha must be in (0, 1), got {alpha}"
+    );
+
+    let sum_w: f64 = pairwise_sum(weights);
+    let sum_w2: f64 = pairwise_sum(&weights.iter().map(|w| w * w).collect::<Vec<_>>());
+    let max_w = weights.iter().copied().fold(0.0_f64, f64::max);
+    let ess = (sum_w * sum_w) / sum_w2;
+    let denom = sum_w + max_w;
+
+    let mut pairs: Vec<(f64, f64)> = p_gold
+        .iter()
+        .zip(weights)
+        .map(|(&p, &w)| ((1.0 - p).clamp(0.0, 1.0), w / denom))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+
+    let target = 1.0 - alpha;
+    let mut cum = 0.0;
+    for (score, pw) in pairs {
+        cum += pw;
+        if cum >= target {
+            return Ok((score, ess, max_w));
+        }
+    }
+    Ok((1.0, ess, max_w))
+}
+
+/// Adaptive Prediction Sets (APS, Romano et al. 2020) nonconformity quantile.
+pub fn adaptive_conformal_nonconformity(
+    probs: &[Vec<f64>],
+    gold: &[usize],
+    alpha: f64,
+) -> Result<f64> {
+    ensure!(
+        !probs.is_empty(),
+        "adaptive conformal requires at least one row"
+    );
+    ensure!(
+        probs.len() == gold.len(),
+        "probs/gold length mismatch: {} vs {}",
+        probs.len(),
+        gold.len()
+    );
+    ensure!(
+        alpha > 0.0 && alpha < 1.0,
+        "alpha must be in (0, 1), got {alpha}"
+    );
+    let mut scores = Vec::with_capacity(probs.len());
+    for (p, &g) in probs.iter().zip(gold) {
+        ensure!(g < p.len(), "gold index {g} out of range {}", p.len());
+        let mut order: Vec<usize> = (0..p.len()).collect();
+        order.sort_by(|a, b| p[*b].total_cmp(&p[*a]).then_with(|| a.cmp(b)));
+        let mut acc = 0.0;
+        for idx in order {
+            acc += p[idx];
+            if idx == g {
+                break;
+            }
+        }
+        scores.push(acc.clamp(0.0, 1.0));
+    }
+    scores.sort_by(f64::total_cmp);
+    let n = scores.len();
+    let q = (((n + 1) as f64 * (1.0 - alpha)).ceil() / n as f64).min(1.0);
+    let index = ((n - 1) as f64 * q).ceil() as usize;
+    ensure!(index < n, "quantile index {index} is outside {n} scores");
+    Ok(scores[index])
+}
+
+/// Fit an entry with a configurable calibrator and conformal mode on [`fit_entry`]'s three
+/// disjoint splits: the temperature split fits the temperature and the calibrator (Platt reads
+/// temperature-1 logits, as the runtime does), the margin split fits `noul_margin` through the
+/// calibrated entry, and the conformal split fits the set cutoff for the chosen mode. With
+/// [`FitOptions::default`] the entry is [`fit_entry`]'s, bit for bit.
+pub fn fit_entry_with_options(
+    rows: &LetterRows,
+    alpha: f64,
+    target_precision: f64,
+    opts: &FitOptions,
+) -> Result<ExtendedEntryFit> {
+    if let Some(w) = &opts.weights {
+        ensure!(
+            w.len() == rows.len(),
+            "weights length {} != rows {}",
+            w.len(),
+            rows.len()
+        );
+    }
+    let (temp_idx, margin_idx, conf_idx) = disjoint_three_way_split(rows.len())?;
+    let temp_rows = rows.subset(&temp_idx)?;
+    let margin_rows = rows.subset(&margin_idx)?;
+    let conf_rows = rows.subset(&conf_idx)?;
+
+    let temperature = fit_temperature(&temp_rows)?;
+    let (base_temp, calibrator) = match opts.calibrator {
+        CalibratorKind::Temperature => (temperature.temperature, EntryCalibrator::Temperature),
+        CalibratorKind::Platt => {
+            let (slope, intercept) = fit_platt_rows(&temp_rows)?;
+            (1.0, EntryCalibrator::Platt { slope, intercept })
+        }
+        CalibratorKind::IsotonicPava => {
+            let scored = score_rows(&temp_rows, &temperature_only(temperature.temperature))?;
+            let conf: Vec<f64> = scored.iter().map(|s| s.confidence).collect();
+            let corr: Vec<bool> = scored.iter().map(|s| s.correct).collect();
+            let knots = fit_isotonic_knots(&conf, &corr)?;
+            (
+                temperature.temperature,
+                EntryCalibrator::IsotonicPava { knots },
+            )
+        }
+    };
+    let cal_only = CalibrationEntry {
+        calibrator: calibrator.clone(),
+        ..temperature_only(base_temp)
+    };
+
+    let noul_row = rows.width() - RESERVED_NOUL_ROWS;
+    let scored_margin = score_rows(&margin_rows, &cal_only)?;
+    let mut margins = Vec::with_capacity(scored_margin.len());
+    let mut correct = Vec::with_capacity(scored_margin.len());
+    for s in &scored_margin {
+        if s.top != noul_row {
+            margins.push(s.margin);
+            correct.push(s.correct);
+        }
+    }
+    let noul_margin = if margins.is_empty() {
+        ABSTAIN_ALL_NOUL_MARGIN
+    } else {
+        fit_noul_margin(&margins, &correct, target_precision)?
+    };
+
+    let scored_conf = score_rows(&conf_rows, &cal_only)?;
+    let p_gold: Vec<f64> = scored_conf.iter().map(|s| s.p_gold).collect();
+    let (nonconformity_quantile, conformal_mode) = match opts.conformal {
+        ConformalKind::Split => (
+            split_conformal_nonconformity(&p_gold, alpha)?,
+            ConformalMode::Split,
+        ),
+        ConformalKind::Weighted => {
+            let weights: Vec<f64> = match &opts.weights {
+                Some(w) => conf_idx.iter().map(|&i| w[i]).collect(),
+                None => vec![1.0; p_gold.len()],
+            };
+            let (q, ess, max_weight) =
+                weighted_split_conformal_nonconformity(&p_gold, &weights, alpha)?;
+            (q, ConformalMode::Weighted { ess, max_weight })
+        }
+        ConformalKind::Adaptive => {
+            let mut probs = Vec::with_capacity(conf_rows.len());
+            let mut gold = Vec::with_capacity(conf_rows.len());
+            for i in 0..conf_rows.len() {
+                let c = calibrate("calibration-fit", conf_rows.row(i), &cal_only)
+                    .map_err(|e| e.to_string())?;
+                probs.push(c.probs);
+                gold.push(conf_rows.gold(i));
+            }
+            let aps_quantile = adaptive_conformal_nonconformity(&probs, &gold, alpha)?;
+            (aps_quantile, ConformalMode::Adaptive { aps_quantile })
+        }
+    };
+    let conformal_quantile = probability_cutoff_from_nonconformity(nonconformity_quantile)?;
+    let base = entry_fit(
+        rows.len(),
+        temp_idx.len(),
+        margin_idx.len(),
+        conf_idx.len(),
+        TemperatureFit {
+            temperature: base_temp,
+            ..temperature
+        },
+        nonconformity_quantile,
+        conformal_quantile,
+        noul_margin,
+    )?;
+    let entry = CalibrationEntry {
+        calibrator,
+        conformal_mode,
+        ..base.entry()
+    };
+    Ok(ExtendedEntryFit { base, entry })
 }
 
 #[cfg(test)]
@@ -1680,5 +1968,110 @@ mod tests {
         let pt = sol.policy.evaluate(&scores, &labels).unwrap();
         assert!(pt.accepted_count + pt.abstained_count <= scores.len());
         assert!((0.0..=1.0).contains(&pt.coverage));
+    }
+
+    #[test]
+    fn fit_entry_with_default_options_is_fit_entry_bit_for_bit() {
+        let r = synthetic(600, 4, 0.75, 2.5, 42);
+        let plain = fit_entry(&r, 0.1, 0.90).unwrap();
+        let ext = fit_entry_with_options(&r, 0.1, 0.90, &FitOptions::default()).unwrap();
+        assert_eq!(ext.base, plain);
+        assert_eq!(ext.entry, plain.entry());
+        assert_eq!(
+            serde_json::to_vec(&ext.entry).unwrap(),
+            serde_json::to_vec(&plain.entry()).unwrap()
+        );
+    }
+
+    #[test]
+    fn platt_isotonic_dual_class_and_shift_conformal_fitting() {
+        let r = synthetic(600, 4, 0.75, 2.5, 42);
+
+        // Platt scaling (through ojas-calibrate) with APS sets.
+        let platt_opts = FitOptions {
+            calibrator: CalibratorKind::Platt,
+            conformal: ConformalKind::Adaptive,
+            ..FitOptions::default()
+        };
+        let p_fit = fit_entry_with_options(&r, 0.1, 0.90, &platt_opts).unwrap();
+        assert!(matches!(
+            p_fit.entry.calibrator,
+            EntryCalibrator::Platt { .. }
+        ));
+        assert!(matches!(
+            p_fit.entry.conformal_mode,
+            ConformalMode::Adaptive { .. }
+        ));
+        // Dual and per-class thresholds are #50's fitters, read through the fitted calibrator.
+        let (t_lo, t_hi) = fit_dual_thresholds(&r, &p_fit.entry, 0.60, 0.90).unwrap();
+        assert!(t_lo <= t_hi && (0.0..=1.0).contains(&t_lo) && (0.0..=1.0).contains(&t_hi));
+        let classes = fit_class_thresholds(&r, &p_fit.entry, 0.80, 5).unwrap();
+        assert!(classes.values().all(|t| (0.0..=1.0).contains(t)));
+        let entry = p_fit
+            .entry
+            .clone()
+            .with_dual_thresholds(Some(t_lo), Some(t_hi))
+            .with_class_thresholds(classes);
+        let p_scored = score_rows(&r, &entry).unwrap();
+        let aps_cov = p_scored.iter().filter(|s| s.gold_in_set).count() as f64 / r.len() as f64;
+        assert!(
+            aps_cov >= 0.90,
+            "APS conformal coverage {aps_cov} below 0.90"
+        );
+        assert!(p_scored.iter().all(|s| s.set_size >= 1));
+
+        // Isotonic PAVA (through ojas-calibrate) + covariate-shift-weighted conformal.
+        let weights: Vec<f64> = (0..r.len())
+            .map(|i| if i % 3 == 2 { 2.5 } else { 1.0 })
+            .collect();
+        let iso_opts = FitOptions {
+            calibrator: CalibratorKind::IsotonicPava,
+            conformal: ConformalKind::Weighted,
+            weights: Some(weights),
+        };
+        let i_fit = fit_entry_with_options(&r, 0.1, 0.90, &iso_opts).unwrap();
+        match &i_fit.entry.calibrator {
+            EntryCalibrator::IsotonicPava { knots } => {
+                assert!(!knots.is_empty());
+                for w in knots.windows(2) {
+                    assert!(w[0].0 <= w[1].0 && w[0].1 <= w[1].1);
+                }
+            }
+            other => panic!("expected IsotonicPava, got {other:?}"),
+        }
+        match i_fit.entry.conformal_mode {
+            ConformalMode::Weighted { ess, max_weight } => {
+                assert!(ess > 0.0 && ess <= i_fit.base.n_conformal as f64);
+                assert!((max_weight - 2.5).abs() < 1e-12);
+            }
+            other => panic!("expected Weighted, got {other:?}"),
+        }
+        crate::calibration::CalibrationTable::new("iso")
+            .with_letters(
+                crate::schema::SlotKind::Choice,
+                r.width(),
+                i_fit.entry.clone(),
+            )
+            .validate()
+            .unwrap();
+        // Weights must cover every row being fitted.
+        let short = FitOptions {
+            conformal: ConformalKind::Weighted,
+            weights: Some(vec![1.0; 3]),
+            ..FitOptions::default()
+        };
+        assert!(fit_entry_with_options(&r, 0.1, 0.90, &short).is_err());
+    }
+
+    #[test]
+    fn isotonic_knots_from_ojas_are_monotonic() {
+        let conf = [0.1, 0.3, 0.5, 0.7, 0.9];
+        let corr = [true, false, true, false, true];
+        let knots = fit_isotonic_knots(&conf, &corr).unwrap();
+        assert!(!knots.is_empty());
+        for w in knots.windows(2) {
+            assert!(w[0].0 <= w[1].0, "x not monotonic: {knots:?}");
+            assert!(w[0].1 <= w[1].1, "y not monotonic: {knots:?}");
+        }
     }
 }

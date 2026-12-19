@@ -1148,6 +1148,14 @@ TASK_FAMILIES: Final[dict[str, TaskFamily]] = {
             slot_kind=SlotKind.CHOICE,
             description="Which option is the most sensible answer to the question?",
         ),
+        TaskFamily(
+            family_id="security.triage",
+            source_id="lappi/synth-tools",
+            slot_kind=SlotKind.CHOICE,
+            description=(
+                "Which security triage severity and action applies to this code or runtime event?"
+            ),
+        ),
         # The general-decision families (qd_data.decisions). Each row's own question is the
         # first paragraph of its context, the rewrite_squad / rewrite_mmlu convention; the
         # description is what the request asks of every row of the family.

@@ -517,7 +517,7 @@ fn fitted_span_section(groups: &[(f64, usize)], per: usize) -> Value {
     let scored: Vec<_> = score_span_rows(&rows, &entry)
         .unwrap()
         .into_iter()
-        .map(|s| Some((s, entry)))
+        .map(|s| Some((s, entry.clone())))
         .collect();
     json!({"fitted": true, "rows": rows.len(), "scored": summarise_spans(&scored, "in_sample").unwrap()})
 }
@@ -549,4 +549,93 @@ fn a_span_fit_is_admitted_on_its_recorded_check_and_refused_when_miscalibrated()
     let out = run(&c, Some(&r), Some(&default_shapes()), &[]);
     refused(&c, &out, "code.defect_class/span");
     assert!(String::from_utf8_lossy(&out.stderr).contains("passed=false"));
+}
+
+#[test]
+fn extended_calibration_schema_passes_gate_and_invalid_entry_is_refused() {
+    use qd_runtime::calibration::{Calibrator, ConformalMode};
+    use std::collections::BTreeMap;
+
+    let mut platt = entry();
+    platt.calibrator = Calibrator::Platt {
+        slope: 1.15,
+        intercept: -0.05,
+    };
+    platt.t_low = Some(0.2);
+    platt.t_high = Some(0.8);
+    platt.class_thresholds = BTreeMap::from([("0".to_string(), 0.75), ("1".to_string(), 0.85)]);
+    platt.conformal_mode = ConformalMode::Weighted {
+        ess: 120.0,
+        max_weight: 2.5,
+    };
+
+    let mut pava = entry();
+    pava.calibrator = Calibrator::IsotonicPava {
+        knots: vec![(0.0, 0.05), (0.5, 0.5), (1.0, 0.95)],
+    };
+    pava.conformal_mode = ConformalMode::Adaptive { aps_quantile: 0.85 };
+
+    let ext_table = CalibrationTable::new("extended-gate")
+        .with_letters(SlotKind::Choice, 5, platt)
+        .with_letters(SlotKind::Choice, 16, pava)
+        .with_span(entry());
+
+    let mut c = case(true);
+    let table_bytes = serde_json::to_vec_pretty(&ext_table).unwrap();
+    std::fs::write(&c.table, &table_bytes).unwrap();
+    c.table_sha = qd_runtime::hex(&qd_runtime::sha256(&table_bytes));
+    let r = report(
+        &c.table_sha,
+        &[("choice:5", ran(0.02)), ("choice:16", ran(0.03))],
+        true,
+        ECE_THRESHOLD,
+    );
+    let out = run(&c, Some(&r), Some(&default_shapes()), &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+
+    let m: Value =
+        serde_json::from_slice(&std::fs::read(c.fx.out.join("release_manifest.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        m["calibration"]["gate"]["calibrator_modes"]["choice:5"],
+        "platt"
+    );
+    assert_eq!(
+        m["calibration"]["gate"]["calibrator_modes"]["choice:16"],
+        "isotonic_pava"
+    );
+    assert_eq!(
+        m["calibration"]["gate"]["conformal_modes"]["choice:5"],
+        "weighted"
+    );
+    assert_eq!(
+        m["calibration"]["gate"]["conformal_modes"]["choice:16"],
+        "adaptive"
+    );
+    assert_eq!(
+        m["calibration"]["gate"]["canonical_table_hash"],
+        ext_table.hash()
+    );
+
+    // Invalid extended entry (t_low > t_high) must be refused by the gate.
+    let mut bad = entry();
+    bad.t_low = Some(0.9);
+    bad.t_high = Some(0.2);
+    let bad_table = CalibrationTable::new("bad-extended")
+        .with_letters(SlotKind::Choice, 5, bad)
+        .with_letters(SlotKind::Choice, 16, entry())
+        .with_span(entry());
+    let mut c_bad = case(true);
+    let bad_bytes = serde_json::to_vec_pretty(&bad_table).unwrap();
+    std::fs::write(&c_bad.table, &bad_bytes).unwrap();
+    c_bad.table_sha = qd_runtime::hex(&qd_runtime::sha256(&bad_bytes));
+    let r_bad = report(
+        &c_bad.table_sha,
+        &[("choice:5", ran(0.02)), ("choice:16", ran(0.03))],
+        true,
+        ECE_THRESHOLD,
+    );
+    let out_bad = run(&c_bad, Some(&r_bad), Some(&default_shapes()), &[]);
+    assert_ne!(out_bad.status.code(), Some(0));
 }

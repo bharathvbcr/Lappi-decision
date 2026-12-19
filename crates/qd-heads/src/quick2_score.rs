@@ -295,6 +295,90 @@ pub fn render_sharded(
     }
 }
 
+/// Unified render path supporting explicit prompt template and description redaction parity
+/// between job-matching training and evaluation.
+pub fn render_into_unified(
+    inp: &RenderInputs<'_>,
+    dir: &Path,
+    prompt_mode: &crate::zero_shot::PromptMode,
+    redaction: crate::zero_shot::RedactionMode,
+) -> Result<Rendered, String> {
+    let letters = letter_ids(inp.tok)?;
+    let added = added_ids(inp.tok);
+    let mut rows = String::new();
+    let mut index = String::new();
+    let mut by_slot = BTreeMap::new();
+    let mut max_len = 0usize;
+    let mut n = 0usize;
+    for spec in inp.specs {
+        let k = spec.options.len();
+        let (prompts, counts) = crate::zero_shot::slot_prompts_unified(
+            inp.tok,
+            &added,
+            spec,
+            inp.lines,
+            prompt_mode,
+            redaction,
+        )?;
+        for (li, p) in prompts {
+            max_len = max_len.max(p.ids.len());
+            rows.push_str(
+                &json!({"i": n, "slot": spec.task, "ids": p.ids, "k": k, "letters": &letters[..k]})
+                    .to_string(),
+            );
+            rows.push('\n');
+            index.push_str(
+                &json!({"i": n, "source": inp.lines[li].source, "line": inp.lines[li].line,
+                        "slot": spec.slot})
+                .to_string(),
+            );
+            index.push('\n');
+            n += 1;
+        }
+        by_slot.insert(spec.slot.clone(), counts.rows);
+    }
+    if n == 0 {
+        return Err("no eval prompt".into());
+    }
+    let prompt_desc = match prompt_mode {
+        crate::zero_shot::PromptMode::Bare => "bare: empty target summary, as registered",
+        crate::zero_shot::PromptMode::Summary(_) => "summary: verified target summary prepended",
+    };
+    let text_desc = match redaction {
+        crate::zero_shot::RedactionMode::Raw => "raw eval descriptions (train rows were redacted)",
+        crate::zero_shot::RedactionMode::Redact => {
+            "redacted eval descriptions (unified with train redaction)"
+        }
+    };
+    let manifest = format!(
+        "{}\n",
+        json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
+            "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+            "prompt": prompt_desc,
+            "prompt_mode": prompt_mode.label(),
+            "text": text_desc,
+            "redaction": redaction.as_str(),
+            "pins": {"base_safetensors_sha256": inp.base_safetensors_sha256,
+                     "tokenizer_json_sha256": inp.tokenizer_json_sha256},
+            "source_sha256": inp.source_sha256,
+            "counts": {"rows": n, "by_slot": by_slot, "max_len": max_len},
+            "files": [{"name": "rows.jsonl", "sha256": sha256_hex(rows.as_bytes()),
+                       "bytes": rows.len()}]})
+    );
+    let rows_dir = dir.join("rows");
+    std::fs::create_dir_all(&rows_dir).map_err(|e| format!("{}: {e}", rows_dir.display()))?;
+    write_new(&rows_dir.join("rows.jsonl"), rows.as_bytes(), 0o444)?;
+    write_new(&rows_dir.join("manifest.json"), manifest.as_bytes(), 0o444)?;
+    write_new(&dir.join("index.jsonl"), index.as_bytes(), 0o400)?;
+    Ok(Rendered {
+        dir: dir.to_path_buf(),
+        manifest_sha256: sha256_hex(manifest.as_bytes()),
+        rows: n,
+        by_slot,
+        shards: Vec::new(),
+    })
+}
+
 struct PromptRow {
     slot_name: String,
     task: String,
@@ -1337,6 +1421,11 @@ pub struct ScoreRequest<'a> {
     pub out: &'a Path,
     /// `--wall-clock-cap-s` for the scorer; `None` leaves the scorer's own default.
     pub wall_clock_cap_s: Option<u64>,
+}
+
+/// Resolve the held-out wall-clock cap: an explicit override, else [`heldout_cap_hygiene`].
+pub fn heldout_cap_with_override(set: &str, override_cap_s: Option<u64>) -> Option<u64> {
+    override_cap_s.or_else(|| heldout_cap_hygiene(set))
 }
 
 /// Per-set sharding and wall-clock policy enforced by the held-out door.

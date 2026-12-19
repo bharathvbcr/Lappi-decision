@@ -3,32 +3,38 @@
 This document records the capabilities explicitly deferred out of the phased runtime-thresholds and
 shift-evaluation-hygiene milestone so that the runtime stays lean, deterministic, and evidence-gated.
 
-## 1. Non-Parametric & Shift-Conformal Calibration (Deferred)
+## 1. Non-Parametric & Shift-Conformal Calibration
 
-The runtime currently serves scalar temperature scaling (`CalibrationEntry::temperature`),
-split-conformal probability cutoffs (`conformal_quantile`), margin abstention (`noul_margin`),
-optional dual-threshold abstention bands (`t_low`, `t_high`), and per-class calibrated probability
-operating points (`class_thresholds`).
+The runtime serves scalar temperature scaling (`CalibrationEntry::temperature`), split-conformal
+probability cutoffs (`conformal_quantile`), margin abstention (`noul_margin`), optional
+dual-threshold abstention bands (`t_low`, `t_high`: every `p_cal` under `t_high` abstains), and
+per-class calibrated probability operating points (`class_thresholds`).
 
-The following upgrades are **deferred** until post-hygiene held-out evaluations demonstrate
-statistically significant calibration or coverage gaps that scalar temperature scaling + per-class
-operating points cannot close:
+Landed with PR #49 (merged after this milestone), opt-in per entry and omitted from a table's bytes
+when unused, so existing table hashes are unchanged:
 
-1. **Platt scaling / vector scaling**: per-class affine logit calibration `(a_c * z_c + b_c)` when
-   multiclass reliability diagrams show class-conditional bias that a single scalar temperature
-   cannot correct.
-2. **Isotonic regression (PAVA)**: monotone non-parametric recalibration on validation `p_cal`
-   scores when post-temperature ECE remains above the 0.05 gate on >= 1,000 validation rows.
-3. **Covariate-shift-weighted conformal prediction**: importance-weighted nonconformity quantiles
-   (Tibshirani et al.) for employer/temporal shift cells (`test_employer`, `test_time`) once
-   unconfounded redaction + prompt-aligned shift measurements are collected.
+1. **Platt scaling** on the top-1 log-odds (`calibrator: platt`), fitted and applied through
+   `ojas-calibrate`'s `PlattScaler`. Per-class vector scaling `(a_c * z_c + b_c)` is still not
+   implemented.
+2. **Isotonic regression (PAVA)** on top-1 confidence (`calibrator: isotonic_pava`), fitted and
+   applied through `ojas-calibrate`'s `IsotonicCalibrator`.
+3. **Covariate-shift-weighted split conformal** (Tibshirani et al.; `conformal_mode: weighted`)
+   and **adaptive prediction sets** (APS; `conformal_mode: adaptive`), fitted by
+   `qd_runtime::calibration_fit::fit_entry_with_options` on `fit_entry`'s disjoint splits.
+   `qd-calib-fit` exposes `--calibrator` and `--conformal-mode split|adaptive`; weighted conformal
+   needs importance weights and has no CLI input yet.
+
+Still **deferred** until held-out evaluations show a gap the above cannot close:
+
 4. **Adaptive conformal inference (ACI)**: online quantile updates under distribution drift for
    long-running caller streams, gated on a strict audit trail so calibration hashes remain
    reproducible.
 
-## 2. Learned Security-Triage Choice Family (Deferred)
+## 2. Learned Security-Triage Choice Family
 
-Adding a learned security-triage choice family in `python/qd_data/sources.py` is **deferred**
+PR #49 registered the `security.triage` family in `python/qd_data/sources.py`, a pre-registered
+synthetic held-out shift benchmark (`campaign/security-triage-heldout-preregistered.json`,
+`python/qd_data/security_triage.py`), and no trained head. Serving it remains **deferred**
 pending:
 
 1. A pre-registered security-triage taxonomy, licence-cleared corpus, and held-out split under a

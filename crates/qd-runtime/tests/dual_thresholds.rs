@@ -208,7 +208,9 @@ fn dual_thresholds_and_class_thresholds_json_roundtrip_bit_exact() {
     assert_eq!(table, back);
     assert_eq!(table.hash(), back.hash());
 
-    let back_entry = back.lookup(None, "sponsorship", SlotKind::Choice, 5).unwrap();
+    let back_entry = back
+        .lookup(None, "sponsorship", SlotKind::Choice, 5)
+        .unwrap();
     assert_eq!(back_entry.t_low.unwrap().to_bits(), 0.45f64.to_bits());
     assert_eq!(back_entry.t_high.unwrap().to_bits(), 0.85f64.to_bits());
     assert_eq!(

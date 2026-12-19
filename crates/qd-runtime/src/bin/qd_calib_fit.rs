@@ -38,10 +38,11 @@ use std::path::{Path, PathBuf};
 use clap::{Parser, ValueEnum};
 use qd_runtime::calibration::{CalibrationEntry, CalibrationTable, family_letters_key};
 use qd_runtime::calibration_fit::{
-    DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION, ECE_BINS, ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit,
-    LetterRows, RowScore, SpanRows, SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO,
-    ece_state, fit_class_thresholds, fit_dual_thresholds, fit_entry, fit_span_entry, score_rows,
-    score_span_rows, summarise_spans, temperature_only,
+    CalibratorKind, ConformalKind, DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION, ECE_BINS,
+    ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit, FitOptions, LetterRows, RowScore, SpanRows,
+    SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO, ece_state, fit_class_thresholds,
+    fit_dual_thresholds, fit_entry_with_options, fit_span_entry, score_rows, score_span_rows,
+    summarise_spans, temperature_only,
 };
 use qd_runtime::schema::{
     MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind,
@@ -87,6 +88,38 @@ impl Population {
     }
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliCalibrator {
+    Temperature,
+    Platt,
+    IsotonicPava,
+}
+
+impl From<CliCalibrator> for CalibratorKind {
+    fn from(v: CliCalibrator) -> Self {
+        match v {
+            CliCalibrator::Temperature => CalibratorKind::Temperature,
+            CliCalibrator::Platt => CalibratorKind::Platt,
+            CliCalibrator::IsotonicPava => CalibratorKind::IsotonicPava,
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum CliConformalMode {
+    Split,
+    Adaptive,
+}
+
+impl From<CliConformalMode> for ConformalKind {
+    fn from(v: CliConformalMode) -> Self {
+        match v {
+            CliConformalMode::Split => ConformalKind::Split,
+            CliConformalMode::Adaptive => ConformalKind::Adaptive,
+        }
+    }
+}
+
 #[derive(Parser, Debug)]
 #[command(about = "Fit the runtime's calibration table from --verdicts-out files")]
 struct Args {
@@ -109,6 +142,12 @@ struct Args {
     /// Retained-set precision the fitted `noul_margin` must reach.
     #[arg(long, default_value_t = DEFAULT_TARGET_PRECISION)]
     target_precision: f64,
+    /// Post-hoc calibrator mode (`temperature`, `platt`, or `isotonic-pava`).
+    #[arg(long, value_enum, default_value_t = CliCalibrator::Temperature)]
+    calibrator: CliCalibrator,
+    /// Conformal set mode (`split` or `adaptive`).
+    #[arg(long, value_enum, default_value_t = CliConformalMode::Split)]
+    conformal_mode: CliConformalMode,
     /// Optional target precision for fitting per-class `p_cal` operating points into
     /// `class_thresholds` (omitted by default to preserve legacy table hashes).
     #[arg(long)]
@@ -555,6 +594,12 @@ fn fit_json(fit: &EntryFit, entry: &CalibrationEntry) -> Value {
     if !entry.class_thresholds.is_empty() {
         v["class_thresholds"] = json!(entry.class_thresholds);
     }
+    if !entry.calibrator.is_temperature() {
+        v["calibrator"] = json!(entry.calibrator);
+    }
+    if !entry.conformal_mode.is_split() {
+        v["conformal_mode"] = json!(entry.conformal_mode);
+    }
     v
 }
 
@@ -649,17 +694,12 @@ fn enrich_entry(
     head_thresholds: Option<&HeadThresholds>,
 ) -> Result<CalibrationEntry> {
     if let (Some(t_low_target), Some(t_high_target)) = (args.t_low_target, args.t_high_target) {
-        let (t_low, t_high) =
-            fit_dual_thresholds(rows, entry.temperature, t_low_target, t_high_target)?;
+        let (t_low, t_high) = fit_dual_thresholds(rows, &entry, t_low_target, t_high_target)?;
         entry = entry.with_dual_thresholds(Some(t_low), Some(t_high));
     }
     if let Some(target) = args.class_thresholds_target {
-        let fitted = fit_class_thresholds(
-            rows,
-            entry.temperature,
-            target,
-            args.class_thresholds_min_positives,
-        )?;
+        let fitted =
+            fit_class_thresholds(rows, &entry, target, args.class_thresholds_min_positives)?;
         entry.class_thresholds.extend(fitted);
     }
     if let Some(imported) = head_thresholds.and_then(|ht| ht.for_group(key, kind)) {
@@ -1068,13 +1108,20 @@ fn run(args: &Args) -> Result<Outputs> {
             entry["family_id"] = json!(fam);
         }
 
+        let fit_opts = FitOptions {
+            calibrator: args.calibrator.into(),
+            conformal: args.conformal_mode.into(),
+            weights: None,
+        };
         let mut scored: Vec<Option<(RowScore, CalibrationEntry)>> = vec![None; g.rows.len()];
         match split_key {
             None => {
-                let fit = fit_entry(&g.rows, args.alpha, args.target_precision)
-                    .map_err(|e| format!("{key}: {e}"))?;
+                let ext =
+                    fit_entry_with_options(&g.rows, args.alpha, args.target_precision, &fit_opts)
+                        .map_err(|e| format!("{key}: {e}"))?;
+                let fit = ext.base;
                 let e = enrich_entry(
-                    fit.entry(),
+                    ext.entry,
                     &g.rows,
                     &key,
                     g.kind,
@@ -1107,7 +1154,7 @@ fn run(args: &Args) -> Result<Outputs> {
                         Fold::A => fold_rows_a += idx.len(),
                         Fold::B => fold_rows_b += idx.len(),
                     }
-                    let fit = if idx.len() < 3 {
+                    let fitted_entry = if idx.len() < 3 {
                         folds_json.insert(
                             fold.as_str().to_string(),
                             json!({"n": idx.len(), "fitted": false,
@@ -1116,17 +1163,22 @@ fn run(args: &Args) -> Result<Outputs> {
                         None
                     } else {
                         let sub = g.rows.subset(&idx)?;
-                        let fit = fit_entry(&sub, args.alpha, args.target_precision)
-                            .map_err(|e| format!("{key} fold {}: {e}", fold.as_str()))?;
+                        let ext = fit_entry_with_options(
+                            &sub,
+                            args.alpha,
+                            args.target_precision,
+                            &fit_opts,
+                        )
+                        .map_err(|e| format!("{key} fold {}: {e}", fold.as_str()))?;
                         let e = enrich_entry(
-                            fit.entry(),
+                            ext.entry,
                             &sub,
                             &key,
                             g.kind,
                             args,
                             head_thresholds.as_ref(),
                         )?;
-                        let mut body = fit_json(&fit, &e);
+                        let mut body = fit_json(&ext.base, &e);
                         body["fitted"] = json!(true);
                         folds_json.insert(fold.as_str().to_string(), body);
                         let (table, name) = match fold {
@@ -1141,7 +1193,7 @@ fn run(args: &Args) -> Result<Outputs> {
                         fitted_keys.entry(name).or_default().push(key.clone());
                         Some(e)
                     };
-                    fits.insert(fold.as_str(), fit);
+                    fits.insert(fold.as_str(), fitted_entry);
                 }
                 // Every row scored with the parameters of the fold it was not fitted on.
                 for fold in [Fold::A, Fold::B] {
