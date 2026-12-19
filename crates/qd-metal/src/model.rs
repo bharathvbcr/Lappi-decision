@@ -472,13 +472,19 @@ impl Model {
             ));
         }
         let cfg = ModelConfig::load(snapshot)?;
-        let prefix = cfg.text_prefix();
-        let shard_paths = weights_files(snapshot, prefix, !cfg.tie_word_embeddings)?;
+        if !cfg.attn_output_gate {
+            return Err(MetalError::Config(
+                "qd-metal's fused attention kernel requires attn_output_gate=true; \
+                 use ojas-model or ojas-infer for ungated dense Qwen 3"
+                    .into(),
+            ));
+        }
+        let shard_paths = weights_files(snapshot, &cfg.tower_prefix, !cfg.tie_word_embeddings)?;
         let st = SafeTensors::open_many(&shard_paths)?;
         weights::check_text_tensor_set(&st, &cfg)?;
         let (h, v) = (cfg.hidden, cfg.vocab);
 
-        let embed_name = format!("{prefix}embed_tokens.weight");
+        let embed_name = format!("{}embed_tokens.weight", cfg.tower_prefix);
         st.expect(&embed_name, &[v, h], &[crate::safetensors::Dtype::Bf16])?;
         let embed = rt.alloc_tensor_bf16_hot(&[v, h]).gpu("embed")?;
         let embed_digest = {
@@ -492,7 +498,7 @@ impl Model {
         let lm_head = if cfg.tie_word_embeddings {
             None
         } else {
-            let head_name = "lm_head.weight".to_string();
+            let head_name = qd_export::layout::LM_HEAD_TENSOR.to_string();
             st.expect(&head_name, &[v, h], &[crate::safetensors::Dtype::Bf16])?;
             let head = rt.alloc_tensor_bf16_hot(&[v, h]).gpu("lm_head")?;
             let head_digest = {
@@ -505,7 +511,7 @@ impl Model {
             Some(head)
         };
 
-        let norm_name = format!("{prefix}norm.weight");
+        let norm_name = format!("{}norm.weight", cfg.tower_prefix);
         let final_norm_host = {
             let info = st
                 .expect(
@@ -1236,11 +1242,6 @@ impl Model {
         let n_out = slot_rows.len() * answers.len();
         let logits = scratch_f32(rt, n_out, "logits")?;
         let logprobs = scratch_f32(rt, n_out, "logprobs")?;
-        let norm_offset = if self.cfg.zero_centered_norm {
-            1.0
-        } else {
-            0.0
-        };
         qwen35::score_answer_rows(
             rt,
             &out.resid.buffer,
@@ -1249,7 +1250,11 @@ impl Model {
             &slots,
             n_slots,
             &self.final_norm,
-            norm_offset,
+            if self.cfg.zero_centered_rmsnorm {
+                1.0
+            } else {
+                0.0
+            },
             self.cfg.rms_eps,
             LmHead {
                 weight: &head,
@@ -1336,7 +1341,8 @@ pub fn weights_files(
         let mut files: Vec<&str> = map
             .iter()
             .filter(|(k, _)| {
-                k.starts_with(text_prefix) || (include_lm_head && k.as_str() == "lm_head.weight")
+                k.starts_with(text_prefix)
+                    || (include_lm_head && k.as_str() == qd_export::layout::LM_HEAD_TENSOR)
             })
             .filter_map(|(_, f)| f.as_str())
             .collect();
@@ -1381,7 +1387,12 @@ pub fn weights_files(
 /// The single safetensors file holding the Qwen3.5 text tower. Kept for callers expecting one
 /// file; multi-shard checkpoints should use [`weights_files`].
 pub fn weights_file(snapshot: &Path) -> Result<std::path::PathBuf> {
-    let files = weights_files(snapshot, TEXT_PREFIX, false)?;
+    weights_file_for_prefix(snapshot, TEXT_PREFIX)
+}
+
+/// Like [`weights_file`], filtering `model.safetensors.index.json` by an explicit tower prefix.
+pub fn weights_file_for_prefix(snapshot: &Path, tower_prefix: &str) -> Result<std::path::PathBuf> {
+    let files = weights_files(snapshot, tower_prefix, false)?;
     match files.as_slice() {
         [one] => Ok(one.clone()),
         other => Err(MetalError::Weights(format!(

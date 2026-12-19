@@ -28,6 +28,8 @@
 //! `qd_metal::SafeTensors` is an adapter over `qd_export::SafeTensorsFile`, so besides refusing the
 //! same files the two must give the same words: the adapter's error is the owner's `detail`.
 
+#![cfg(target_os = "macos")]
+
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};

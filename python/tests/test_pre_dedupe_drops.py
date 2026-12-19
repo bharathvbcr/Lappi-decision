@@ -26,6 +26,7 @@ sys.path.insert(0, str(REPO / "python"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from data_fixtures import small_corpus  # noqa: E402
+from trainer_gates import clean_exclusions  # noqa: E402
 
 from qd_data.config import DataConfig  # noqa: E402
 from qd_data.dedupe import dedupe  # noqa: E402
@@ -255,11 +256,20 @@ def test_the_pipeline_and_the_trainers_rebuild_drop_the_same_rows_and_keep_the_v
         raise _ManifestsWritten
 
     monkeypatch.setattr(pipeline, "census", stop)
+    config = DataConfig.legacy_v5()
+    # Each arm is its own corpus (the drop list's sha256 is in it), so each names a clean scan's
+    # list for itself (PR #59: a training build without one is refused); neither removes a row.
+    scans = {
+        name: clean_exclusions(tmp_path / f"scan-{name}", config=config, rev=rev, max_pairs=3,
+                               decisions_pool=pool, pre_dedupe_drops=drops)
+        for name, drops in (("plain", None), ("dropped", listed))
+    }
     for name, drops in (("plain", None), ("dropped", listed)):
         with pytest.raises(_ManifestsWritten):
             pipeline.run(out=tmp_path / name, max_pairs=3, blank_line_runs=False, rev=rev,
                          v6_data_rules=False,
                          decisions_pool=pool, pre_dedupe_drops=drops,
+                         exclude_identity_keys=scans[name],
                          dedupe_report_out=tmp_path / f"{name}-dedupe.json")
     # The plain build's own dedupe report names the knock-out: the train twin kept, the val
     # row removed in its favour. With the list, no component holds the val row.
@@ -275,15 +285,16 @@ def test_the_pipeline_and_the_trainers_rebuild_drop_the_same_rows_and_keep_the_v
     with pytest.raises(SystemExit, match="written once"):
         pipeline.run(out=tmp_path / "again", max_pairs=3, blank_line_runs=False, rev=rev,
                      v6_data_rules=False,
-                     decisions_pool=pool, dedupe_report_out=tmp_path / "plain-dedupe.json")
+                     decisions_pool=pool, exclude_identity_keys=scans["plain"],
+                     dedupe_report_out=tmp_path / "plain-dedupe.json")
     val = "data/pool/val.json"
     assert built["v0"].row_id not in _manifest_ids(tmp_path / "plain" / val), (
         "the fixture did not reproduce the knock-out"
     )
     assert built["v0"].row_id in _manifest_ids(tmp_path / "dropped" / val)
-    config = DataConfig.legacy_v5()
     splits = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config,
-                           decisions_pool=pool, pre_dedupe_drops=listed)
+                           decisions_pool=pool, pre_dedupe_drops=listed,
+                           exclude_identity_keys=scans["dropped"])
     for name, rel in (("train", "data/pool/train.json"), ("val", val),
                       ("heldout", "data/heldout/heldout.json")):
         assert sorted(r.row_id for r in splits[name]) == _manifest_ids(tmp_path / "dropped" / rel)
@@ -433,9 +444,13 @@ def test_v6_dedupe_drops_the_same_plain_train_duplicates_in_the_pipeline_and_the
         "listed": {"a1", "b2", "t0"},
     }
     for name, (drops, listed) in arms.items():
+        # A clean scan's list for this arm's corpus (PR #59); it removes no row.
+        scan = clean_exclusions(tmp_path / f"scan-{name}", config=config, rev=rev, max_pairs=3,
+                                decisions_pool=pool, pre_dedupe_drops=drops)
         with pytest.raises(_ManifestsWritten):
             pipeline.run(out=tmp_path / name, max_pairs=3, blank_line_runs=False, rev=rev,
                          decisions_pool=pool, pre_dedupe_drops=drops,
+                         exclude_identity_keys=scan,
                          dedupe_report_out=tmp_path / f"{name}-dedupe.json")
         # The rule, stated independently, and what it says here.
         expected = _expected_dedupe_drops(built, listed)
@@ -473,7 +488,8 @@ def test_v6_dedupe_drops_the_same_plain_train_duplicates_in_the_pipeline_and_the
         assert gone == expected | listed, (name, "the manifests the pipeline wrote")
 
         splits = rft.ft_splits(commitpackft=None, max_pairs=3, rev=rev, config=config,
-                               decisions_pool=pool, pre_dedupe_drops=drops)
+                               decisions_pool=pool, pre_dedupe_drops=drops,
+                               exclude_identity_keys=scan)
         for split_name in manifests:
             assert sorted(r.row_id for r in splits[split_name]) == sorted(written[split_name]), (
                 name, split_name, "the trainer's rebuild is not the pipeline's split"

@@ -88,9 +88,26 @@ PINNED_SPLIT_KEY: Final[str] = "pinned_split"
 BENCHMARK_TARGET_SPLITS: Final[dict[str, tuple[str, ...]]] = {
     "cais/mmlu": ("dev", "test"),
     "clinc/clinc_oos": ("test",),
+    "openai/openai_humaneval": ("test",),
+    "google-research-datasets/mbpp": ("test",),
+    "bigcode/bigcodebench": ("test",),
+    "livecodebench/code_generation_lite": ("test",),
+    "meta-llama/CyberSecEval": ("test",),
+    "Virtue-AI-HUB/SecCodePLT": ("test",),
+    "uiuc-kang-lab/cve-bench": ("test",),
 }
 #: The target-set name prefix of each source in :data:`BENCHMARK_TARGET_SPLITS`.
-BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {"cais/mmlu": "mmlu", "clinc/clinc_oos": "clinc"}
+BENCHMARK_TARGET_PREFIX: Final[dict[str, str]] = {
+    "cais/mmlu": "mmlu",
+    "clinc/clinc_oos": "clinc",
+    "openai/openai_humaneval": "humaneval",
+    "google-research-datasets/mbpp": "mbpp",
+    "bigcode/bigcodebench": "bigcodebench",
+    "livecodebench/code_generation_lite": "livecodebench",
+    "meta-llama/CyberSecEval": "cyberseceval",
+    "Virtue-AI-HUB/SecCodePLT": "seccodeplt",
+    "uiuc-kang-lab/cve-bench": "cvebench",
+}
 
 #: The human's own repositories under ``/Users/bharath/Code`` (a remote naming github owner
 #: ``bharathvbcr``), the source of v5's own-prose noul rows. Rows from it are
@@ -1002,6 +1019,9 @@ DECISION_FAMILIES: Final[tuple[tuple[str, str, str], ...]] = (
      "Where does this job posting say the work is done?"),
     ("career.jd_seniority", "lappi/synth-career",
      "What level of seniority does this job posting ask for?"),
+    ("career.jd_domain_fit", "lappi/synth-career",
+     "How well does this job posting's work and domain match the target roles stated before the "
+     "title? Judge only on work and domain alignment, ignoring seniority or years of experience."),
     # Registration 2 (ruling 2026-12-04, D1 and D5; rows by `qd-prep synth --kind form`,
     # crates/qd-prep/src/synth_form.rs). Not bare-context: each row's own question is the item
     # (the form field's label, the posting requirement, the resume bullet) and leads its context,

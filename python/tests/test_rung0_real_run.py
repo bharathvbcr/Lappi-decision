@@ -21,9 +21,11 @@ import contextlib
 import functools
 import hashlib
 import json
+import os
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -34,6 +36,7 @@ sys.path.insert(0, str(REPO / "tools"))
 sys.path.insert(0, str(REPO / "python"))
 
 import rung0_real_run as tool  # noqa: E402
+from trainer_gates import write_passing_preflight  # noqa: E402
 
 from qd_train.tristate import NotRun, Ran  # noqa: E402
 
@@ -84,10 +87,17 @@ def _recipe_of_a_row() -> dict[str, object]:
     out = tmp / "scratch"
     out.mkdir()
     ledger = tmp / "l.jsonl"
+    # The shared preflight (PR #55) runs first and passes through its own door: stand-ins in
+    # the variables it reads, and a benchmark target set on the command line.
+    gate = write_passing_preflight(tmp / "preflight")
     # The gates decide whether rung 0 learned anything; on eight synthetic files it plainly
     # did not, and `main` says so with a non-zero exit after the row is already written.
-    with contextlib.suppress(SystemExit):
+    with (
+        mock.patch.dict(os.environ, {env: str(path) for env, path in gate.bins.items()}),
+        contextlib.suppress(SystemExit),
+    ):
         tool.main([
+            *gate.argv,
             "--out", str(out), "--rev", "HEAD", "--examples", str(examples),
             "--manifest-in", str(manifest), "--device", "cpu", "--seeds", "1",
             "--epochs", "1", "--width", "16", "--layers", "1", "--heads", "1",
@@ -294,7 +304,7 @@ def test_examples_without_a_manifest_is_refused(tmp_path) -> None:
         tool.main(["--out", str(tmp_path), "--rev", "HEAD", "--manifest-in", str(corpus)])
 
 
-def test_an_empty_pre_generated_corpus_is_refused(tmp_path) -> None:
+def test_an_empty_pre_generated_corpus_is_refused(tmp_path, passing_preflight) -> None:
     """Fail closed. An empty file would otherwise reach the split, produce two empty sides
     and stop with a message about the split rather than about the corpus."""
     corpus = tmp_path / "examples.jsonl"
@@ -307,6 +317,7 @@ def test_an_empty_pre_generated_corpus_is_refused(tmp_path) -> None:
     )
     with pytest.raises(SystemExit, match="nothing to train on"):
         tool.main([
+            *passing_preflight.argv,
             "--out", str(tmp_path), "--rev", "HEAD",
             "--examples", str(corpus), "--manifest-in", str(manifest),
         ])

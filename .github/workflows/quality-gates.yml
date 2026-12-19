@@ -18,22 +18,24 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Prepare sibling ojas checkout and ojas-cuda stub for Cargo workspace resolution
-        # Workspace crates depend on sibling checkouts (`../ojas/*` and `../ojas-cuda/ojas-cuda`).
-        # `qd-preflight` compiles `qd-export` and `qd-train`, which depend on `ojas-train`,
-        # `ojas-io`, and `ojas-core`, so we check out the pinned `ojas` revision from
-        # `upstream.lock.json`. `qd-cuda` is out of scope for Linux CPU CI, so a minimal stub
-        # manifest for `../ojas-cuda/ojas-cuda` lets Cargo parse the workspace before
-        # `Swatinem/rust-cache` runs `cargo metadata`.
+      - name: Checkout pinned sibling ojas monorepo and ojas-cuda stub
+        # Workspace crates (including portable qd-runtime via ojas-calibrate/ojas-core and
+        # monorepo extension paths under ../ojas/extensions/tessl) resolve path dependencies
+        # against a sibling ../ojas checkout. Fetch the exact commit pinned in upstream.lock.json
+        # before Swatinem/rust-cache@v2 runs `cargo metadata`. `qd-cuda` is out of scope for Linux
+        # CPU CI, so a minimal stub manifest for `../ojas-cuda/ojas-cuda` lets Cargo parse the
+        # workspace.
         run: |
+          set -euo pipefail
           parent="$(dirname "$GITHUB_WORKSPACE")"
+          ojas_dir="$parent/ojas"
           ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
           ojas_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["revision"])')"
-          rm -rf "$parent/ojas"
-          git init "$parent/ojas"
-          git -C "$parent/ojas" remote add origin "$ojas_url"
-          git -C "$parent/ojas" fetch --depth 1 origin "$ojas_rev"
-          git -C "$parent/ojas" checkout --detach FETCH_HEAD
+          rm -rf "$ojas_dir"
+          git init "$ojas_dir"
+          git -C "$ojas_dir" remote add origin "$ojas_url"
+          git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
+          git -C "$ojas_dir" checkout --detach FETCH_HEAD
           mkdir -p "$parent/ojas-cuda/ojas-cuda/src"
           cat > "$parent/ojas-cuda/ojas-cuda/Cargo.toml" <<'EOF'
           [package]

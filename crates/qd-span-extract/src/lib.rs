@@ -24,6 +24,7 @@ pub mod heads;
 pub mod plan;
 pub mod posting;
 pub mod posting_arm;
+pub mod precision;
 pub mod ready;
 
 #[cfg(target_os = "macos")]
@@ -96,11 +97,13 @@ mod arch_guard_tests {
             err.contains("Qwen3.5") && err.contains("qwen3"),
             "unexpected refusal: {err}"
         );
-        let layout_err = qd_export::layout::Layout::from_config_json(&qwen3).unwrap_err();
-        assert!(
-            layout_err.detail.contains("Qwen3.5"),
-            "unexpected layout refusal: {layout_err:?}"
-        );
+        // Since #65 qd-export's Layout reads Qwen 3 dense (export layout for the dense family);
+        // the span-extract guard above is what keeps a dense checkpoint out of the Qwen3.5-only
+        // Metal span tower, so this crate still refuses it.
+        let layout = qd_export::layout::Layout::from_config_json(&qwen3)
+            .expect("qd-export reads a Qwen 3 dense config");
+        assert_eq!(layout.model_type, "qwen3");
+        assert!(!layout.has_gdn(), "a dense Qwen 3 layout has no GDN layer");
         let _ = std::fs::remove_dir_all(p.parent().unwrap());
 
         let moe = serde_json::json!({

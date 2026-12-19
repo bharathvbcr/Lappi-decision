@@ -69,7 +69,7 @@ pub struct HostLayer {
 /// Reads tensors and records each one's digest.
 struct Reader<'a> {
     st: &'a SafeTensors,
-    prefix: &'static str,
+    prefix: &'a str,
     digests: Vec<TensorDigest>,
 }
 
@@ -134,7 +134,7 @@ pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Resul
     let (h, inter) = (cfg.hidden, cfg.intermediate);
     let mut r = Reader {
         st,
-        prefix: cfg.text_prefix(),
+        prefix: &cfg.tower_prefix,
         digests: Vec::new(),
     };
     let p = format!("layers.{index}.");
@@ -142,17 +142,12 @@ pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Resul
         .layer_kinds
         .get(index)
         .ok_or_else(|| MetalError::Weights(format!("layer {index} is past the config's layers")))?;
-    let in_norm_raw = r.f32(&format!("{p}input_layernorm.weight"), &[h])?;
-    let post_norm_raw = r.f32(&format!("{p}post_attention_layernorm.weight"), &[h])?;
-    let in_norm = if cfg.zero_centered_norm {
-        offset_norm(&in_norm_raw)
+    let raw_in = r.f32(&format!("{p}input_layernorm.weight"), &[h])?;
+    let raw_post = r.f32(&format!("{p}post_attention_layernorm.weight"), &[h])?;
+    let (in_norm, post_norm) = if cfg.zero_centered_rmsnorm {
+        (offset_norm(&raw_in), offset_norm(&raw_post))
     } else {
-        in_norm_raw
-    };
-    let post_norm = if cfg.zero_centered_norm {
-        offset_norm(&post_norm_raw)
-    } else {
-        post_norm_raw
+        (raw_in, raw_post)
     };
     let mixer = match kind {
         LayerKind::Gdn => {
@@ -178,26 +173,24 @@ pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Resul
         LayerKind::Attention => {
             let m = format!("{p}self_attn.");
             let attn_out = (cfg.q_heads * cfg.head_dim) as usize;
-            let kv_dim = (cfg.kv_heads * cfg.head_dim) as usize;
-            let hd = cfg.head_dim as usize;
-            let (w_in, o) = if cfg.attn_output_gate {
+            let kd = (cfg.kv_heads * cfg.head_dim) as usize;
+            let vd = kd;
+            let w_in = if cfg.attn_output_gate {
                 let l = cfg.attn_layout()?;
-                let [qg, kd, vd] = l.part_widths();
+                let [qg, kd_l, vd_l] = l.part_widths();
                 let q = r.bf16(&format!("{m}q_proj.weight"), &[qg, h])?;
-                let k = r.bf16(&format!("{m}k_proj.weight"), &[kd, h])?;
-                let v = r.bf16(&format!("{m}v_proj.weight"), &[vd, h])?;
-                let o = r.bf16(&format!("{m}o_proj.weight"), &[h, attn_out])?;
-                (pack_attn_in(&l, h, &q, &k, &v)?, o)
+                let k = r.bf16(&format!("{m}k_proj.weight"), &[kd_l, h])?;
+                let v = r.bf16(&format!("{m}v_proj.weight"), &[vd_l, h])?;
+                pack_attn_in(&l, h, &q, &k, &v)?
             } else {
                 let q = r.bf16(&format!("{m}q_proj.weight"), &[attn_out, h])?;
-                let k = r.bf16(&format!("{m}k_proj.weight"), &[kv_dim, h])?;
-                let v = r.bf16(&format!("{m}v_proj.weight"), &[kv_dim, h])?;
-                let o = r.bf16(&format!("{m}o_proj.weight"), &[h, attn_out])?;
-                let packed =
-                    pack_linear_weights_bf16(&[&q, &k, &v], &[attn_out, kv_dim, kv_dim], h)
-                        .map_err(MetalError::Weights)?;
-                (packed, o)
+                let k = r.bf16(&format!("{m}k_proj.weight"), &[kd, h])?;
+                let v = r.bf16(&format!("{m}v_proj.weight"), &[vd, h])?;
+                pack_linear_weights_bf16(&[&q, &k, &v], &[attn_out, kd, vd], h)
+                    .map_err(MetalError::Weights)?
             };
+            let o = r.bf16(&format!("{m}o_proj.weight"), &[h, attn_out])?;
+            let hd = cfg.head_dim as usize;
             HostMixer::Attn {
                 w_in,
                 w_out: transpose_linear(&o, h, attn_out)?,
@@ -224,13 +217,13 @@ pub fn prepare_layer(st: &SafeTensors, cfg: &ModelConfig, index: usize) -> Resul
 /// Every text tensor the forward pass reads, so a checkpoint with extra or missing text tensors
 /// is refused rather than half-loaded. Returns the expected names.
 pub fn expected_text_tensors(cfg: &ModelConfig) -> Vec<String> {
-    let prefix = cfg.text_prefix();
+    let prefix = &cfg.tower_prefix;
     let mut names = vec![
         format!("{prefix}embed_tokens.weight"),
         format!("{prefix}norm.weight"),
     ];
     if !cfg.tie_word_embeddings {
-        names.push("lm_head.weight".to_string());
+        names.push(qd_export::layout::LM_HEAD_TENSOR.to_string());
     }
     for (i, kind) in cfg.layer_kinds.iter().enumerate() {
         let p = format!("{prefix}layers.{i}.");
@@ -272,11 +265,14 @@ pub fn expected_text_tensors(cfg: &ModelConfig) -> Vec<String> {
 
 /// The checkpoint's text tensors must be exactly [`expected_text_tensors`].
 pub fn check_text_tensor_set(st: &SafeTensors, cfg: &ModelConfig) -> Result<()> {
-    let prefix = cfg.text_prefix();
     let want = expected_text_tensors(cfg);
+    let prefix = &cfg.tower_prefix;
     let have: Vec<String> = st
         .names()
-        .filter(|n| n.starts_with(prefix) || (!cfg.tie_word_embeddings && *n == "lm_head.weight"))
+        .filter(|n| {
+            n.starts_with(prefix.as_str())
+                || (!cfg.tie_word_embeddings && *n == qd_export::layout::LM_HEAD_TENSOR)
+        })
         .map(str::to_string)
         .collect();
     let missing: Vec<&String> = want.iter().filter(|n| !have.contains(n)).collect();

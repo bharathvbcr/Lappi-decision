@@ -613,6 +613,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojas-calibrate"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-io",
+]
+
+[[package]]
 name = "ojas-core"
 version = "0.1.0"
 
@@ -715,6 +723,8 @@ version = "0.1.0"
 name = "ojas-train"
 version = "0.1.0"
 dependencies = [
+ "ojas-autograd",
+ "ojas-calibrate",
  "ojas-core",
  "ojas-data",
  "ojas-device",
@@ -825,6 +835,8 @@ name = "qd-heads"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "ojas-calibrate",
+ "ojas-core",
  "qd-export",
  "qd-metal",
  "qd-preflight",
@@ -889,6 +901,7 @@ dependencies = [
  "libloading 0.8.9",
  "qd-export",
  "qd-prep",
+ "qd-runtime",
  "qd-train",
  "serde",
  "serde_json",
@@ -912,6 +925,8 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "clap",
+ "ojas-calibrate",
+ "ojas-core",
  "qd-lang",
  "serde",
  "serde_json",
@@ -941,6 +956,8 @@ dependencies = [
 name = "qd-train"
 version = "0.1.0"
 dependencies = [
+ "ojas-calibrate",
+ "ojas-core",
  "ojas-io",
  "ojas-train",
  "qd-export",

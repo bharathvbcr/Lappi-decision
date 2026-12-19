@@ -12,6 +12,8 @@
 //! two agree to bf16 noise (`SCORE_REL` of the largest logit), while D17 = 0 against today's
 //! readout on the same GPU is compared bit for bit.
 
+#![cfg(target_os = "macos")]
+
 mod common;
 
 use common::{

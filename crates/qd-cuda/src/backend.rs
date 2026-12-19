@@ -560,6 +560,7 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         Ok(Logits {
             kind: QueryKind::Letters,
             values,
+            final_hidden_row: None,
         })
     }
 
