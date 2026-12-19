@@ -14,7 +14,7 @@
 //! | [`render`] | `docs/hardening.md` §3 — the context is adversarial by construction |
 //! | [`window`] | a registration's context window: the one cut, from the end of the context |
 //! | [`backend`] | the four operations a model backend must provide |
-//! | [`reference`] | a deterministic reference backend that is **not** a model and says so |
+//! | [`mod@reference`] | a deterministic reference backend that is **not** a model and says so |
 //! | [`ensemble`] | N towers behind one backend: per-row letter log-probabilities averaged |
 //! | [`calibration`] | split-conformal sets on calibrated scores — margin, never entropy |
 //! | [`calibration_fit`] | fitting that table from verdicts: temperature, `noul_margin`, `1 - q̂` |
@@ -93,7 +93,7 @@ const ISSPACE_BEYOND_WHITE_SPACE: &[char] = &['\u{1c}', '\u{1d}', '\u{1e}', '\u{
 /// # Why this is not `char::is_whitespace`
 ///
 /// Every caller-supplied string on this wire is asked "is it blank" somewhere: the task
-/// ([`wire::validate`]), an option and its reserved-label comparison ([`wire::parse_slot`]), a slot
+/// ([`wire::validate`]), an option and its reserved-label comparison (`wire::parse_slot`), a slot
 /// name ([`schema::slot_name_fault`]) and the context ([`context::Context::non_whitespace_len`]).
 /// The Python lane asks all four with `str.strip()`, and `str.strip()` strips exactly what
 /// `str.isspace()` accepts. Rust's `char::is_whitespace()` is the Unicode `White_Space` property:

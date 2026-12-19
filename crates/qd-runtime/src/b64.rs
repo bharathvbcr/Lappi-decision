@@ -21,7 +21,7 @@
 //!
 //! **Those are config defaults, not guarantees of the format**, and a config default is precisely
 //! what a version bump is free to re-tune. So the strictness stays a property this crate *asserts*
-//! rather than inherits: [`tests::the_engine_config_this_module_depends_on`] pins both behaviours
+//! rather than inherits: `tests::the_engine_config_this_module_depends_on` pins both behaviours
 //! directly, and a bump that loosened either fails a test instead of silently widening what the
 //! runtime accepts.
 //!
