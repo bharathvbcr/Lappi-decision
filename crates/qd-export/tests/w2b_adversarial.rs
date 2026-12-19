@@ -238,13 +238,23 @@ fn rewrite_hashes(rel: &Path, new_sha: &str) {
     write_json(&p, &doc);
 }
 
+/// A hash-chained ft ledger, as `python/qd_train/ledger.py` writes it: line 1 carries
+/// `"prev_row_hash": null` and every later line the sha256 of the previous raw line. A chainless
+/// ledger is refused before any row is read, so a fixture without the chain would make every
+/// test here pass on that refusal instead of the condition it names.
 fn ft_ledger(dir: &Path, rows: &[Value]) -> PathBuf {
     let path = dir.join("ft-ledger.jsonl");
-    std::fs::write(
-        &path,
-        rows.iter().map(|r| format!("{r}\n")).collect::<String>(),
-    )
-    .unwrap();
+    let mut text = String::new();
+    let mut prev: Option<String> = None;
+    for row in rows {
+        let mut row = row.clone();
+        row["prev_row_hash"] = prev.as_ref().map_or(Value::Null, |h| json!(h));
+        let line = row.to_string();
+        prev = Some(sha(line.as_bytes()));
+        text.push_str(&line);
+        text.push('\n');
+    }
+    std::fs::write(&path, text).unwrap();
     path
 }
 
