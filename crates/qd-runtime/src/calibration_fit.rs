@@ -371,11 +371,7 @@ pub fn score_rows(rows: &LetterRows, entry: &CalibrationEntry) -> Result<Vec<Row
 /// The entry that reads rows at `temperature` and nothing else: a set holding only the top row,
 /// no margin abstention. What the fit scores through before the other two parameters exist.
 pub fn temperature_only(temperature: f64) -> CalibrationEntry {
-    CalibrationEntry {
-        temperature,
-        conformal_quantile: 1.0,
-        noul_margin: 0.0,
-    }
+    CalibrationEntry::new(temperature, 1.0, 0.0)
 }
 
 /// `fit_noul_margin`: the smallest observed margin whose retained set (`margin >= thr`) reaches
@@ -600,11 +596,11 @@ impl EntryFit {
     /// The runtime's entry. Ranges are checked where the fit is produced rather than where the
     /// table is loaded (`CalibrationEntryFit.__post_init__` / `CalibrationEntry::validate`).
     pub fn entry(&self) -> CalibrationEntry {
-        CalibrationEntry {
-            temperature: self.temperature.temperature,
-            conformal_quantile: self.conformal_quantile,
-            noul_margin: self.noul_margin,
-        }
+        CalibrationEntry::new(
+            self.temperature.temperature,
+            self.conformal_quantile,
+            self.noul_margin,
+        )
     }
 }
 
@@ -689,6 +685,132 @@ fn entry_fit(
         conformal_quantile,
         noul_margin,
     })
+}
+
+/// Fit per-class `p_cal` operating points for each non-`noul` row in `rows` at `target_precision`,
+/// mirroring `qd-train::posting_head::metrics::class_threshold` (maximize recall subject to
+/// precision >= target, breaking ties by higher threshold).
+///
+/// Classes with fewer than `min_positives` gold positives or where `target_precision` is
+/// unattainable are omitted from the returned map. Keys are row indices as strings (`"0"`, `"1"`,
+/// ...), which [`CalibrationEntry::class_threshold`] matches as fallback when option names are
+/// not attached.
+pub fn fit_class_thresholds(
+    rows: &LetterRows,
+    temperature: f64,
+    target_precision: f64,
+    min_positives: usize,
+) -> Result<std::collections::BTreeMap<String, f64>> {
+    ensure!(
+        temperature.is_finite() && temperature > 0.0,
+        "temperature must be finite and > 0, got {temperature}"
+    );
+    ensure!(
+        target_precision.is_finite() && target_precision > 0.0 && target_precision <= 1.0,
+        "target_precision must be in (0, 1], got {target_precision}"
+    );
+    let scored = score_rows(rows, &temperature_only(temperature))?;
+    let n_options = rows.width().saturating_sub(RESERVED_NOUL_ROWS);
+    let mut out = std::collections::BTreeMap::new();
+    for option in 0..n_options {
+        let positives = (0..rows.len()).filter(|&i| rows.gold(i) == option).count();
+        if positives < min_positives {
+            continue;
+        }
+        let mut cands: Vec<f64> = scored
+            .iter()
+            .filter(|s| s.top == option)
+            .map(|s| s.confidence)
+            .collect();
+        cands.sort_by(f64::total_cmp);
+        cands.dedup();
+        let mut best: Option<(f64, f64)> = None; // (recall, threshold)
+        for &t in &cands {
+            let mut answered = 0usize;
+            let mut correct = 0usize;
+            for (i, s) in scored.iter().enumerate() {
+                if s.top == option && s.confidence >= t {
+                    answered += 1;
+                    correct += usize::from(rows.gold(i) == option);
+                }
+            }
+            if answered == 0 {
+                continue;
+            }
+            let precision = correct as f64 / answered as f64;
+            if precision >= target_precision {
+                let recall = correct as f64 / positives as f64;
+                best = match best {
+                    Some((br, bt)) if br > recall || (br == recall && bt >= t) => Some((br, bt)),
+                    _ => Some((recall, t)),
+                };
+            }
+        }
+        if let Some((_, t)) = best {
+            out.insert(option.to_string(), t);
+        }
+    }
+    Ok(out)
+}
+
+/// Fit dual calibrated-probability thresholds `(t_low, t_high)` on `rows` at `temperature`:
+///
+/// - `t_high`: lowest candidate top-1 `p_cal` whose retained predictions (`p_cal >= t_high`)
+///   achieve precision `>= t_high_target_precision` (defaults to `1.0` if unattainable).
+/// - `t_low`: lowest candidate top-1 `p_cal` whose retained predictions (`p_cal >= t_low`)
+///   achieve precision `>= t_low_target_precision` (clamped to `<= t_high`).
+pub fn fit_dual_thresholds(
+    rows: &LetterRows,
+    temperature: f64,
+    t_low_target_precision: f64,
+    t_high_target_precision: f64,
+) -> Result<(f64, f64)> {
+    ensure!(
+        temperature.is_finite() && temperature > 0.0,
+        "temperature must be finite and > 0, got {temperature}"
+    );
+    ensure!(
+        t_low_target_precision.is_finite()
+            && t_low_target_precision > 0.0
+            && t_low_target_precision <= 1.0,
+        "t_low_target_precision must be in (0, 1], got {t_low_target_precision}"
+    );
+    ensure!(
+        t_high_target_precision.is_finite()
+            && t_high_target_precision > 0.0
+            && t_high_target_precision <= 1.0,
+        "t_high_target_precision must be in (0, 1], got {t_high_target_precision}"
+    );
+    if t_low_target_precision > t_high_target_precision {
+        return Err(format!(
+            "t_low_target_precision ({t_low_target_precision}) must be <= t_high_target_precision ({t_high_target_precision})"
+        ));
+    }
+    let scored = score_rows(rows, &temperature_only(temperature))?;
+    let mut cands: Vec<f64> = scored.iter().map(|s| s.confidence).collect();
+    cands.sort_by(f64::total_cmp);
+    cands.dedup();
+
+    let find_cutoff = |target: f64| -> f64 {
+        for &t in &cands {
+            let mut answered = 0usize;
+            let mut correct = 0usize;
+            for s in &scored {
+                if s.confidence >= t {
+                    answered += 1;
+                    correct += usize::from(s.correct);
+                }
+            }
+            if answered > 0 && (correct as f64 / answered as f64) >= target {
+                return t;
+            }
+        }
+        1.0
+    };
+
+    let t_high = find_cutoff(t_high_target_precision);
+    let t_low = find_cutoff(t_low_target_precision).min(t_high);
+    Ok((t_low, t_high))
 }
 
 /// The span rows of the table's one span entry: per row, the start and end pointers' scores over
@@ -1440,7 +1562,7 @@ mod tests {
         let scored: Vec<_> = score_span_rows(&rows, &entry)
             .unwrap()
             .into_iter()
-            .map(|s| Some((s, entry)))
+            .map(|s| Some((s, entry.clone())))
             .collect();
         let summary = summarise_spans(&scored, "in_sample").unwrap();
         assert_eq!(summary["ece_after"]["state"], "ran");

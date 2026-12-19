@@ -232,46 +232,14 @@ mod tests {
 
     fn table() -> CalibrationTable {
         CalibrationTable::new("job-slots")
-            .with_slot(
-                "role_fit",
-                CalibrationEntry {
-                    temperature: 1.5,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            )
-            .with_slot(
-                "sponsorship",
-                CalibrationEntry {
-                    temperature: 1.1,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            )
-            .with_slot(
-                "work_mode",
-                CalibrationEntry {
-                    temperature: 1.2,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            )
-            .with_slot(
-                "seniority",
-                CalibrationEntry {
-                    temperature: 0.7,
-                    conformal_quantile: 0.4,
-                    noul_margin: 0.3,
-                },
-            )
+            .with_slot("role_fit", CalibrationEntry::new(1.5, 0.2, 0.1))
+            .with_slot("sponsorship", CalibrationEntry::new(1.1, 0.2, 0.1))
+            .with_slot("work_mode", CalibrationEntry::new(1.2, 0.2, 0.1))
+            .with_slot("seniority", CalibrationEntry::new(0.7, 0.4, 0.3))
             .with_letters(
                 crate::schema::SlotKind::Choice,
                 6,
-                CalibrationEntry {
-                    temperature: 9.0,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
+                CalibrationEntry::new(9.0, 0.2, 0.1),
             )
     }
 
@@ -363,11 +331,7 @@ mod tests {
         ];
         let tbl = table().with_slot(
             "domain_fit",
-            CalibrationEntry {
-                temperature: 1.3,
-                conformal_quantile: 0.25,
-                noul_margin: 0.12,
-            },
+            CalibrationEntry::new(1.3, 0.25, 0.12),
         );
         let scores = score_posting(&heads, &[1.0, 1.0], &tbl, Some("p-v2")).unwrap();
         assert_eq!(scores.len(), 5);
