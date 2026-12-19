@@ -647,10 +647,8 @@ mod tests {
         assert!(err.contains("target set t is empty"), "{err}");
     }
 
-    /// A target set no candidate can match: every row is shorter than n words, so it has no
-    /// n-gram to contain. Before the planted-copy control this scan returned `excluded_total 0`,
-    /// which reads the same as a disjoint pool
-    /// (GAP-SYNTH-POOLS-ZERO-EXCLUSION-NOT-POSITIVE-CONTROLLED-2026-10-06).
+    /// A target set no candidate can match: every row has 0 words (punctuation only), so neither
+    /// n-grams nor exact_short can match it.
     #[test]
     fn a_target_set_no_candidate_can_match_is_refused_not_reported_clean() {
         let rows = vec![cand(
@@ -713,6 +711,40 @@ mod tests {
             json!({"state": "passed", "planted": 2, "checkable": 2, "ngram_indexed": 1,
                    "too_short": 1, "excluded": 2})
         );
+    }
+
+    #[test]
+    fn pool_scan_excludes_candidate_embedding_a_short_target() {
+        let rows = vec![
+            cand(
+                "clean",
+                "an entirely unrelated sentence about compilers and parsers and grammars here",
+                Gold::Option(0),
+                "train",
+            ),
+            cand(
+                "leaked",
+                "intro line\nSet a timer for TEN minutes!\noutro line",
+                Gold::Option(1),
+                "train",
+            ),
+        ];
+        let targets: Vec<TargetSet> = vec![(
+            "t".to_owned(),
+            vec![
+                (
+                    "t1".to_owned(),
+                    "the quick brown fox jumps over the lazy dog near the river bank today"
+                        .to_owned(),
+                ),
+                ("t2".to_owned(), "Set a Timer for ten minutes".to_owned()),
+            ],
+        )];
+        let s = decontaminate(8, 0.5, &json!({}), "rows", &rows, &targets, 1).unwrap();
+        assert_eq!(s.clean.len(), 1);
+        assert_eq!(s.clean[0].id, "clean");
+        assert_eq!(s.report["excluded_total"], 1);
+        assert_eq!(s.report["excluded_by_target"]["t"], 1);
     }
 
     #[test]

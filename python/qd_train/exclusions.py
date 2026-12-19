@@ -64,6 +64,8 @@ from .containment_strip import STRIP_RULE, STRIP_VERSION
 from .replay import DEFAULT_N, DEFAULT_THRESHOLD
 
 __all__ = [
+    "AST_GRAMMAR_VERSIONS",
+    "AST_NORMALIZATION_MODE",
     "ATTESTATION_NAME",
     "ATTESTATION_VERSION",
     "EXACT_SHORT_RULE_NAME",
@@ -71,6 +73,7 @@ __all__ = [
     "NON_TRAINING_PURPOSES",
     "NORMALIZATION_VERSION",
     "PRE_DEDUPE_DROPS_KEY",
+    "REQUIRED_ENFORCED_BENCHMARKS",
     "SAME_FAMILY_SCOPE_KEY",
     "ExclusionRefusal",
     "Exclusions",
@@ -94,6 +97,25 @@ ATTESTATION_VERSION: Final[int] = 3
 #: see a target under 8 words or does not apply exact-short-v2 (owner ruling 2026-10-19,
 #: Fable Q22 (b)) and is refused.
 EXACT_SHORT_RULE_NAME: Final[str] = "exact-short-v2"
+#: Pinned tree-sitter and grammar versions matching workspace ``Cargo.toml``.
+AST_GRAMMAR_VERSIONS: Final[dict[str, str]] = {
+    "tree-sitter": "0.25",
+    "rust": "0.23",
+    "go": "0.23",
+    "python": "0.23",
+    "typescript": "0.23",
+    "swift": "0.7",
+}
+#: Pipeline normalization mode recorded in ``attestation.json`` and required by ``read_exclusions``.
+AST_NORMALIZATION_MODE: Final[str] = "ast_with_lexical_fallback_v1"
+#: Benchmark target set names required in ``ast_normalization.enforced_benchmarks``.
+REQUIRED_ENFORCED_BENCHMARKS: Final[tuple[str, ...]] = tuple(
+    sorted(
+        f"{BENCHMARK_TARGET_PREFIX[dataset]}-{split}"
+        for dataset, splits in BENCHMARK_TARGET_SPLITS.items()
+        for split in splits
+    )
+)
 #: The lexical code normalization version (``qd_prep::code_norm::LEXICAL_NORM_VERSION``) that
 #: ``attestation.json`` must record under ``normalization.version``.
 NORMALIZATION_VERSION: Final[str] = "lex-norm-v1"
@@ -279,6 +301,38 @@ def read_exclusions(
             f"(exact_short.rule {exact_rule!r}). A list from a scan blind to targets under n "
             "words leaves a train row equal to a short test utterance in train "
             "(AUDIT/harden-2026-10-17/human-ruling-2026-10-19.md; Fable Q22 (b))"
+        )
+    ast_norm = att.get("ast_normalization")
+    if ast_norm is None and isinstance(export, dict):
+        ast_norm = export.get("ast_normalization")
+    if not isinstance(ast_norm, dict):
+        raise ExclusionRefusal(
+            f"{att_path}: missing ast_normalization metadata; attestation must record "
+            "grammar_versions, mode, and enforced_benchmarks"
+        )
+    if ast_norm.get("mode") != AST_NORMALIZATION_MODE:
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.mode is {ast_norm.get('mode')!r}, expected "
+            f"{AST_NORMALIZATION_MODE!r}"
+        )
+    if ast_norm.get("grammar_versions") != AST_GRAMMAR_VERSIONS:
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.grammar_versions is "
+            f"{ast_norm.get('grammar_versions')!r}, expected {AST_GRAMMAR_VERSIONS!r}"
+        )
+    enforced_benchmarks = ast_norm.get("enforced_benchmarks")
+    if not isinstance(enforced_benchmarks, list) or not all(
+        isinstance(b, str) and b for b in enforced_benchmarks
+    ):
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.enforced_benchmarks must be a non-empty list of "
+            "benchmark target names"
+        )
+    missing_benchmarks = sorted(set(REQUIRED_ENFORCED_BENCHMARKS) - set(enforced_benchmarks))
+    if missing_benchmarks:
+        raise ExclusionRefusal(
+            f"{att_path}: ast_normalization.enforced_benchmarks is missing required benchmark "
+            f"suite(s): {missing_benchmarks}"
         )
     norm = att.get("normalization")
     norm_version = norm.get("version") if isinstance(norm, dict) else None

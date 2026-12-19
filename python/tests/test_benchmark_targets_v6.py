@@ -315,7 +315,6 @@ def test_benchmark_targets_come_from_the_fetch_record_and_are_sha_checked(
                                for r in mrows])
     for s, crows in files["clinc/clinc_oos"].items():
         write("clinc/clinc_oos", s, crows)  # type: ignore[arg-type]
-
     code_sec_fixtures: dict[str, list[dict[str, object]]] = {
         "openai/openai_humaneval": [
             {
