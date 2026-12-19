@@ -14,7 +14,7 @@
 //! intermediate copy.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use qd_export::safetensors::SafeTensorsFile;
 
@@ -177,6 +177,225 @@ impl SafeTensors {
         let mut bytes = vec![0u8; info.nbytes()];
         self.read_into(name, &mut bytes)?;
         Ok(widen(info.dtype, &bytes))
+    }
+}
+
+/// Common read-only interface for single-file [`SafeTensors`] and multi-shard [`SafeTensorsSet`].
+pub trait TensorArchive: Sync {
+    fn tensor_names(&self) -> Vec<&str>;
+    fn info(&self, name: &str) -> Result<&TensorInfo>;
+    fn expect(&self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<&TensorInfo>;
+    fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()>;
+}
+
+impl TensorArchive for SafeTensors {
+    fn tensor_names(&self) -> Vec<&str> {
+        self.names().collect()
+    }
+
+    fn info(&self, name: &str) -> Result<&TensorInfo> {
+        SafeTensors::info(self, name)
+    }
+
+    fn expect(&self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<&TensorInfo> {
+        SafeTensors::expect(self, name, shape, dtypes)
+    }
+
+    fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()> {
+        SafeTensors::read_into(self, name, dst)
+    }
+}
+
+/// A single-file or multi-shard safetensors checkpoint opened fail-closed.
+pub struct SafeTensorsSet {
+    root: PathBuf,
+    shards: Vec<SafeTensors>,
+    /// Tensor name → index into `shards`.
+    index: BTreeMap<String, usize>,
+}
+
+fn validate_shard_rel_path(index_path: &Path, raw: &str) -> Result<PathBuf> {
+    if raw.is_empty() {
+        return Err(bad(index_path, "weight_map contains an empty shard path"));
+    }
+    let rel = Path::new(raw);
+    for comp in rel.components() {
+        match comp {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(bad(
+                    index_path,
+                    format!("weight_map shard path {raw:?} escapes snapshot directory"),
+                ));
+            }
+        }
+    }
+    Ok(rel.to_path_buf())
+}
+
+impl SafeTensorsSet {
+    /// Wrap a single safetensors file.
+    pub fn open_single(path: &Path) -> Result<Self> {
+        let st = SafeTensors::open(path)?;
+        let index: BTreeMap<String, usize> = st.names().map(|n| (n.to_string(), 0)).collect();
+        Ok(Self {
+            root: path.to_path_buf(),
+            shards: vec![st],
+            index,
+        })
+    }
+
+    /// Open a snapshot directory containing either `model.safetensors.index.json` + shards
+    /// or a single `model.safetensors`.
+    ///
+    /// Only shards referenced by tensors matching `include_tensor` are opened; every tensor
+    /// listed in `weight_map` for those shards must actually exist in its claimed shard, and
+    /// duplicate tensor names across opened shards are refused fail-closed.
+    pub fn open_snapshot(snapshot: &Path, include_tensor: impl Fn(&str) -> bool) -> Result<Self> {
+        let index_path = snapshot.join("model.safetensors.index.json");
+        if index_path.is_file() {
+            let text = std::fs::read_to_string(&index_path)
+                .map_err(|e| MetalError::Weights(format!("{}: {e}", index_path.display())))?;
+            let v: serde_json::Value = serde_json::from_str(&text)
+                .map_err(|e| MetalError::Weights(format!("{}: {e}", index_path.display())))?;
+            let map = v
+                .get("weight_map")
+                .and_then(serde_json::Value::as_object)
+                .ok_or_else(|| {
+                    MetalError::Weights(format!("{}: no weight_map", index_path.display()))
+                })?;
+
+            let mut shard_names: Vec<String> = Vec::new();
+            let mut claimed: Vec<(String, String)> = Vec::new();
+            for (tensor_name, file_val) in map {
+                let file_str = file_val.as_str().ok_or_else(|| {
+                    bad(
+                        &index_path,
+                        format!("weight_map[{tensor_name:?}] is not a string"),
+                    )
+                })?;
+                if !include_tensor(tensor_name) {
+                    continue;
+                }
+                let _ = validate_shard_rel_path(&index_path, file_str)?;
+                shard_names.push(file_str.to_string());
+                claimed.push((tensor_name.clone(), file_str.to_string()));
+            }
+            shard_names.sort_unstable();
+            shard_names.dedup();
+            if shard_names.is_empty() {
+                return Err(bad(
+                    &index_path,
+                    "weight_map lists no tensors for the text tower",
+                ));
+            }
+
+            let mut shards = Vec::with_capacity(shard_names.len());
+            let mut shard_id_by_name: BTreeMap<String, usize> = BTreeMap::new();
+            let mut index: BTreeMap<String, usize> = BTreeMap::new();
+            for (idx, rel) in shard_names.iter().enumerate() {
+                let shard_path = snapshot.join(rel);
+                let st = SafeTensors::open(&shard_path)?;
+                for name in st.names() {
+                    if let Some(prev) = index.insert(name.to_string(), idx) {
+                        return Err(bad(
+                            &index_path,
+                            format!(
+                                "duplicate tensor {name:?} in shards {:?} and {rel:?}",
+                                shard_names[prev]
+                            ),
+                        ));
+                    }
+                }
+                shard_id_by_name.insert(rel.clone(), idx);
+                shards.push(st);
+            }
+
+            for (tensor_name, rel) in &claimed {
+                let expected_shard = shard_id_by_name[rel];
+                match index.get(tensor_name) {
+                    Some(&actual) if actual == expected_shard => {}
+                    Some(&actual) => {
+                        return Err(bad(
+                            &index_path,
+                            format!(
+                                "weight_map maps {tensor_name:?} to {rel:?}, but it was found in {:?}",
+                                shard_names[actual]
+                            ),
+                        ));
+                    }
+                    None => {
+                        return Err(bad(
+                            &index_path,
+                            format!(
+                                "weight_map maps {tensor_name:?} to {rel:?}, but the shard does not contain it"
+                            ),
+                        ));
+                    }
+                }
+            }
+
+            return Ok(Self {
+                root: index_path,
+                shards,
+                index,
+            });
+        }
+
+        let single = snapshot.join("model.safetensors");
+        if single.is_file() {
+            return Self::open_single(&single);
+        }
+        Err(MetalError::Weights(format!(
+            "{}: no safetensors index or model.safetensors",
+            snapshot.display()
+        )))
+    }
+
+    pub fn shard_count(&self) -> usize {
+        self.shards.len()
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.index.keys().map(String::as_str)
+    }
+
+    fn shard_for(&self, name: &str) -> Result<&SafeTensors> {
+        let &idx = self
+            .index
+            .get(name)
+            .ok_or_else(|| bad(&self.root, format!("no tensor named {name}")))?;
+        Ok(&self.shards[idx])
+    }
+
+    pub fn info(&self, name: &str) -> Result<&TensorInfo> {
+        self.shard_for(name)?.info(name)
+    }
+
+    pub fn expect(&self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<&TensorInfo> {
+        self.shard_for(name)?.expect(name, shape, dtypes)
+    }
+
+    pub fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()> {
+        self.shard_for(name)?.read_into(name, dst)
+    }
+}
+
+impl TensorArchive for SafeTensorsSet {
+    fn tensor_names(&self) -> Vec<&str> {
+        self.names().collect()
+    }
+
+    fn info(&self, name: &str) -> Result<&TensorInfo> {
+        SafeTensorsSet::info(self, name)
+    }
+
+    fn expect(&self, name: &str, shape: &[usize], dtypes: &[Dtype]) -> Result<&TensorInfo> {
+        SafeTensorsSet::expect(self, name, shape, dtypes)
+    }
+
+    fn read_into(&self, name: &str, dst: &mut [u8]) -> Result<()> {
+        SafeTensorsSet::read_into(self, name, dst)
     }
 }
 
@@ -363,5 +582,126 @@ pub(crate) mod tests {
                 .to_string()
                 .contains("runs past")
         );
+    }
+
+    struct TempDir(PathBuf);
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ignored = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn write_safetensors_at(path: &Path, header: &str, data: &[u8]) {
+        let mut f = File::create(path).unwrap();
+        f.write_all(&(header.len() as u64).to_le_bytes()).unwrap();
+        f.write_all(header.as_bytes()).unwrap();
+        f.write_all(data).unwrap();
+    }
+
+    fn make_temp_dir(tag: &str) -> TempDir {
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("qd-metal-st-dir-{tag}-{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+
+    #[test]
+    fn opens_multi_shard_snapshot_and_reads_across_shards() {
+        let dir = make_temp_dir("multi");
+        let s1 = dir.0.join("model-00001-of-00002.safetensors");
+        let s2 = dir.0.join("model-00002-of-00002.safetensors");
+        let d1: Vec<u8> = [1.0f32, 2.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let d2: Vec<u8> = [3.0f32, -4.0]
+            .into_iter()
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        write_safetensors_at(
+            &s1,
+            r#"{"model.a":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#,
+            &d1,
+        );
+        write_safetensors_at(
+            &s2,
+            r#"{"lm_head.weight":{"dtype":"F32","shape":[2],"data_offsets":[0,8]}}"#,
+            &d2,
+        );
+        std::fs::write(
+            dir.0.join("model.safetensors.index.json"),
+            r#"{"metadata":{},"weight_map":{
+                "model.a":"model-00001-of-00002.safetensors",
+                "lm_head.weight":"model-00002-of-00002.safetensors",
+                "visual.ignored":"missing-visual.safetensors"
+            }}"#,
+        )
+        .unwrap();
+
+        let set = SafeTensorsSet::open_snapshot(&dir.0, |n| {
+            n.starts_with("model.") || n == "lm_head.weight"
+        })
+        .unwrap();
+        assert_eq!(set.shard_count(), 2);
+        assert_eq!(set.tensor_names(), vec!["lm_head.weight", "model.a"]);
+        let mut buf = [0u8; 8];
+        set.read_into("model.a", &mut buf).unwrap();
+        assert_eq!(widen(Dtype::F32, &buf), vec![1.0, 2.0]);
+        set.read_into("lm_head.weight", &mut buf).unwrap();
+        assert_eq!(widen(Dtype::F32, &buf), vec![3.0, -4.0]);
+    }
+
+    #[test]
+    fn refuses_malformed_index_and_path_traversal() {
+        // 1. Path traversal in weight_map
+        let dir = make_temp_dir("escape");
+        std::fs::write(
+            dir.0.join("model.safetensors.index.json"),
+            r#"{"weight_map":{"model.a":"../escape.safetensors"}}"#,
+        )
+        .unwrap();
+        let err = SafeTensorsSet::open_snapshot(&dir.0, |_| true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("escapes snapshot directory"), "{err}");
+
+        // 2. Claimed tensor missing from shard
+        let dir2 = make_temp_dir("missing-tensor");
+        let s1 = dir2.0.join("shard1.safetensors");
+        write_safetensors_at(
+            &s1,
+            r#"{"model.a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#,
+            &1.0f32.to_le_bytes(),
+        );
+        std::fs::write(
+            dir2.0.join("model.safetensors.index.json"),
+            r#"{"weight_map":{"model.a":"shard1.safetensors","model.b":"shard1.safetensors"}}"#,
+        )
+        .unwrap();
+        let err = SafeTensorsSet::open_snapshot(&dir2.0, |_| true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("does not contain it"), "{err}");
+
+        // 3. Duplicate tensor across shards
+        let dir3 = make_temp_dir("dup");
+        let sa = dir3.0.join("a.safetensors");
+        let sb = dir3.0.join("b.safetensors");
+        let hdr = r#"{"model.a":{"dtype":"F32","shape":[1],"data_offsets":[0,4]}}"#;
+        write_safetensors_at(&sa, hdr, &1.0f32.to_le_bytes());
+        write_safetensors_at(&sb, hdr, &2.0f32.to_le_bytes());
+        std::fs::write(
+            dir3.0.join("model.safetensors.index.json"),
+            r#"{"weight_map":{"model.a":"a.safetensors","model.x":"b.safetensors"}}"#,
+        )
+        .unwrap();
+        let err = SafeTensorsSet::open_snapshot(&dir3.0, |_| true)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(err.contains("duplicate tensor"), "{err}");
     }
 }
