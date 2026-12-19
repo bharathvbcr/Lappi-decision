@@ -24,7 +24,7 @@ use qd_train::shards::{
 use qd_train::tristate::TriState;
 use serde_json::{Value, json};
 
-const FP_PY: &[u8] = b"\"\"\"mini.\"\"\"\n\nSHARD_CONTENT_MODULES_V2: Final[tuple[str, ...]] = (\n    \"a.py\",\n    \"b.py\",\n)\n\nSHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (\n    \"a.py\",\n    \"b.py\",\n    \"c.py\",\n)\n";
+const FP_PY: &[u8] = b"\"\"\"mini.\"\"\"\n\nSHARD_CONTENT_MODULES_V2: Final[tuple[str, ...]] = (\n    \"a.py\",\n    \"b.py\",\n)\n\nSHARD_CONTENT_MODULES_V3: Final[tuple[str, ...]] = (\n    \"a.py\",\n    \"b.py\",\n    \"c.py\",\n)\n\nSHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (\n    \"a.py\",\n    \"b.py\",\n    \"c.py\",\n)\n";
 const A_PY: &[u8] = b"a = 1\n";
 const B_PY: &[u8] = b"b = 2\n";
 const C_PY: &[u8] = b"c = 3\n";
@@ -37,7 +37,7 @@ const PY_V2: &str = r#"{"buckets": [8], "code_fingerprint": {"a.py": "cb78bd8a17
 const PY_V3: &str = r#"{"format": "qd-shard-v1", "split": "train", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "tokenizer_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "vocab_size": 64, "n_sequences": 3, "total_tokens": 10, "max_seq_len": 8, "buckets": [8], "packed": false, "dtype": "uint32", "created_at": "2026-10-18T01:47:22.825896+00:00", "code_fingerprint": {"a.py": "cb78bd8a17f7b751fe0d4663366dcbc257204033ef7ddd64b1f2969573b5b2e2", "b.py": "17dd98c94951360cbd9b278de6650598290a9f9121367458640c94bfbbd2c037", "c.py": "1b0c816fe818ab7f866b923a450b5afee2622b53f387fe9277e38ac265d38303"}, "corpus_rev": "92e1c74", "sequence_index_hash": "", "code_fingerprint_version": 3, "shard_hash": "fc7fc04f4d88c777030bce6e32792de0c71ec7d390ace8596f0ac5c853a3bfb0"}"#;
 
 /// Python-written, rule 1 (no version field): every module of the mini package.
-const PY_V1: &str = r#"{"buckets": [8], "code_fingerprint": {"a.py": "cb78bd8a17f7b751fe0d4663366dcbc257204033ef7ddd64b1f2969573b5b2e2", "b.py": "17dd98c94951360cbd9b278de6650598290a9f9121367458640c94bfbbd2c037", "c.py": "1b0c816fe818ab7f866b923a450b5afee2622b53f387fe9277e38ac265d38303", "fingerprint.py": "9f8a393497322af44c1e3548bc6b9ad27f0da19665c583071cd4f0060657580a"}, "corpus_rev": "92e1c74", "created_at": "2026-10-18T01:47:22.826231+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 8, "n_sequences": 3, "packed": false, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "", "shard_hash": "901c5986450a91319bbd27354bfcfb4242c5564b4f321cc7f84f1f4eac81f60e", "split": "train", "tokenizer_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "total_tokens": 10, "vocab_size": 64}"#;
+const PY_V1: &str = r#"{"buckets": [8], "code_fingerprint": {"a.py": "cb78bd8a17f7b751fe0d4663366dcbc257204033ef7ddd64b1f2969573b5b2e2", "b.py": "17dd98c94951360cbd9b278de6650598290a9f9121367458640c94bfbbd2c037", "c.py": "1b0c816fe818ab7f866b923a450b5afee2622b53f387fe9277e38ac265d38303", "fingerprint.py": "13f530422ac92ca7d89d71f4309a28ed4bdf62972fccf65bcd63018ce70dfa4b"}, "corpus_rev": "92e1c74", "created_at": "2026-10-18T01:47:22.826231+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 8, "n_sequences": 3, "packed": false, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "", "shard_hash": "e91f1d1e76f638cb28ff239db117e7fb67ad64da10edd286911ad02a52bec0bd", "split": "train", "tokenizer_hash": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "total_tokens": 10, "vocab_size": 64}"#;
 
 fn mini_qd_data(tag: &str) -> PathBuf {
     let dir = scratch(tag).join("qd_data");
@@ -89,7 +89,7 @@ fn a_python_written_v2_header_verifies_and_a_v1_header_still_does() {
 
 #[test]
 fn an_unknown_or_mistyped_version_is_refused_and_the_version_is_covered_by_the_hash() {
-    for bad in [json!(4), json!(0), json!("2"), json!(2.0), json!(true)] {
+    for bad in [json!(5), json!(0), json!("2"), json!(2.0), json!(true)] {
         let mut raw = parse(PY_V2);
         raw["code_fingerprint_version"] = bad;
         let err = ShardHeader::from_json(&raw).expect_err("refused");
@@ -207,9 +207,16 @@ fn the_real_lists_are_rule_2_frozen_plus_the_two_modules_rule_3_added() {
     assert_eq!(shard_content_modules(&dir, 2).unwrap().len(), 16);
     assert_eq!(
         uncovered_modules(&shard_code_fingerprint(&dir, 2).unwrap(), &dir).unwrap(),
-        ["manifest.py", "val_requests.py"]
+        [
+            "code_screen.py",
+            "manifest.py",
+            "policy.py",
+            "target_manifest.py",
+            "val_requests.py"
+        ]
     );
     assert_eq!(shard_content_modules(&dir, 3).unwrap().len(), 18);
+    assert_eq!(shard_content_modules(&dir, 4).unwrap().len(), 21);
 }
 
 /// The repository's own list: every entry exists in `python/qd_data`, and it is a strict subset

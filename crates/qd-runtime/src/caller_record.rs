@@ -953,12 +953,13 @@ fn is_entropy_token_byte(b: u8) -> bool {
 
 /// Calibrated high-entropy token detector for unlabeled credentials (such as AWS secret access
 /// keys or random base64/base62 API tokens) without flagging git SHAs, SHA-256 digests, UUIDs,
-/// URLs, file paths, or CamelCase/snake_case identifiers.
+/// `base64,` data URIs, URLs, file paths, or CamelCase/snake_case identifiers.
 ///
 /// A candidate token must:
 /// - be delimited by non-token characters (note `.`, `:`, `?`, `&`, `#`, `@`, whitespace, quotes,
 ///   and brackets all end a token, excluding URLs, domain names, and dotted module paths),
 /// - have length `>= 24`,
+/// - not be immediately preceded by a `base64,` data URI prefix,
 /// - contain at least one ASCII uppercase letter, one ASCII lowercase letter, and two ASCII digits,
 /// - not start or end with `/`, contain more than 3 `/` characters, start with `0x`/`0X`, or match
 ///   [`is_placeholder`],
@@ -981,6 +982,13 @@ pub fn detect_high_entropy_secret(s: &str) -> Option<&'static str> {
             continue;
         }
         if (start > 0 && bytes[start - 1] == b'.') || (i < len && bytes[i] == b'.') {
+            continue;
+        }
+        let mut bstart = start.saturating_sub(16);
+        while bstart < start && !s.is_char_boundary(bstart) {
+            bstart += 1;
+        }
+        if s[bstart..start].to_ascii_lowercase().contains("base64,") {
             continue;
         }
         if token.starts_with('/')

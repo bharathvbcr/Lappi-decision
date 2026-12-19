@@ -77,6 +77,7 @@ __all__ = [
     "SHARD_CONTENT_MODULES",
     "SHARD_CONTENT_MODULES_BY_RULE",
     "SHARD_CONTENT_MODULES_V2",
+    "SHARD_CONTENT_MODULES_V3",
     "code_fingerprint",
     "containment_code_fingerprint",
     "describe_drift",
@@ -91,14 +92,14 @@ FINGERPRINT_SUFFIX: Final[str] = ".py"
 
 #: The fingerprint rule a new shard header records (``code_fingerprint_version``). A header
 #: that records none was written under rule 1: every module.
-FINGERPRINT_VERSION: Final[int] = 3
+FINGERPRINT_VERSION: Final[int] = 4
 
 #: Every rule a reader knows. A header is read by the rule it records, never by counting its
 #: modules; a number not in here is refused.
-KNOWN_FINGERPRINT_VERSIONS: Final[tuple[int, ...]] = (1, 2, FINGERPRINT_VERSION)
+KNOWN_FINGERPRINT_VERSIONS: Final[tuple[int, ...]] = (1, 2, 3, FINGERPRINT_VERSION)
 
 #: Rule 2's list, frozen as the headers written under it recorded it (16 modules). A v2 header
-#: is verified over these and no others, and the modules rule 3 added are its ``not_covered``.
+#: is verified over these and no others, and the modules later rules added are its ``not_covered``.
 #: Never edited: it is what the pinned v2 shard sets were written under.
 SHARD_CONTENT_MODULES_V2: Final[tuple[str, ...]] = (
     "caller_records.py",
@@ -119,11 +120,8 @@ SHARD_CONTENT_MODULES_V2: Final[tuple[str, ...]] = (
     "split.py",
 )
 
-#: The ``qd_data`` modules that determine shard bytes, sorted: rule 3's list, the current one.
-#: Derived, and checked, as the import closure of the shard-building entry points (see the
-#: module docstring); add a module here, under a new rule number, when
-#: ``test_every_module_the_shard_builders_import_is_in_the_list`` says to.
-SHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (
+#: Rule 3's list, frozen as the headers written under it recorded it (18 modules).
+SHARD_CONTENT_MODULES_V3: Final[tuple[str, ...]] = (
     "caller_records.py",
     "config.py",
     "decisions.py",
@@ -144,10 +142,39 @@ SHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (
     "val_requests.py",
 )
 
+#: The ``qd_data`` modules that determine shard bytes, sorted: rule 4's list, the current one.
+#: Derived, and checked, as the import closure of the shard-building entry points (see the
+#: module docstring); add a module here, under a new rule number, when
+#: ``test_every_module_the_shard_builders_import_is_in_the_list`` says to.
+SHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (
+    "caller_records.py",
+    "code_screen.py",
+    "config.py",
+    "decisions.py",
+    "dedupe.py",
+    "defect_class.py",
+    "errors.py",
+    "general.py",
+    "licences.py",
+    "loaders.py",
+    "manifest.py",
+    "minhash.py",
+    "mixture.py",
+    "policy.py",
+    "render.py",
+    "rows.py",
+    "schema.py",
+    "sources.py",
+    "split.py",
+    "target_manifest.py",
+    "val_requests.py",
+)
+
 #: The module list each shard-content rule verifies a header over.
 SHARD_CONTENT_MODULES_BY_RULE: Final[dict[int, tuple[str, ...]]] = {
     2: SHARD_CONTENT_MODULES_V2,
-    3: SHARD_CONTENT_MODULES,
+    3: SHARD_CONTENT_MODULES_V3,
+    4: SHARD_CONTENT_MODULES,
 }
 
 #: The fingerprint rule a new containment attestation's corpus records

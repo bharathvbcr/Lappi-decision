@@ -567,6 +567,20 @@ mod tests {
     }
 
     #[test]
+    fn oracle_covers_all_verdict_classes() {
+        let bytes = std::fs::read(oracle_path()).expect("read code-screen-cases.json");
+        let doc: Value = serde_json::from_slice(&bytes).expect("parse oracle");
+        let cases = doc["cases"].as_array().expect("cases array");
+        let verdicts: std::collections::BTreeSet<&str> = cases
+            .iter()
+            .map(|c| c["expect"].as_str().expect("expect"))
+            .collect();
+        for required in ["clean", "secret_like", "pii_email", "pii_phone"] {
+            assert!(verdicts.contains(required), "missing verdict {required}");
+        }
+    }
+
+    #[test]
     fn oracle_covers_all_24_secret_prefixes() {
         let bytes = std::fs::read(oracle_path()).expect("read code-screen-cases.json");
         let doc: Value = serde_json::from_slice(&bytes).expect("parse oracle");
