@@ -287,8 +287,10 @@ pub struct Model {
     /// The checkpoint's final-norm weight `w` (the kernel applies `1 + w`), for the span head's
     /// host-side hidden state.
     final_norm_host: Vec<f32>,
-    /// `[vocab, hidden]` bf16: the embedding and, tied, the LM head.
+    /// `[vocab, hidden]` bf16: the embedding table.
     embed: Tensor,
+    /// Optional untied `[vocab, hidden]` bf16 LM head (when `cfg.tie_word_embeddings` is `false`).
+    lm_head: Option<Tensor>,
     weight_hash: String,
     embed_digest: [u8; 32],
     /// D17 and the 17 letter ids it is indexed by, when the release carries one.
@@ -477,7 +479,8 @@ impl Model {
                     .into(),
             ));
         }
-        let st = SafeTensors::open(&weights_file_for_prefix(snapshot, &cfg.tower_prefix)?)?;
+        let shard_paths = weights_files(snapshot, &cfg.tower_prefix, !cfg.tie_word_embeddings)?;
+        let st = SafeTensors::open_many(&shard_paths)?;
         weights::check_text_tensor_set(&st, &cfg)?;
         let (h, v) = (cfg.hidden, cfg.vocab);
 
@@ -491,6 +494,22 @@ impl Model {
             qd_runtime::sha256(&dst[..n])
         };
         let mut digests: Vec<TensorDigest> = vec![(embed_name, embed_digest)];
+
+        let lm_head = if cfg.tie_word_embeddings {
+            None
+        } else {
+            let head_name = qd_export::layout::LM_HEAD_TENSOR.to_string();
+            st.expect(&head_name, &[v, h], &[crate::safetensors::Dtype::Bf16])?;
+            let head = rt.alloc_tensor_bf16_hot(&[v, h]).gpu("lm_head")?;
+            let head_digest = {
+                let mut dst = head.buffer.try_contents_u8().gpu("lm_head")?;
+                let n = v * h * 2;
+                st.read_into(&head_name, &mut dst[..n])?;
+                qd_runtime::sha256(&dst[..n])
+            };
+            digests.push((head_name, head_digest));
+            Some(head)
+        };
 
         let norm_name = format!("{}norm.weight", cfg.tower_prefix);
         let final_norm_host = {
@@ -627,6 +646,7 @@ impl Model {
             final_norm,
             final_norm_host,
             embed,
+            lm_head,
             weight_hash,
             embed_digest,
             readout: None,
@@ -1201,9 +1221,10 @@ impl Model {
         let slots = upload_u32(rt, slot_rows, "slots")?;
         // The tied embedding scored by id, or, with a D17, the composed `[n, hidden]` f32 rows
         // scored by position.
+        let lm_table = self.lm_head.as_ref().unwrap_or(&self.embed);
         let (head, head_dtype, head_vocab, ans) = match &self.readout {
             None => (
-                self.embed.buffer.clone(),
+                lm_table.buffer.clone(),
                 DType::BF16,
                 to_u32(self.cfg.vocab, "vocab")?,
                 upload_u32(rt, answers, "answers")?,
@@ -1266,8 +1287,9 @@ impl Model {
         }
         let h = self.cfg.hidden;
         let mut rows = vec![0f32; answers.len() * h];
+        let lm_table = self.lm_head.as_ref().unwrap_or(&self.embed);
         {
-            let table = self.embed.buffer.try_contents_u16().gpu("map embedding")?;
+            let table = lm_table.buffer.try_contents_u16().gpu("map lm_head")?;
             for (i, &id) in answers.iter().enumerate() {
                 let letter = readout.letter_ids.iter().position(|&l| l == id).ok_or_else(|| {
                     MetalError::Input(format!(
@@ -1298,14 +1320,14 @@ impl Model {
     }
 }
 
-/// The single safetensors file holding the text tower. A multi-file checkpoint is refused: this
-/// loader reads one file, and a text tower split across several is not what it was built for.
-pub fn weights_file(snapshot: &Path) -> Result<std::path::PathBuf> {
-    weights_file_for_prefix(snapshot, TEXT_PREFIX)
-}
-
-/// Like [`weights_file`], filtering `model.safetensors.index.json` by an explicit tower prefix.
-pub fn weights_file_for_prefix(snapshot: &Path, tower_prefix: &str) -> Result<std::path::PathBuf> {
+/// All safetensors shard files holding the text tower (and `lm_head.weight` when untied).
+/// Supports both single-file `model.safetensors` and multi-shard `model.safetensors.index.json`
+/// checkpoints while rejecting path traversal or missing shards fail-closed.
+pub fn weights_files(
+    snapshot: &Path,
+    text_prefix: &str,
+    include_lm_head: bool,
+) -> Result<Vec<std::path::PathBuf>> {
     let index = snapshot.join("model.safetensors.index.json");
     if index.is_file() {
         let text = std::fs::read_to_string(&index)
@@ -1318,27 +1340,66 @@ pub fn weights_file_for_prefix(snapshot: &Path, tower_prefix: &str) -> Result<st
             .ok_or_else(|| MetalError::Weights(format!("{}: no weight_map", index.display())))?;
         let mut files: Vec<&str> = map
             .iter()
-            .filter(|(k, _)| k.starts_with(tower_prefix))
+            .filter(|(k, _)| {
+                k.starts_with(text_prefix)
+                    || (include_lm_head && k.as_str() == qd_export::layout::LM_HEAD_TENSOR)
+            })
             .filter_map(|(_, f)| f.as_str())
             .collect();
         files.sort_unstable();
         files.dedup();
-        return match files.as_slice() {
-            [one] => Ok(snapshot.join(one)),
-            other => Err(MetalError::Weights(format!(
-                "the text tower spans {} files ({other:?}); this loader reads exactly one",
-                other.len()
-            ))),
-        };
+        if files.is_empty() {
+            return Err(MetalError::Weights(format!(
+                "{}: weight_map contains no tensors under prefix {text_prefix:?}",
+                index.display()
+            )));
+        }
+        let mut paths = Vec::with_capacity(files.len());
+        for rel in files {
+            if rel.contains('/') || rel.contains('\\') || rel == ".." || rel == "." {
+                return Err(MetalError::Weights(format!(
+                    "{}: invalid shard filename {rel:?}",
+                    index.display()
+                )));
+            }
+            let p = snapshot.join(rel);
+            if !p.is_file() {
+                return Err(MetalError::Weights(format!(
+                    "{}: referenced shard {} is missing",
+                    index.display(),
+                    p.display()
+                )));
+            }
+            paths.push(p);
+        }
+        return Ok(paths);
     }
     let single = snapshot.join("model.safetensors");
     if single.is_file() {
-        return Ok(single);
+        return Ok(vec![single]);
     }
     Err(MetalError::Weights(format!(
         "{}: no safetensors index or model.safetensors",
         snapshot.display()
     )))
+}
+
+/// The single safetensors file holding the Qwen3.5 text tower. Kept for callers expecting one
+/// file; multi-shard checkpoints should use [`weights_files`].
+pub fn weights_file(snapshot: &Path) -> Result<std::path::PathBuf> {
+    weights_file_for_prefix(snapshot, TEXT_PREFIX)
+}
+
+/// Like [`weights_file`], filtering `model.safetensors.index.json` by an explicit tower prefix.
+pub fn weights_file_for_prefix(snapshot: &Path, tower_prefix: &str) -> Result<std::path::PathBuf> {
+    let files = weights_files(snapshot, tower_prefix, false)?;
+    match files.as_slice() {
+        [one] => Ok(one.clone()),
+        other => Err(MetalError::Weights(format!(
+            "the text tower spans {} files ({other:?}); use weights_files for multi-shard checkpoints",
+            other.len()
+        ))),
+    }
 }
 
 #[cfg(test)]

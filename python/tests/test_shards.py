@@ -2091,10 +2091,21 @@ def test_the_trainer_accepts_these_batches_and_routes_spans_to_the_pointer_head(
         supervision = trainer.ft_supervision(batch)
         assert batch.slot_kind is not None
         is_span = batch.slot_kind == SLOT_SPAN
-        # No span row contributes a supervised letter position.
+        is_score = batch.slot_kind == SLOT_SCORE
+        is_choice = ~(is_span | is_score)
+        # No span or score row contributes a supervised letter position: span rows go to the
+        # pointer head and score rows go to the CORAL ordinal channel.
         assert not supervision.mask[is_span].any(), "a span row was supervised as a letter"
-        # Every non-span row contributes exactly one.
-        assert np.all(supervision.mask[~is_span].sum(axis=1) == 1)
+        assert not supervision.mask[is_score].any(), "a score row was supervised as a letter"
+        # Every choice row contributes exactly one supervised letter position.
+        assert np.all(supervision.mask[is_choice].sum(axis=1) == 1)
+        if is_score.any():
+            assert supervision.score is not None
+            assert supervision.score.rows.size == int(is_score.sum())
+            assert np.array_equal(
+                supervision.score.query_index,
+                batch.target_index[is_score].astype(np.int64),  # type: ignore[index]
+            )
         if is_span.any():
             span_rows_seen += int(is_span.sum())
             assert supervision.span is not None

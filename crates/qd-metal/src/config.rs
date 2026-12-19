@@ -15,7 +15,7 @@ use crate::error::{MetalError, Result};
 pub enum LayerKind {
     /// `linear_attention`: the gated delta net.
     Gdn,
-    /// `full_attention`: gated softmax attention with partial RoPE.
+    /// `full_attention`: softmax attention (gated + partial RoPE for Qwen3.5, QK-Norm + full RoPE for Qwen3).
     Attention,
 }
 
@@ -456,6 +456,7 @@ mod tests {
             "moe_intermediate_size",
             "decoder_sparse_step",
             "num_experts_per_tok",
+            "quantization_config",
             "unexpected_key",
         ] {
             let mut v: Value = serde_json::from_str(qwen3).unwrap();
