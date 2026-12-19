@@ -212,19 +212,19 @@
       "notes": "SWE-rebench bug-fix pool, per-row licence verified, SWE-bench/Lite/Loc-Bench instance_ids dropped; audit profile (PR #17). Classified at merge 2026-12-18; owner to confirm."
     },
     "microsoft/llmail-inject-challenge": {
-      "domain": "intent_routing",
+      "domain": "security",
       "provenance": "human_verified",
-      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). Retagged from intent_routing to security domain; owner to confirm."
     },
     "deepset/prompt-injections": {
-      "domain": "intent_routing",
+      "domain": "security",
       "provenance": "human_verified",
-      "notes": "Prompt-injection corpus (apache-2.0); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+      "notes": "Prompt-injection corpus (apache-2.0); audit profile (PR #17). Retagged from intent_routing to security domain; owner to confirm."
     },
     "Lakera/gandalf_ignore_instructions": {
-      "domain": "intent_routing",
+      "domain": "security",
       "provenance": "human_verified",
-      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). Retagged from intent_routing to security domain; owner to confirm."
     },
     "lappi/synth-form": {
       "domain": "career_triage",
@@ -234,10 +234,11 @@
   },
   "profiles": {
     "pr-audit-public": {
-      "description": "Strict PR code-audit training profile for publicly distributable adapters: verified code-audit sources only, no synthetic or general-chat sources, and no visibility-restricted licences.",
+      "description": "Strict PR code-audit and security training profile for publicly distributable adapters without attribution obligations: verified code-audit and security sources only, no synthetic or general-chat sources, and no visibility-restricted licences (including cc-by-4.0).",
       "visibility": "public",
       "allowed_domains": [
-        "code_audit"
+        "code_audit",
+        "security"
       ],
       "allowed_provenances": [
         "human_verified",
@@ -250,11 +251,29 @@
         "synthetic-by-rule"
       ]
     },
+    "pr-audit-attribution": {
+      "description": "Attribution-scoped PR code-audit and security training profile for internal or attribution-compliant adapters: verified code-audit and security sources only, no synthetic or general-chat sources; admits cc-by-4.0 corpora with attribution (zenodo/CodeReviewer, nebius/SWE-rebench) while keeping share-alike, research-only, and synthetic-by-rule restricted.",
+      "visibility": "public",
+      "allowed_domains": [
+        "code_audit",
+        "security"
+      ],
+      "allowed_provenances": [
+        "human_verified",
+        "mutation_verified"
+      ],
+      "visibility_restricted_licences": [
+        "cc-by-sa-3.0",
+        "cc-by-sa-4.0",
+        "synthetic-by-rule"
+      ]
+    },
     "private-code-synth": {
-      "description": "Internal private adapter profile permitting verified code-audit, intent-routing, and career-triage sources along with rule-generated synthetic rows and private-only licences.",
+      "description": "Internal private adapter profile permitting verified code-audit, security, intent-routing, and career-triage sources along with rule-generated synthetic rows and private-only licences.",
       "visibility": "private",
       "allowed_domains": [
         "code_audit",
+        "security",
         "intent_routing",
         "career_triage"
       ],
@@ -275,6 +294,7 @@
       "visibility": "private",
       "allowed_domains": [
         "code_audit",
+        "security",
         "general_chat",
         "knowledge_qa",
         "intent_routing",

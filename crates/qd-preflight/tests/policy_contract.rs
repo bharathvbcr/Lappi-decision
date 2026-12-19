@@ -503,3 +503,84 @@ fn qd_policy_check_returns_not_run_on_malformed_policy_file() {
     );
     assert_eq!(body["status"], json!("not_run"));
 }
+
+#[test]
+fn security_domain_and_pr_audit_attribution_profile_rules() {
+    let policy = default_policy_path();
+    let contract = PolicyContract::load(&policy).expect("policy loads");
+
+    // All three prompt-injection corpora must be classified under the security domain.
+    for sid in [
+        "microsoft/llmail-inject-challenge",
+        "deepset/prompt-injections",
+        "Lakera/gandalf_ignore_instructions",
+    ] {
+        let cls = contract
+            .sources
+            .get(sid)
+            .unwrap_or_else(|| panic!("missing source {sid}"));
+        assert_eq!(cls.domain, "security", "{sid} domain mismatch");
+    }
+
+    // pr-audit-attribution must exist and admit cc-by-4.0 code_audit + permissive security corpora.
+    assert!(contract.profiles.contains_key("pr-audit-attribution"));
+    let m_ok = make_manifest(
+        Some("public"),
+        Some("pr-audit-attribution"),
+        Some(&contract.sha256),
+        vec![
+            entry("cr1", "zenodo/CodeReviewer", "cc-by-4.0"),
+            entry("swe1", "nebius/SWE-rebench", "cc-by-4.0"),
+            entry("cp1", "bigcode/commitpackft", "mit"),
+            entry("sec1", "microsoft/llmail-inject-challenge", "mit"),
+            entry("sec2", "deepset/prompt-injections", "apache-2.0"),
+            entry("sec3", "Lakera/gandalf_ignore_instructions", "mit"),
+        ],
+    );
+    let (code, body) =
+        run_policy_check_stdin(&policy, "pr-audit-attribution", &m_ok, Some("public"));
+    assert_eq!(code, Some(0), "pr-audit-attribution should pass: {body}");
+    assert_eq!(body["passed"], json!(true));
+
+    // pr-audit-public must still reject cc-by-4.0 corpora.
+    let m_pub_ccby = make_manifest(
+        Some("public"),
+        Some("pr-audit-public"),
+        Some(&contract.sha256),
+        vec![entry("cr1", "zenodo/CodeReviewer", "cc-by-4.0")],
+    );
+    let (pub_code, pub_body) =
+        run_policy_check_stdin(&policy, "pr-audit-public", &m_pub_ccby, Some("public"));
+    assert_eq!(
+        pub_code,
+        Some(1),
+        "pr-audit-public must still reject cc-by-4.0: {pub_body}"
+    );
+    assert_eq!(pub_body["passed"], json!(false));
+
+    // pr-audit-attribution must still reject share-alike, synthetic-by-rule, and non-audit domains.
+    for (label, bad_entry) in [
+        (
+            "cc_by_sa",
+            entry("r1", "bigcode/commitpackft", "cc-by-sa-4.0"),
+        ),
+        (
+            "synth",
+            entry("r1", "lappi/synth-career", "synthetic-by-rule"),
+        ),
+        ("helpsteer2", entry("r1", "nvidia/HelpSteer2", "cc-by-4.0")),
+        ("mmlu", entry("r1", "cais/mmlu", "mit")),
+        ("toolace", entry("r1", "Team-ACE/ToolACE", "apache-2.0")),
+    ] {
+        let m_bad = make_manifest(
+            Some("public"),
+            Some("pr-audit-attribution"),
+            Some(&contract.sha256),
+            vec![bad_entry],
+        );
+        let (c, b) =
+            run_policy_check_stdin(&policy, "pr-audit-attribution", &m_bad, Some("public"));
+        assert_eq!(c, Some(1), "pr-audit-attribution must reject {label}: {b}");
+        assert_eq!(b["passed"], json!(false), "{label}: {b}");
+    }
+}
