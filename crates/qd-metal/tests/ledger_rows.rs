@@ -12,6 +12,8 @@
 //! pattern for the same reason (CLAUDE.md: a check that could not run must never report the same
 //! result as a check that ran and passed).
 
+#![cfg(target_os = "macos")]
+
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

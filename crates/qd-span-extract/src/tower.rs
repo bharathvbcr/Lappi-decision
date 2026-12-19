@@ -102,6 +102,23 @@ impl Tower {
         width: usize,
         read: &[Vec<u32>],
     ) -> Result<Vec<f32>, String> {
+        self.rows_with_precision(
+            tokens,
+            width,
+            read,
+            crate::precision::HiddenPrecision::ServingBf16,
+        )
+    }
+
+    /// Like [`Self::rows`], with explicit [`crate::precision::HiddenPrecision`] alignment
+    /// (`ServingBf16` matches `qd-metal::span::final_hidden_row`; `F32` keeps raw F32).
+    pub fn rows_with_precision(
+        &self,
+        tokens: &[Vec<u32>],
+        width: usize,
+        read: &[Vec<u32>],
+        precision: crate::precision::HiddenPrecision,
+    ) -> Result<Vec<f32>, String> {
         let b = tokens.len();
         if b == 0 || read.len() != b {
             return Err(format!("{b} examples and {} read lists", read.len()));
@@ -162,7 +179,7 @@ impl Tower {
         drop(table);
         self.backend.sync().map_err(e("sync"))?;
         let host = self.backend.download(&picked).map_err(e("download"))?;
-        let out = host.to_f32_vec().map_err(e("to_f32_vec"))?;
+        let mut out = host.to_f32_vec().map_err(e("to_f32_vec"))?;
         if out.len() != flat.len() * d {
             return Err(format!(
                 "{} values for {} rows of {d}",
@@ -173,6 +190,7 @@ impl Tower {
         if let Some(i) = out.iter().position(|x| !x.is_finite()) {
             return Err(format!("hidden value {i} is {}", out[i]));
         }
+        crate::precision::align_hidden_rows(&mut out, precision);
         Ok(out)
     }
 }

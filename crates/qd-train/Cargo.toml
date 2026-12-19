@@ -25,6 +25,8 @@ qd-export = { path = "../qd-export" }
 # ojas crates, as qd-train-metal does for ojas-core/ojas-qwen35; ojas-train and ojas-io depend on
 # ojas-core only, build on every host and add no registry crate. In a worktree under
 # .claude/worktrees/ the path goes through the local `ojas` symlink (never committed).
+ojas-calibrate = { path = "../../../ojas/ojas-calibrate" }
+ojas-core = { path = "../../../ojas/ojas-core" }
 ojas-train = { path = "../../../ojas/ojas-train" }
 # `ojas_io::json::JsonValue`, the value type ojas-train's pyjson is typed on (src/pyjson.rs).
 ojas-io = { path = "../../../ojas/ojas-io" }

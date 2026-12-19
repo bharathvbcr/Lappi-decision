@@ -24,302 +24,316 @@
 //! 0 after a clean shutdown; 1 when the release is refused, the socket cannot bind, or the
 //! server fails.
 
-use std::num::{NonZeroU64, NonZeroUsize};
-use std::path::PathBuf;
-use std::process::ExitCode;
-use std::sync::Arc;
-use std::time::Duration;
+#[cfg(target_os = "macos")]
+mod imp {
+    use std::num::{NonZeroU64, NonZeroUsize};
+    use std::path::PathBuf;
+    use std::process::ExitCode;
+    use std::sync::Arc;
+    use std::time::Duration;
 
-use clap::Parser;
+    use clap::Parser;
 
-use qd_metal::serve::{MetalBounds, metal_starter, open_release, release_factory};
-use qd_runtime::registry::HeadRegistry;
-use qd_runtime::render::RenderCaps;
-use qd_runtime::runtime::RuntimeConfig;
-use qd_runtime::serve::{ServeOptions, Server};
-use qd_runtime::service::{Service, ServiceConfig};
+    use qd_metal::serve::{MetalBounds, metal_starter, open_release, release_factory};
+    use qd_runtime::registry::HeadRegistry;
+    use qd_runtime::render::RenderCaps;
+    use qd_runtime::runtime::RuntimeConfig;
+    use qd_runtime::serve::{ServeOptions, Server};
+    use qd_runtime::service::{Service, ServiceConfig};
 
-/// `--max-tokens`'s default. The digest scratch the Metal model keeps between digests is bounded
-/// by a state of `qd_metal::model::DIGEST_SCRATCH_RETAIN_TOKENS` tokens, so a test holds this
-/// default at or below that, or the default context would re-fault its scratch on every digest.
-const DEFAULT_MAX_TOKENS: NonZeroUsize = NonZeroUsize::new(16_384).unwrap();
+    /// `--max-tokens`'s default. The digest scratch the Metal model keeps between digests is bounded
+    /// by a state of `qd_metal::model::DIGEST_SCRATCH_RETAIN_TOKENS` tokens, so a test holds this
+    /// default at or below that, or the default context would re-fault its scratch on every digest.
+    const DEFAULT_MAX_TOKENS: NonZeroUsize = NonZeroUsize::new(16_384).unwrap();
 
-/// A qd-runtime duration default in whole milliseconds. Its defaults are minutes and seconds; a
-/// zero one is a bug in the default, said loudly rather than coerced (the class this file's flags
-/// close for callers).
-fn nonzero_ms(d: Duration, what: &str) -> NonZeroU64 {
-    NonZeroU64::new(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_else(|| panic!("qd-runtime's default {what} is zero milliseconds"))
-}
+    /// A qd-runtime duration default in whole milliseconds. Its defaults are minutes and seconds; a
+    /// zero one is a bug in the default, said loudly rather than coerced (the class this file's flags
+    /// close for callers).
+    fn nonzero_ms(d: Duration, what: &str) -> NonZeroU64 {
+        NonZeroU64::new(u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or_else(|| panic!("qd-runtime's default {what} is zero milliseconds"))
+    }
 
-/// qd-runtime's idle eviction, in milliseconds: the flag's default is read from it, not copied.
-fn default_idle_timeout_ms() -> NonZeroU64 {
-    nonzero_ms(ServiceConfig::default().idle_timeout, "idle_timeout")
-}
+    /// qd-runtime's idle eviction, in milliseconds: the flag's default is read from it, not copied.
+    fn default_idle_timeout_ms() -> NonZeroU64 {
+        nonzero_ms(ServiceConfig::default().idle_timeout, "idle_timeout")
+    }
 
-fn default_request_timeout_ms() -> NonZeroU64 {
-    nonzero_ms(ServiceConfig::default().request_timeout, "request_timeout")
-}
+    fn default_request_timeout_ms() -> NonZeroU64 {
+        nonzero_ms(ServiceConfig::default().request_timeout, "request_timeout")
+    }
 
-fn default_max_in_flight() -> NonZeroUsize {
-    NonZeroUsize::new(ServiceConfig::default().max_in_flight)
-        .expect("qd-runtime's default max_in_flight is non-zero")
-}
+    fn default_max_in_flight() -> NonZeroUsize {
+        NonZeroUsize::new(ServiceConfig::default().max_in_flight)
+            .expect("qd-runtime's default max_in_flight is non-zero")
+    }
 
-#[derive(Parser, Debug)]
-#[command(
-    name = "qd-metal-serve",
-    about = "qd serve with the Metal backend: one warm runtime over a qd-export release, behind a Unix socket"
-)]
-pub struct Cli {
-    /// The release directory `qd-export` wrote (release_manifest.json, config.json,
-    /// model.safetensors, tokenizer.json, calibration.json).
-    #[arg(long, value_name = "DIR")]
-    pub release: PathBuf,
+    #[derive(Parser, Debug)]
+    #[command(
+        name = "qd-metal-serve",
+        about = "qd serve with the Metal backend: one warm runtime over a qd-export release, behind a Unix socket"
+    )]
+    pub struct Cli {
+        /// The release directory `qd-export` wrote (release_manifest.json, config.json,
+        /// model.safetensors, tokenizer.json, calibration.json).
+        #[arg(long, value_name = "DIR")]
+        pub release: PathBuf,
 
-    /// Socket to listen on. Defaults to $HOME/Library/Caches/qd/qd.sock, as `qd serve`.
-    #[arg(long, value_name = "PATH")]
-    pub socket: Option<PathBuf>,
+        /// Socket to listen on. Defaults to $HOME/Library/Caches/qd/qd.sock, as `qd serve`.
+        #[arg(long, value_name = "PATH")]
+        pub socket: Option<PathBuf>,
 
-    /// Drop the warm runtime (and the model) after this long with no request. The default is
-    /// qd-runtime's; a longer one for a resident 3.8 GB model is the human's decision.
-    #[arg(long, value_name = "MS", default_value_t = default_idle_timeout_ms())]
-    pub idle_timeout_ms: NonZeroU64,
+        /// Drop the warm runtime (and the model) after this long with no request. The default is
+        /// qd-runtime's; a longer one for a resident 3.8 GB model is the human's decision.
+        #[arg(long, value_name = "MS", default_value_t = default_idle_timeout_ms())]
+        pub idle_timeout_ms: NonZeroU64,
 
-    /// Wall clock for one request, end to end.
-    #[arg(long, value_name = "MS", default_value_t = default_request_timeout_ms())]
-    pub request_timeout_ms: NonZeroU64,
+        /// Wall clock for one request, end to end.
+        #[arg(long, value_name = "MS", default_value_t = default_request_timeout_ms())]
+        pub request_timeout_ms: NonZeroU64,
 
-    /// Concurrent in-flight requests. Beyond this the runtime replies `overloaded`.
-    #[arg(long, value_name = "N", default_value_t = default_max_in_flight())]
-    pub max_in_flight: NonZeroUsize,
+        /// Concurrent in-flight requests. Beyond this the runtime replies `overloaded`.
+        #[arg(long, value_name = "N", default_value_t = default_max_in_flight())]
+        pub max_in_flight: NonZeroUsize,
 
-    /// Concurrent connections. Beyond this a connection is told `overloaded` and closed.
-    #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(64).unwrap())]
-    pub max_connections: NonZeroUsize,
+        /// Concurrent connections. Beyond this a connection is told `overloaded` and closed.
+        #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(64).unwrap())]
+        pub max_connections: NonZeroUsize,
 
-    /// Backend jobs that may wait for the GPU thread. Beyond this a job is refused `overloaded`.
-    #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(8).unwrap())]
-    pub queue_capacity: NonZeroUsize,
+        /// Backend jobs that may wait for the GPU thread. Beyond this a job is refused `overloaded`.
+        #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(8).unwrap())]
+        pub queue_capacity: NonZeroUsize,
 
-    /// Prefills and snapshots the backend holds at once (LRU beyond this).
-    #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(8).unwrap())]
-    pub max_entries: NonZeroUsize,
+        /// Prefills and snapshots the backend holds at once (LRU beyond this).
+        #[arg(long, value_name = "N", default_value_t = NonZeroUsize::new(8).unwrap())]
+        pub max_entries: NonZeroUsize,
 
-    /// Longest prefix + continuation the backend serves, in tokens.
-    #[arg(long, value_name = "TOKENS", default_value_t = DEFAULT_MAX_TOKENS)]
-    pub max_tokens: NonZeroUsize,
+        /// Longest prefix + continuation the backend serves, in tokens.
+        #[arg(long, value_name = "TOKENS", default_value_t = DEFAULT_MAX_TOKENS)]
+        pub max_tokens: NonZeroUsize,
 
-    /// How long one backend job (a prefill or a decode) may take before it is `deadline_exceeded`.
-    #[arg(long, value_name = "MS", default_value_t = NonZeroU64::new(30_000).unwrap())]
-    pub job_timeout_ms: NonZeroU64,
+        /// How long one backend job (a prefill or a decode) may take before it is `deadline_exceeded`.
+        #[arg(long, value_name = "MS", default_value_t = NonZeroU64::new(30_000).unwrap())]
+        pub job_timeout_ms: NonZeroU64,
 
-    /// The registration whose `window.serve.tokens` this release serves at (ruling R8: the
-    /// eval and serve window, 4,096 for registration 1). Every request's context is then cut from
-    /// its end to that window, by the rule the training rows were cut by (`qd_runtime::window`).
-    /// Without it nothing is cut.
-    #[arg(long, value_name = "JSON")]
-    pub window_registration: Option<PathBuf>,
-}
+        /// The registration whose `window.serve.tokens` this release serves at (ruling R8: the
+        /// eval and serve window, 4,096 for registration 1). Every request's context is then cut from
+        /// its end to that window, by the rule the training rows were cut by (`qd_runtime::window`).
+        /// Without it nothing is cut.
+        #[arg(long, value_name = "JSON")]
+        pub window_registration: Option<PathBuf>,
+    }
 
-fn default_socket_path() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")?;
-    Some(
-        PathBuf::from(home)
-            .join("Library")
-            .join("Caches")
-            .join("qd")
-            .join("qd.sock"),
-    )
-}
+    fn default_socket_path() -> Option<PathBuf> {
+        let home = std::env::var_os("HOME")?;
+        Some(
+            PathBuf::from(home)
+                .join("Library")
+                .join("Caches")
+                .join("qd")
+                .join("qd.sock"),
+        )
+    }
 
-fn run(cli: Cli) -> Result<(), String> {
-    let release = open_release(&cli.release).map_err(|e| format!("{e}; nothing was served"))?;
-    // Full precision only. A present but unbound head refuses startup; a release with no
-    // choice-head files serves letter slots as before.
-    let choice = qd_metal::choice::load(release.dir(), release.calibration())
-        .map_err(|e| format!("{e}; nothing was served"))?;
-    let socket =
-        cli.socket.clone().or_else(default_socket_path).ok_or(
+    fn run(cli: Cli) -> Result<(), String> {
+        let release = open_release(&cli.release).map_err(|e| format!("{e}; nothing was served"))?;
+        // Full precision only. A present but unbound head refuses startup; a release with no
+        // choice-head files serves letter slots as before.
+        let choice = qd_metal::choice::load(release.dir(), release.calibration())
+            .map_err(|e| format!("{e}; nothing was served"))?;
+        let socket = cli.socket.clone().or_else(default_socket_path).ok_or(
             "no --socket given and $HOME is unset, so there is no default path to listen on",
         )?;
-    let bounds = MetalBounds {
-        queue_capacity: cli.queue_capacity.get(),
-        max_entries: cli.max_entries.get(),
-        max_tokens: cli.max_tokens.get(),
-        job_timeout: Duration::from_millis(cli.job_timeout_ms.get()),
-    };
-    let caps = RenderCaps::DEFAULT;
-    let window = cli
-        .window_registration
-        .as_deref()
-        .map(|p| {
-            qd_runtime::window::Window::from_registration_file(
-                p,
-                qd_runtime::window::WindowPath::Serve,
-            )
-        })
-        .transpose()
-        .map_err(|e| format!("{e}; nothing was served"))?;
-    let factory = release_factory(
-        release.clone(),
-        HeadRegistry::new(),
-        caps,
-        window,
-        metal_starter(bounds, choice),
-    );
-    let cfg = ServiceConfig {
-        runtime: RuntimeConfig {
+        let bounds = MetalBounds {
+            queue_capacity: cli.queue_capacity.get(),
+            max_entries: cli.max_entries.get(),
+            max_tokens: cli.max_tokens.get(),
+            job_timeout: Duration::from_millis(cli.job_timeout_ms.get()),
+        };
+        let caps = RenderCaps::DEFAULT;
+        let window = cli
+            .window_registration
+            .as_deref()
+            .map(|p| {
+                qd_runtime::window::Window::from_registration_file(
+                    p,
+                    qd_runtime::window::WindowPath::Serve,
+                )
+            })
+            .transpose()
+            .map_err(|e| format!("{e}; nothing was served"))?;
+        let factory = release_factory(
+            release.clone(),
+            HeadRegistry::new(),
             caps,
-            enable_reference_backend: false,
-        },
-        idle_timeout: Duration::from_millis(cli.idle_timeout_ms.get()),
-        request_timeout: Duration::from_millis(cli.request_timeout_ms.get()),
-        max_in_flight: cli.max_in_flight.get(),
-    };
-    let service = Arc::new(Service::with_factory(cfg, factory));
-    let mut options = ServeOptions::new(socket);
-    options.max_connections = cli.max_connections.get();
-    let server = Server::bind(Arc::clone(&service), options)
-        .map_err(|e| format!("could not bind the socket: {e}"))?;
-    eprintln!(
-        "qd-metal-serve: listening on {} (release {}, weight_hash {}, calibration {}; idle \
+            window,
+            metal_starter(bounds, choice),
+        );
+        let cfg = ServiceConfig {
+            runtime: RuntimeConfig {
+                caps,
+                enable_reference_backend: false,
+            },
+            idle_timeout: Duration::from_millis(cli.idle_timeout_ms.get()),
+            request_timeout: Duration::from_millis(cli.request_timeout_ms.get()),
+            max_in_flight: cli.max_in_flight.get(),
+        };
+        let service = Arc::new(Service::with_factory(cfg, factory));
+        let mut options = ServeOptions::new(socket);
+        options.max_connections = cli.max_connections.get();
+        let server = Server::bind(Arc::clone(&service), options)
+            .map_err(|e| format!("could not bind the socket: {e}"))?;
+        eprintln!(
+            "qd-metal-serve: listening on {} (release {}, weight_hash {}, calibration {}; idle \
          eviction {} ms, request timeout {} ms; the model loads on the first request)",
-        server.socket_path().display(),
-        release.dir().display(),
-        release.weight_hash(),
-        release.calibration().hash(),
-        cli.idle_timeout_ms,
-        cli.request_timeout_ms,
-    );
-    match release.trained_families() {
-        Some(families) => eprintln!(
-            "qd-metal-serve: admits the tasks the release was trained on: {}",
-            families.join(", ")
-        ),
-        None => eprintln!(
-            "qd-metal-serve: the release does not record trained_families, so every request is \
-             refused as task_not_trained; re-export it with qd-export --train-manifest"
-        ),
-    }
-    server.run().map_err(|e| format!("serve failed: {e}"))
-}
-
-fn main() -> ExitCode {
-    match run(Cli::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(e) => {
-            eprintln!("qd-metal-serve: {e}");
-            ExitCode::from(1)
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_idle_timeout_default_is_qd_runtimes_not_a_new_one() {
-        let cli = Cli::try_parse_from(["qd-metal-serve", "--release", "/r"]).unwrap();
-        assert_eq!(cli.idle_timeout_ms.get(), 600_000);
-        assert_eq!(
-            Duration::from_millis(cli.idle_timeout_ms.get()),
-            ServiceConfig::default().idle_timeout
+            server.socket_path().display(),
+            release.dir().display(),
+            release.weight_hash(),
+            release.calibration().hash(),
+            cli.idle_timeout_ms,
+            cli.request_timeout_ms,
         );
-        assert_eq!(
-            Duration::from_millis(cli.request_timeout_ms.get()),
-            ServiceConfig::default().request_timeout
-        );
-        assert_eq!(
-            cli.max_in_flight.get(),
-            ServiceConfig::default().max_in_flight
-        );
-        assert_eq!(
-            (
-                cli.queue_capacity.get(),
-                cli.max_entries.get(),
-                cli.max_tokens.get(),
-                cli.job_timeout_ms.get()
+        match release.trained_families() {
+            Some(families) => eprintln!(
+                "qd-metal-serve: admits the tasks the release was trained on: {}",
+                families.join(", ")
             ),
-            (8, 8, 16_384, 30_000)
-        );
+            None => eprintln!(
+                "qd-metal-serve: the release does not record trained_families, so every request is \
+             refused as task_not_trained; re-export it with qd-export --train-manifest"
+            ),
+        }
+        server.run().map_err(|e| format!("serve failed: {e}"))
     }
 
-    #[test]
-    fn the_release_is_required() {
-        assert!(Cli::try_parse_from(["qd-metal-serve"]).is_err());
-        let cli = Cli::try_parse_from([
-            "qd-metal-serve",
-            "--release",
-            "/r",
-            "--idle-timeout-ms",
-            "3600000",
-        ])
-        .unwrap();
-        assert_eq!(cli.idle_timeout_ms.get(), 3_600_000);
-    }
-
-    /// Fail-first (audit 2026-10-03, M4): a zero bound used to parse. `--max-in-flight 0` and
-    /// `--max-connections 0` were then coerced to 1, `--queue-capacity/--max-entries/--max-tokens 0`
-    /// were refused only by the first request after the socket was bound, and a zero timeout was
-    /// refused nowhere (`--idle-timeout-ms 0` reloads the model on every request).
-    #[test]
-    fn a_zero_bound_is_refused_before_anything_binds() {
-        for flag in [
-            "--idle-timeout-ms",
-            "--request-timeout-ms",
-            "--max-in-flight",
-            "--max-connections",
-            "--queue-capacity",
-            "--max-entries",
-            "--max-tokens",
-            "--job-timeout-ms",
-        ] {
-            assert!(
-                Cli::try_parse_from(["qd-metal-serve", "--release", "/r", flag, "0"]).is_err(),
-                "{flag} 0 was accepted"
-            );
-            assert!(
-                Cli::try_parse_from(["qd-metal-serve", "--release", "/r", flag, "1"]).is_ok(),
-                "{flag} 1 was refused"
-            );
+    pub fn main() -> ExitCode {
+        match run(Cli::parse()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("qd-metal-serve: {e}");
+                ExitCode::from(1)
+            }
         }
     }
 
-    /// The default context must keep its digest scratch between digests (Fable ruling 2, #1):
-    /// a default above the model's retain bound re-faults a ~423 MB scratch three times per
-    /// decision. Guards the two numbers against drifting apart.
-    #[test]
-    fn the_default_max_tokens_is_within_the_digest_scratch_retain_bound() {
-        let cli = Cli::try_parse_from(["qd-metal-serve", "--release", "/r"]).unwrap();
-        assert_eq!(cli.max_tokens, DEFAULT_MAX_TOKENS);
-        let retain = usize::try_from(qd_metal::model::DIGEST_SCRATCH_RETAIN_TOKENS).unwrap();
-        assert!(
-            DEFAULT_MAX_TOKENS.get() <= retain,
-            "--max-tokens defaults to {DEFAULT_MAX_TOKENS}, past the {retain}-token retain bound"
-        );
-    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
 
-    #[test]
-    fn a_directory_that_is_not_a_release_binds_nothing() {
-        let dir = std::env::temp_dir().join(format!("qdm-serve-notrelease-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("s.sock");
-        let cli = Cli::try_parse_from([
-            "qd-metal-serve",
-            "--release",
-            dir.to_str().unwrap(),
-            "--socket",
-            socket.to_str().unwrap(),
-        ])
-        .unwrap();
-        let e = run(cli).unwrap_err();
-        assert!(e.contains("release refused (manifest)"), "{e}");
-        assert!(
-            !socket.exists(),
-            "a refused release must not leave a socket behind"
-        );
-        std::fs::remove_dir_all(&dir).unwrap();
+        #[test]
+        fn the_idle_timeout_default_is_qd_runtimes_not_a_new_one() {
+            let cli = Cli::try_parse_from(["qd-metal-serve", "--release", "/r"]).unwrap();
+            assert_eq!(cli.idle_timeout_ms.get(), 600_000);
+            assert_eq!(
+                Duration::from_millis(cli.idle_timeout_ms.get()),
+                ServiceConfig::default().idle_timeout
+            );
+            assert_eq!(
+                Duration::from_millis(cli.request_timeout_ms.get()),
+                ServiceConfig::default().request_timeout
+            );
+            assert_eq!(
+                cli.max_in_flight.get(),
+                ServiceConfig::default().max_in_flight
+            );
+            assert_eq!(
+                (
+                    cli.queue_capacity.get(),
+                    cli.max_entries.get(),
+                    cli.max_tokens.get(),
+                    cli.job_timeout_ms.get()
+                ),
+                (8, 8, 16_384, 30_000)
+            );
+        }
+
+        #[test]
+        fn the_release_is_required() {
+            assert!(Cli::try_parse_from(["qd-metal-serve"]).is_err());
+            let cli = Cli::try_parse_from([
+                "qd-metal-serve",
+                "--release",
+                "/r",
+                "--idle-timeout-ms",
+                "3600000",
+            ])
+            .unwrap();
+            assert_eq!(cli.idle_timeout_ms.get(), 3_600_000);
+        }
+
+        /// Fail-first (audit 2026-10-03, M4): a zero bound used to parse. `--max-in-flight 0` and
+        /// `--max-connections 0` were then coerced to 1, `--queue-capacity/--max-entries/--max-tokens 0`
+        /// were refused only by the first request after the socket was bound, and a zero timeout was
+        /// refused nowhere (`--idle-timeout-ms 0` reloads the model on every request).
+        #[test]
+        fn a_zero_bound_is_refused_before_anything_binds() {
+            for flag in [
+                "--idle-timeout-ms",
+                "--request-timeout-ms",
+                "--max-in-flight",
+                "--max-connections",
+                "--queue-capacity",
+                "--max-entries",
+                "--max-tokens",
+                "--job-timeout-ms",
+            ] {
+                assert!(
+                    Cli::try_parse_from(["qd-metal-serve", "--release", "/r", flag, "0"]).is_err(),
+                    "{flag} 0 was accepted"
+                );
+                assert!(
+                    Cli::try_parse_from(["qd-metal-serve", "--release", "/r", flag, "1"]).is_ok(),
+                    "{flag} 1 was refused"
+                );
+            }
+        }
+
+        /// The default context must keep its digest scratch between digests (Fable ruling 2, #1):
+        /// a default above the model's retain bound re-faults a ~423 MB scratch three times per
+        /// decision. Guards the two numbers against drifting apart.
+        #[test]
+        fn the_default_max_tokens_is_within_the_digest_scratch_retain_bound() {
+            let cli = Cli::try_parse_from(["qd-metal-serve", "--release", "/r"]).unwrap();
+            assert_eq!(cli.max_tokens, DEFAULT_MAX_TOKENS);
+            let retain = usize::try_from(qd_metal::model::DIGEST_SCRATCH_RETAIN_TOKENS).unwrap();
+            assert!(
+                DEFAULT_MAX_TOKENS.get() <= retain,
+                "--max-tokens defaults to {DEFAULT_MAX_TOKENS}, past the {retain}-token retain bound"
+            );
+        }
+
+        #[test]
+        fn a_directory_that_is_not_a_release_binds_nothing() {
+            let dir =
+                std::env::temp_dir().join(format!("qdm-serve-notrelease-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let socket = dir.join("s.sock");
+            let cli = Cli::try_parse_from([
+                "qd-metal-serve",
+                "--release",
+                dir.to_str().unwrap(),
+                "--socket",
+                socket.to_str().unwrap(),
+            ])
+            .unwrap();
+            let e = run(cli).unwrap_err();
+            assert!(e.contains("release refused (manifest)"), "{e}");
+            assert!(
+                !socket.exists(),
+                "a refused release must not leave a socket behind"
+            );
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn main() -> std::process::ExitCode {
+    imp::main()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn main() -> std::process::ExitCode {
+    eprintln!("qd-metal-serve: refused: tessl Metal kernels build only on macOS");
+    std::process::ExitCode::from(1)
 }

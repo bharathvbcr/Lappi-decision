@@ -501,4 +501,31 @@ mod tests {
         assert!((30..=90).contains(&drawn), "{drawn}");
         assert_eq!(acc.rows.len(), drawn * 2);
     }
+
+    #[test]
+    fn mnli_tainted_rows_are_refused_and_counted_by_acc_offer() {
+        let cfg = crate::convert::tests::cfg();
+        let mut acc = Acc::new(&cfg);
+        let secret = format!("Token is {}{}", "ghp_", "0123456789abcdef");
+        let rows = [
+            json!({"pairID": "p1", "promptID": 1, "genre": "government", "label": 0,
+                   "premise": secret, "hypothesis": "A token was leaked."}),
+            json!({"pairID": "p2", "promptID": 2, "genre": "government", "label": 1,
+                   "premise": "Email alice@example.com for details.", "hypothesis": "Contact info."}),
+            json!({"pairID": "p3", "promptID": 3, "genre": "government", "label": 2,
+                   "premise": "Call 415-555-1234 now.", "hypothesis": "No phone listed."}),
+            json!({"pairID": "p4", "promptID": 4, "genre": "government", "label": 0,
+                   "premise": "The committee met on Tuesday.", "hypothesis": "A meeting occurred."}),
+        ];
+        for r in &rows {
+            acc.offer(MNLI, MNLI_FAMILY, mnli_row(r)).unwrap();
+        }
+        assert_eq!(acc.rows.len(), 1);
+        let t = &acc.tallies[MNLI];
+        assert_eq!(t.offered, 4);
+        assert_eq!(t.kept, 1);
+        assert_eq!(t.refused["secret_like"], 1);
+        assert_eq!(t.refused["pii_email"], 1);
+        assert_eq!(t.refused["pii_phone"], 1);
+    }
 }

@@ -292,7 +292,8 @@ def ledger_case() -> dict:
         "train.loss_log_digest": Ran(passed=True, value=log.digest()),
         "train.consumed_digest": Ran(
             passed=True, value="ab" * 32,
-            detail="ConsumedPrefix over the 3 batch(es) this run consumed",
+            detail="ojas cursor digest over the epoch link, shard digest, seed, epoch and batch "
+                   "count (3 batch(es) consumed); batch contents are not folded",
         ),
         "train.projected_usd_at_cap": Ran(
             passed=True, value=0.0,

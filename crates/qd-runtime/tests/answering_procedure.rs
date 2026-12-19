@@ -106,7 +106,11 @@ fn one_hot(rows: usize, winner: usize, kind: QueryKind) -> Logits {
     let values = (0..rows)
         .map(|row| if row == winner { 8.0f32 } else { -8.0f32 })
         .collect();
-    Logits { kind, values }
+    Logits {
+        kind,
+        values,
+        final_hidden_row: None,
+    }
 }
 
 impl DecisionBackend for Scripted {
@@ -953,4 +957,406 @@ fn row_zero_is_a_named_answer_and_never_the_abstention() {
         })),
         "row 0 for both ends is the one-line span on line 1"
     );
+}
+
+// -- conformal abstention, symmetric permuted margins, and single logit scaling ---------------------
+
+/// Backend that returns scripted per-call raw logits (and optional job-choice scores).
+struct ScriptedLogits {
+    identity: BackendIdentity,
+    inner: ReferenceBackend,
+    pass_logits: Vec<Vec<f32>>,
+    call: AtomicUsize,
+    job_scores: Option<Vec<qd_runtime::choice_head::SlotScore>>,
+}
+
+impl ScriptedLogits {
+    fn new(
+        pass_logits: Vec<Vec<f32>>,
+        job_scores: Option<Vec<qd_runtime::choice_head::SlotScore>>,
+        calibration_hash: String,
+    ) -> Self {
+        let inner = ReferenceBackend::new(true);
+        let mut identity = inner.identity().clone();
+        identity.name = "test-scripted-logits".to_string();
+        identity.is_model = true;
+        identity.calibration_hash = calibration_hash;
+        Self {
+            identity,
+            inner,
+            pass_logits,
+            call: AtomicUsize::new(0),
+            job_scores,
+        }
+    }
+
+    fn runtime(
+        pass_logits: Vec<Vec<f32>>,
+        job_scores: Option<Vec<qd_runtime::choice_head::SlotScore>>,
+        calibration: CalibrationTable,
+        registry: HeadRegistry,
+    ) -> Runtime {
+        let hash = calibration.hash();
+        Runtime::with_backend(
+            Arc::new(Self::new(pass_logits, job_scores, hash)),
+            calibration,
+            registry,
+            RenderCaps::DEFAULT,
+        )
+        .expect("assembles")
+    }
+}
+
+impl DecisionBackend for ScriptedLogits {
+    fn identity(&self) -> &BackendIdentity {
+        &self.identity
+    }
+
+    fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+        self.inner.prefill(prefix)
+    }
+
+    fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+        self.inner.snapshot(handle)
+    }
+
+    fn decode_slot(
+        &self,
+        _snapshot: &mut StateSnapshot,
+        query: &SlotQuery<'_>,
+        _mode: DecodeMode,
+    ) -> Result<Logits, BackendError> {
+        let idx = self.call.fetch_add(1, Ordering::SeqCst);
+        let values = self.pass_logits[idx].clone();
+        Ok(Logits {
+            kind: query.kind,
+            values,
+            final_hidden_row: None,
+        })
+    }
+
+    fn score_job_slots(
+        &self,
+        _snapshot: &StateSnapshot,
+    ) -> Result<Vec<qd_runtime::choice_head::SlotScore>, BackendError> {
+        match &self.job_scores {
+            Some(scores) => Ok(scores.clone()),
+            None => Err(BackendError::Unavailable {
+                detail: "no job choice heads".into(),
+            }),
+        }
+    }
+
+    fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+        self.inner.pooled_features(snapshot)
+    }
+}
+
+/// Build logits for a choice slot so that `target_option` wins with `(winner_logit, other_logit)`.
+fn logits_for_option(
+    options: &[&str],
+    perm: Option<&[usize]>,
+    target_option: &str,
+    winner_logit: f32,
+    other_logit: f32,
+) -> Vec<f32> {
+    let rows = options.len() + 1;
+    let winner_row = match perm {
+        None => options
+            .iter()
+            .position(|o| *o == target_option)
+            .expect("target option present"),
+        Some(p) => p
+            .iter()
+            .position(|&orig| options[orig] == target_option)
+            .expect("target option present in perm"),
+    };
+    (0..rows)
+        .map(|r| {
+            if r == winner_row {
+                winner_logit
+            } else {
+                other_logit
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes() {
+    use qd_runtime::calibration::{CalibrationEntry, calibrate};
+    use qd_runtime::choice_head::SlotScore;
+
+    // High conformal_quantile (0.95) with low noul_margin (0.01): top probability ~0.60 clears
+    // margin but produces an empty conformal set.
+    let strict_entry = CalibrationEntry {
+        temperature: 1.0,
+        conformal_quantile: 0.95,
+        noul_margin: 0.01,
+    };
+    let options = ["stub", "logic", "cosmetic", "clean"];
+    let req_val = choice_request(&options);
+    let req = common::validated(&req_val);
+    let perm = second_pass_permutation(&req.digest(), "verdict", options.len());
+
+    // 1a. Generic choice: pass 1 has empty conformal set, pass 2 is sharp.
+    let pass1_empty = logits_for_option(&options, None, "clean", 1.5, 0.0);
+    let pass2_sharp = logits_for_option(&options, Some(&perm), "clean", 8.0, -8.0);
+    let cal1 = calibrate("verdict", &pass1_empty, &strict_entry).unwrap();
+    let cal2 = calibrate("verdict", &pass2_sharp, &strict_entry).unwrap();
+    assert!(cal1.set.is_empty());
+    assert!(!cal2.set.is_empty());
+    let table = CalibrationTable::new("strict").with_letters(SlotKind::Choice, 5, strict_entry);
+    let runtime = ScriptedLogits::runtime(
+        vec![pass1_empty.clone(), pass2_sharp.clone()],
+        None,
+        table.clone(),
+        HeadRegistry::new(),
+    );
+    let ans = answer_of(&runtime, &req_val, "verdict");
+    assert!(
+        ans.noul,
+        "empty conformal set on pass 1 must abstain: {ans:?}"
+    );
+    assert_eq!(ans.value, None);
+    assert_eq!(ans.conformal_set, None);
+    assert!((ans.score - cal1.margin.min(cal2.margin)).abs() < 1e-12);
+
+    // 1b. Generic choice: pass 1 is sharp, pass 2 has empty conformal set.
+    let pass1_sharp = logits_for_option(&options, None, "clean", 8.0, -8.0);
+    let pass2_empty = logits_for_option(&options, Some(&perm), "clean", 1.5, 0.0);
+    let cal1_s = calibrate("verdict", &pass1_sharp, &strict_entry).unwrap();
+    let cal2_e = calibrate("verdict", &pass2_empty, &strict_entry).unwrap();
+    assert!(!cal1_s.set.is_empty());
+    assert!(cal2_e.set.is_empty());
+    let runtime = ScriptedLogits::runtime(
+        vec![pass1_sharp, pass2_empty],
+        None,
+        table,
+        HeadRegistry::new(),
+    );
+    let ans = answer_of(&runtime, &req_val, "verdict");
+    assert!(
+        ans.noul,
+        "empty conformal set on pass 2 must abstain: {ans:?}"
+    );
+    assert_eq!(ans.value, None);
+    assert_eq!(ans.conformal_set, None);
+    assert!((ans.score - cal1_s.margin.min(cal2_e.margin)).abs() < 1e-12);
+
+    // 2. Generic score: empty conformal set abstains.
+    let score_table =
+        CalibrationTable::new("strict-score").with_letters(SlotKind::Score, 6, strict_entry);
+    let score_logits = vec![1.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+    let runtime =
+        ScriptedLogits::runtime(vec![score_logits], None, score_table, HeadRegistry::new());
+    let score_req = common::request_with_slots(
+        common::SAMPLE_CONTEXT.as_bytes(),
+        json!([{"name": "severity", "type": "score", "bins": 5}]),
+    );
+    let ans = answer_of(&runtime, &score_req, "severity");
+    assert!(
+        ans.noul,
+        "empty conformal set on score slot must abstain: {ans:?}"
+    );
+    assert_eq!(ans.value, None);
+    assert_eq!(ans.conformal_set, None);
+
+    // 3. Registered route: empty conformal set abstains.
+    let ref_backend = ReferenceBackend::new(true);
+    let backbone = ref_backend.identity().weight_hash.clone();
+    let mut reg_slots = BTreeMap::new();
+    // Near-zero rows produce nearly uniform logits whose top probability is ~0.2 < 0.95.
+    reg_slots.insert(
+        "verdict".to_string(),
+        HeadMatrix {
+            rows: vec![
+                vec![0.02f32; REFERENCE_FEATURE_DIM],
+                vec![0.0f32; REFERENCE_FEATURE_DIM],
+                vec![0.0f32; REFERENCE_FEATURE_DIM],
+                vec![0.0f32; REFERENCE_FEATURE_DIM],
+                vec![0.0f32; REFERENCE_FEATURE_DIM],
+            ],
+        },
+    );
+    let mut registry = HeadRegistry::new();
+    registry.insert(RegisteredHead {
+        task: "devcouncil.verdict".to_string(),
+        head_hash: "head-empty-set".to_string(),
+        backbone_hash: backbone,
+        feature_dim: REFERENCE_FEATURE_DIM,
+        slots: reg_slots,
+    });
+    let reg_table = CalibrationTable::new("strict-reg").with_letters(
+        SlotKind::Choice,
+        5,
+        CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.95,
+            noul_margin: 0.0,
+        },
+    );
+    let runtime = ScriptedLogits::runtime(vec![], None, reg_table, registry);
+    let mut reg_req = choice_request(&options);
+    reg_req["route"] = json!("registered");
+    let ans = answer_of(&runtime, &reg_req, "verdict");
+    assert!(
+        ans.noul,
+        "empty conformal set on registered route must abstain: {ans:?}"
+    );
+    assert_eq!(ans.value, None);
+    assert_eq!(ans.conformal_set, None);
+
+    // 4. job_choice_answer(): empty conformal set abstains.
+    let job_entry = CalibrationEntry {
+        temperature: 1.5,
+        conformal_quantile: 0.95,
+        noul_margin: 0.01,
+    };
+    let job_table = CalibrationTable::new("strict-job").with_slot("role_fit", job_entry);
+    let job_scores = vec![SlotScore {
+        slot: "role_fit".to_string(),
+        logits: vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        temperature: 1.5,
+    }];
+    let runtime = ScriptedLogits::runtime(vec![], Some(job_scores), job_table, HeadRegistry::new());
+    let job_req = common::request_with_slots(
+        common::SAMPLE_CONTEXT.as_bytes(),
+        json!([{"name": "role_fit", "type": "choice", "options": ["a", "b", "c", "d", "e"]}]),
+    );
+    let ans = answer_of(&runtime, &job_req, "role_fit");
+    assert!(
+        ans.noul,
+        "empty conformal set in job_choice_answer must abstain: {ans:?}"
+    );
+    assert_eq!(ans.value, None);
+    assert_eq!(ans.conformal_set, None);
+}
+
+#[test]
+fn permuted_choice_enforces_symmetric_margin_and_reports_min_score() {
+    use qd_runtime::calibration::{CalibrationEntry, calibrate};
+
+    let entry = CalibrationEntry {
+        temperature: 1.0,
+        conformal_quantile: 0.1,
+        noul_margin: 0.3,
+    };
+    let options = ["stub", "logic", "cosmetic", "clean"];
+    let req_val = choice_request(&options);
+    let req = common::validated(&req_val);
+    let perm = second_pass_permutation(&req.digest(), "verdict", options.len());
+    let table = CalibrationTable::new("sym").with_letters(SlotKind::Choice, 5, entry);
+
+    // Case A: pass 1 has high margin (>= 0.3), pass 2 agrees on "clean" but has low margin (< 0.3).
+    let pass1 = logits_for_option(&options, None, "clean", 5.0, 0.0);
+    let pass2 = logits_for_option(&options, Some(&perm), "clean", 0.5, 0.0);
+    let cal1 = calibrate("verdict", &pass1, &entry).unwrap();
+    let cal2 = calibrate("verdict", &pass2, &entry).unwrap();
+    assert!(cal1.margin >= entry.noul_margin);
+    assert!(cal2.margin < entry.noul_margin);
+    let runtime = ScriptedLogits::runtime(
+        vec![pass1.clone(), pass2],
+        None,
+        table.clone(),
+        HeadRegistry::new(),
+    );
+    let ans = answer_of(&runtime, &req_val, "verdict");
+    assert!(
+        ans.noul,
+        "low pass-2 margin must trigger abstention: {ans:?}"
+    );
+    assert_eq!(ans.value, None);
+    assert!(
+        (ans.score - cal2.margin).abs() < 1e-12,
+        "expected min margin {}, got {}",
+        cal2.margin,
+        ans.score
+    );
+
+    // Case B: pass 1 has high margin, pass 2 picks noul_row with a lower margin.
+    let pass2_noul = vec![0.0, 0.0, 0.0, 0.0, 0.4];
+    let cal2_noul = calibrate("verdict", &pass2_noul, &entry).unwrap();
+    assert_eq!(cal2_noul.top, 4);
+    assert!(cal2_noul.margin < cal1.margin);
+    let runtime = ScriptedLogits::runtime(
+        vec![pass1.clone(), pass2_noul],
+        None,
+        table.clone(),
+        HeadRegistry::new(),
+    );
+    let ans = answer_of(&runtime, &req_val, "verdict");
+    assert!(ans.noul, "pass-2 noul must trigger abstention: {ans:?}");
+    assert!(
+        (ans.score - cal2_noul.margin).abs() < 1e-12,
+        "pass-2 noul must report min(cal.margin, cal2.margin) = {}, got {}",
+        cal2_noul.margin,
+        ans.score
+    );
+
+    // Case C: both passes agree and clear noul_margin, with pass 2 having a smaller (still valid)
+    // margin; reported score must be min(cal.margin, cal2.margin).
+    let pass2_smaller = logits_for_option(&options, Some(&perm), "clean", 2.5, 0.0);
+    let cal2_smaller = calibrate("verdict", &pass2_smaller, &entry).unwrap();
+    assert!(cal2_smaller.margin >= entry.noul_margin);
+    assert!(cal2_smaller.margin < cal1.margin);
+    let runtime =
+        ScriptedLogits::runtime(vec![pass1, pass2_smaller], None, table, HeadRegistry::new());
+    let ans = answer_of(&runtime, &req_val, "verdict");
+    assert!(!ans.noul, "both passes agreed above margin: {ans:?}");
+    assert_eq!(ans.value, Some(SlotValue::Choice("clean".to_string())));
+    assert!(
+        (ans.score - cal2_smaller.margin).abs() < 1e-12,
+        "answered choice must report min(cal.margin, cal2.margin) = {}, got {}",
+        cal2_smaller.margin,
+        ans.score
+    );
+}
+
+#[test]
+fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature() {
+    use qd_runtime::calibration::{CalibrationEntry, calibrate};
+    use qd_runtime::choice_head::SlotScore;
+
+    let entry = CalibrationEntry {
+        temperature: 2.0,
+        conformal_quantile: 0.1,
+        noul_margin: 0.05,
+    };
+    let raw_logits = vec![4.0f32, 1.0, 0.0, 0.0, 0.0, 0.0];
+    let expected = calibrate("role_fit", &raw_logits, &entry).unwrap();
+
+    let table = CalibrationTable::new("job-scale").with_slot("role_fit", entry);
+    let scores = vec![SlotScore {
+        slot: "role_fit".to_string(),
+        logits: raw_logits.clone(),
+        temperature: 2.0,
+    }];
+    let runtime = ScriptedLogits::runtime(vec![], Some(scores), table.clone(), HeadRegistry::new());
+    let job_req = common::request_with_slots(
+        common::SAMPLE_CONTEXT.as_bytes(),
+        json!([{"name": "role_fit", "type": "choice", "options": ["a", "b", "c", "d", "e"]}]),
+    );
+    let ans = answer_of(&runtime, &job_req, "role_fit");
+    assert!(!ans.noul, "{ans:?}");
+    assert_eq!(ans.value, Some(SlotValue::Choice("a".to_string())));
+    assert!(
+        (ans.score - expected.margin).abs() < 1e-12,
+        "job_choice_answer must scale raw logits once by entry.temperature: expected {}, got {}",
+        expected.margin,
+        ans.score
+    );
+
+    // Temperature mismatch between SlotScore and CalibrationTable must still be rejected.
+    let bad_scores = vec![SlotScore {
+        slot: "role_fit".to_string(),
+        logits: raw_logits,
+        temperature: 1.0,
+    }];
+    let runtime = ScriptedLogits::runtime(vec![], Some(bad_scores), table, HeadRegistry::new());
+    let req = common::validated(&job_req);
+    match runtime.answer(&req, None) {
+        Response::Error(_) => {}
+        other => panic!("expected backend error on temperature mismatch, got {other:?}"),
+    }
 }

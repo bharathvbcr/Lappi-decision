@@ -50,7 +50,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "python"))
 
 from qd_data.caller_records import assert_no_caller_records, jsonl_lines  # noqa: E402
-from qd_data.code_screen import screen_code_fields  # noqa: E402
+from qd_data.code_screen import prep_binary, screen_batch  # noqa: E402
 from qd_data.licences import LicenceTier, classify  # noqa: E402
 from qd_data.lines import lf_lines  # noqa: E402
 from qd_data.loaders import parse_commitpackft  # noqa: E402
@@ -96,7 +96,49 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
     for path in sources:
         assert_no_caller_records(path)
 
+    # Fail closed before opening output if qd-prep is missing or unexecutable.
+    prep_binary()
+
+    _batch_limit = 2048
+
     with out_path.open("w", encoding="utf-8") as sink:
+        pending: list[tuple[object, list[tuple[int, int]], str]] = []
+
+        def _flush() -> None:
+            nonlocal kept
+            if not pending:
+                return
+            verdicts = screen_batch(
+                [(item[0].old_contents, item[0].new_contents) for item in pending]  # type: ignore[attr-defined]
+            )
+            for (cand_row, cand_spans, lang_stem), refusal in zip(pending, verdicts, strict=True):
+                if max_records is not None and kept >= max_records:
+                    dropped["max_records reached"] += 1
+                    continue
+                if refusal is not None:
+                    dropped[refusal] += 1
+                    continue
+                record = {
+                    "id": f"{cand_row.commit}:{cand_row.new_file}",  # type: ignore[attr-defined]
+                    "repo": cand_row.primary_repo,  # type: ignore[attr-defined]
+                    "path": cand_row.new_file,  # type: ignore[attr-defined]
+                    "source": cand_row.new_contents,  # type: ignore[attr-defined]
+                    "hunks": [{"start_line": a, "end_line": b} for a, b in cand_spans],
+                    # The pre-image, which this tool has always READ -- `changed_line_spans`
+                    # diffs against it to produce the hunks above -- and used to discard.
+                    # Discarding it is why `clean` examples carried an empty diff: qd-mutate
+                    # calls a clean example "the original agent diff, unmodified" and had no
+                    # before-image to make one from, so it emitted the absence of a change
+                    # instead. On this corpus that made an empty context mean `clean` and
+                    # nothing else. See AUDIT/after-vs-diff-leak.md.
+                    "prior_source": cand_row.old_contents,  # type: ignore[attr-defined]
+                }
+                sink.write(json.dumps(record, sort_keys=True) + "\n")
+                kept += 1
+                by_lang[lang_stem] += 1
+                hunk_lines.append(sum(b - a + 1 for a, b in cand_spans))
+            pending.clear()
+
         for path in sources:
             for index, line in enumerate(jsonl_lines(path)):
                 if not line.strip():
@@ -133,30 +175,16 @@ def build(source_dir: Path, out_path: Path, *, max_records: int | None) -> dict[
                     dropped["empty new_contents"] += 1
                     continue
 
-                refusal = screen_code_fields(row.old_contents, row.new_contents)
-                if refusal is not None:
-                    dropped[refusal] += 1
-                    continue
+                pending.append((row, spans, path.stem))
+                limit = (
+                    min(_batch_limit, max_records - kept)
+                    if max_records is not None
+                    else _batch_limit
+                )
+                if len(pending) >= max(1, limit):
+                    _flush()
 
-                record = {
-                    "id": f"{row.commit}:{row.new_file}",
-                    "repo": row.primary_repo,
-                    "path": row.new_file,
-                    "source": row.new_contents,
-                    "hunks": [{"start_line": a, "end_line": b} for a, b in spans],
-                    # The pre-image, which this tool has always READ -- `changed_line_spans`
-                    # diffs against it to produce the hunks above -- and used to discard.
-                    # Discarding it is why `clean` examples carried an empty diff: qd-mutate
-                    # calls a clean example "the original agent diff, unmodified" and had no
-                    # before-image to make one from, so it emitted the absence of a change
-                    # instead. On this corpus that made an empty context mean `clean` and
-                    # nothing else. See AUDIT/after-vs-diff-leak.md.
-                    "prior_source": row.old_contents,
-                }
-                sink.write(json.dumps(record, sort_keys=True) + "\n")
-                kept += 1
-                by_lang[path.stem] += 1
-                hunk_lines.append(sum(b - a + 1 for a, b in spans))
+        _flush()
 
     digest = hashlib.sha256(out_path.read_bytes()).hexdigest()
     return {

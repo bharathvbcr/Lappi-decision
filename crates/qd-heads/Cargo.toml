@@ -26,6 +26,8 @@ path = "src/main.rs"
 
 [dependencies]
 clap.workspace = true
+ojas-calibrate = { path = "../../../ojas/ojas-calibrate" }
+ojas-core = { path = "../../../ojas/ojas-core" }
 qd-export = { path = "../qd-export" }
 qd-prep = { path = "../qd-prep" }
 # The workspace's own crate, not a third-party package (no Cargo.lock package is added): j5-export

@@ -55,12 +55,14 @@ import hashlib
 import unicodedata
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Final
 
 from qd_train.tristate import NotRun, Ran, TriState
 
+from .code_screen import screen_batch, screen_code_fields
 from .config import DataConfig
 from .defect_class import (
     CHOICE_SLOT,
@@ -287,6 +289,21 @@ def _refuse_invisible_format(text: str, *, field: str) -> None:
     )
 
 
+#: When True, ``build_mixture`` defers per-row ``_request`` screening to one batched
+#: ``qd-prep screen`` call across all built rows to avoid per-row subprocess overhead.
+_IN_BATCH_SCREEN: ContextVar[bool] = ContextVar("_IN_BATCH_SCREEN", default=False)
+
+
+def _request_screen_fields(
+    context: str, slots: Sequence[ChoiceSlot | ScoreSlot | SpanSlot]
+) -> tuple[str, ...]:
+    fields: list[str] = [context]
+    for slot in slots:
+        if isinstance(slot, ChoiceSlot):
+            fields.extend(slot.options)
+    return tuple(fields)
+
+
 def _request(
     *,
     family_id: str,
@@ -306,6 +323,15 @@ def _request(
         if isinstance(slot, ChoiceSlot):
             for option in slot.options:
                 _refuse_invisible_format(option, field=f"option {option!r}")
+    if not _IN_BATCH_SCREEN.get():
+        refusal = screen_code_fields(*_request_screen_fields(context, slots))
+        if refusal is not None:
+            raise RowRefused(
+                reason_code=refusal,
+                expected="request context and options free of secrets and PII",
+                actual=refusal,
+                detail=f"{family_id} row {example_id}",
+            )
     return Request(
         task=family_id,
         context=context.encode("utf-8"),
@@ -1507,93 +1533,126 @@ def build_mixture(
     #: family -> (source, built, attempted, refusal counts, routed), before the drop.
     attempts: dict[str, tuple[str, int, int, Counter[str], int]] = {}
 
-    for source_id in sorted(raw_by_source):
-        source = source_by_id(source_id)
-        reasons = source.admission_refusals(config.licence)
-        if reasons:
-            refused_sources[source_id] = reasons
-            policy = source.licence_policy
-            if any("licence" in r for r in reasons):
-                raise LicenceRefused(
-                    expected="a licence on the permissive allowlist",
-                    actual=policy.licence_id,
-                    detail=(
-                        f"{source_id}: refused at load. licence {policy.licence_id!r} -- "
-                        + "; ".join(reasons)
-                    ),
-                )
-            raise SourceUnavailableRefusal(
-                expected="a source reachable unattended",
-                actual=source.reachability.value,
-                detail=f"{source_id}: refused at load -- " + "; ".join(reasons),
-            )
-
-        raws = list(raw_by_source[source_id])
-        n_input[source_id] = len(raws)
-        counts: Counter[str] = Counter()
-        source_families = [f for f in wanted if task_family_by_id(f).source_id == source_id]
-
-        intent_vocab = sorted(
-            {r.intent for r in raws if isinstance(r, ClincRow) and not r.is_oos}
-        )
-        messages = [r.message for r in raws if isinstance(r, CommitPackFtRow)]
-
-        for family_id in source_families:
-            n_before = len(rows)
-            family_counts: Counter[str] = Counter()
-            # SQuAD rows whose article belongs to the other SQuAD family are ROUTED, not
-            # refused: nothing is wrong with them, they are that family's rows. Counting them
-            # as refusals would read as an 80% data-quality loss and inflate every
-            # built/attempted denominator. `rewrite_squad` still refuses them (fail closed)
-            # for a caller that reaches it directly.
-            routed = 0
-            for i, raw in enumerate(raws):
-                if (
-                    family_id in SQUAD_TITLE_FAMILIES
-                    and isinstance(raw, SquadRow)
-                    and raw.title.strip()
-                    and squad_title_family(raw.title, seed=config.seed) != family_id
-                ):
-                    routed += 1
-                    continue
-                if (
-                    config.commitpackft_repo_partition
-                    and family_id in COMMITPACKFT_REPO_FAMILIES
-                    and isinstance(raw, CommitPackFtRow)
-                    and raw.primary_repo.strip()
-                    and family_id
-                    not in commitpackft_repo_families(raw.primary_repo, seed=config.seed)
-                ):
-                    routed += 1
-                    continue
-                # A decision-pool row names its own family (one source feeds six Open-Jev
-                # families), so it is that family's row, routed, not five refusals.
-                if isinstance(raw, TypedDecisionRow) and raw.family_id != family_id:
-                    routed += 1
-                    continue
-                try:
-                    rows.append(
-                        _dispatch(
-                            raw,
-                            family_id=family_id,
-                            index=i,
-                            config=config,
-                            intent_vocabulary=intent_vocab,
-                            messages=messages,
-                            clinc_domain_map=clinc_domain_map,
-                            visibility=effective_visibility,
-                        )
+    batch_token = _IN_BATCH_SCREEN.set(True)
+    try:
+        for source_id in sorted(raw_by_source):
+            source = source_by_id(source_id)
+            reasons = source.admission_refusals(config.licence)
+            if reasons:
+                refused_sources[source_id] = reasons
+                policy = source.licence_policy
+                if any("licence" in r for r in reasons):
+                    raise LicenceRefused(
+                        expected="a licence on the permissive allowlist",
+                        actual=policy.licence_id,
+                        detail=(
+                            f"{source_id}: refused at load. licence {policy.licence_id!r} -- "
+                            + "; ".join(reasons)
+                        ),
                     )
-                except RowRefused as exc:
-                    family_counts[exc.reason_code] += 1
-                except LicenceRefused as exc:
-                    family_counts[f"licence:{exc.actual}"] += 1
-            counts.update(family_counts)
-            # A family belongs to exactly one source, so this never collides. Coverage
-            # is computed after the consistency drop below, which can take rows from it.
-            attempts[family_id] = (source_id, len(rows) - n_before, len(raws) - routed,
-                                   family_counts, routed)
-        refusals[source_id] = dict(counts)
+                raise SourceUnavailableRefusal(
+                    expected="a source reachable unattended",
+                    actual=source.reachability.value,
+                    detail=f"{source_id}: refused at load -- " + "; ".join(reasons),
+                )
+
+            raws = list(raw_by_source[source_id])
+            n_input[source_id] = len(raws)
+            counts: Counter[str] = Counter()
+            source_families = [f for f in wanted if task_family_by_id(f).source_id == source_id]
+
+            intent_vocab = sorted(
+                {r.intent for r in raws if isinstance(r, ClincRow) and not r.is_oos}
+            )
+            messages = [r.message for r in raws if isinstance(r, CommitPackFtRow)]
+
+            for family_id in source_families:
+                n_before = len(rows)
+                family_counts: Counter[str] = Counter()
+                # SQuAD rows whose article belongs to the other SQuAD family are ROUTED, not
+                # refused: nothing is wrong with them, they are that family's rows. Counting them
+                # as refusals would read as an 80% data-quality loss and inflate every
+                # built/attempted denominator. `rewrite_squad` still refuses them (fail closed)
+                # for a caller that reaches it directly.
+                routed = 0
+                for i, raw in enumerate(raws):
+                    if (
+                        family_id in SQUAD_TITLE_FAMILIES
+                        and isinstance(raw, SquadRow)
+                        and raw.title.strip()
+                        and squad_title_family(raw.title, seed=config.seed) != family_id
+                    ):
+                        routed += 1
+                        continue
+                    if (
+                        config.commitpackft_repo_partition
+                        and family_id in COMMITPACKFT_REPO_FAMILIES
+                        and isinstance(raw, CommitPackFtRow)
+                        and raw.primary_repo.strip()
+                        and family_id
+                        not in commitpackft_repo_families(raw.primary_repo, seed=config.seed)
+                    ):
+                        routed += 1
+                        continue
+                    # A decision-pool row names its own family (one source feeds six Open-Jev
+                    # families), so it is that family's row, routed, not five refusals.
+                    if isinstance(raw, TypedDecisionRow) and raw.family_id != family_id:
+                        routed += 1
+                        continue
+                    try:
+                        rows.append(
+                            _dispatch(
+                                raw,
+                                family_id=family_id,
+                                index=i,
+                                config=config,
+                                intent_vocabulary=intent_vocab,
+                                messages=messages,
+                                clinc_domain_map=clinc_domain_map,
+                                visibility=effective_visibility,
+                            )
+                        )
+                    except RowRefused as exc:
+                        family_counts[exc.reason_code] += 1
+                    except LicenceRefused as exc:
+                        family_counts[f"licence:{exc.actual}"] += 1
+                counts.update(family_counts)
+                # A family belongs to exactly one source, so this never collides. Coverage
+                # is computed after the secret/PII screen and consistency drop below, which can
+                # take rows from it.
+                attempts[family_id] = (source_id, len(rows) - n_before, len(raws) - routed,
+                                       family_counts, routed)
+            refusals[source_id] = dict(counts)
+    finally:
+        _IN_BATCH_SCREEN.reset(batch_token)
+
+    # Batch-screen every built row through `qd-prep screen` in one call, failing closed if the
+    # Rust binary is unavailable. Tainted rows are dropped and counted by refusal reason.
+    screen_verdicts = screen_batch(
+        [
+            _request_screen_fields(row.request.context.decode("utf-8"), row.request.slots)
+            for row in rows
+        ]
+    )
+    screened_rows: list[DataRow] = []
+    screen_dropped_by_family: Counter[str] = Counter()
+    for row, verdict in zip(rows, screen_verdicts, strict=True):
+        if verdict is None:
+            screened_rows.append(row)
+        else:
+            refusals[row.source_id][verdict] = refusals[row.source_id].get(verdict, 0) + 1
+            screen_dropped_by_family[row.family_id] += 1
+            attempts[row.family_id][3][verdict] += 1
+    rows = screened_rows
+    for family_id, n_screen_dropped in screen_dropped_by_family.items():
+        source_id, n_built, n_attempted, family_counts, routed = attempts[family_id]
+        attempts[family_id] = (
+            source_id,
+            n_built - n_screen_dropped,
+            n_attempted,
+            family_counts,
+            routed,
+        )
 
     # Every row of a prompt that carries two golds goes, counted, before anything is
     # histogrammed: a dropped row is in no split, no shard and no coverage number.

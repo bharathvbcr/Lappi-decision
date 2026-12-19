@@ -22,7 +22,7 @@ import margin_probe_row as mpr  # noqa: E402
 from ft_linear_control import Refused  # noqa: E402
 
 from qd_train.ledger import Environment, Ledger, Protocol, RunRecorder  # noqa: E402
-from qd_train.tristate import Ran  # noqa: E402
+from qd_train.tristate import NotRun, Ran  # noqa: E402
 
 N_OOD = 30
 
@@ -93,8 +93,12 @@ def test_the_row_is_quick_in_its_own_family_and_carries_the_reports_numbers(tmp_
         assert got.value == body["below_fitted_margin"] and got.n_total == body["n"]
         assert (row.metrics[f"margin_probe.ood.{category}.margin_p50"].value
                 == body["margin_quantiles"]["p50"])
-    assert (row.metrics["margin_probe.val_half_b.retained_precision"].value
-            == report["val_half_b"]["retained_precision"])
+    retained = row.metrics["margin_probe.val_half_b.retained_precision"]
+    if report["val_half_b"]["retained_precision"] is None:
+        # The Wilson-bound fit (#48) abstains on everything: the row says why, with no number.
+        assert report["fitted_noul_margin"] > 1.0 and isinstance(retained, NotRun)
+    else:
+        assert retained.value == report["val_half_b"]["retained_precision"]
 
 
 def test_verdicts_that_disagree_with_the_eval_rows_gate_are_refused(tmp_path, probe):

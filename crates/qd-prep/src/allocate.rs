@@ -52,10 +52,6 @@ pub const MAX_POOLS: usize = 64;
 /// Distinct `source_id` and `label_basis` values across every input: they are interned once
 /// each, so this bounds what interning keeps.
 const MAX_INTERNED: usize = 4_096;
-/// Split ranks for the dedupe keep rule: held-out, then val, then train
-/// (`qd_data.dedupe`'s `split_priority`). A pool row is never held-out ([`pool::examples`]
-/// refuses one), so the top rank is named for the rule, not reached.
-const SPLIT_RANK: [(&str, u8); 3] = [("heldout", 2), ("val", 1), ("train", 0)];
 
 /// What the CLI passes.
 pub struct Inputs {
@@ -580,33 +576,86 @@ pub fn largest_remainder(n: usize, avail: &[usize]) -> Vec<usize> {
     take
 }
 
-/// The exact-dedupe key: the row's family, group and rendered text (context and options),
-/// length-prefixed and hashed. `qd_data`'s `identity_key` less its split segment: the split is
-/// what the keep rule chooses between, so it cannot be part of the key.
-fn identity_key(c: &Candidate) -> [u8; 32] {
-    let mut h = Sha256::new();
-    let rendered = c.rendered_context();
-    let parts = [
-        c.family_id.as_str(),
-        c.group_key.as_str(),
-        rendered.as_str(),
-    ];
-    for p in parts
-        .iter()
-        .copied()
-        .chain(c.options.iter().map(String::as_str))
-    {
-        h.update(&(p.len() as u64).to_le_bytes());
-        h.update(p.as_bytes());
-    }
-    h.finish()
+/// Result of conflict-aware exact deduplication across all input pools (`as_built` and `capped`).
+struct PoolDedupe {
+    as_built_rows: Vec<(usize, usize, Candidate)>,
+    origins: Vec<(usize, usize)>,
+    cands: Vec<Candidate>,
+    cross_pool: usize,
+    within_pool: usize,
+    dedupe_by_family: BTreeMap<String, Tally>,
+    conflicting_total: usize,
+    conflicting_by_family: BTreeMap<String, Tally>,
 }
 
-fn split_rank(split: &str) -> u8 {
-    SPLIT_RANK
-        .iter()
-        .find(|(s, _)| *s == split)
-        .map_or(0, |(_, r)| *r)
+/// Deduplicate rows across both `as_built` and `capped` pools by the shared canonical prompt key
+/// (`(family_id, rendered_context, sorted options)` without `gold` or `group_key`), dropping any
+/// group with disagreeing gold whole (including cross-pool collisions between `as_built` and
+/// `capped`) and keeping the highest split-priority row when all copies agree.
+fn dedupe_pool_rows(
+    as_built: Vec<(usize, usize, Candidate)>,
+    capped: Vec<(usize, usize, Candidate)>,
+) -> PoolDedupe {
+    let mut all: Vec<(usize, usize, bool, Candidate)> =
+        Vec::with_capacity(as_built.len() + capped.len());
+    for (p, i, c) in as_built {
+        all.push((p, i, true, c));
+    }
+    for (p, i, c) in capped {
+        all.push((p, i, false, c));
+    }
+    let plan = pool::plan_exact_dedupe(
+        &all,
+        |(_, _, _, c)| pool::candidate_prompt_key(c),
+        |(_, _, _, c)| pool::gold_class(c),
+        |(_, _, _, c)| c.split,
+    );
+    let pools_of: Vec<usize> = all.iter().map(|(p, _, _, _)| *p).collect();
+    let mut as_built_rows: Vec<(usize, usize, Candidate)> = Vec::new();
+    let mut origins: Vec<(usize, usize)> = Vec::new();
+    let mut cands: Vec<Candidate> = Vec::new();
+    let mut dedupe_by_family: BTreeMap<String, Tally> = BTreeMap::new();
+    let mut conflicting_by_family: BTreeMap<String, Tally> = BTreeMap::new();
+    let (mut cross_pool, mut within_pool) = (0usize, 0usize);
+    for ((p, i, is_as_built, c), outcome) in all.into_iter().zip(plan.outcomes) {
+        match outcome {
+            pool::DedupeOutcome::Keep => {
+                if is_as_built {
+                    as_built_rows.push((p, i, c));
+                } else {
+                    origins.push((p, i));
+                    cands.push(c);
+                }
+            }
+            pool::DedupeOutcome::ExactDuplicate { winner } => {
+                if pools_of[winner] == p {
+                    within_pool += 1;
+                } else {
+                    cross_pool += 1;
+                }
+                dedupe_by_family
+                    .entry(c.family_id.clone())
+                    .or_default()
+                    .add(c.split);
+            }
+            pool::DedupeOutcome::ConflictingGold => {
+                conflicting_by_family
+                    .entry(c.family_id.clone())
+                    .or_default()
+                    .add(c.split);
+            }
+        }
+    }
+    PoolDedupe {
+        as_built_rows,
+        origins,
+        cands,
+        cross_pool,
+        within_pool,
+        dedupe_by_family,
+        conflicting_total: plan.conflicting_gold_duplicates_dropped,
+        conflicting_by_family,
+    }
 }
 
 /// The family a stratum belongs to, as [`decisions::select`] reads it.
@@ -770,13 +819,10 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
     let mut digests: BTreeMap<String, String> = BTreeMap::new();
     digests.insert("config".to_owned(), sha256_hex(&config_bytes));
     let mut pools_record = serde_json::Map::new();
-    let mut as_built_rows: Vec<(usize, usize, Candidate)> = Vec::new();
+    let mut as_built_in: Vec<(usize, usize, Candidate)> = Vec::new();
     let mut refused: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
-    // (pool, line index, row, dropped) of every capped row past the licence rule.
-    let mut kept: Vec<(usize, usize, Candidate, bool)> = Vec::new();
-    let mut by_key: BTreeMap<[u8; 32], usize> = BTreeMap::new();
-    let mut dedupe_by_family: BTreeMap<String, Tally> = BTreeMap::new();
-    let (mut cross_pool, mut within_pool) = (0usize, 0usize);
+    // (pool, line index, row) of every capped row past the licence rule.
+    let mut capped_in: Vec<(usize, usize, Candidate)> = Vec::new();
     for (p, r) in reads.iter_mut().enumerate() {
         let (name, dir, spec) = order[p];
         let mut fam_split: BTreeMap<&str, Tally> = BTreeMap::new();
@@ -811,7 +857,7 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         );
         let rows = std::mem::take(&mut r.rows);
         if spec.as_built {
-            as_built_rows.extend(rows.into_iter().enumerate().map(|(i, c)| (p, i, c)));
+            as_built_in.extend(rows.into_iter().enumerate().map(|(i, c)| (p, i, c)));
             continue;
         }
         for (i, c) in rows.into_iter().enumerate() {
@@ -834,45 +880,20 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
                     .or_default() += 1;
                 continue;
             }
-            let key = identity_key(&c);
-            let Some(k) = by_key.get(&key).copied() else {
-                by_key.insert(key, kept.len());
-                kept.push((p, i, c, false));
-                continue;
-            };
-            // The more protected split survives; among equals the earlier row (pool order,
-            // then file order), so the survivor is a function of the inputs alone.
-            let new_wins = split_rank(c.split) > split_rank(kept[k].2.split);
-            let (winner_pool, loser_pool, loser) = if new_wins {
-                (p, kept[k].0, &kept[k].2)
-            } else {
-                (kept[k].0, p, &c)
-            };
-            if loser_pool == winner_pool {
-                within_pool += 1;
-            } else {
-                cross_pool += 1;
-            }
-            dedupe_by_family
-                .entry(loser.family_id.clone())
-                .or_default()
-                .add(loser.split);
-            if new_wins {
-                kept[k].3 = true;
-                by_key.insert(key, kept.len());
-                kept.push((p, i, c, false));
-            }
+            capped_in.push((p, i, c));
         }
     }
     drop(reads);
-    let mut origins: Vec<(usize, usize)> = Vec::new();
-    let mut cands: Vec<Candidate> = Vec::new();
-    for (p, i, c, gone) in kept {
-        if !gone {
-            origins.push((p, i));
-            cands.push(c);
-        }
-    }
+    let PoolDedupe {
+        as_built_rows,
+        origins,
+        cands,
+        cross_pool,
+        within_pool,
+        dedupe_by_family,
+        conflicting_total,
+        conflicting_by_family,
+    } = dedupe_pool_rows(as_built_in, capped_in);
 
     // Per family, its cap shared over its strata by train availability.
     let mut draws: BTreeMap<String, FamilyDraw> = BTreeMap::new();
@@ -998,14 +1019,18 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
         "stated_zero_train_families": cfg.stated_zero,
         "refusals": {"licence": refused, "total": refused_total},
         "dedupe": {
-            "key": "family_id, group_key, rendered context and options (qd_data's identity_key \
-                    less its split), sha256, across every capped pool",
+            "key": "family_id, rendered context and sorted options (excluding gold and group_key), \
+                    sha256, across every pool (capped and as_built)",
             "keep_rule": "split_priority: held-out, then val, then train; among equals the \
-                          earlier row in pool then file order",
+                          earlier row (as_built then capped, pool then file order); any key group \
+                          with disagreeing gold_class is dropped whole",
             "dropped_total": dropped_total,
             "dropped_cross_pool": cross_pool,
             "dropped_within_pool": within_pool,
             "dropped_by_family_split": dedupe_by_family.iter()
+                .map(|(f, t)| (f.clone(), t.json())).collect::<serde_json::Map<_, _>>(),
+            "conflicting_gold_duplicates_dropped": conflicting_total,
+            "conflicting_gold_by_family_split": conflicting_by_family.iter()
                 .map(|(f, t)| (f.clone(), t.json())).collect::<serde_json::Map<_, _>>(),
             "near_duplicates": "not searched here: the pipeline's dedupe under --v6-data-rules (R1)",
         },
@@ -1029,7 +1054,7 @@ pub fn build(inputs: &Inputs, threads: usize) -> Result<Built, String> {
     let summary = format!(
         "qd-prep allocate: {} rows ({} as built, {} drawn of {} candidates); {refused_total} \
          refused by licence; {dropped_total} dropped as exact duplicates ({cross_pool} across \
-         pools)",
+         pools); {conflicting_total} dropped for conflicting gold",
         ex.rows,
         as_built_rows.len(),
         chosen.len(),
@@ -1148,5 +1173,316 @@ mod tests {
         let mut bad_gold = row;
         bad_gold["gold_option"] = json!("z");
         assert!(candidate(&bad_gold, "t", &interner).is_err());
+    }
+
+    fn make_cand(
+        id: &str,
+        group: &str,
+        context: &str,
+        options: Vec<&str>,
+        gold: Gold,
+        split: &'static str,
+    ) -> Candidate {
+        Candidate {
+            id: id.to_owned(),
+            source_id: "t/src",
+            family_id: "f.fam".to_owned(),
+            stratum: "f.fam/x".to_owned(),
+            group_key: group.to_owned(),
+            licence: "mit".to_owned(),
+            context: context.to_owned(),
+            question: "Which?".to_owned(),
+            slot_name: "answer".to_owned(),
+            options: options.into_iter().map(str::to_owned).collect(),
+            gold,
+            label_basis: "hard",
+            split,
+        }
+    }
+
+    #[test]
+    fn pool_dedupe_drops_cross_group_conflicts_and_keeps_split_rank_winner_on_agreement() {
+        let rows = vec![
+            // Disagreeing gold across different group_key values and option orderings: both drop.
+            (
+                0,
+                0,
+                make_cand(
+                    "c1",
+                    "g1",
+                    "conflict prompt",
+                    vec!["alpha", "beta"],
+                    Gold::Option(0),
+                    "val",
+                ),
+            ),
+            (
+                1,
+                0,
+                make_cand(
+                    "c2",
+                    "g2",
+                    "conflict prompt",
+                    vec!["beta", "alpha"],
+                    Gold::Option(0),
+                    "train",
+                ),
+            ),
+            // Agreeing gold across different group_key values and option orderings: val wins.
+            (
+                0,
+                1,
+                make_cand(
+                    "a1",
+                    "g3",
+                    "agree prompt",
+                    vec!["alpha", "beta"],
+                    Gold::Option(0),
+                    "train",
+                ),
+            ),
+            (
+                1,
+                1,
+                make_cand(
+                    "a2",
+                    "g4",
+                    "agree prompt",
+                    vec!["beta", "alpha"],
+                    Gold::Option(1),
+                    "val",
+                ),
+            ),
+        ];
+        let res = dedupe_pool_rows(Vec::new(), rows);
+        assert_eq!(res.cands.len(), 1);
+        assert_eq!(res.cands[0].id, "a2");
+        assert_eq!(res.cands[0].split, "val");
+        assert_eq!(res.cross_pool, 1);
+        assert_eq!(res.within_pool, 0);
+        assert_eq!(res.conflicting_total, 2);
+    }
+
+    #[test]
+    fn dedupe_pool_rows_drops_conflicting_prompts_across_as_built_and_capped_pools() {
+        let as_built = vec![
+            (
+                0,
+                0,
+                make_cand(
+                    "ab-conflict",
+                    "g-ab-1",
+                    "cross-pool contradiction",
+                    vec!["alpha", "beta"],
+                    Gold::Option(0),
+                    "train",
+                ),
+            ),
+            (
+                0,
+                1,
+                make_cand(
+                    "ab-clean",
+                    "g-ab-2",
+                    "only in as_built",
+                    vec!["alpha", "beta"],
+                    Gold::Option(0),
+                    "train",
+                ),
+            ),
+        ];
+        let capped = vec![
+            (
+                1,
+                0,
+                make_cand(
+                    "cap-conflict",
+                    "g-cap-1",
+                    "cross-pool contradiction",
+                    vec!["beta", "alpha"],
+                    Gold::Option(0),
+                    "val",
+                ),
+            ),
+            (
+                1,
+                1,
+                make_cand(
+                    "cap-clean",
+                    "g-cap-2",
+                    "only in capped",
+                    vec!["alpha", "beta"],
+                    Gold::Option(0),
+                    "train",
+                ),
+            ),
+        ];
+        let res = dedupe_pool_rows(as_built, capped);
+        assert_eq!(res.as_built_rows.len(), 1);
+        assert_eq!(res.as_built_rows[0].2.id, "ab-clean");
+        assert_eq!(res.cands.len(), 1);
+        assert_eq!(res.cands[0].id, "cap-clean");
+        assert_eq!(res.conflicting_total, 2);
+        assert_eq!(res.cross_pool, 0);
+        assert_eq!(res.within_pool, 0);
+    }
+
+    #[test]
+    fn build_drops_conflicting_prompts_in_both_as_built_and_capped_pools() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "qd-prep-alloc-as-built-conflict-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let write_pool = |name: &str, rows: &[Value]| -> (PathBuf, String) {
+            let p = dir.join(name);
+            std::fs::create_dir_all(&p).unwrap();
+            let mut bytes = Vec::new();
+            for r in rows {
+                serde_json::to_writer(&mut bytes, r).unwrap();
+                bytes.push(b'\n');
+            }
+            let sha = sha256_hex(&bytes);
+            std::fs::write(p.join("examples.jsonl"), &bytes).unwrap();
+            let manifest = json!({
+                "schema": "qd-decisions/v1", "mode": "build", "examples": rows.len(),
+                "examples_sha256": sha, "decontamination": {"excluded_total": 0},
+            });
+            std::fs::write(
+                p.join("manifest.json"),
+                serde_json::to_vec_pretty(&manifest).unwrap(),
+            )
+            .unwrap();
+            (p, sha)
+        };
+        let row = |id: &str,
+                   fam: &str,
+                   group: &str,
+                   split: &str,
+                   ctx: &str,
+                   opts: [&str; 2],
+                   gold: &str| {
+            json!({
+                "id": id, "source_id": "t/src", "family_id": fam, "stratum": format!("{fam}/x"),
+                "split": split, "group_key": group, "licence": "mit",
+                "context": format!("Which?\n\n{ctx}"), "slot_name": "answer",
+                "options": opts, "gold_option": gold, "gold_noul": false, "label_basis": "hard",
+            })
+        };
+
+        let (p_ab, s_ab) = write_pool(
+            "as_built_pool",
+            &[
+                row(
+                    "ab-c1",
+                    "fam.as_built",
+                    "g-ab-1",
+                    "train",
+                    "as-built contradiction",
+                    ["alpha", "beta"],
+                    "alpha",
+                ),
+                row(
+                    "ab-c2",
+                    "fam.as_built",
+                    "g-ab-2",
+                    "val",
+                    "as-built contradiction",
+                    ["beta", "alpha"],
+                    "beta",
+                ),
+                row(
+                    "ab-clean",
+                    "fam.as_built",
+                    "g-ab-3",
+                    "train",
+                    "only in as_built",
+                    ["alpha", "beta"],
+                    "alpha",
+                ),
+            ],
+        );
+        let (p_cap_a, s_cap_a) = write_pool(
+            "capped_a",
+            &[
+                row(
+                    "cap-c1",
+                    "fam.capped",
+                    "g-cap-1",
+                    "train",
+                    "capped contradiction",
+                    ["alpha", "beta"],
+                    "alpha",
+                ),
+                row(
+                    "cap-clean",
+                    "fam.capped",
+                    "g-cap-2",
+                    "train",
+                    "only in capped",
+                    ["alpha", "beta"],
+                    "alpha",
+                ),
+            ],
+        );
+        let (p_cap_b, s_cap_b) = write_pool(
+            "capped_b",
+            &[row(
+                "cap-c2",
+                "fam.capped",
+                "g-cap-3",
+                "val",
+                "capped contradiction",
+                ["beta", "alpha"],
+                "beta",
+            )],
+        );
+        let cfg_path = dir.join("allocation.json");
+        let cfg_doc = json!({
+            "schema": CONFIG_SCHEMA, "seed": 7, "val_cap_per_family": 10,
+            "val_floor_per_family": 1, "val_cap_total": 100,
+            "pools": {
+                "as_built_pool": {"examples_sha256": s_ab, "draw": "as_built"},
+                "capped_a": {"examples_sha256": s_cap_a, "draw": "capped"},
+                "capped_b": {"examples_sha256": s_cap_b, "draw": "capped"},
+            },
+            "train_caps": {"fam.capped": 1},
+            "refused_licences": {},
+            "stated_zero_train_families": {},
+        });
+        std::fs::write(&cfg_path, serde_json::to_vec_pretty(&cfg_doc).unwrap()).unwrap();
+
+        let built = build(
+            &Inputs {
+                config: cfg_path,
+                pools: vec![
+                    ("as_built_pool".to_owned(), p_ab),
+                    ("capped_a".to_owned(), p_cap_a),
+                    ("capped_b".to_owned(), p_cap_b),
+                ],
+            },
+            1,
+        )
+        .unwrap();
+        let emitted: Vec<Value> = String::from_utf8(built.examples)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let ids: Vec<&str> = emitted.iter().map(|r| r["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["ab-clean", "cap-clean"]);
+        assert_eq!(
+            built.manifest["dedupe"]["conflicting_gold_duplicates_dropped"], 4,
+            "{}",
+            built.manifest["dedupe"]
+        );
+        assert_eq!(built.manifest["as_built_rows"], 1);
+        assert_eq!(built.manifest["drawn_rows"], 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

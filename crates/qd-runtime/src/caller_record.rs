@@ -53,7 +53,7 @@ pub const READINGS: [&str; 6] = [
 
 /// High-confidence credential prefixes. A backstop, not a redactor: the app redacts before it
 /// writes, and a line that still carries one of these is refused whole.
-const SECRET_PREFIXES: [&str; 24] = [
+pub const SECRET_PREFIXES: [&str; 24] = [
     "sk-ant-",
     "sk-proj-",
     "sk-svcacct-",
@@ -500,7 +500,10 @@ pub fn secret_like_prefix(s: &str) -> Option<&'static str> {
     if let Some(kind) = detect_db_url_cred(s) {
         return Some(kind);
     }
-    detect_kv_secret(s)
+    if let Some(kind) = detect_kv_secret(s) {
+        return Some(kind);
+    }
+    detect_high_entropy_secret(s)
 }
 
 fn is_word_boundary_before(s: &str, at: usize) -> bool {
@@ -912,6 +915,104 @@ fn detect_kv_secret(s: &str) -> Option<&'static str> {
 
         if val.chars().count() >= MIN_VALUE_CHARS && !is_placeholder(val) {
             return Some("kv-secret");
+        }
+    }
+    None
+}
+
+/// Minimum token length (in ASCII bytes) for the calibrated Shannon entropy detector.
+const ENTROPY_MIN_LEN: usize = 24;
+/// Minimum Shannon entropy (bits per byte) for a high-entropy secret token.
+/// Pure lowercase hex (git SHAs, SHA-256 digests) is bounded above by `log2(16) = 4.0`.
+const ENTROPY_THRESHOLD: f64 = 4.5;
+
+/// Computes the Shannon entropy (bits per byte) of `s`. Returns `0.0` for empty strings.
+pub fn shannon_entropy(s: &str) -> f64 {
+    let bytes = s.as_bytes();
+    if bytes.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u32; 256];
+    for &b in bytes {
+        counts[b as usize] += 1;
+    }
+    let len = bytes.len() as f64;
+    let mut entropy = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = f64::from(c) / len;
+            entropy -= p * p.log2();
+        }
+    }
+    entropy
+}
+
+fn is_entropy_token_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'_' | b'-')
+}
+
+/// Calibrated high-entropy token detector for unlabeled credentials (such as AWS secret access
+/// keys or random base64/base62 API tokens) without flagging git SHAs, SHA-256 digests, UUIDs,
+/// URLs, file paths, or CamelCase/snake_case identifiers.
+///
+/// A candidate token must:
+/// - be delimited by non-token characters (note `.`, `:`, `?`, `&`, `#`, `@`, whitespace, quotes,
+///   and brackets all end a token, excluding URLs, domain names, and dotted module paths),
+/// - have length `>= 24`,
+/// - contain at least one ASCII uppercase letter, one ASCII lowercase letter, and two ASCII digits,
+/// - not start or end with `/`, contain more than 3 `/` characters, start with `0x`/`0X`, or match
+///   [`is_placeholder`],
+/// - have Shannon entropy `>= 4.5` bits/byte.
+pub fn detect_high_entropy_secret(s: &str) -> Option<&'static str> {
+    let bytes = s.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    while i < len {
+        if !is_entropy_token_byte(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < len && is_entropy_token_byte(bytes[i]) {
+            i += 1;
+        }
+        let token = &s[start..i];
+        if token.len() < ENTROPY_MIN_LEN {
+            continue;
+        }
+        if (start > 0 && bytes[start - 1] == b'.') || (i < len && bytes[i] == b'.') {
+            continue;
+        }
+        if token.starts_with('/')
+            || token.ends_with('/')
+            || token.starts_with("0x")
+            || token.starts_with("0X")
+        {
+            continue;
+        }
+        let mut has_upper = false;
+        let mut has_lower = false;
+        let mut digits = 0usize;
+        let mut slashes = 0usize;
+        for &b in token.as_bytes() {
+            if b.is_ascii_uppercase() {
+                has_upper = true;
+            } else if b.is_ascii_lowercase() {
+                has_lower = true;
+            } else if b.is_ascii_digit() {
+                digits += 1;
+            } else if b == b'/' {
+                slashes += 1;
+            }
+        }
+        if !has_upper || !has_lower || digits < 2 || slashes > 3 {
+            continue;
+        }
+        if is_placeholder(token) {
+            continue;
+        }
+        if shannon_entropy(token) >= ENTROPY_THRESHOLD {
+            return Some("high-entropy");
         }
     }
     None
