@@ -416,6 +416,7 @@ def test_write_shards_blocks_tainted_rows_and_fails_closed(
             config=cfg,
             repo_root=tmp_path,
             allow_not_run_snapshot=True,
+            model_architecture="hybrid_gdn",
         )
 
     monkeypatch.setenv(PREP_BIN_ENV, str(tmp_path / "missing-qd-prep"))
@@ -429,4 +430,5 @@ def test_write_shards_blocks_tainted_rows_and_fails_closed(
             config=cfg,
             repo_root=tmp_path,
             allow_not_run_snapshot=True,
+            model_architecture="hybrid_gdn",
         )
