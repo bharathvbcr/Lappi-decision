@@ -316,6 +316,7 @@ pub fn row(
         "context": redacted.text,
         "redaction": {
             "emails": redacted.emails, "phones": redacted.phones, "names": redacted.names,
+            "urls": redacted.urls,
         },
     })
 }

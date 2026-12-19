@@ -38,7 +38,7 @@ use crate::posting_forward::{TowerArgs, encode, forward_last, git_head};
 
 pub const FORMAT: &str = "qd-j4-posting-features.v1";
 const POOL_FORMAT: &str = "qd-job-pool.v2";
-const PAIRS_FORMAT: &str = "qd-job-pairs.v2";
+const PAIRS_FORMATS: [&str; 2] = ["qd-job-pairs.v2", "qd-job-pairs.v3"];
 /// The pools arm c, c_prime and c_double_prime read, in this order.
 pub const POOLS: [&str; 3] = ["agreed", "sonnet_single", "d1_single"];
 const MAX_REPORT_BYTES: u64 = 16 << 20;
@@ -302,9 +302,9 @@ pub fn read_sources(
         ));
     }
     let report: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{what}: {e}"))?;
-    let (format, entries): (&str, Vec<(String, &Value)>) = match split {
+    let (formats, entries): (&[&str], Vec<(String, &Value)>) = match split {
         Split::Train => (
-            POOL_FORMAT,
+            &[POOL_FORMAT],
             POOLS
                 .iter()
                 .map(|p| {
@@ -316,15 +316,15 @@ pub fn read_sources(
                 .collect(),
         ),
         Split::Val => (
-            PAIRS_FORMAT,
+            &PAIRS_FORMATS,
             vec![(
                 "val.jsonl".to_owned(),
                 &report["files"]["val.jsonl"]["sha256"],
             )],
         ),
     };
-    if report["format"].as_str() != Some(format) {
-        return Err(format!("the {what} is not {format}"));
+    if !formats.contains(&report["format"].as_str().unwrap_or("")) {
+        return Err(format!("the {what} is not {}", formats.join(" or ")));
     }
     let mut sources = Vec::new();
     for (rel, want) in entries {

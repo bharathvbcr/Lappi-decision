@@ -43,7 +43,7 @@ pub const JD_HEADLINE: [(&str, &str); 3] = [
 /// `metrics.headline[0]`'s kb_match classes.
 pub const KB_HEADLINE: [(&str, &str); 2] = [(KB_SLOT, "core"), (KB_SLOT, "unrelated")];
 const SPLITS: [&str; 2] = ["test_time", "test_employer"];
-const HELD_FORMAT: &str = "qd-job-pairs.v2";
+const HELD_FORMATS: [&str; 2] = ["qd-job-pairs.v2", "qd-job-pairs.v3"];
 const MAX_REPORT_BYTES: u64 = 16 << 20;
 const MAX_LINES_BYTES: u64 = 1 << 31;
 
@@ -167,8 +167,11 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     }
     let report: Value =
         serde_json::from_slice(&report_bytes).map_err(|e| format!("held-out pairs report: {e}"))?;
-    if report["format"].as_str() != Some(HELD_FORMAT) {
-        return Err(format!("the held-out pairs report is not {HELD_FORMAT}"));
+    if !HELD_FORMATS.contains(&report["format"].as_str().unwrap_or("")) {
+        return Err(format!(
+            "the held-out pairs report is not {}",
+            HELD_FORMATS.join(" or ")
+        ));
     }
     let mut counts: BTreeMap<&str, Counts> = BTreeMap::new();
     let mut pooled: BTreeMap<String, u64> = BTreeMap::new();
