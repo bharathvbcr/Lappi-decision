@@ -1,0 +1,124 @@
+name: Upstream ojas Pin Bump
+
+on:
+  schedule:
+    # 06:00 UTC daily: check if ojas/main moved ahead of upstream.lock.json.
+    - cron: '0 6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Dry run only (validate without pushing a branch or opening a PR)
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: ojas-pin-bump
+  cancel-in-progress: false
+
+jobs:
+  pin-bump:
+    name: bump upstream.lock.json to ojas/main
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout Lappi-decision
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Checkout sibling ojas/main
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          ojas_dir="$parent/ojas"
+          ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
+          rm -rf "$ojas_dir"
+          git clone --branch main --single-branch "$ojas_url" "$ojas_dir"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run pin bump and compile check
+        id: bump
+        env:
+          DRY_RUN_INPUT: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          args=(--pr-body-out "$RUNNER_TEMP/pin-bump-pr-body.md")
+          if [ "$DRY_RUN_INPUT" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          set +e
+          bash scripts/ojas_pin_bump.sh "${args[@]}"
+          rc=$?
+          set -e
+          echo "exit_code=$rc" >> "$GITHUB_OUTPUT"
+          # Defer failing until after any diagnostic PR body update, so maintainers see
+          # the compiler diagnostic on the PR as well as in the workflow summary.
+          exit 0
+
+      - name: Create or update pin-bump pull request (draft/review only)
+        if: ${{ steps.bump.outputs.changed == 'true' && inputs.dry_run != true }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_REV: ${{ steps.bump.outputs.target_rev }}
+          COMPILE_OK: ${{ steps.bump.outputs.compile_ok }}
+        run: |
+          set -euo pipefail
+          branch="chore/ojas-pin-bump"
+          short_rev="${TARGET_REV:0:8}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Create or update the dedicated automation branch without ever force-pushing
+          # protected branches, auto-merging, closing PRs, or deleting branches.
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then
+            git fetch origin "$branch"
+            git checkout -B "$branch" "origin/$branch"
+            git merge --no-edit origin/main || {
+              echo "::error::chore/ojas-pin-bump conflicts with main; manual resolution required" >&2
+              exit 1
+            }
+            # Re-apply the pin bump cleanly on top of the updated branch.
+            set +e
+            bash scripts/ojas_pin_bump.sh --pr-body-out "$RUNNER_TEMP/pin-bump-pr-body.md"
+            set -e
+          else
+            git checkout -b "$branch"
+          fi
+
+          git add upstream.lock.json Cargo.lock AUDIT/
+          if ! git diff --cached --quiet; then
+            git commit -m "chore: bump ojas pin to $short_rev"
+            git push origin "HEAD:refs/heads/$branch"
+          fi
+
+          title="chore: bump ojas pin to $short_rev"
+          if [ "$COMPILE_OK" != "true" ]; then
+            title="[broken] $title"
+          fi
+
+          existing_pr="$(gh pr list --head "$branch" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$existing_pr" ]; then
+            gh pr edit "$existing_pr" --title "$title" --body-file "$RUNNER_TEMP/pin-bump-pr-body.md"
+          else
+            draft_flag=()
+            if [ "$COMPILE_OK" != "true" ]; then
+              draft_flag+=(--draft)
+            fi
+            gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/pin-bump-pr-body.md" "${draft_flag[@]}"
+          fi
+
+      - name: Fail job if pin-bump compilation failed
+        if: ${{ steps.bump.outputs.exit_code != '0' }}
+        run: |
+          echo "::error::ojas pin bump failed compilation (exit ${{ steps.bump.outputs.exit_code }}); see workflow summary and PR diagnostics." >&2
+          exit "${{ steps.bump.outputs.exit_code }}"
