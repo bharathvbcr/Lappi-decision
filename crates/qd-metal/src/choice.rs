@@ -265,14 +265,7 @@ mod tests {
             ("work_mode", 1.2),
             ("seniority", 0.7),
         ] {
-            table = table.with_slot(
-                slot,
-                CalibrationEntry {
-                    temperature,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            );
+            table = table.with_slot(slot, CalibrationEntry::new(temperature, 0.2, 0.1));
         }
         let scores = score_prefill(&heads, &[1.0, 1.0], &table, Some("prompt-a")).unwrap();
         assert_eq!(scores.len(), SLOTS.len());
@@ -296,14 +289,7 @@ mod tests {
             ("work_mode", 1.2),
             ("seniority", 0.7),
         ] {
-            table = table.with_slot(
-                slot,
-                CalibrationEntry {
-                    temperature,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            );
+            table = table.with_slot(slot, CalibrationEntry::new(temperature, 0.2, 0.1));
         }
         table
     }

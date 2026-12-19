@@ -70,17 +70,29 @@ pub const NOT_RUN_KIND: &str = "job-model-lora-quick2-heldout-not-run";
 /// The ruling behind the held-out departure: Fable's choice B under the owner's "Ask fable".
 pub const HELDOUT_RULING: &str =
     "AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md";
-/// The per-shard wall-clock cap the door passes: the pinned scorer's maximum
-/// (`tools/job_lora_score.py` MAX_CAP_S = 14,400 s).
+/// The per-shard wall-clock cap the door passes: 14,400 s.
 pub const PER_SHARD_CAP_S: u64 = 14_400;
-/// Alias preserved for compatibility with earlier references.
+/// Alias preserved for compatibility with earlier references (`test_employer` cap = 14,400 s).
 pub const TEST_EMPLOYER_CAP_S: u64 = PER_SHARD_CAP_S;
+/// Explicit wall-clock cap for `test_time` under the raised hygiene budget (16 h = 57,600 s,
+/// matching `tools/job_lora_score.py::DEFAULT_CAP_S`).
+pub const TEST_TIME_CAP_S: u64 = 57_600;
 /// Registered total-wall-time budget for `test_time` (72 h across all three adapters).
 pub const TEST_TIME_BUDGET_S: u64 = 72 * 3600;
 /// Registered total-wall-time budget for `test_employer` (10 h across all three adapters).
 pub const TEST_EMPLOYER_BUDGET_S: u64 = 10 * 3600;
 /// Default contiguous fixed-size ordinal shard size (rows per shard).
 pub const DEFAULT_SHARD_ROWS: usize = 4_000;
+
+/// Hygiene wall-clock cap per held-out set: `test_employer` gets [`TEST_EMPLOYER_CAP_S`] and
+/// `test_time` gets [`TEST_TIME_CAP_S`] (up from the old 7,200 s default cap that timed out).
+pub fn heldout_cap_hygiene(set: &str) -> Option<u64> {
+    match set {
+        "test_employer" => Some(TEST_EMPLOYER_CAP_S),
+        "test_time" => Some(TEST_TIME_CAP_S),
+        _ => None,
+    }
+}
 pub const SEEDS: [u64; 3] = [0, 1, 2];
 pub const EPOCHS: [u64; 3] = [1, 2, 3];
 /// A held-out read whose forward died twice is not made a third time: the arm is val-only.
@@ -281,6 +293,90 @@ pub fn render_sharded(
             Err(e)
         }
     }
+}
+
+/// Unified render path supporting explicit prompt template and description redaction parity
+/// between job-matching training and evaluation.
+pub fn render_into_unified(
+    inp: &RenderInputs<'_>,
+    dir: &Path,
+    prompt_mode: &crate::zero_shot::PromptMode,
+    redaction: crate::zero_shot::RedactionMode,
+) -> Result<Rendered, String> {
+    let letters = letter_ids(inp.tok)?;
+    let added = added_ids(inp.tok);
+    let mut rows = String::new();
+    let mut index = String::new();
+    let mut by_slot = BTreeMap::new();
+    let mut max_len = 0usize;
+    let mut n = 0usize;
+    for spec in inp.specs {
+        let k = spec.options.len();
+        let (prompts, counts) = crate::zero_shot::slot_prompts_unified(
+            inp.tok,
+            &added,
+            spec,
+            inp.lines,
+            prompt_mode,
+            redaction,
+        )?;
+        for (li, p) in prompts {
+            max_len = max_len.max(p.ids.len());
+            rows.push_str(
+                &json!({"i": n, "slot": spec.task, "ids": p.ids, "k": k, "letters": &letters[..k]})
+                    .to_string(),
+            );
+            rows.push('\n');
+            index.push_str(
+                &json!({"i": n, "source": inp.lines[li].source, "line": inp.lines[li].line,
+                        "slot": spec.slot})
+                .to_string(),
+            );
+            index.push('\n');
+            n += 1;
+        }
+        by_slot.insert(spec.slot.clone(), counts.rows);
+    }
+    if n == 0 {
+        return Err("no eval prompt".into());
+    }
+    let prompt_desc = match prompt_mode {
+        crate::zero_shot::PromptMode::Bare => "bare: empty target summary, as registered",
+        crate::zero_shot::PromptMode::Summary(_) => "summary: verified target summary prepended",
+    };
+    let text_desc = match redaction {
+        crate::zero_shot::RedactionMode::Raw => "raw eval descriptions (train rows were redacted)",
+        crate::zero_shot::RedactionMode::Redact => {
+            "redacted eval descriptions (unified with train redaction)"
+        }
+    };
+    let manifest = format!(
+        "{}\n",
+        json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
+            "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+            "prompt": prompt_desc,
+            "prompt_mode": prompt_mode.label(),
+            "text": text_desc,
+            "redaction": redaction.as_str(),
+            "pins": {"base_safetensors_sha256": inp.base_safetensors_sha256,
+                     "tokenizer_json_sha256": inp.tokenizer_json_sha256},
+            "source_sha256": inp.source_sha256,
+            "counts": {"rows": n, "by_slot": by_slot, "max_len": max_len},
+            "files": [{"name": "rows.jsonl", "sha256": sha256_hex(rows.as_bytes()),
+                       "bytes": rows.len()}]})
+    );
+    let rows_dir = dir.join("rows");
+    std::fs::create_dir_all(&rows_dir).map_err(|e| format!("{}: {e}", rows_dir.display()))?;
+    write_new(&rows_dir.join("rows.jsonl"), rows.as_bytes(), 0o444)?;
+    write_new(&rows_dir.join("manifest.json"), manifest.as_bytes(), 0o444)?;
+    write_new(&dir.join("index.jsonl"), index.as_bytes(), 0o400)?;
+    Ok(Rendered {
+        dir: dir.to_path_buf(),
+        manifest_sha256: sha256_hex(manifest.as_bytes()),
+        rows: n,
+        by_slot,
+        shards: Vec::new(),
+    })
 }
 
 struct PromptRow {
@@ -1325,6 +1421,11 @@ pub struct ScoreRequest<'a> {
     pub out: &'a Path,
     /// `--wall-clock-cap-s` for the scorer; `None` leaves the scorer's own default.
     pub wall_clock_cap_s: Option<u64>,
+}
+
+/// Resolve the held-out wall-clock cap: an explicit override, else [`heldout_cap_hygiene`].
+pub fn heldout_cap_with_override(set: &str, override_cap_s: Option<u64>) -> Option<u64> {
+    override_cap_s.or_else(|| heldout_cap_hygiene(set))
 }
 
 /// Per-set sharding and wall-clock policy enforced by the held-out door.

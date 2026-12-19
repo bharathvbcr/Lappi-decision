@@ -25,11 +25,162 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use ojas_calibrate::{IsotonicCalibrator, PlattScaler};
+
 use crate::refusal::{BackendError, Refusal};
 use crate::schema::{MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind};
 
+/// Post-hoc probability calibrator applied to logits / probabilities.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum Calibrator {
+    /// Scalar temperature scaling (`logits / temperature`) followed by softmax.
+    #[default]
+    Temperature,
+    /// Platt scaling, applied through `ojas-calibrate`'s [`PlattScaler`]: logistic calibration
+    /// `sigmoid(slope * log_odds + intercept)` over temperature-scaled probabilities (exact binary
+    /// Platt scaling for 2 classes, monotonic top-1 confidence calibration with proportional
+    /// renormalization for K > 2).
+    Platt { slope: f64, intercept: f64 },
+    /// Non-parametric isotonic regression via Pool Adjacent Violators Algorithm (PAVA), fitted and
+    /// applied through `ojas-calibrate`'s [`IsotonicCalibrator`]: sorted `(x, y)` knots mapping raw
+    /// top-1 confidence to calibrated probability by piecewise-linear interpolation, with
+    /// proportional renormalization of the remaining classes.
+    IsotonicPava { knots: Vec<(f64, f64)> },
+}
+
+impl Calibrator {
+    pub fn is_temperature(&self) -> bool {
+        matches!(self, Calibrator::Temperature)
+    }
+
+    pub fn mode_name(&self) -> &'static str {
+        match self {
+            Calibrator::Temperature => "temperature",
+            Calibrator::Platt { .. } => "platt",
+            Calibrator::IsotonicPava { .. } => "isotonic_pava",
+        }
+    }
+
+    fn validate(&self, key: &str) -> Result<(), String> {
+        match self {
+            Calibrator::Temperature => Ok(()),
+            Calibrator::Platt { slope, intercept } => {
+                if !(slope.is_finite() && *slope > 0.0) {
+                    return Err(format!("{key}: platt.slope must be finite and > 0"));
+                }
+                if !intercept.is_finite() {
+                    return Err(format!("{key}: platt.intercept must be finite"));
+                }
+                Ok(())
+            }
+            Calibrator::IsotonicPava { knots } => {
+                if knots.is_empty() {
+                    return Err(format!("{key}: isotonic_pava.knots must be non-empty"));
+                }
+                let mut prev_x = -1.0_f64;
+                let mut prev_y = -1.0_f64;
+                for (i, &(x, y)) in knots.iter().enumerate() {
+                    if !(x.is_finite() && (0.0..=1.0).contains(&x)) {
+                        return Err(format!(
+                            "{key}: isotonic_pava.knots[{i}].0 must be finite and in [0, 1]"
+                        ));
+                    }
+                    if !(y.is_finite() && (0.0..=1.0).contains(&y)) {
+                        return Err(format!(
+                            "{key}: isotonic_pava.knots[{i}].1 must be finite and in [0, 1]"
+                        ));
+                    }
+                    if i > 0 && x < prev_x {
+                        return Err(format!(
+                            "{key}: isotonic_pava.knots x values must be non-decreasing"
+                        ));
+                    }
+                    if i > 0 && y < prev_y {
+                        return Err(format!(
+                            "{key}: isotonic_pava.knots y values must be non-decreasing"
+                        ));
+                    }
+                    prev_x = x;
+                    prev_y = y;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Shift-aware conformal prediction set construction mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ConformalMode {
+    /// Standard exchangeable split-conformal: include row `i` iff `p_i >= conformal_quantile`.
+    /// No row is forced in: when none clears the quantile the set is empty and the slot abstains.
+    #[default]
+    Split,
+    /// Covariate-shift-weighted split-conformal (Tibshirani et al. 2019): `conformal_quantile`
+    /// holds the importance-weighted cutoff `1 - q_hat_w`; `ess` and `max_weight` record the
+    /// calibration weight diagnostics.
+    Weighted { ess: f64, max_weight: f64 },
+    /// Adaptive Prediction Sets (APS, Romano et al. 2020): sort classes descending by probability
+    /// and include until cumulative probability reaches `aps_quantile`. The first row taken is
+    /// `top`, so an APS set is never empty; split and weighted sets can be, and an empty set
+    /// abstains.
+    Adaptive { aps_quantile: f64 },
+}
+
+impl ConformalMode {
+    pub fn is_split(&self) -> bool {
+        matches!(self, ConformalMode::Split)
+    }
+
+    pub fn mode_name(&self) -> &'static str {
+        match self {
+            ConformalMode::Split => "split",
+            ConformalMode::Weighted { .. } => "weighted",
+            ConformalMode::Adaptive { .. } => "adaptive",
+        }
+    }
+
+    fn validate(&self, key: &str) -> Result<(), String> {
+        match self {
+            ConformalMode::Split => Ok(()),
+            ConformalMode::Weighted { ess, max_weight } => {
+                if !(ess.is_finite() && *ess > 0.0) {
+                    return Err(format!("{key}: conformal_mode.ess must be finite and > 0"));
+                }
+                if !(max_weight.is_finite() && *max_weight > 0.0) {
+                    return Err(format!(
+                        "{key}: conformal_mode.max_weight must be finite and > 0"
+                    ));
+                }
+                Ok(())
+            }
+            ConformalMode::Adaptive { aps_quantile } => {
+                if !(aps_quantile.is_finite() && (0.0..=1.0).contains(aps_quantile)) {
+                    return Err(format!(
+                        "{key}: conformal_mode.aps_quantile must be finite and in [0, 1]"
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Confidence band under optional dual thresholds (`t_low`, `t_high`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfidenceBand {
+    /// Calibrated winning probability is below `t_low`.
+    Low,
+    /// Calibrated winning probability falls in `[t_low, t_high)` — uncertain mid-band.
+    Uncertain,
+    /// Calibrated winning probability meets or exceeds `t_high` (or no dual thresholds are set).
+    High,
+}
+
 /// One fitted entry.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CalibrationEntry {
     /// Temperature for the scaling step. `1.0` means the logits were already calibrated.
     pub temperature: f64,
@@ -38,9 +189,142 @@ pub struct CalibrationEntry {
     /// Below this margin the answer abstains. This is the runtime half of the abstain rule; the
     /// other half is the permuted second pass.
     pub noul_margin: f64,
+    /// Optional lower bound of a dual-threshold abstention band on calibrated winning probability
+    /// `p_cal`. Omitted from JSON when `None` so existing tables preserve their SHA-256 hash.
+    /// Pluggable post-hoc calibrator (`temperature`, `platt`, or `isotonic_pava`). Omitted from
+    /// JSON when `temperature` so existing tables preserve their SHA-256 hash.
+    #[serde(default, skip_serializing_if = "Calibrator::is_temperature")]
+    pub calibrator: Calibrator,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_low: Option<f64>,
+    /// Optional upper bound of a dual-threshold abstention band on calibrated winning probability
+    /// `p_cal`. Scores below `t_high` (including the uncertain band `[t_low, t_high)`) abstain.
+    /// Omitted from JSON when `None` so existing tables preserve their SHA-256 hash.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub t_high: Option<f64>,
+    /// Optional per-class calibrated probability (`p_cal`) operating thresholds, keyed by option
+    /// name (e.g. `"no_sponsorship"`) or stringified row index (e.g. `"1"`). Omitted from JSON
+    /// when empty so existing tables preserve their SHA-256 hash.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub class_thresholds: BTreeMap<String, f64>,
+    /// Shift-aware conformal mode (`split`, `weighted`, or `adaptive`). Omitted from JSON when
+    /// `split` so existing tables preserve their SHA-256 hash.
+    #[serde(default, skip_serializing_if = "ConformalMode::is_split")]
+    pub conformal_mode: ConformalMode,
+}
+
+impl Default for CalibrationEntry {
+    fn default() -> Self {
+        Self {
+            temperature: 1.0,
+            conformal_quantile: 0.0,
+            noul_margin: 0.0,
+            calibrator: Calibrator::Temperature,
+            t_low: None,
+            t_high: None,
+            class_thresholds: BTreeMap::new(),
+            conformal_mode: ConformalMode::Split,
+        }
+    }
 }
 
 impl CalibrationEntry {
+    /// Construct an entry with scalar temperature, conformal quantile, and margin only.
+    pub fn new(temperature: f64, conformal_quantile: f64, noul_margin: f64) -> Self {
+        Self {
+            temperature,
+            conformal_quantile,
+            noul_margin,
+            ..Self::default()
+        }
+    }
+
+    /// Attach dual-threshold abstention band cutoffs `(t_low, t_high)` on calibrated `p_cal`.
+    pub fn with_dual_thresholds(mut self, t_low: Option<f64>, t_high: Option<f64>) -> Self {
+        self.t_low = t_low;
+        self.t_high = t_high;
+        self
+    }
+
+    /// Attach a per-class `p_cal` operating threshold for a class name or row index string.
+    pub fn with_class_threshold(mut self, class: impl Into<String>, threshold: f64) -> Self {
+        self.class_thresholds.insert(class.into(), threshold);
+        self
+    }
+
+    /// Replace the per-class `p_cal` threshold map.
+    pub fn with_class_thresholds(mut self, thresholds: BTreeMap<String, f64>) -> Self {
+        self.class_thresholds = thresholds;
+        self
+    }
+
+    /// Look up the fitted per-class `p_cal` threshold for the winning class, checking the option
+    /// name first and falling back to the stringified row index.
+    pub fn class_threshold(&self, option_name: Option<&str>, row_index: usize) -> Option<f64> {
+        option_name
+            .and_then(|name| self.class_thresholds.get(name).copied())
+            .or_else(|| self.class_thresholds.get(&row_index.to_string()).copied())
+    }
+
+    /// Classify `p_cal` against the optional dual thresholds `(t_low, t_high)`.
+    pub fn classify_band(&self, p_cal: f64) -> ConfidenceBand {
+        match (self.t_low, self.t_high) {
+            (Some(lo), Some(hi)) => {
+                if p_cal < lo {
+                    ConfidenceBand::Low
+                } else if p_cal < hi {
+                    ConfidenceBand::Uncertain
+                } else {
+                    ConfidenceBand::High
+                }
+            }
+            (None, Some(hi)) => {
+                if p_cal < hi {
+                    ConfidenceBand::Uncertain
+                } else {
+                    ConfidenceBand::High
+                }
+            }
+            (Some(lo), None) => {
+                if p_cal < lo {
+                    ConfidenceBand::Low
+                } else {
+                    ConfidenceBand::High
+                }
+            }
+            (None, None) => ConfidenceBand::High,
+        }
+    }
+
+    /// Whether the runtime should abstain for a winning class with calibrated probability `p_cal`
+    /// and margin `margin`.
+    ///
+    /// Abstains when:
+    /// 1. `margin < self.noul_margin`, OR
+    /// 2. `p_cal` falls below the dual-threshold confidence band (`classify_band(p_cal) != High`), OR
+    /// 3. a per-class operating threshold exists for `(option_name, row_index)` and `p_cal < thr`
+    ///    (matching `qd-heads/src/metrics.rs::point`: answered iff `top1 == option && p_cal >= thr`).
+    pub fn should_abstain(
+        &self,
+        p_cal: f64,
+        margin: f64,
+        option_name: Option<&str>,
+        row_index: usize,
+    ) -> bool {
+        if margin < self.noul_margin {
+            return true;
+        }
+        if self.classify_band(p_cal) != ConfidenceBand::High {
+            return true;
+        }
+        if let Some(thr) = self.class_threshold(option_name, row_index)
+            && p_cal < thr
+        {
+            return true;
+        }
+        false
+    }
+
     fn validate(&self, key: &str) -> Result<(), String> {
         if !(self.temperature.is_finite() && self.temperature > 0.0) {
             return Err(format!("{key}: temperature must be finite and > 0"));
@@ -52,6 +336,35 @@ impl CalibrationEntry {
         if !(self.noul_margin.is_finite() && self.noul_margin >= 0.0) {
             return Err(format!("{key}: noul_margin must be finite and >= 0"));
         }
+        if let Some(lo) = self.t_low
+            && !(lo.is_finite() && (0.0..=1.0).contains(&lo))
+        {
+            return Err(format!("{key}: t_low must be finite and in [0, 1]"));
+        }
+        if let Some(hi) = self.t_high
+            && !(hi.is_finite() && (0.0..=1.0).contains(&hi))
+        {
+            return Err(format!("{key}: t_high must be finite and in [0, 1]"));
+        }
+        if let (Some(lo), Some(hi)) = (self.t_low, self.t_high)
+            && lo > hi
+        {
+            return Err(format!("{key}: t_low ({lo}) must be <= t_high ({hi})"));
+        }
+        for (class_key, &thr) in &self.class_thresholds {
+            if class_key.is_empty() {
+                return Err(format!(
+                    "{key}: class_thresholds contains an empty class key"
+                ));
+            }
+            if !(thr.is_finite() && (0.0..=1.0).contains(&thr)) {
+                return Err(format!(
+                    "{key}: class_thresholds[{class_key:?}] must be finite and in [0, 1]"
+                ));
+            }
+        }
+        self.calibrator.validate(key)?;
+        self.conformal_mode.validate(key)?;
         Ok(())
     }
 }
@@ -545,22 +858,31 @@ impl CalibrationTable {
         let hi = MAX_OPTIONS.max(MAX_BINS as usize);
         for named in lo..=hi {
             let rows = named + RESERVED_NOUL_ROWS;
-            let entry = CalibrationEntry {
-                temperature: 1.0,
-                // A set that would otherwise admit every row on a flat distribution is not a set;
-                // scaling the quantile with the row count keeps it informative at every k.
-                conformal_quantile: 0.5 / rows as f64,
-                noul_margin: 0.02,
-            };
+            let entry = CalibrationEntry::new(1.0, 0.5 / rows as f64, 0.02);
             table = table
-                .with_letters(SlotKind::Choice, rows, entry)
+                .with_letters(SlotKind::Choice, rows, entry.clone())
                 .with_letters(SlotKind::Score, rows, entry);
         }
-        table.with_span(CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.0,
-            noul_margin: 0.0,
-        })
+        table.with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
+    }
+
+    /// Every `(key, entry)` pair in deterministic order: letters, span, by_slot (`slot:{name}`),
+    /// then by_family (`family:{family}|{kind}:{rows}`).
+    pub fn iter_entries(&self) -> Vec<(String, &CalibrationEntry)> {
+        let mut out = Vec::new();
+        for (k, e) in &self.letters {
+            out.push((k.clone(), e));
+        }
+        if let Some(e) = &self.span {
+            out.push(("span".to_string(), e));
+        }
+        for (k, e) in &self.by_slot {
+            out.push((format!("slot:{k}"), e));
+        }
+        for (k, e) in &self.by_family {
+            out.push((format!("family:{k}"), e));
+        }
+        out
     }
 }
 
@@ -577,7 +899,131 @@ pub struct Calibrated {
     pub set: Vec<usize>,
 }
 
-/// Temperature-scale, softmax, and read off the margin and the conformal set.
+/// The row index of the largest probability; the first index wins a tie.
+fn argmax(probs: &[f64]) -> usize {
+    let mut top = 0usize;
+    for (i, p) in probs.iter().enumerate() {
+        if *p > probs[top] {
+            top = i;
+        }
+    }
+    top
+}
+
+/// Clamp a probability strictly inside `(0, 1)` before taking log-odds.
+fn log_odds(p: f64) -> f64 {
+    let clamped = p.clamp(1e-12, 1.0 - 1e-12);
+    (clamped / (1.0 - clamped)).ln()
+}
+
+/// Replace the top-class probability with `q_top` and scale the remaining classes proportionally
+/// so the vector still sums to 1.
+fn rescale_with_top_prob(probs: &[f64], top: usize, q_top: f64) -> Vec<f64> {
+    let k = probs.len();
+    if k == 1 {
+        return vec![1.0];
+    }
+    let q_top = q_top.clamp(0.0, 1.0);
+    let rem_target = 1.0 - q_top;
+    let rem_orig: f64 = probs
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i != top)
+        .map(|(_, p)| *p)
+        .sum();
+    let mut out = vec![0.0; k];
+    out[top] = q_top;
+    if rem_orig > 0.0 {
+        let scale = rem_target / rem_orig;
+        for (i, &p) in probs.iter().enumerate() {
+            if i != top {
+                out[i] = p * scale;
+            }
+        }
+    } else {
+        let uniform = rem_target / (k - 1) as f64;
+        for (i, slot) in out.iter_mut().enumerate() {
+            if i != top {
+                *slot = uniform;
+            }
+        }
+    }
+    out
+}
+
+/// Apply the entry's post-hoc calibrator to the temperature-scaled softmax. `Temperature` is the
+/// identity; `Platt` and `IsotonicPava` evaluate through `ojas-calibrate`, the one owner of
+/// those maps, so the fit and the runtime cannot drift apart.
+fn apply_calibrator(
+    slot: &str,
+    calibrator: &Calibrator,
+    scaled: &[f64],
+    base_probs: Vec<f64>,
+) -> Result<Vec<f64>, BackendError> {
+    let refuse = |what: &str, e: ojas_core::OjasError| BackendError::DecodeFailed {
+        detail: format!("slot `{slot}`: {what} calibrator refused: {e}"),
+    };
+    match calibrator {
+        Calibrator::Temperature => Ok(base_probs),
+        Calibrator::Platt { slope, intercept } => {
+            let platt = PlattScaler::new(*slope, *intercept).map_err(|e| refuse("platt", e))?;
+            if base_probs.len() == 2 {
+                let p0 = platt
+                    .calibrate_logit(scaled[0] - scaled[1])
+                    .map_err(|e| refuse("platt", e))?;
+                Ok(vec![p0, 1.0 - p0])
+            } else {
+                let top = argmax(&base_probs);
+                let q_top = platt
+                    .calibrate_logit(log_odds(base_probs[top]))
+                    .map_err(|e| refuse("platt", e))?;
+                Ok(rescale_with_top_prob(&base_probs, top, q_top))
+            }
+        }
+        Calibrator::IsotonicPava { knots } => {
+            let (xs, ys): (Vec<f64>, Vec<f64>) = knots.iter().copied().unzip();
+            let iso = IsotonicCalibrator::new(xs, ys).map_err(|e| refuse("isotonic_pava", e))?;
+            let top = argmax(&base_probs);
+            let q_top = iso
+                .calibrate_score(base_probs[top])
+                .map_err(|e| refuse("isotonic_pava", e))?;
+            Ok(rescale_with_top_prob(&base_probs, top, q_top))
+        }
+    }
+}
+
+/// The conformal set, ascending. `Split` and `Weighted` take every row at or above
+/// `conformal_quantile` and can be empty, which abstains (an empty set is not widened to `top`).
+/// `Adaptive` (APS) takes rows in descending probability until their mass reaches
+/// `aps_quantile`; its first row is `top`.
+fn conformal_set(probs: &[f64], entry: &CalibrationEntry) -> Vec<usize> {
+    match &entry.conformal_mode {
+        ConformalMode::Split | ConformalMode::Weighted { .. } => probs
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| **p >= entry.conformal_quantile)
+            .map(|(i, _)| i)
+            .collect(),
+        ConformalMode::Adaptive { aps_quantile } => {
+            let mut order: Vec<usize> = (0..probs.len()).collect();
+            order.sort_by(|a, b| probs[*b].total_cmp(&probs[*a]).then_with(|| a.cmp(b)));
+            let mut acc = 0.0;
+            let mut picked = Vec::new();
+            for i in order {
+                picked.push(i);
+                acc += probs[i];
+                if acc >= *aps_quantile {
+                    break;
+                }
+            }
+            picked.sort_unstable();
+            picked
+        }
+    }
+}
+
+/// Temperature-scale, softmax, apply the entry's post-hoc calibrator, and read off the margin and
+/// the conformal set.
 pub fn calibrate(
     slot: &str,
     logits: &[f32],
@@ -606,7 +1052,8 @@ pub fn calibrate(
             ),
         });
     }
-    let probs: Vec<f64> = exps.iter().map(|e| e / sum).collect();
+    let base_probs: Vec<f64> = exps.iter().map(|e| e / sum).collect();
+    let probs = apply_calibrator(slot, &entry.calibrator, &scaled, base_probs)?;
 
     let mut top = 0usize;
     for (i, p) in probs.iter().enumerate() {
@@ -622,12 +1069,7 @@ pub fn calibrate(
         .fold(0.0f64, f64::max);
     let margin = probs[top] - second;
 
-    let set: Vec<usize> = probs
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| **p >= entry.conformal_quantile)
-        .map(|(i, _)| i)
-        .collect();
+    let set = conformal_set(&probs, entry);
 
     Ok(Calibrated {
         probs,
@@ -736,18 +1178,14 @@ mod tests {
     use super::*;
 
     fn entry(temperature: f64) -> CalibrationEntry {
-        CalibrationEntry {
-            temperature,
-            conformal_quantile: 0.2,
-            noul_margin: 0.1,
-        }
+        CalibrationEntry::new(temperature, 0.2, 0.1)
     }
 
     #[test]
     fn role_fit_and_seniority_do_not_share_an_entry() {
         let shared = entry(9.0);
         let table = CalibrationTable::new("job")
-            .with_letters(SlotKind::Choice, 6, shared)
+            .with_letters(SlotKind::Choice, 6, shared.clone())
             .with_slot("role_fit", entry(1.5))
             .with_slot("seniority", entry(0.7));
         let role = table.lookup_named_slot("role_fit", 6).unwrap();
@@ -814,18 +1252,15 @@ mod tests {
 
     #[test]
     fn noul_margin_accepts_abstain_all_sentinel_and_rejects_invalid_values() {
-        let ok = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.5,
-            noul_margin: 2.0,
-        };
-        let table = CalibrationTable::new("abstain-all").with_letters(SlotKind::Choice, 5, ok);
+        let ok = CalibrationEntry::new(1.0, 0.5, 2.0);
+        let table =
+            CalibrationTable::new("abstain-all").with_letters(SlotKind::Choice, 5, ok.clone());
         assert!(table.validate().is_ok());
 
         for bad_margin in [-0.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let bad = CalibrationEntry {
                 noul_margin: bad_margin,
-                ..ok
+                ..ok.clone()
             };
             let t = CalibrationTable::new("bad").with_letters(SlotKind::Choice, 5, bad);
             assert!(
@@ -837,11 +1272,7 @@ mod tests {
 
     #[test]
     fn calibrate_coral_decodes_cumulative_ordinal_probabilities() {
-        let e = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.25,
-            noul_margin: 0.05,
-        };
+        let e = CalibrationEntry::new(1.0, 0.25, 0.05);
         // 5 bins + noul: strongly predicts bin 3 (index 2: y >= 0, 1, 2 true; y >= 3, 4 false; noul false).
         let cal = calibrate_coral("severity", &[6.0, 5.0, 4.0, -5.0, -6.0, -6.0], &e).unwrap();
         assert_eq!(cal.top, 2);
@@ -866,11 +1297,7 @@ mod tests {
 
     #[test]
     fn conformal_set_is_empty_when_no_row_clears_quantile() {
-        let entry = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.9,
-            noul_margin: 0.05,
-        };
+        let entry = CalibrationEntry::new(1.0, 0.9, 0.05);
         let cal = calibrate("verdict", &[0.5, 0.2, 0.0], &entry).unwrap();
         assert_eq!(cal.top, 0);
         assert!(cal.probs[cal.top] < entry.conformal_quantile);
@@ -883,13 +1310,230 @@ mod tests {
 
     #[test]
     fn conformal_set_contains_rows_clearing_quantile_in_ascending_order() {
-        let entry = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.3,
-            noul_margin: 0.05,
-        };
+        let entry = CalibrationEntry::new(1.0, 0.3, 0.05);
         let cal = calibrate("verdict", &[0.0, 1.0, 1.2], &entry).unwrap();
         assert_eq!(cal.top, 2);
         assert_eq!(cal.set, vec![1, 2]);
+    }
+
+    #[test]
+    fn legacy_json_deserializes_with_defaults_and_preserves_canonical_bytes() {
+        let legacy = r#"{"name":"legacy","letters":{"choice:3":{"temperature":1.25,"conformal_quantile":0.15,"noul_margin":0.05}},"span":null}"#;
+        let table: CalibrationTable = serde_json::from_str(legacy).unwrap();
+        table.validate().unwrap();
+        let e = table.lookup(None, "s", SlotKind::Choice, 3).unwrap();
+        assert_eq!(e.calibrator, Calibrator::Temperature);
+        assert_eq!(e.conformal_mode, ConformalMode::Split);
+        assert_eq!(e.t_low, None);
+        assert_eq!(e.t_high, None);
+        assert!(e.class_thresholds.is_empty());
+        // Re-serializing omits all default extended fields so SHA-256 hashes stay identical.
+        let bytes = serde_json::to_vec(&table).unwrap();
+        assert_eq!(std::str::from_utf8(&bytes).unwrap(), legacy);
+        let back: CalibrationTable = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(back.hash(), table.hash());
+    }
+
+    #[test]
+    fn float_roundtrip_and_hash_stability_across_all_calibrator_modes() {
+        let mut class_thresholds = BTreeMap::new();
+        class_thresholds.insert("0".to_string(), 0.8765432109876543);
+        class_thresholds.insert("approve".to_string(), 0.7234567890123456);
+
+        let platt = CalibrationEntry {
+            conformal_quantile: 0.12345678901234568,
+            noul_margin: 0.05,
+            calibrator: Calibrator::Platt {
+                slope: 1.3718281828459045,
+                intercept: -0.2718281828459045,
+            },
+            t_low: Some(0.25),
+            t_high: Some(0.75),
+            class_thresholds: class_thresholds.clone(),
+            conformal_mode: ConformalMode::Weighted {
+                ess: 412.5,
+                max_weight: 2.75,
+            },
+            ..CalibrationEntry::default()
+        };
+        let pava = CalibrationEntry {
+            conformal_quantile: 0.1,
+            noul_margin: 0.02,
+            calibrator: Calibrator::IsotonicPava {
+                knots: vec![(0.4, 0.35), (0.7, 0.68), (1.0, 0.94)],
+            },
+            t_low: Some(0.3),
+            t_high: Some(0.8),
+            class_thresholds,
+            conformal_mode: ConformalMode::Adaptive { aps_quantile: 0.92 },
+            ..CalibrationEntry::default()
+        };
+        let table = CalibrationTable::new("unified-v2")
+            .with_letters(SlotKind::Choice, 3, entry(1.2))
+            .with_letters(SlotKind::Choice, 5, platt)
+            .with_slot("security_triage", pava);
+        table.validate().unwrap();
+        let bytes = serde_json::to_vec(&table).unwrap();
+        let back: CalibrationTable = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(back, table);
+        assert_eq!(back.hash(), table.hash());
+    }
+
+    /// PR #49's band test, read through PR #50's rule (the one the train serves): every `p_cal`
+    /// below `t_high` abstains, the low band included. #49's `Reject` band answered there.
+    #[test]
+    fn dual_threshold_and_per_class_abstention_for_temperature_platt_and_pava() {
+        let abstains = |e: &CalibrationEntry, c: &Calibrated| {
+            e.should_abstain(c.probs[c.top], c.margin, None, c.top)
+        };
+        let temp_entry =
+            CalibrationEntry::new(1.0, 0.2, 0.0).with_dual_thresholds(Some(0.35), Some(0.80));
+        let hi = calibrate("s", &[4.0, 0.0, 0.0], &temp_entry).unwrap();
+        assert_eq!(
+            temp_entry.classify_band(hi.probs[hi.top]),
+            ConfidenceBand::High
+        );
+        assert!(!abstains(&temp_entry, &hi));
+        let mid = calibrate("s", &[1.0, 0.0, 0.0], &temp_entry).unwrap();
+        assert!(mid.probs[mid.top] > 0.35 && mid.probs[mid.top] < 0.80);
+        assert_eq!(
+            temp_entry.classify_band(mid.probs[mid.top]),
+            ConfidenceBand::Uncertain
+        );
+        assert!(abstains(&temp_entry, &mid));
+        // Uniform over 4 rows (0.25 < t_low): the low band abstains too.
+        let lo = calibrate("s", &[0.0, 0.0, 0.0, 0.0], &temp_entry).unwrap();
+        assert_eq!(
+            temp_entry.classify_band(lo.probs[lo.top]),
+            ConfidenceBand::Low
+        );
+        assert!(abstains(&temp_entry, &lo));
+
+        let platt_entry = CalibrationEntry {
+            calibrator: Calibrator::Platt {
+                slope: 1.5,
+                intercept: -0.5,
+            },
+            ..CalibrationEntry::default()
+        }
+        .with_dual_thresholds(Some(0.3), Some(0.85));
+        let p_mid = calibrate("s", &[1.0, 0.0, 0.0], &platt_entry).unwrap();
+        assert!(abstains(&platt_entry, &p_mid));
+        let p_hi = calibrate("s", &[5.0, 0.0, 0.0], &platt_entry).unwrap();
+        assert!(!abstains(&platt_entry, &p_hi));
+
+        let pava_entry = CalibrationEntry {
+            calibrator: Calibrator::IsotonicPava {
+                knots: vec![(0.6, 0.55), (0.85, 0.82), (1.0, 0.95)],
+            },
+            conformal_mode: ConformalMode::Adaptive { aps_quantile: 0.90 },
+            ..CalibrationEntry::default()
+        }
+        .with_class_threshold("0", 0.90);
+        // Raw p_top ~0.69 interpolates to ~0.65 on the knots: under the class threshold.
+        let iso_mid = calibrate("s", &[1.5, 0.0, 0.0], &pava_entry).unwrap();
+        assert_eq!(iso_mid.top, 0);
+        assert!(abstains(&pava_entry, &iso_mid), "{:?}", iso_mid.probs);
+        assert!(iso_mid.set.contains(&iso_mid.top));
+        // Raw p_top ~0.987 interpolates to ~0.94: at or over the class threshold.
+        let iso_hi = calibrate("s", &[5.0, 0.0, 0.0], &pava_entry).unwrap();
+        assert!(!abstains(&pava_entry, &iso_hi), "{:?}", iso_hi.probs);
+        assert!(iso_hi.set.contains(&iso_hi.top));
+    }
+
+    /// The runtime evaluates Platt and isotonic entries through `ojas-calibrate`, so a fitted
+    /// `IsotonicCalibrator`'s knots read back to the same calibrated top probability.
+    #[test]
+    fn isotonic_entry_reads_through_ojas_calibrate_interpolation() {
+        let knots = vec![(0.6, 0.55), (0.85, 0.82), (1.0, 0.95)];
+        let entry = CalibrationEntry {
+            calibrator: Calibrator::IsotonicPava {
+                knots: knots.clone(),
+            },
+            ..CalibrationEntry::default()
+        };
+        let logits = [1.5f32, 0.0, 0.0];
+        let raw = calibrate("s", &logits, &CalibrationEntry::default()).unwrap();
+        let cal = calibrate("s", &logits, &entry).unwrap();
+        let (xs, ys): (Vec<f64>, Vec<f64>) = knots.into_iter().unzip();
+        let want = IsotonicCalibrator::new(xs, ys)
+            .unwrap()
+            .calibrate_score(raw.probs[raw.top])
+            .unwrap();
+        assert_eq!(cal.probs[cal.top].to_bits(), want.to_bits());
+        assert!((cal.probs.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+    }
+
+    /// #39's rule survives the shift-aware modes: a weighted cutoff no row clears is an empty set,
+    /// not a set widened to `top`.
+    #[test]
+    fn weighted_conformal_set_can_be_empty_and_adaptive_set_never_is() {
+        let weighted = CalibrationEntry {
+            conformal_quantile: 0.9,
+            conformal_mode: ConformalMode::Weighted {
+                ess: 10.0,
+                max_weight: 2.0,
+            },
+            ..CalibrationEntry::default()
+        };
+        let cal = calibrate("verdict", &[0.5, 0.2, 0.0], &weighted).unwrap();
+        assert!(cal.set.is_empty(), "{:?}", cal.set);
+        let adaptive = CalibrationEntry {
+            conformal_quantile: 0.9,
+            conformal_mode: ConformalMode::Adaptive { aps_quantile: 0.5 },
+            ..CalibrationEntry::default()
+        };
+        let cal = calibrate("verdict", &[0.5, 0.2, 0.0], &adaptive).unwrap();
+        assert!(cal.set.contains(&cal.top), "{:?}", cal.set);
+    }
+
+    #[test]
+    fn validation_refuses_bad_extended_entries() {
+        let bad_cases = [
+            CalibrationEntry::default().with_dual_thresholds(Some(0.8), Some(0.2)),
+            CalibrationEntry::default().with_dual_thresholds(Some(1.5), None),
+            CalibrationEntry {
+                calibrator: Calibrator::Platt {
+                    slope: -1.0,
+                    intercept: 0.0,
+                },
+                ..CalibrationEntry::default()
+            },
+            CalibrationEntry {
+                calibrator: Calibrator::IsotonicPava { knots: vec![] },
+                ..CalibrationEntry::default()
+            },
+            CalibrationEntry {
+                calibrator: Calibrator::IsotonicPava {
+                    knots: vec![(0.5, 0.8), (0.9, 0.4)],
+                },
+                ..CalibrationEntry::default()
+            },
+            CalibrationEntry {
+                conformal_mode: ConformalMode::Weighted {
+                    ess: 0.0,
+                    max_weight: 1.0,
+                },
+                ..CalibrationEntry::default()
+            },
+            CalibrationEntry {
+                conformal_mode: ConformalMode::Adaptive { aps_quantile: 1.5 },
+                ..CalibrationEntry::default()
+            },
+            CalibrationEntry::default().with_class_threshold("", 0.5),
+        ];
+        for (i, bad) in bad_cases.iter().enumerate() {
+            assert!(
+                bad.validate("test").is_err(),
+                "case {i} should fail validation"
+            );
+        }
+        // #50 admits one-sided dual thresholds (#49 required both or neither).
+        assert!(
+            CalibrationEntry::default()
+                .with_dual_thresholds(None, Some(0.7))
+                .validate("test")
+                .is_ok()
+        );
     }
 }

@@ -182,11 +182,7 @@ fn refusal_kind(response: &Response) -> Option<&'static str> {
 #[test]
 fn a_fitted_number_survives_the_trip_through_json_bit_for_bit() {
     let x = f64::from_bits(0x3fef_f2fa_0476_b9d0);
-    let entry = CalibrationEntry {
-        temperature: 1.0,
-        conformal_quantile: x,
-        noul_margin: 0.0,
-    };
+    let entry = CalibrationEntry::new(1.0, x, 0.0);
     let table = CalibrationTable::new("ulp").with_letters(SlotKind::Choice, 5, entry);
     let bytes = serde_json::to_vec(&table).expect("serializes");
     let back: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");
@@ -645,4 +641,100 @@ fn per_family_entries_resolve_independently_and_abstain_all_abstains_100pct() {
         weak_ans.slots["sev"].noul,
         "fam.weak with noul_margin > 1.0 must abstain on 100% of rows"
     );
+}
+
+/// Req 3: `qd-calib-fit` fits per-class `p_cal` operating points, dual thresholds (`t_low`,
+/// `t_high`), and imports `qd-heads` / `posting_head` thresholds into `CalibrationEntry`.
+#[test]
+fn calib_fit_exports_class_thresholds_dual_thresholds_and_head_thresholds() {
+    let dir = scratch("thresholds-cli");
+    let head_path = dir.join("head_thresholds.json");
+    std::fs::write(
+        &head_path,
+        serde_json::to_string(&json!({
+            "classes": [
+                {
+                    "option": 0,
+                    "value": "no_sponsorship",
+                    "target": 0.90,
+                    "precision_unattainable_on_val": false,
+                    "at_target": {"threshold": 0.88, "precision": 0.91, "recall": 0.62}
+                },
+                {
+                    "option": 1,
+                    "value": "citizenship_or_clearance_required",
+                    "target": 0.90,
+                    "precision_unattainable_on_val": true,
+                    "at_target": null
+                }
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let report = fit_with(
+        &dir,
+        &[
+            "--population",
+            "all",
+            "--class-thresholds-target",
+            "0.80",
+            "--class-thresholds-min-positives",
+            "5",
+            "--t-low-target",
+            "0.60",
+            "--t-high-target",
+            "0.90",
+            "--head-thresholds",
+            head_path.to_str().unwrap(),
+            "--head-thresholds-target",
+            "0.90",
+        ],
+        true,
+    );
+    let bytes = std::fs::read(dir.join("fit").join("table.json")).expect("table");
+    let table: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");
+    table.validate().expect("validates");
+
+    let entry = table
+        .lookup(None, "sponsorship", SlotKind::Choice, 5)
+        .expect("choice:5 fitted");
+    assert!(entry.t_low.is_some() && entry.t_high.is_some());
+    assert!(entry.t_low.unwrap() <= entry.t_high.unwrap());
+    assert_eq!(entry.class_thresholds.get("no_sponsorship"), Some(&0.88));
+    assert!(
+        !entry
+            .class_thresholds
+            .contains_key("citizenship_or_clearance_required")
+    );
+    assert!(
+        report["entries"]["choice:5"]["fit"]["class_thresholds"]["no_sponsorship"] == json!(0.88)
+    );
+}
+
+/// Req 5: a `code.defect_class` request (`defect_class` choice:5 + `defect_span` span) clears
+/// `calibration_entry_missing` once `qd-calib-fit` fits the `span` entry from pointer
+/// distributions (`docs/caller-contract.md:L83`).
+#[test]
+fn code_defect_class_span_clears_calibration_entry_missing_when_fitted() {
+    let dir = scratch("defect-class-span");
+    let _report = fit_with(&dir, &["--population", "all"], true);
+    let bytes = std::fs::read(dir.join("fit").join("table.json")).expect("table");
+    let table: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");
+    table.validate().expect("validates");
+    assert!(
+        table
+            .lookup(None, "defect_span", SlotKind::Span, 10)
+            .is_ok()
+    );
+
+    let runtime = runtime_with(table);
+    let req = request(json!([
+        {"name": "defect_class", "type": "choice", "options": ["stub", "logic", "cosmetic", "clean"]},
+        {"name": "defect_span", "type": "span"}
+    ]));
+    let answered = runtime.answer(&req, None);
+    assert_eq!(refusal_kind(&answered), None, "{answered:?}");
+    assert_ne!(answered.caller_reading(), CallerReading::RequestRefused);
 }

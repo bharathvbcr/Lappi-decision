@@ -231,6 +231,77 @@ fn encode(tok: &tokenizers::Tokenizer, s: &str) -> Result<Vec<u32>, PromptRefusa
         .map_err(|_| PromptRefusal::Encode)
 }
 
+/// Description redaction mode for train/eval parity (`HANDOFF/job-model-lora-quick2-2026-11-19.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RedactionMode {
+    /// Legacy raw description text.
+    #[default]
+    Raw,
+    /// Apply `qd_prep::redact::redact` (matching job-matching training rows).
+    Redact,
+}
+
+impl RedactionMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RedactionMode::Raw => "raw",
+            RedactionMode::Redact => "redacted",
+        }
+    }
+
+    pub fn apply(self, description: &str) -> std::borrow::Cow<'_, str> {
+        match self {
+            RedactionMode::Raw => std::borrow::Cow::Borrowed(description),
+            RedactionMode::Redact => {
+                std::borrow::Cow::Owned(qd_prep::redact::redact(description).text)
+            }
+        }
+    }
+}
+
+/// Prompt template mode for train/eval parity across bare and summary-conditioned runs.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum PromptMode {
+    /// Bare prompt (empty target summary).
+    #[default]
+    Bare,
+    /// Verified target summary prepended before the posting title.
+    Summary(String),
+}
+
+impl PromptMode {
+    pub fn summary(&self) -> &str {
+        match self {
+            PromptMode::Bare => "",
+            PromptMode::Summary(s) => s.as_str(),
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            PromptMode::Bare => "bare",
+            PromptMode::Summary(_) => "summary",
+        }
+    }
+}
+
+/// Build one slot's prompt for one posting with explicit prompt template and redaction parity.
+#[allow(clippy::too_many_arguments)]
+pub fn build_prompt_unified(
+    tok: &tokenizers::Tokenizer,
+    added: &HashSet<u32>,
+    spec: &Spec,
+    title: &str,
+    location: &str,
+    description: &str,
+    prompt_mode: &PromptMode,
+    redaction: RedactionMode,
+) -> Result<Prompt, PromptRefusal> {
+    let desc = redaction.apply(description);
+    let (context, byte_cut) = synth_career::render(title, location, &desc, prompt_mode.summary());
+    build_prompt_from_context(tok, added, spec, &context, byte_cut).map(|(prompt, _)| prompt)
+}
+
 /// Build one slot's prompt for one posting. `summary` is the normalized target summary, or ""
 /// for the bare branch.
 pub fn build_prompt(
@@ -242,8 +313,21 @@ pub fn build_prompt(
     description: &str,
     summary: &str,
 ) -> Result<Prompt, PromptRefusal> {
-    let (context, byte_cut) = synth_career::render(title, location, description, summary);
-    build_prompt_from_context(tok, added, spec, &context, byte_cut).map(|(prompt, _)| prompt)
+    let mode = if summary.is_empty() {
+        PromptMode::Bare
+    } else {
+        PromptMode::Summary(summary.to_owned())
+    };
+    build_prompt_unified(
+        tok,
+        added,
+        spec,
+        title,
+        location,
+        description,
+        &mode,
+        RedactionMode::Raw,
+    )
 }
 
 /// [`build_prompt`] for a context that is already rendered (`synth_career::render`'s output, or
@@ -460,9 +544,102 @@ pub struct EvalLine {
     pub refs: BTreeMap<String, usize>,
 }
 
+/// Whether eval descriptions are redacted identically to training descriptions before rendering
+/// (`HANDOFF/job-model-lora-quick2-2026-11-19.md` evaluation hygiene).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum EvalRedactionPolicy {
+    /// Legacy behaviour: pass raw eval descriptions unchanged (preserves frozen replays).
+    None,
+    /// Apply `qd_prep::vani_pool::screen_eval_text` (`qd_prep::redact::redact`) to every eval
+    /// description so train and eval share the exact same PII/identifier redaction transform.
+    #[default]
+    UnifiedWithTrain,
+}
+
+/// Cross-arm prompt alignment check: verifies that two arms rendered the same slot with the
+/// same prompt frame (header + options + suffix) and token budget so arm comparisons do not
+/// confound model differences with prompt drift.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PromptAlignment {
+    pub slot: String,
+    pub frame_sha256: String,
+    pub max_tokens: usize,
+    pub redaction: EvalRedactionPolicy,
+}
+
+/// Fingerprint the prompt frame for `(spec, summary, redaction)` so two evaluation arms can
+/// assert they share identical framing and redaction before scoring.
+pub fn prompt_alignment_fingerprint(
+    spec: &Spec,
+    summary: &str,
+    redaction: EvalRedactionPolicy,
+) -> PromptAlignment {
+    let probe_wire = wire_request(spec, "__ALIGNMENT_PROBE__");
+    let frame_material = format!(
+        "slot={}|task={}|q={}|opts={:?}|summary={}|max_tokens={}|redaction={:?}|wire={}",
+        spec.slot,
+        spec.task,
+        spec.question,
+        spec.options,
+        summary,
+        MAX_TOKENS,
+        redaction,
+        probe_wire
+    );
+    PromptAlignment {
+        slot: spec.slot.clone(),
+        frame_sha256: sha256_hex(frame_material.as_bytes()),
+        max_tokens: MAX_TOKENS,
+        redaction,
+    }
+}
+
+/// Refuse cross-arm comparisons whose prompt framing or redaction policies disagree.
+pub fn verify_prompt_alignment(
+    arm_a_name: &str,
+    arm_a: &PromptAlignment,
+    arm_b_name: &str,
+    arm_b: &PromptAlignment,
+) -> Result<(), String> {
+    if arm_a.slot != arm_b.slot {
+        return Err(format!(
+            "prompt alignment mismatch: {arm_a_name} slot `{}` != {arm_b_name} slot `{}`",
+            arm_a.slot, arm_b.slot
+        ));
+    }
+    if arm_a.redaction != arm_b.redaction {
+        return Err(format!(
+            "prompt alignment mismatch on slot `{}`: {arm_a_name} redaction {:?} != {arm_b_name} redaction {:?}",
+            arm_a.slot, arm_a.redaction, arm_b.redaction
+        ));
+    }
+    if arm_a.frame_sha256 != arm_b.frame_sha256 || arm_a.max_tokens != arm_b.max_tokens {
+        return Err(format!(
+            "prompt alignment mismatch on slot `{}`: {arm_a_name} frame {} (max_tokens={}) != {arm_b_name} frame {} (max_tokens={})",
+            arm_a.slot, arm_a.frame_sha256, arm_a.max_tokens, arm_b.frame_sha256, arm_b.max_tokens
+        ));
+    }
+    Ok(())
+}
+
 /// The eval lines of one file: uniform-sample `career.jd_triage` lines; per slot, only lines with
-/// a Sonnet teacher reading (the heads' eval rows, load.rs). Errors name the line, never a value.
+/// a Sonnet teacher reading (the heads' eval rows, load.rs). Descriptions are screened with
+/// `qd_prep::vani_pool::screen_eval_text` (`EvalRedactionPolicy::UnifiedWithTrain`) to match
+/// training. Errors name the line, never a value.
 pub fn eval_lines(rel: &str, body: &[u8], specs: &[Spec]) -> Result<Vec<EvalLine>, String> {
+    eval_lines_with_redaction(rel, body, specs, EvalRedactionPolicy::UnifiedWithTrain)
+}
+
+/// [`eval_lines`] with an explicit [`EvalRedactionPolicy`]. Under
+/// [`EvalRedactionPolicy::UnifiedWithTrain`], each line's `description` is passed through
+/// `qd_prep::redact::redact` so eval text undergoes the identical redaction applied to training
+/// pools.
+pub fn eval_lines_with_redaction(
+    rel: &str,
+    body: &[u8],
+    specs: &[Spec],
+    redaction: EvalRedactionPolicy,
+) -> Result<Vec<EvalLine>, String> {
     let text = std::str::from_utf8(body).map_err(|_| format!("{rel}: not UTF-8"))?;
     let mut out = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -496,12 +673,19 @@ pub fn eval_lines(rel: &str, body: &[u8], specs: &[Spec]) -> Result<Vec<EvalLine
                 .map(str::to_owned)
                 .ok_or(format!("{at}: no string {k}"))
         };
+        let raw_description = field("description")?;
+        let description = match redaction {
+            EvalRedactionPolicy::None => raw_description,
+            EvalRedactionPolicy::UnifiedWithTrain => {
+                qd_prep::vani_pool::screen_eval_text(&raw_description).text
+            }
+        };
         out.push(EvalLine {
             source: rel.to_owned(),
             line: i + 1,
             title: field("title")?,
             location: field("location")?,
-            description: qd_prep::vani_pool::screen_eval_text(&field("description")?).text,
+            description,
             stratum: v["stratum"].as_str().map(str::to_owned),
             refs,
         });
@@ -554,6 +738,38 @@ impl Counts {
     }
 }
 
+/// One slot's prompts over `lines` with explicit prompt template and redaction mode.
+pub fn slot_prompts_unified(
+    tok: &tokenizers::Tokenizer,
+    added: &HashSet<u32>,
+    spec: &Spec,
+    lines: &[EvalLine],
+    prompt_mode: &PromptMode,
+    redaction: RedactionMode,
+) -> Result<(Vec<(usize, Prompt)>, Counts), String> {
+    let mut out = Vec::new();
+    let mut counts = Counts::default();
+    for (i, l) in lines.iter().enumerate() {
+        if !l.refs.contains_key(&spec.slot) {
+            continue;
+        }
+        let p = build_prompt_unified(
+            tok,
+            added,
+            spec,
+            &l.title,
+            &l.location,
+            &l.description,
+            prompt_mode,
+            redaction,
+        )
+        .map_err(|r| format!("{} line {} slot {}: {r}", l.source, l.line, spec.slot))?;
+        counts.add(&p);
+        out.push((i, p));
+    }
+    Ok((out, counts))
+}
+
 /// One slot's prompts over `lines`: (line index, prompt). Every eval line with a reading for the
 /// slot gets a prompt; a refused prompt refuses the run (no row is dropped).
 pub fn slot_prompts(
@@ -563,24 +779,10 @@ pub fn slot_prompts(
     lines: &[EvalLine],
     summary: &str,
 ) -> Result<(Vec<(usize, Prompt)>, Counts), String> {
-    let mut out = Vec::new();
-    let mut counts = Counts::default();
-    for (i, l) in lines.iter().enumerate() {
-        if !l.refs.contains_key(&spec.slot) {
-            continue;
-        }
-        let p = build_prompt(
-            tok,
-            added,
-            spec,
-            &l.title,
-            &l.location,
-            &l.description,
-            summary,
-        )
-        .map_err(|r| format!("{} line {} slot {}: {r}", l.source, l.line, spec.slot))?;
-        counts.add(&p);
-        out.push((i, p));
-    }
-    Ok((out, counts))
+    let mode = if summary.is_empty() {
+        PromptMode::Bare
+    } else {
+        PromptMode::Summary(summary.to_owned())
+    };
+    slot_prompts_unified(tok, added, spec, lines, &mode, RedactionMode::Raw)
 }
