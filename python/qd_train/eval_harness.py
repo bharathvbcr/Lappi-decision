@@ -17,7 +17,7 @@ import math
 import random
 from collections.abc import Hashable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import numpy as np
 
@@ -29,6 +29,10 @@ __all__ = [
     "DEFAULT_MAX_CLASS_SHARE",
     "PERMUTATION_CONSISTENCY_FLOOR",
     "EvalReport",
+    "RiskCoveragePoint",
+    "compute_aurc_and_e_aurc",
+    "compute_hard_pr_abstention_concentration",
+    "compute_risk_coverage_curve",
     "conformal_sets",
     "degenerate_head_check",
     "evaluate",
@@ -410,6 +414,193 @@ def conformal_sets(probs: np.ndarray, threshold: float) -> list[list[int]]:
 
 
 @dataclass(frozen=True, slots=True)
+class RiskCoveragePoint:
+    """Operating point on the risk-coverage curve, mirroring ``ojas_calibrate``."""
+
+    threshold: float
+    coverage: float
+    abstention_rate: float
+    selective_risk: float
+    accepted_count: int
+    abstained_count: int
+    errors: int
+
+    def to_json(self) -> dict[str, float | int]:
+        return {
+            "threshold": self.threshold,
+            "coverage": self.coverage,
+            "abstention_rate": self.abstention_rate,
+            "selective_risk": self.selective_risk,
+            "accepted_count": self.accepted_count,
+            "abstained_count": self.abstained_count,
+            "errors": self.errors,
+        }
+
+
+def _canonical_zero(x: float) -> float:
+    return 0.0 if x == 0.0 else float(x)
+
+
+def compute_risk_coverage_curve(
+    confidences: Sequence[float] | np.ndarray,
+    correct: Sequence[bool] | np.ndarray,
+) -> list[RiskCoveragePoint]:
+    """Build the canonical, permutation-invariant tie-grouped risk-coverage curve.
+
+    Mirrors ``qd_runtime::calibration_fit::risk_coverage_curve`` bit-for-bit:
+    sorts descending by confidence, groups exact ties, and emits one ``RiskCoveragePoint``
+    per distinct confidence threshold.
+    """
+    confs = [_canonical_zero(float(c)) for c in confidences]
+    oks = [bool(ok) for ok in correct]
+    if not confs:
+        raise ValueError("confidences must be non-empty")
+    if len(confs) != len(oks):
+        raise ValueError(f"confidences length ({len(confs)}) != correct length ({len(oks)})")
+    for c in confs:
+        if not math.isfinite(c):
+            raise ValueError(f"confidences must all be finite, got {c!r}")
+
+    pairs = sorted(zip(confs, oks, strict=True), key=lambda p: p[0], reverse=True)
+    n = len(pairs)
+    curve: list[RiskCoveragePoint] = []
+    cum_accepted = 0
+    cum_errors = 0
+    idx = 0
+    while idx < n:
+        tau = pairs[idx][0]
+        while idx < n and pairs[idx][0] == tau:
+            cum_accepted += 1
+            if not pairs[idx][1]:
+                cum_errors += 1
+            idx += 1
+        abstained_count = n - cum_accepted
+        curve.append(
+            RiskCoveragePoint(
+                threshold=tau,
+                coverage=cum_accepted / n,
+                abstention_rate=abstained_count / n,
+                selective_risk=cum_errors / cum_accepted,
+                accepted_count=cum_accepted,
+                abstained_count=abstained_count,
+                errors=cum_errors,
+            )
+        )
+    return curve
+
+
+def compute_aurc_and_e_aurc(
+    confidences: Sequence[float] | np.ndarray,
+    correct: Sequence[bool] | np.ndarray,
+) -> dict[str, Any]:
+    """Compute AURC, finite-sample oracle AURC, E-AURC, and the full risk-coverage curve.
+
+    Matches ``qd_runtime::calibration_fit::selective_prediction_summary`` within ``1e-12``.
+    """
+    curve = compute_risk_coverage_curve(confidences, correct)
+    n = len(confidences)
+    aurc = 0.0
+    prev_cov = 0.0
+    for pt in curve:
+        dc = pt.coverage - prev_cov
+        aurc += dc * pt.selective_risk
+        prev_cov = pt.coverage
+
+    total_errors = sum(1 for ok in correct if not bool(ok))
+    n_correct = n - total_errors
+    oracle_sum = 0.0
+    for k in range(n_correct + 1, n + 1):
+        oracle_sum += (k - n_correct) / k
+    oracle_aurc = oracle_sum / n
+    e_aurc = aurc - oracle_aurc
+
+    return {
+        "aurc": aurc,
+        "oracle_aurc": oracle_aurc,
+        "e_aurc": e_aurc,
+        "risk_coverage_curve": [pt.to_json() for pt in curve],
+    }
+
+
+def compute_hard_pr_abstention_concentration(
+    margins: Sequence[float] | np.ndarray,
+    abstained: Sequence[bool] | np.ndarray,
+    *,
+    explicit_hard: Sequence[bool] | np.ndarray | None = None,
+) -> dict[str, Any]:
+    """Stratify examples into hard vs easy PRs and compute hard-PR abstention concentration.
+
+    Matches ``qd_runtime::calibration_fit::hard_pr_abstention_concentration``:
+    when ``explicit_hard`` is provided, uses those flags directly; otherwise stratifies
+    examples in the bottom quartile of top-2 probability margin
+    (``margin <= sorted_margins[(n - 1) // 4]``).
+    """
+    m_vals = [_canonical_zero(float(m)) for m in margins]
+    abs_flags = [bool(a) for a in abstained]
+    if not m_vals:
+        raise ValueError("margins must be non-empty")
+    if len(m_vals) != len(abs_flags):
+        raise ValueError(f"margins length ({len(m_vals)}) != abstained length ({len(abs_flags)})")
+    for m in m_vals:
+        if not math.isfinite(m):
+            raise ValueError(f"margins must all be finite, got {m!r}")
+
+    n = len(m_vals)
+    if explicit_hard is not None:
+        hard_flags = [bool(h) for h in explicit_hard]
+        if len(hard_flags) != n:
+            raise ValueError(
+                f"explicit_hard length ({len(hard_flags)}) != margins length ({n})"
+            )
+        source = "explicit"
+    else:
+        sorted_m = sorted(m_vals)
+        q25 = sorted_m[(n - 1) // 4]
+        hard_flags = [m <= q25 for m in m_vals]
+        source = "margin_quartile"
+
+    hard_count = sum(1 for h in hard_flags if h)
+    easy_count = n - hard_count
+    hard_abstained = sum(1 for h, a in zip(hard_flags, abs_flags, strict=True) if h and a)
+    easy_abstained = sum(1 for h, a in zip(hard_flags, abs_flags, strict=True) if (not h) and a)
+    total_abstained = hard_abstained + easy_abstained
+
+    hard_base_rate = hard_count / n
+    overall_abstention_rate = total_abstained / n
+    hard_abstention_rate = (hard_abstained / hard_count) if hard_count > 0 else None
+    easy_abstention_rate = (easy_abstained / easy_count) if easy_count > 0 else None
+    hard_abstention_share = (hard_abstained / total_abstained) if total_abstained > 0 else None
+    concentration = (
+        (hard_abstention_share / hard_base_rate)
+        if (hard_abstention_share is not None and hard_count > 0)
+        else None
+    )
+
+    return {
+        "concentration": concentration,
+        "hard_abstention_share": hard_abstention_share,
+        "hard_base_rate": hard_base_rate,
+        "hard_abstention_rate": hard_abstention_rate,
+        "easy_abstention_rate": easy_abstention_rate,
+        "overall_abstention_rate": overall_abstention_rate,
+        "hard_count": hard_count,
+        "easy_count": easy_count,
+        "hard_abstained": hard_abstained,
+        "easy_abstained": easy_abstained,
+        "total_abstained": total_abstained,
+        "total_count": n,
+        "stratification_source": source,
+    }
+
+
+def _top2_margins(probs: np.ndarray) -> np.ndarray:
+    if probs.shape[1] < 2:
+        return np.clip(probs[:, 0], 0.0, None)
+    part = np.partition(probs, -2, axis=1)
+    return np.clip(part[:, -1] - part[:, -2], 0.0, None)
+
+
+@dataclass(frozen=True, slots=True)
 class EvalReport:
     degenerate: TriState
     metrics: dict[str, TriState]
@@ -434,6 +625,9 @@ def evaluate(
     features: np.ndarray | None = None,
     baseline_correct: np.ndarray | None = None,
     shuffled_accuracy: float | None = None,
+    abstained: Sequence[bool] | np.ndarray | None = None,
+    hard_mask: Sequence[bool] | np.ndarray | None = None,
+    abstention_threshold: float = 0.5,
     seed: int = 0,
 ) -> EvalReport:
     """Run the harness. **No number is reported while the degenerate check fails.**
@@ -465,14 +659,76 @@ def evaluate(
             metrics={
                 "accuracy": NotRun(reason=reason),
                 "paired_margin_vs_linear": NotRun(reason=reason),
+                "aurc": NotRun(reason=reason),
+                "e_aurc": NotRun(reason=reason),
+                "risk_coverage_curve": NotRun(reason=reason),
+                "hard_pr_abstention_concentration": NotRun(reason=reason),
             },
             controls=controls,
         )
 
     preds = np.argmax(probs, axis=1)
     correct = preds == y
+    confidences = probs[np.arange(len(y)), preds]
+    margins = _top2_margins(probs)
+    abs_mask = (
+        np.asarray(abstained, dtype=bool)
+        if abstained is not None
+        else (confidences < abstention_threshold)
+    )
+    sp = compute_aurc_and_e_aurc(confidences, correct)
+    strat = compute_hard_pr_abstention_concentration(
+        margins, abs_mask, explicit_hard=hard_mask
+    )
+
+    conc_state: TriState
+    if strat["concentration"] is not None:
+        conc_state = Ran(
+            passed=True,
+            value=float(strat["concentration"]),
+            n=int(strat["hard_abstained"]),
+            n_total=int(strat["total_abstained"]),
+            detail=(
+                f"hard-PR abstention concentration {strat['concentration']:.4f} "
+                f"({strat['hard_abstained']}/{strat['total_abstained']} abstentions on hard PRs "
+                f"vs {strat['hard_count']}/{strat['total_count']} hard base rate; "
+                f"source={strat['stratification_source']})"
+            ),
+        )
+    else:
+        conc_state = NotRun(
+            reason=(
+                "cannot compute hard-PR abstention concentration "
+                f"(abstained={strat['total_abstained']}, hard={strat['hard_count']})"
+            )
+        )
+
     metrics: dict[str, TriState] = {
-        "accuracy": Ran(passed=True, value=float(correct.mean()), n=len(y), n_total=len(y))
+        "accuracy": Ran(passed=True, value=float(correct.mean()), n=len(y), n_total=len(y)),
+        "aurc": Ran(
+            passed=True,
+            value=float(sp["aurc"]),
+            n=len(y),
+            n_total=len(y),
+            detail=(
+                f"AURC {sp['aurc']:.6f} across {len(sp['risk_coverage_curve'])} operating points"
+            ),
+        ),
+        "e_aurc": Ran(
+            passed=True,
+            value=float(sp["e_aurc"]),
+            n=len(y),
+            n_total=len(y),
+            detail=f"E-AURC {sp['e_aurc']:.6f} (oracle AURC {sp['oracle_aurc']:.6f})",
+        ),
+        "risk_coverage_curve": Ran(
+            passed=True,
+            value=sp["risk_coverage_curve"],
+            n=len(sp["risk_coverage_curve"]),
+            n_total=len(y),
+            detail="full tie-grouped risk-coverage curve",
+        ),
+        "hard_pr_abstention_concentration": conc_state,
     }
     if baseline_correct is None:
         metrics["paired_margin_vs_linear"] = NotRun(
