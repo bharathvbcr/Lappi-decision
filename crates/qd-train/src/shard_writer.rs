@@ -108,6 +108,9 @@ pub struct WriterPins {
     pub created_at: String,
     /// Bucket boundaries; `None` chooses them by [`choose_buckets`].
     pub buckets: Option<Vec<u64>>,
+    /// Model architecture family contract ([`crate::shards::SHARD_MODEL_ARCHITECTURES`]):
+    /// `""` (legacy), `"hybrid_gdn"`, or `"dense"`.
+    pub model_architecture: String,
 }
 
 /// One write: where the set goes, the manifest it is bound to, and the door it passes.
@@ -538,8 +541,8 @@ fn build(
             .map(|(_, d)| d.clone())
             .unwrap_or_default(),
         window: pins.window.clone(),
-        // The Rust writer writes Qwen3.5 hybrid sets only: legacy-empty, hashed as before (PR #22).
-        model_architecture: String::new(),
+        model_architecture: pins.model_architecture.clone(),
+        packed: false,
     };
     // The reader's own parse: a header it would refuse is never written.
     let header_value = header

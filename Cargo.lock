@@ -253,6 +253,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "cudarc"
+version = "0.19.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7359bf1de037ddada72729c3acec9b040f3468400c6e9e740b01ba0cd2e89562"
+dependencies = [
+ "libloading 0.9.0",
+]
+
+[[package]]
 name = "darling"
 version = "0.20.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -467,6 +476,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "log"
 version = "0.4.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -614,6 +633,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojas-cuda"
+version = "0.1.0"
+dependencies = [
+ "cudarc",
+ "ojas-core",
+ "ojas-device",
+ "ojas-io",
+ "ojas-kernels",
+]
+
+[[package]]
 name = "ojas-data"
 version = "0.1.0"
 dependencies = [
@@ -638,6 +668,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "ojas-kernels"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+]
+
+[[package]]
 name = "ojas-metal"
 version = "0.1.0"
 dependencies = [
@@ -657,6 +694,15 @@ dependencies = [
  "ojas-device",
  "ojas-io",
  "ojas-train",
+]
+
+[[package]]
+name = "ojas-nn"
+version = "0.1.0"
+dependencies = [
+ "ojas-autograd",
+ "ojas-core",
+ "ojas-io",
 ]
 
 [[package]]
@@ -756,6 +802,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "qd-cuda"
+version = "0.1.0"
+dependencies = [
+ "ojas-core",
+ "ojas-cpu",
+ "ojas-cuda",
+ "ojas-io",
+ "ojas-nn",
+ "qd-export",
+ "qd-runtime",
+ "serde_json",
+ "thiserror",
+ "tokenizers",
+]
+
+[[package]]
 name = "qd-export"
 version = "0.1.0"
 dependencies = [
@@ -837,7 +899,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
- "libloading",
+ "libloading 0.8.9",
  "qd-export",
  "qd-prep",
  "qd-runtime",

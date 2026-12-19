@@ -1,0 +1,22 @@
+[package]
+name = "qd-cuda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Native CUDA serving backend for Lappi-decision implementing qd-runtime::backend::DecisionBackend for dense Qwen 3 (Qwen3-8B) and Qwen 3.5 checkpoints."
+
+[dependencies]
+ojas-core = { path = "../../../ojas/ojas-core" }
+ojas-cuda = { path = "../../../ojas-cuda/ojas-cuda" }
+ojas-io = { path = "../../../ojas/ojas-io" }
+ojas-nn = { path = "../../../ojas/ojas-nn" }
+qd-export = { path = "../qd-export" }
+qd-runtime = { path = "../qd-runtime" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+
+[dev-dependencies]
+ojas-cpu = { path = "../../../ojas/ojas-cpu" }

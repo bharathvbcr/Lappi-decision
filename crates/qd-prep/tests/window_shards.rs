@@ -119,6 +119,7 @@ fn write_set(set: &str, prepass: Option<&Path>, out: &Path) -> Result<ShardHeade
             .expect("exclusions")
             .to_owned(),
         created_at: py["created_at"].as_str().expect("created_at").to_owned(),
+        model_architecture: String::new(),
         out,
     })
 }
@@ -275,7 +276,87 @@ fn pins(pre: &Prepass) -> WriterPins {
         window: Some(pre.window.clone()),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         buckets: None,
+        model_architecture: String::new(),
     }
+}
+
+#[test]
+fn explicit_dense_and_hybrid_model_architecture_persist_and_round_trip() {
+    let root = fixture();
+    let o = oracle();
+    let fam = families("unit");
+    let fam_ref: Vec<(&str, &str)> = fam.iter().map(|(f, s)| (f.as_str(), s.as_str())).collect();
+    let config = DataConfig::default();
+    let manifest = root.join(o["sets"]["unit"]["manifest"].as_str().expect("manifest"));
+    let prepass = root.join("unit/prepass");
+
+    let mut hashes = BTreeMap::new();
+    for arch in ["", "hybrid_gdn", "dense"] {
+        let dir = scratch(&format!(
+            "arch-{}",
+            if arch.is_empty() { "legacy" } else { arch }
+        ));
+        let out = dir.join("shards");
+        let header = window_shards::write(&Inputs {
+            prepass: &prepass,
+            manifest: &manifest,
+            config: &config,
+            repo_root: &root,
+            allow_not_run_snapshot: false,
+            answer_ids: answer_ids(),
+            vocab_size: o["vocab_size"].as_u64().expect("vocab_size"),
+            families: &fam_ref,
+            content_binding: ContentBinding::RowIdOnly,
+            code_fingerprint: BTreeMap::new(),
+            code_fingerprint_version: 1,
+            corpus_rev: o["corpus_rev"].as_str().expect("corpus_rev").to_owned(),
+            exclusions_sha256: o["exclusions_sha256"].as_str().expect("excl").to_owned(),
+            created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
+            model_architecture: arch.to_owned(),
+            out: &out,
+        })
+        .expect("write shard set");
+        assert_eq!(header.model_architecture, arch);
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(out.join("header.json")).expect("read header"),
+        )
+        .expect("parse header");
+        if arch.is_empty() {
+            assert!(raw.get("model_architecture").is_none());
+        } else {
+            assert_eq!(raw["model_architecture"].as_str(), Some(arch));
+        }
+        let reader = open("unit", &out);
+        assert_eq!(reader.header().model_architecture, arch);
+        hashes.insert(arch, reader.header().shard_hash().unwrap());
+    }
+    assert_ne!(hashes[""], hashes["dense"]);
+    assert_ne!(hashes["hybrid_gdn"], hashes["dense"]);
+    assert_ne!(hashes[""], hashes["hybrid_gdn"]);
+
+    // Unknown model_architecture is refused fail-closed.
+    let bad_dir = scratch("arch-bad");
+    let bad_out = bad_dir.join("shards");
+    let err = window_shards::write(&Inputs {
+        prepass: &prepass,
+        manifest: &manifest,
+        config: &config,
+        repo_root: &root,
+        allow_not_run_snapshot: false,
+        answer_ids: answer_ids(),
+        vocab_size: o["vocab_size"].as_u64().expect("vocab_size"),
+        families: &fam_ref,
+        content_binding: ContentBinding::RowIdOnly,
+        code_fingerprint: BTreeMap::new(),
+        code_fingerprint_version: 1,
+        corpus_rev: o["corpus_rev"].as_str().expect("corpus_rev").to_owned(),
+        exclusions_sha256: o["exclusions_sha256"].as_str().expect("excl").to_owned(),
+        created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
+        model_architecture: "bogus_arch".to_owned(),
+        out: &bad_out,
+    })
+    .unwrap_err();
+    assert!(err.contains("model_architecture"), "got: {err}");
 }
 
 #[test]
