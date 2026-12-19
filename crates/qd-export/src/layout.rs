@@ -610,12 +610,12 @@ impl Layout {
                 }
                 LayerKind::Attention => {
                     let q = mul(self.q_heads, self.head_dim, "attention width")?;
+                    let kv = mul(self.kv_heads, self.head_dim, "attention kv width")?;
                     let q_rows = if self.attn_output_gate {
                         mul(2, q, "q_proj rows")?
                     } else {
                         q
                     };
-                    let kv = mul(self.kv_heads, self.head_dim, "attention kv width")?;
                     let m = format!("{p}self_attn.");
                     out.insert(format!("{m}q_proj.weight"), vec![q_rows, h]);
                     out.insert(format!("{m}k_proj.weight"), vec![kv, h]);
@@ -745,7 +745,7 @@ pub(crate) mod tests {
     fn require_qwen35_config_json_refuses_qwen3_and_moe() {
         assert!(require_qwen35_config_json(QWEN35_2B).is_ok());
         let cases: Vec<(String, &str)> = vec![
-            (QWEN3_8B.to_string(), "supports only Qwen3.5"),
+            (QWEN3_8B.to_string(), "support only Qwen3.5"),
             (
                 serde_json::json!({
                     "architectures": ["Qwen3MoeForCausalLM"],
@@ -856,6 +856,15 @@ pub(crate) mod tests {
             assert!(
                 err2.detail.contains(key),
                 "expected {key:?} in refusal {err2:?}"
+            );
+
+            let mut v3: Value = serde_json::from_str(QWEN35_2B).unwrap();
+            v3[key] = serde_json::json!(8);
+            let err3 = Layout::from_config_json(&v3.to_string()).unwrap_err();
+            assert_eq!(err3.kind, RefusalKind::Config);
+            assert!(
+                err3.detail.contains(key),
+                "expected {key:?} in hybrid root refusal {err3:?}"
             );
         }
     }
