@@ -745,7 +745,7 @@ pub(crate) mod tests {
     fn require_qwen35_config_json_refuses_qwen3_and_moe() {
         assert!(require_qwen35_config_json(QWEN35_2B).is_ok());
         let cases: Vec<(String, &str)> = vec![
-            (QWEN3_8B.to_string(), "supports only Qwen3.5"),
+            (QWEN3_8B.to_string(), "support only Qwen3.5"),
             (
                 serde_json::json!({
                     "architectures": ["Qwen3MoeForCausalLM"],

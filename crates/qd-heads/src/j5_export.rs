@@ -9,8 +9,9 @@
 //! against the bytes before a row is read. It refuses:
 //!
 //! - an input or output path with a held-out segment (`qd_prep::heldout`), a pin mismatch, a row
-//!   whose `split` is not `train`, a family outside the four `career.jd_*` slots, a source that is
-//!   not exactly `vani-agreed`, a label outside the slot's options;
+//!   whose `split` is not `train`, a family outside the active slot contract (`v1-4slot` by
+//!   default, or `v2-5slot` with `career.jd_domain_fit`), a source that is not exactly
+//!   `vani-agreed`, a label outside the slot's options;
 //! - any rendered prompt text (and the context inside it) in which `qd_prep::redact::residual`
 //!   finds an email, phone or name, or `qd_runtime::caller_record::secret_like_prefix` finds a
 //!   credential-shaped string. Title and location are screened, never rewritten (`job_pool.rs`), so
@@ -58,7 +59,9 @@ use qd_prep::redact::residual;
 use qd_prep::sha256::sha256_hex;
 use qd_prep::synth_career::{self, Spec};
 use qd_prep::vani_pool::VANI_AGREED_SOURCE;
-use qd_runtime::slot_contract::{CONTRACT_V1_4SLOT, SlotContract, contract_by_id, default_v1};
+use qd_runtime::slot_contract::{
+    CONTRACT_V1_4SLOT, SlotContract, contract_by_fixture_version, contract_by_id, default_v1,
+};
 use qd_span_extract::posting_features::cut_verbatim;
 use serde_json::{Value, json};
 
@@ -303,10 +306,28 @@ pub(crate) fn registration_row_pins(path: &Path) -> Result<(Pins, String), Strin
 }
 
 fn registration_contract(reg: &Value) -> Result<&'static SlotContract, String> {
-    match reg.get("slot_contract") {
-        None | Some(Value::Null) => Ok(default_v1()),
-        Some(Value::String(id)) => contract_by_id(id),
-        Some(_) => Err("the registration's slot_contract is not a string".into()),
+    let by_id = match reg.get("slot_contract") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(id)) => Some(contract_by_id(id)?),
+        Some(_) => return Err("the registration's slot_contract is not a string".into()),
+    };
+    let by_ver = match reg.get("fixture_version") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let ver = v
+                .as_u64()
+                .ok_or_else(|| "the registration's fixture_version is not an integer".to_owned())?;
+            Some(contract_by_fixture_version(ver)?)
+        }
+    };
+    match (by_id, by_ver) {
+        (None, None) => Ok(default_v1()),
+        (Some(c), None) | (None, Some(c)) => Ok(c),
+        (Some(c_id), Some(c_ver)) if c_id.contract_id == c_ver.contract_id => Ok(c_id),
+        (Some(c_id), Some(c_ver)) => Err(format!(
+            "the registration's fixture_version is {}, but slot_contract {:?} pins {}",
+            c_ver.fixture_version, c_id.contract_id, c_id.fixture_version
+        )),
     }
 }
 

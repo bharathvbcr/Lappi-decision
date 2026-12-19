@@ -62,7 +62,7 @@ use qd_runtime::backend::{
     BackendIdentity, DecisionBackend, DecodeMode, Logits, PrefillHandle, QueryKind, SlotQuery,
     StateBuffer, StateSnapshot,
 };
-use qd_runtime::choice_head::{SLOTS, SlotScore};
+use qd_runtime::choice_head::SlotScore;
 
 use crate::choice::ServedChoices;
 use crate::error::{MetalError, Result};
@@ -1174,7 +1174,11 @@ impl Worker {
     ) -> std::result::Result<(Vec<Logits>, StateSnapshot), BackendError> {
         let heads: Vec<QueryHead> = queries.iter().map(QueryHead::from_owned).collect();
         // A job-choice slot is scored from the posting vector, not from a letter-row batch.
-        if self.choice.is_some() && queries.iter().any(|q| SLOTS.contains(&q.slot.as_str())) {
+        if let Some(served) = &self.choice
+            && queries
+                .iter()
+                .any(|q| served.contains_slot(q.slot.as_str()))
+        {
             return self.decode_each(snapshot, queries, mode);
         }
         // Same predicate as `decode_slots`. A write-back, a pointer head, one query, three

@@ -44,7 +44,7 @@ use crate::backend::{
     validate_logits,
 };
 use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
-use crate::choice_head::{SLOTS, SlotScore};
+use crate::choice_head::SlotScore;
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
 use crate::registry::{HeadRegistry, RegisteredHead, gemv};
@@ -55,6 +55,7 @@ use crate::schema::{
     AnswerEnvelope, ConformalSet, DecisionRequest, RESERVED_NOUL_ROWS, Route, SlotAnswer, SlotKind,
     SlotSpec, SlotValue, SpanValue,
 };
+use crate::slot_contract;
 
 /// How many rows a `span` slot's pointer head ranges over: one per line start in *this* context,
 /// plus the reserved `noul` row.
@@ -257,9 +258,14 @@ pub fn answer(
     check_deadline(ctx.deadline)?;
     let mut snapshot = ctx.backend.snapshot(&handle)?;
 
-    // The four job slots are the heads on the posting vector, not letter rows. A backend that
-    // has not loaded those heads returns `Unavailable` and the letter path below is unchanged.
-    let job_scores = if head.is_none() && plans.iter().any(|p| SLOTS.contains(&p.spec.name())) {
+    // Career job-choice slots are scored by the heads on the posting vector, not letter rows.
+    // A backend that has not loaded those heads returns `Unavailable` and the letter path below
+    // is unchanged.
+    let job_scores = if head.is_none()
+        && plans
+            .iter()
+            .any(|p| slot_contract::manifest().contains_slot(p.spec.name()))
+    {
         match ctx.backend.score_job_slots(&snapshot) {
             Ok(scores) => Some(scores),
             Err(BackendError::Unavailable { .. }) => None,
@@ -327,7 +333,8 @@ pub fn answer(
 /// The question is baked into the head, so there is no permuted letter pass. The logits
 /// [`DecisionBackend::score_job_slots`] returns are raw unscaled logits; [`calibrate`] scales them
 /// once by the slot's calibration entry temperature and computes the margin and conformal set.
-/// `Ok(None)` means this slot is not one of those four, or the backend has no such heads.
+/// `Ok(None)` means this slot is not a registered job-choice contract slot, or the backend has no
+/// such heads.
 fn job_choice_answer(
     plan: &SlotPlan<'_>,
     scores: Option<&[SlotScore]>,
@@ -336,7 +343,7 @@ fn job_choice_answer(
         return Ok(None);
     };
     let name = plan.spec.name();
-    if !SLOTS.contains(&name) {
+    if !slot_contract::manifest().contains_slot(name) {
         return Ok(None);
     }
     let SlotSpec::Choice { options, .. } = plan.spec else {
@@ -352,7 +359,7 @@ fn job_choice_answer(
             .iter()
             .find(|s| s.slot == name)
             .ok_or_else(|| BackendError::DecodeFailed {
-                detail: format!("the four job-choice heads returned no score for {name}"),
+                detail: format!("the job-choice heads returned no score for {name}"),
             })?;
     if score.temperature != plan.entry.temperature {
         return Err(BackendError::DecodeFailed {
@@ -815,5 +822,268 @@ fn check_deadline(deadline: Option<Deadline>) -> Result<(), BackendError> {
             limit_ms: d.limit_ms,
         }),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{BackendIdentity, PrefillHandle, StateBuffer};
+    use crate::choice_head::{ChoiceHead, DTYPE_F32, score_posting_with_contract};
+    use crate::context::Context;
+    use crate::schema::{HashExpectation, SUPPORTED_SCHEMA_VERSIONS};
+    use crate::slot_contract::{SlotContract, default_v1, v2_five_slot};
+
+    struct JobChoiceBackend {
+        identity: BackendIdentity,
+        contract: &'static SlotContract,
+        heads: Vec<ChoiceHead>,
+        table: CalibrationTable,
+        prompt_hash: Option<String>,
+        posting: Vec<f32>,
+    }
+
+    impl DecisionBackend for JobChoiceBackend {
+        fn identity(&self) -> &BackendIdentity {
+            &self.identity
+        }
+
+        fn prefill(&self, prompt: &str) -> Result<PrefillHandle, BackendError> {
+            Ok(PrefillHandle {
+                backend: self.identity.name.clone(),
+                prompt_digest: crate::sha256(prompt.as_bytes()),
+                token_count: 4,
+                state: StateBuffer::from_bytes(b"job-choice-state".to_vec()),
+            })
+        }
+
+        fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+            Ok(StateSnapshot {
+                backend: handle.backend.clone(),
+                prompt_digest: handle.prompt_digest,
+                token_count: handle.token_count,
+                state: handle.state.clone(),
+            })
+        }
+
+        fn decode_slot(
+            &self,
+            _snapshot: &mut StateSnapshot,
+            query: &SlotQuery<'_>,
+            _mode: DecodeMode,
+        ) -> Result<Logits, BackendError> {
+            Err(BackendError::DecodeFailed {
+                detail: format!(
+                    "unexpected letter decode for contract slot {}",
+                    query.slot_name
+                ),
+            })
+        }
+
+        fn pooled_features(&self, _snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+            Ok(self.posting.clone())
+        }
+
+        fn score_job_slots(
+            &self,
+            _snapshot: &StateSnapshot,
+        ) -> Result<Vec<SlotScore>, BackendError> {
+            score_posting_with_contract(
+                self.contract,
+                &self.heads,
+                &self.posting,
+                &self.table,
+                self.prompt_hash.as_deref(),
+            )
+            .map_err(|detail| BackendError::DecodeFailed { detail })
+        }
+    }
+
+    fn test_identity(name: String) -> BackendIdentity {
+        BackendIdentity {
+            name,
+            tokenizer_hash: "tok".into(),
+            weight_hash: "w".into(),
+            head_hash: "h".into(),
+            label_set_hash: "l".into(),
+            calibration_hash: "c".into(),
+            is_model: true,
+            state_host_visible: true,
+        }
+    }
+
+    fn make_head(
+        contract: &SlotContract,
+        slot: &str,
+        rows: usize,
+        winner: usize,
+        prompt_hash: Option<&str>,
+    ) -> ChoiceHead {
+        let mut bias = vec![-4.0f32; rows];
+        bias[winner] = 6.0;
+        ChoiceHead {
+            slot: slot.to_owned(),
+            rows,
+            hidden: 2,
+            weight: vec![0.0; rows * 2],
+            bias,
+            dtype: DTYPE_F32.to_owned(),
+            fixture_sha256: contract.fixture_sha256.clone(),
+            prompt_hash: if contract.requires_prompt_hash(slot) {
+                prompt_hash.map(str::to_owned)
+            } else {
+                None
+            },
+        }
+    }
+
+    fn build_calibration(contract: &SlotContract) -> CalibrationTable {
+        let mut table = CalibrationTable::new(&contract.contract_id);
+        for (idx, entry) in contract.slots.iter().enumerate() {
+            table = table.with_slot(
+                &entry.slot,
+                CalibrationEntry {
+                    temperature: 1.0 + (idx as f64) * 0.1,
+                    conformal_quantile: 0.2,
+                    noul_margin: 0.1,
+                },
+            );
+        }
+        table
+    }
+
+    fn slot_spec(slot: &str) -> SlotSpec {
+        let options: Vec<String> = match slot {
+            "role_fit" => vec![
+                "strong_fit",
+                "good_fit",
+                "partial_fit",
+                "weak_fit",
+                "mismatch",
+            ],
+            "sponsorship" => vec![
+                "explicit_yes",
+                "no_mention",
+                "no_sponsorship",
+                "citizenship_or_clearance_required",
+            ],
+            "work_mode" => vec!["remote", "hybrid", "onsite", "unspecified"],
+            "seniority" => vec!["junior", "mid", "senior", "staff_plus", "unspecified"],
+            "domain_fit" => vec!["strong_fit", "partial_fit", "adjacent", "mismatch_domain"],
+            other => panic!("unexpected test slot {other}"),
+        }
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        SlotSpec::Choice {
+            name: slot.to_owned(),
+            options,
+        }
+    }
+
+    fn career_request(slots: &[&str]) -> DecisionRequest {
+        DecisionRequest {
+            schema_version: SUPPORTED_SCHEMA_VERSIONS[0],
+            task: "career.jd_triage".to_owned(),
+            route: Route::Generic,
+            context: Context::from_bytes(b"Title: Systems Engineer\nLocation: Remote\n".to_vec()),
+            question: "Triage this job posting.".to_owned(),
+            slots: slots.iter().map(|s| slot_spec(s)).collect(),
+            expect: HashExpectation::default(),
+        }
+    }
+
+    #[test]
+    fn answer_scores_v1_four_slot_and_v2_five_slot_contracts_via_job_heads() {
+        for (contract, expected_len) in [(default_v1(), 4usize), (v2_five_slot(), 5usize)] {
+            let table = build_calibration(contract);
+            let prompt_hash = "prompt-hash-test";
+            let heads: Vec<ChoiceHead> = contract
+                .slots
+                .iter()
+                .map(|entry| {
+                    make_head(
+                        contract,
+                        &entry.slot,
+                        entry.probe_rows,
+                        0,
+                        Some(prompt_hash),
+                    )
+                })
+                .collect();
+            let backend = JobChoiceBackend {
+                identity: test_identity(format!("test-{}", contract.contract_id)),
+                contract,
+                heads,
+                table: table.clone(),
+                prompt_hash: Some(prompt_hash.to_owned()),
+                posting: vec![0.25, -0.5],
+            };
+            let req = career_request(&contract.slot_names());
+            let registry = HeadRegistry::new();
+            let caps = RenderCaps::default();
+            let ctx = AnswerContext {
+                backend: &backend,
+                calibration: &table,
+                registry: &registry,
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            };
+            let env = answer(&ctx, &req).expect("contract slots should score via job heads");
+            assert_eq!(env.slots.len(), expected_len);
+            assert!(!env.degraded);
+            for slot in contract.slot_names() {
+                let ans = env.slots.get(slot).expect("slot present in envelope");
+                assert!(!ans.noul, "slot {slot} should answer confidently");
+                assert!(ans.value.is_some(), "slot {slot} should have a value");
+            }
+            if contract.contains_slot("domain_fit") {
+                assert_eq!(
+                    env.slots["domain_fit"].value,
+                    Some(SlotValue::Choice("strong_fit".to_owned()))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn answer_fails_closed_when_domain_fit_is_requested_against_v1_four_slot_heads() {
+        let v1 = default_v1();
+        let v2 = v2_five_slot();
+        let table = build_calibration(v2);
+        let prompt_hash = "prompt-hash-v1";
+        let heads: Vec<ChoiceHead> = v1
+            .slots
+            .iter()
+            .map(|entry| make_head(v1, &entry.slot, entry.probe_rows, 0, Some(prompt_hash)))
+            .collect();
+        let backend = JobChoiceBackend {
+            identity: test_identity("test-v1-4slot".into()),
+            contract: v1,
+            heads,
+            table: table.clone(),
+            prompt_hash: Some(prompt_hash.to_owned()),
+            posting: vec![0.25, -0.5],
+        };
+        let req = career_request(&v2.slot_names());
+        let registry = HeadRegistry::new();
+        let caps = RenderCaps::default();
+        let ctx = AnswerContext {
+            backend: &backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        };
+        let err = answer(&ctx, &req).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("domain_fit") && msg.contains("returned no score"),
+            "unexpected error: {msg}"
+        );
     }
 }
