@@ -18,6 +18,23 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Checkout pinned sibling ojas monorepo
+        # Workspace crates (including portable qd-runtime via ojas-calibrate/ojas-core and
+        # monorepo extension paths under ../ojas/extensions/tessl) resolve path dependencies
+        # against a sibling ../ojas checkout. Fetch the exact commit pinned in upstream.lock.json
+        # before Swatinem/rust-cache@v2 runs `cargo metadata`.
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          ojas_dir="$parent/ojas"
+          ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
+          ojas_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["revision"])')"
+          rm -rf "$ojas_dir"
+          git init "$ojas_dir"
+          git -C "$ojas_dir" remote add origin "$ojas_url"
+          git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
+          git -C "$ojas_dir" checkout --detach FETCH_HEAD
+
       - name: Install Rust toolchain (rustfmt + clippy)
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -33,41 +50,6 @@ jobs:
 
       - name: Sync Python dev dependencies
         run: uv sync --extra dev
-
-      - name: Create out-of-scope sibling manifest stubs for Cargo workspace resolution
-        # Five workspace crates (qd-heads, qd-metal, qd-span-extract, qd-train, qd-train-metal)
-        # declare path dependencies on sibling checkouts (../ojas/* and ../tessl) that are out of
-        # scope for Linux CI. Minimal stub manifests in the parent directory let Cargo parse the
-        # workspace without modifying Cargo.toml or Cargo.lock; `qd-gate-run --profile ci` only
-        # compiles, lints, formats, and tests the portable crates.
-        run: |
-          parent="$(dirname "$GITHUB_WORKSPACE")"
-          for crate in ojas-core ojas-io ojas-metal ojas-model ojas-qwen35 ojas-train; do
-            mkdir -p "$parent/ojas/$crate/src"
-            cat > "$parent/ojas/$crate/Cargo.toml" <<EOF
-          [package]
-          name = "$crate"
-          version = "0.1.0"
-          edition = "2024"
-          EOF
-            : > "$parent/ojas/$crate/src/lib.rs"
-          done
-          mkdir -p "$parent/ojas/extensions/tessl/src"
-          cat > "$parent/ojas/extensions/tessl/Cargo.toml" <<'EOF'
-          [package]
-          name = "tessl"
-          version = "0.2.0"
-          edition = "2024"
-          EOF
-          : > "$parent/ojas/extensions/tessl/src/lib.rs"
-          mkdir -p "$parent/tessl/src"
-          cat > "$parent/tessl/Cargo.toml" <<'EOF'
-          [package]
-          name = "tessl"
-          version = "0.2.0"
-          edition = "2024"
-          EOF
-          : > "$parent/tessl/src/lib.rs"
 
       - name: Run portable quality gates via qd-gate-run (--profile ci)
         # Preserves native tri-state exit codes: 0 PASS, 1 FAILED, 3 NotRun.
