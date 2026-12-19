@@ -888,8 +888,9 @@ def test_the_rev_survives_the_json_round_trip_and_cannot_be_edited_out() -> None
         ShardHeader.from_json(swapped)
 
 
-def test_model_architecture_controls_packed_safety_and_is_hashed() -> None:
-    from qd_train.artifacts import ShardContractViolation, ShardHeader
+def test_model_architecture_controls_packed_safety_and_is_hashed(tmp_path: Path) -> None:
+    from qd_data.config import DataConfig
+    from qd_train.artifacts import ShardContractViolation, ShardHeader, assert_shard_trainable
 
     base = _rev_header()
     dense = _rev_header(model_architecture="dense")
@@ -899,16 +900,49 @@ def test_model_architecture_controls_packed_safety_and_is_hashed() -> None:
     assert dense.shard_hash() != base.shard_hash()
     assert hybrid.shard_hash() != base.shard_hash()
     assert dense.shard_hash() != hybrid.shard_hash()
+    assert dense.shard_hash() != dense_packed.shard_hash()
     assert dense_packed.packed is True
 
     raw = dense_packed.to_json()
     assert raw["model_architecture"] == "dense"
+    assert raw["packed"] is True
     assert ShardHeader.from_json(raw).model_architecture == "dense"
+    assert ShardHeader.from_json(raw).packed is True
 
-    # Tampering with model_architecture breaks shard_hash.
+    # Tampering with model_architecture or packed breaks shard_hash.
     tampered = dict(raw, model_architecture="hybrid_gdn")
     with pytest.raises(ShardContractViolation):
         ShardHeader.from_json(tampered)
+
+    flipped_unpacked = dict(raw, packed=False)
+    with pytest.raises(ShardContractViolation, match="modified after it was written"):
+        ShardHeader.from_json(flipped_unpacked)
+
+    flipped_packed = dict(dense.to_json(), packed=True)
+    with pytest.raises(ShardContractViolation, match="modified after it was written"):
+        ShardHeader.from_json(flipped_packed)
+
+    # Truthful shard_not_packed ledger check.
+    cfg = DataConfig()
+    unpacked_checks = assert_shard_trainable(
+        dense,
+        path=tmp_path / "dense_unpacked",
+        config=cfg,
+        repo_root=tmp_path,
+        allow_stale_code=True,
+    )
+    assert unpacked_checks["shard_not_packed"].passed is True
+    assert unpacked_checks["shard_not_packed"].value is False
+
+    packed_checks = assert_shard_trainable(
+        dense_packed,
+        path=tmp_path / "dense_packed",
+        config=cfg,
+        repo_root=tmp_path,
+        allow_stale_code=True,
+    )
+    assert packed_checks["shard_not_packed"].passed is False
+    assert packed_checks["shard_not_packed"].value is True
 
     # SAFETY-2: packed=True is still refused for hybrid_gdn and legacy (empty) headers.
     with pytest.raises(ShardContractViolation, match="SAFETY-2"):

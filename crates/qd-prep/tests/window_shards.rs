@@ -119,6 +119,7 @@ fn write_set(set: &str, prepass: Option<&Path>, out: &Path) -> Result<ShardHeade
             .expect("exclusions")
             .to_owned(),
         created_at: py["created_at"].as_str().expect("created_at").to_owned(),
+        model_architecture: "hybrid_gdn".to_owned(),
         out,
     })
 }
@@ -140,17 +141,54 @@ fn assert_parity(set: &str) {
     for name in names(&py_dir) {
         let rust = std::fs::read(out.join(&name)).expect("rust member");
         let python = std::fs::read(py_dir.join(&name)).expect("python member");
+        if name == "header.json" {
+            let mut rust_val: Value = serde_json::from_slice(&rust).expect("rust header json");
+            let mut py_val: Value = serde_json::from_slice(&python).expect("python header json");
+            // v7 Rust writer emits explicit model_architecture ("hybrid_gdn") and packed=false,
+            // and round-trips cleanly through ShardHeader::from_json.
+            assert_eq!(
+                rust_val["model_architecture"],
+                serde_json::json!("hybrid_gdn")
+            );
+            assert_eq!(rust_val["packed"], serde_json::json!(false));
+            let parsed = ShardHeader::from_json(&rust_val).expect("v7 header round-trips");
+            assert_eq!(
+                parsed.shard_hash().expect("hash"),
+                header.shard_hash().expect("hash")
+            );
+            // All other fields match the frozen v6 Python fixture identically.
+            rust_val
+                .as_object_mut()
+                .unwrap()
+                .remove("model_architecture");
+            rust_val.as_object_mut().unwrap().remove("shard_hash");
+            py_val.as_object_mut().unwrap().remove("shard_hash");
+            assert_eq!(
+                rust_val, py_val,
+                "{set}: header fields outside v7 arch/hash differ"
+            );
+            continue;
+        }
         assert!(
             rust == python,
             "{set}: {name} differs from Python's, byte for byte"
         );
     }
+    assert_eq!(header.model_architecture, "hybrid_gdn");
+    assert!(!header.packed);
+    // The hash is still Python's: with the v7 architecture tag set aside (an empty
+    // model_architecture and packed=false hash to nothing), the Rust header hashes to the
+    // oracle's shard_hash, so every other hashed field is byte-identical to Python's writer.
+    let oracle_hash = oracle()["sets"][set]["shard_hash"]
+        .as_str()
+        .expect("shard_hash")
+        .to_owned();
+    let mut legacy = header.clone();
+    legacy.model_architecture.clear();
     assert_eq!(
-        header.shard_hash().expect("hash"),
-        oracle()["sets"][set]["shard_hash"]
-            .as_str()
-            .expect("shard_hash"),
-        "{set}: the shard hash"
+        legacy.shard_hash().expect("hash"),
+        oracle_hash,
+        "{set}: the shard hash, the v7 architecture tag aside"
     );
 }
 
@@ -275,6 +313,7 @@ fn pins(pre: &Prepass) -> WriterPins {
         window: Some(pre.window.clone()),
         created_at: "2026-12-05T00:00:00.000000+00:00".to_owned(),
         buckets: None,
+        model_architecture: "hybrid_gdn".to_owned(),
     }
 }
 
@@ -699,4 +738,64 @@ fn a_dry_run_set_opens_through_the_trainers_reader() {
         window.tokens_cut_total,
         reader.header().shard_hash().expect("hash")
     );
+}
+
+#[test]
+fn write_shard_set_requires_explicit_model_architecture_and_round_trips_dense() {
+    let root = fixture();
+    let o = oracle();
+    let pre = read("unit", &root.join("unit/prepass"));
+    let manifest = root.join(o["sets"]["unit"]["manifest"].as_str().expect("manifest"));
+    let config = DataConfig::default();
+    let run_target = qd_train::pool_rule::RunTarget::this_host();
+
+    // Empty and unknown model_architecture values are refused.
+    for bad_arch in ["", "qwen3_moe"] {
+        let dir = scratch(&format!("bad-arch-{bad_arch}"));
+        let out = dir.join("shards");
+        let mut p = pins(&pre);
+        p.model_architecture = bad_arch.to_owned();
+        let req = WriteRequest {
+            manifest: &manifest,
+            config: &config,
+            repo_root: &root,
+            allow_not_run_snapshot: false,
+            run_target: &run_target,
+            out: &out,
+        };
+        let Err(err) = stage(&req, pre.sequences.clone(), &p) else {
+            panic!("empty or unknown model_architecture must be refused");
+        };
+        let err = err.to_string();
+        assert!(err.contains("model_architecture"), "{bad_arch:?}: {err}");
+        assert!(!out.exists());
+    }
+
+    // Explicit "dense" writes valid model_architecture and packed=false and round-trips cleanly.
+    let dir = scratch("dense-arch");
+    let out = dir.join("shards");
+    let mut p = pins(&pre);
+    p.model_architecture = "dense".to_owned();
+    let req = WriteRequest {
+        manifest: &manifest,
+        config: &config,
+        repo_root: &root,
+        allow_not_run_snapshot: false,
+        run_target: &run_target,
+        out: &out,
+    };
+    let written = stage(&req, pre.sequences, &p)
+        .expect("dense stage")
+        .commit()
+        .expect("dense commit");
+    assert_eq!(written.model_architecture, "dense");
+    assert!(!written.packed);
+    let raw: Value = serde_json::from_str(
+        &std::fs::read_to_string(out.join("header.json")).expect("header.json"),
+    )
+    .expect("json");
+    assert_eq!(raw["model_architecture"], serde_json::json!("dense"));
+    assert_eq!(raw["packed"], serde_json::json!(false));
+    let reparsed = ShardHeader::from_json(&raw).expect("round-trip");
+    assert_eq!(reparsed, written);
 }

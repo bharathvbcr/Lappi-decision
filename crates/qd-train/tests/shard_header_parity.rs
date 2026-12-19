@@ -216,20 +216,49 @@ fn the_purpose_is_covered_by_the_hash_and_its_vocabulary_is_closed() {
     verifies(&empty);
 }
 
-const V6_DENSE_UNPACKED: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "render.py": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "model_architecture": "dense", "n_sequences": 3, "packed": false, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "9839e186dfdecfcd8434dd8d584ec2efc90a735b58c67126684c91a76e11adba", "split": "train", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 151936}"#;
+const V7_DENSE_UNPACKED: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "render.py": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "model_architecture": "dense", "n_sequences": 3, "packed": false, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "9839e186dfdecfcd8434dd8d584ec2efc90a735b58c67126684c91a76e11adba", "split": "train", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 151936}"#;
 
-const V6_DENSE_PACKED: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "render.py": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "model_architecture": "dense", "n_sequences": 3, "packed": true, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "9839e186dfdecfcd8434dd8d584ec2efc90a735b58c67126684c91a76e11adba", "split": "train", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 151936}"#;
+const V7_DENSE_PACKED: &str = r#"{"buckets": [1024, 2048], "code_fingerprint": {"mixture.py": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", "render.py": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}, "corpus_rev": "92e1c74", "created_at": "2026-10-02T12:00:00+00:00", "data_snapshot_hash": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd", "dtype": "uint32", "format": "qd-shard-v1", "max_seq_len": 2048, "model_architecture": "dense", "n_sequences": 3, "packed": true, "remap_hash": "9999999999999999999999999999999999999999999999999999999999999999", "sequence_index_hash": "5555555555555555555555555555555555555555555555555555555555555555", "shard_hash": "b0c334a2d10d9310af3b1d2ecfc2cbff8c8c6f4d7bc6681503aa7a0e6cbca8c9", "split": "train", "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927", "total_tokens": 4097, "vocab_size": 151936}"#;
 
 #[test]
 fn dense_model_architecture_verifies_and_allows_packed_while_hybrid_refuses_packed() {
-    let unpacked = verifies(&parse(V6_DENSE_UNPACKED));
+    let unpacked = verifies(&parse(V7_DENSE_UNPACKED));
     assert_eq!(unpacked.model_architecture, "dense");
+    assert!(!unpacked.packed);
 
-    let packed = verifies(&parse(V6_DENSE_PACKED));
+    let packed = verifies(&parse(V7_DENSE_PACKED));
     assert_eq!(packed.model_architecture, "dense");
+    assert!(packed.packed);
+
+    // v7: packed vs unpacked dense shards produce distinct shard_hash values.
+    assert_ne!(
+        unpacked.shard_hash().expect("unpacked hash"),
+        packed.shard_hash().expect("packed hash"),
+        "V7_DENSE_UNPACKED and V7_DENSE_PACKED must produce distinct shard_hash values"
+    );
+
+    // Flipping packed in either direction fails from_json with a hash mismatch.
+    let mut flipped_to_packed = parse(V7_DENSE_UNPACKED);
+    flipped_to_packed["packed"] = Value::from(true);
+    refused(&flipped_to_packed, "modified after it was written");
+
+    let mut flipped_to_unpacked = parse(V7_DENSE_PACKED);
+    flipped_to_unpacked["packed"] = Value::from(false);
+    refused(&flipped_to_unpacked, "modified after it was written");
+
+    // Rust to_json emits model_architecture and packed and round-trips cleanly.
+    for hdr in [&unpacked, &packed] {
+        let emitted = hdr
+            .to_json("2026-10-02T12:00:00+00:00")
+            .expect("to_json succeeds");
+        assert_eq!(emitted["model_architecture"], json!("dense"));
+        assert_eq!(emitted["packed"], json!(hdr.packed));
+        let reparsed = verifies(&emitted);
+        assert_eq!(reparsed, *hdr);
+    }
 
     // Stripping model_architecture breaks shard_hash.
-    let mut stripped = parse(V6_DENSE_UNPACKED);
+    let mut stripped = parse(V7_DENSE_UNPACKED);
     stripped
         .as_object_mut()
         .expect("object")
@@ -237,7 +266,7 @@ fn dense_model_architecture_verifies_and_allows_packed_while_hybrid_refuses_pack
     refused(&stripped, "modified after it was written");
 
     // SAFETY-2: packed=true is still refused for hybrid_gdn and legacy (empty) headers.
-    let mut hybrid_packed = parse(V6_DENSE_PACKED);
+    let mut hybrid_packed = parse(V7_DENSE_PACKED);
     hybrid_packed["model_architecture"] = Value::from("hybrid_gdn");
     refused(&hybrid_packed, "SAFETY-2");
 
@@ -251,8 +280,177 @@ fn dense_model_architecture_verifies_and_allows_packed_while_hybrid_refuses_pack
         (Value::from(42), "not a string"),
         (Value::Null, "not a string"),
     ] {
-        let mut bad = parse(V6_DENSE_UNPACKED);
+        let mut bad = parse(V7_DENSE_UNPACKED);
         bad["model_architecture"] = value;
         refused(&bad, needle);
+    }
+}
+
+#[test]
+fn shard_reader_open_reports_truthful_shard_not_packed_status() {
+    use qd_train::held_out::DataConfig;
+    use qd_train::shards::{ShardOpen, ShardReader};
+    use qd_train::tristate::TriState;
+
+    let src = common::fixture();
+    let scratch =
+        std::env::temp_dir().join(format!("qd-train-packed-check-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&scratch);
+    let shard_dir = scratch.join("shards/train");
+    std::fs::create_dir_all(&shard_dir).unwrap();
+    for entry in std::fs::read_dir(src.join("shards/train")).unwrap() {
+        let entry = entry.unwrap();
+        std::fs::copy(entry.path(), shard_dir.join(entry.file_name())).unwrap();
+    }
+    // Rewrite header.json as a valid packed dense v7 header.
+    let raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(shard_dir.join("header.json")).unwrap())
+            .unwrap();
+    let mut hdr = ShardHeader::from_json(&raw).unwrap();
+    hdr.model_architecture = "dense".to_owned();
+    hdr.packed = true;
+    let rewritten = hdr
+        .to_json(raw["created_at"].as_str().unwrap_or(""))
+        .unwrap();
+    std::fs::write(
+        shard_dir.join("header.json"),
+        serde_json::to_string_pretty(&rewritten).unwrap(),
+    )
+    .unwrap();
+
+    let mut opts = ShardOpen::new(
+        DataConfig::default(),
+        src.clone(),
+        common::qd_data_dir(),
+        qd_train::pool_rule::RunTarget::this_host(),
+    );
+    opts.allow_stale_code = true;
+    let reader = ShardReader::open(&shard_dir, &src.join("data/pool/train.json"), &opts)
+        .expect("valid packed dense shard opens");
+    assert!(reader.header().packed);
+    assert_eq!(reader.header().model_architecture, "dense");
+    let (_, check) = reader
+        .checks()
+        .iter()
+        .find(|(k, _)| k == "shard_not_packed")
+        .expect("shard_not_packed recorded");
+    assert!(
+        matches!(
+            check,
+            TriState::Ran {
+                passed: false,
+                value: Value::Bool(true),
+                ..
+            }
+        ),
+        "packed shard must record shard_not_packed as failed with value=true, got {check:?}"
+    );
+    let _ = std::fs::remove_dir_all(&scratch);
+}
+/// Archived v4/v5/v6 shard sets keep their exact hashes under v7: `packed=false` and an empty
+/// `model_architecture` hash to nothing, so every set written before v7 still verifies with the
+/// hash it recorded. The hashes are literals, so a hashing change cannot pass by rewriting the
+/// fixtures, and each header re-serialized by this crate keeps the same hash.
+#[test]
+fn archived_v4_v5_v6_shard_sets_keep_their_exact_hashes_under_v7() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let on_disk = [
+        (
+            "qd-train/tests/fixtures/shards-tiny/shards/train/header.json",
+            "57d1bb0c3fa8f2278e52572dba5a360b98e1a1869a8bef116b02bb21c343d8d2",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny/shards/val-report-only/header.json",
+            "bccbcd92f75d899da37951a7343a9d8cc5e2f3f1817ee44c9d8982c34c60b7f3",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny-v64/shards/train/header.json",
+            "c6804075b2b45ad40b1a55465fb33d26f4e26ca6e8c42cffe671ee8148fbb00f",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny-v64/shards/val-report-only/header.json",
+            "b6d06fa1d722fc4833a98dd5298a074291db1cec78112f69cf17242b6766ba05",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny-weighted/shards/train/header.json",
+            "a484e30caedafa0c52e2f3390904cafe3d223fac83e3ad795f63167235aac1c3",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/jd/shards-plain/header.json",
+            "56dda33122880fd0a7ce53ba37653ce952f03abc5dbd09b6d505749b4c58424e",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/jd/shards/header.json",
+            "5836f15eecb1e69f081f555173f88a3801a7a542f0ede48a50e2d6866547c68b",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/unit/shards/header.json",
+            "8490079b5c66e862eab0c8da0d1622bf20551e7e1671f519f176ea6e17c8c2e9",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/weighted/shards/header.json",
+            "0d10bfb4d2b586a89d11248dae57176a2aa938086deaf2aaff97f573494e6a15",
+        ),
+    ];
+    let mut archived: Vec<(String, Value, &str)> = on_disk
+        .iter()
+        .map(|(rel, hash)| {
+            let text = std::fs::read_to_string(root.join(rel)).expect("fixture header");
+            ((*rel).to_owned(), parse(&text), *hash)
+        })
+        .collect();
+    for (name, text, hash) in [
+        (
+            "V5_TRAIN",
+            V5_TRAIN,
+            "d816dbfe587ddde55f0ddc471a4dee232be6bdfa86c836b2afe3048033b6e974",
+        ),
+        (
+            "V5_VAL_REPORT_ONLY",
+            V5_VAL_REPORT_ONLY,
+            "6ec84e5f67a901100ed7c779d9f6906bf12cbcd971492511ee0333c3ff5113cd",
+        ),
+        (
+            "V5_EXCLUSIONS_ONLY",
+            V5_EXCLUSIONS_ONLY,
+            "aae799287ea6e23878bcf284fb85afa6bed3da2ae9f506650f2ed2b5435ec186",
+        ),
+        (
+            "V5_CONTRAST_ONLY",
+            V5_CONTRAST_ONLY,
+            "caeae7c8816438156fd5e7fe6e18ba0dce5940e38379a601ab07639295d1abe1",
+        ),
+        (
+            "V6_PARITY_TRAIN",
+            V6_PARITY_TRAIN,
+            "b833b2ebe4638db3e250504dd29047db74e9d6441b60a96d56c231feaa9ead77",
+        ),
+        (
+            "V6_PARITY_VAL",
+            V6_PARITY_VAL,
+            "f62b7eb02341816b478c472a6486c3c75a61a4fa7308d09f4dd545811b468087",
+        ),
+    ] {
+        archived.push((name.to_owned(), parse(text), hash));
+    }
+    for (name, raw, hash) in &archived {
+        assert_eq!(raw["shard_hash"], json!(hash), "{name}: the recorded hash");
+        let header = verifies(raw);
+        assert!(!header.packed, "{name}: archived sets are unpacked");
+        assert!(header.model_architecture.is_empty(), "{name}: pre-v7");
+        assert_eq!(header.shard_hash().expect("hash"), *hash, "{name}");
+        let created_at = raw["created_at"].as_str().expect("created_at");
+        let rewritten = header.to_json(created_at).expect("to_json");
+        assert_eq!(
+            rewritten["packed"],
+            json!(false),
+            "{name}: `packed` keeps its spelling"
+        );
+        assert!(rewritten.get("model_architecture").is_none(), "{name}");
+        assert_eq!(
+            rewritten["shard_hash"],
+            json!(hash),
+            "{name}: re-serialized"
+        );
     }
 }
