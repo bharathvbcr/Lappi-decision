@@ -177,19 +177,70 @@ pub(crate) fn rank(split: &str) -> u8 {
     }
 }
 
+/// Employer bucket coverage configuration for `test_employer`.
+///
+/// The frozen 2026-11-09 split assigns only bucket `0` (1 of 10 employer buckets = 10%) to
+/// `test_employer`, leaving `val` on bucket `1` and `train` on buckets `2..10`. Expanding
+/// `test_employer_buckets` (e.g., to `2` => buckets `0..2`, with `val` shifted to bucket `2`
+/// and `train` on `3..10`) increases `test_employer` cluster coverage for decidability without
+/// altering `heldout_owner` or `test_time` precedence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SplitCoverageConfig {
+    /// Number of employer buckets in `1..=5` assigned to `test_employer` (`0..test_employer_buckets`).
+    pub test_employer_buckets: u8,
+}
+
+impl SplitCoverageConfig {
+    /// Frozen 2026-11-09 split: bucket 0 -> `test_employer`, bucket 1 -> `val`.
+    pub const FROZEN: Self = Self {
+        test_employer_buckets: 1,
+    };
+    /// Expanded coverage split: buckets 0..2 -> `test_employer` (20% of employers), bucket 2 -> `val`.
+    pub const EXPANDED: Self = Self {
+        test_employer_buckets: 2,
+    };
+
+    pub fn validate(self) -> Result<(), String> {
+        if !(1..=5).contains(&self.test_employer_buckets) {
+            return Err(format!(
+                "test_employer_buckets must be in 1..=5, got {}",
+                self.test_employer_buckets
+            ));
+        }
+        Ok(())
+    }
+}
+
+impl Default for SplitCoverageConfig {
+    fn default() -> Self {
+        Self::FROZEN
+    }
+}
+
+#[cfg(test)]
 fn initial(
     posting: &JobPosting,
     freeze: &Freeze,
     owners: &HashSet<String>,
     bucket: u8,
 ) -> &'static str {
+    initial_with_coverage(posting, freeze, owners, bucket, SplitCoverageConfig::FROZEN)
+}
+
+fn initial_with_coverage(
+    posting: &JobPosting,
+    freeze: &Freeze,
+    owners: &HashSet<String>,
+    bucket: u8,
+    coverage: SplitCoverageConfig,
+) -> &'static str {
     if owners.contains(&posting.key) {
         "heldout_owner"
-    } else if bucket == 0 {
+    } else if bucket < coverage.test_employer_buckets {
         "test_employer"
     } else if posting.first_seen.as_str() >= freeze.time_cutoff.as_str() {
         "test_time"
-    } else if bucket == 1 {
+    } else if bucket == coverage.test_employer_buckets {
         "val"
     } else {
         "train"
@@ -727,6 +778,29 @@ pub fn assign_with_threads_and_mode(
     threads: usize,
     mode: DedupeMode,
 ) -> Result<Assignment, String> {
+    assign_with_coverage(
+        freeze_path,
+        door_seed,
+        owner_keys,
+        postings,
+        threads,
+        mode,
+        SplitCoverageConfig::FROZEN,
+    )
+}
+
+/// [`assign_with_threads_and_mode`] with an explicit [`SplitCoverageConfig`] to allow expanding
+/// `test_employer` employer-cluster coverage (e.g., [`SplitCoverageConfig::EXPANDED`]).
+pub fn assign_with_coverage(
+    freeze_path: &Path,
+    door_seed: u64,
+    owner_keys: &HashSet<String>,
+    postings: &[JobPosting],
+    threads: usize,
+    mode: DedupeMode,
+    coverage: SplitCoverageConfig,
+) -> Result<Assignment, String> {
+    coverage.validate()?;
     if postings.len() > MAX_PAIRWISE {
         return Err(format!(
             "{} postings: refusing an unbounded pool, no row is admitted",
@@ -753,7 +827,9 @@ pub fn assign_with_threads_and_mode(
             ));
         }
         let bucket = employer_bucket(&freeze.salt, &posting.company);
-        splits.push(initial(posting, &freeze, owner_keys, bucket));
+        splits.push(initial_with_coverage(
+            posting, &freeze, owner_keys, bucket, coverage,
+        ));
     }
     let signer = OwnedSigner::from_seed(door_seed)?;
     let texts: Vec<&str> = postings.iter().map(|p| p.text.as_str()).collect();
@@ -1181,3 +1257,86 @@ pub fn default_threads(n: usize) -> usize {
 #[cfg(test)]
 #[path = "job_split_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod coverage_tests {
+    use super::*;
+
+    #[test]
+    fn expanded_coverage_increases_test_employer_buckets_without_breaking_precedence() {
+        let freeze = Freeze {
+            salt: "test-salt".to_string(),
+            time_cutoff: "2026-11-03".to_string(),
+        };
+        let mut owners = HashSet::new();
+        owners.insert("owner-key".to_string());
+
+        let owner_post = JobPosting {
+            key: "owner-key".to_string(),
+            company: "Acme".to_string(),
+            first_seen: "2026-10-01".to_string(),
+            text: "owner text".to_string(),
+            url: String::new(),
+            description_sha256: "a".repeat(64),
+        };
+        assert_eq!(
+            initial_with_coverage(
+                &owner_post,
+                &freeze,
+                &owners,
+                0,
+                SplitCoverageConfig::EXPANDED
+            ),
+            "heldout_owner"
+        );
+
+        let old_post = JobPosting {
+            key: "k1".to_string(),
+            company: "Beta".to_string(),
+            first_seen: "2026-10-01".to_string(),
+            text: "beta text".to_string(),
+            url: String::new(),
+            description_sha256: "b".repeat(64),
+        };
+        // Bucket 1 is `val` under FROZEN, but promoted to `test_employer` under EXPANDED.
+        assert_eq!(
+            initial_with_coverage(&old_post, &freeze, &owners, 1, SplitCoverageConfig::FROZEN),
+            "val"
+        );
+        assert_eq!(
+            initial_with_coverage(
+                &old_post,
+                &freeze,
+                &owners,
+                1,
+                SplitCoverageConfig::EXPANDED
+            ),
+            "test_employer"
+        );
+        // Bucket 2 becomes `val` under EXPANDED.
+        assert_eq!(
+            initial_with_coverage(
+                &old_post,
+                &freeze,
+                &owners,
+                2,
+                SplitCoverageConfig::EXPANDED
+            ),
+            "val"
+        );
+        assert!(
+            SplitCoverageConfig {
+                test_employer_buckets: 0
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            SplitCoverageConfig {
+                test_employer_buckets: 6
+            }
+            .validate()
+            .is_err()
+        );
+    }
+}

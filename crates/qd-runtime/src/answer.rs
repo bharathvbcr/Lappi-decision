@@ -240,9 +240,10 @@ pub fn answer(
             }
             .into());
         }
-        let entry = *ctx
+        let entry = ctx
             .calibration
-            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
+            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?
+            .clone();
         plans.push(SlotPlan {
             spec,
             render: slot_render,
@@ -383,6 +384,14 @@ fn job_choice_answer(
             expected: plan.rows,
             actual: cal.top,
         })?;
+    if plan.entry.should_abstain(
+        cal.probs[cal.top],
+        cal.margin,
+        Some(value.as_str()),
+        cal.top,
+    ) {
+        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    }
     let set: Vec<String> = cal
         .set
         .iter()
@@ -461,7 +470,14 @@ fn answer_generic(
                 }
                 .into());
             };
-            if first_value != second_value || score < plan.entry.noul_margin {
+            if first_value != second_value
+                || plan.entry.should_abstain(
+                    cal.probs[cal.top],
+                    score,
+                    Some(first_value.as_str()),
+                    cal.top,
+                )
+            {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
 
@@ -492,7 +508,12 @@ fn answer_generic(
             let cal = calibrate_coral(name, &logits.values, &plan.entry)?;
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-            if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+            if cal.top == noul_row
+                || cal.set.is_empty()
+                || plan
+                    .entry
+                    .should_abstain(cal.probs[cal.top], cal.margin, None, cal.top)
+            {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             if let Some(detector) = ctx.calibration.feature_ood()
@@ -556,7 +577,8 @@ fn answer_generic(
                 // abstains rather than being silently reordered into a plausible-looking answer.
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
-            if score < plan.entry.noul_margin {
+            let p_cal = start.probs[start.top].min(end.probs[end.top]);
+            if plan.entry.should_abstain(p_cal, score, None, start.top) {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             Ok((
@@ -631,6 +653,14 @@ fn answer_registered(
                     expected: plan.rows,
                     actual: cal.top,
                 })?;
+            if plan.entry.should_abstain(
+                cal.probs[cal.top],
+                cal.margin,
+                Some(value.as_str()),
+                cal.top,
+            ) {
+                return Ok(SlotAnswer::abstained(cal.margin, false));
+            }
             let set: Vec<String> = cal
                 .set
                 .iter()
@@ -644,6 +674,12 @@ fn answer_registered(
             ))
         }
         SlotSpec::Score { .. } => {
+            if plan
+                .entry
+                .should_abstain(cal.probs[cal.top], cal.margin, None, cal.top)
+            {
+                return Ok(SlotAnswer::abstained(cal.margin, false));
+            }
             let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {
                 BackendError::LogitShapeMismatch {
                     slot: name.to_string(),
