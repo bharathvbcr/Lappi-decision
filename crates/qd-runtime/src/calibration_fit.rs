@@ -41,13 +41,19 @@
 //! `&[f32]`. A verdict file's `row_logits` are bf16 widened to fp32, so this is the identity on
 //! real data; on anything else it is the runtime's view of the number, not the file's.
 
+// ojas-calibrate is the canonical owner of Platt, isotonic and dual-threshold fitting, which
+// this module re-exports. The temperature search and the ECE stay the bit-exact port of
+// `calibration_fit.py` above: ojas-calibrate's damped-Newton temperature fit lands up to 0.06
+// away from the oracle's ternary search on flat objectives (a single-class entry, fifty spans),
+// which test_calib_fit_parity.py's equality catches, so swapping them is a numerics decision of
+// its own, not a refactor.
 pub use ojas_calibrate::{
     BinningStrategy, CalibrationReport, Calibrator, DecisionOutcome, DualThresholdObjective,
     DualThresholdPolicy, DualThresholdSolution, DualThresholdSolver, IsotonicCalibrator,
     PlattConfig, PlattScaler, ReliabilityBin, RiskCoveragePoint, TemperatureConfig,
     TemperatureScaler,
 };
-use ojas_core::{Budget, exp_f64, ln_f64};
+use ojas_core::Budget;
 
 use crate::calibration::{CalibrationEntry, calibrate};
 use crate::schema::RESERVED_NOUL_ROWS;
@@ -276,59 +282,86 @@ fn calibration_budget(elements: usize) -> Budget {
     Budget::new(bytes as u64)
 }
 
-/// Exact mean NLL of `softmax(z / t)` at each row's gold index using `ojas_core::exp_f64` and
-/// `ojas_core::ln_f64` in deterministic index order.
-fn nll_exact(rows: &NllRows<'_>, t: f64) -> f64 {
-    let beta = 1.0 / t;
-    let mut total = 0.0f64;
-    for (i, &(offset, width)) in rows.bounds.iter().enumerate() {
-        let row = &rows.z[offset..offset + width];
-        let mut max_val = f64::NEG_INFINITY;
-        for &z in row {
-            let scaled = beta * z;
-            if scaled > max_val {
-                max_val = scaled;
-            }
-        }
-        let mut sum_exp = 0.0f64;
-        for &z in row {
-            sum_exp += exp_f64(beta * z - max_val);
-        }
-        let lse = max_val + ln_f64(sum_exp);
-        total += lse - beta * row[rows.gold[i]];
-    }
-    total / rows.bounds.len() as f64
+/// Reused buffers for [`nll`], so 400 evaluations allocate once.
+struct NllScratch {
+    shifted: Vec<f64>,
+    exps: Vec<f64>,
+    per_row: Vec<f64>,
 }
 
-/// The temperature minimising held-out NLL, fitted through `ojas-calibrate`'s
-/// [`TemperatureScaler::fit_multiclass_f32`] over `[TEMPERATURE_LO, TEMPERATURE_HI]`.
-pub fn fit_temperature(rows: &LetterRows) -> Result<TemperatureFit> {
+/// `fit_temperature`'s `nll(t)`, operation for operation:
+/// `s = z / t; s = s - s.max(axis=1); -(s[rows, y] - log(exp(s).sum(axis=1))).mean()`. Per row
+/// it is the same arithmetic whatever the row's width, which is what lets one search serve the
+/// span entry's ragged rows (`fit_span_temperature`).
+fn nll(rows: &NllRows<'_>, t: f64, s: &mut NllScratch) -> f64 {
+    for (i, &(offset, width)) in rows.bounds.iter().enumerate() {
+        let row = &rows.z[offset..offset + width];
+        // `np.maximum.reduce` keeps the earlier element on a tie, which only matters for the
+        // sign of a zero; `d = s - max` then equals for both signs, and exp(+-0) is 1. Every
+        // logit is finite (`LetterRows::push`, `SpanRows::push`), so `>` is the whole comparison.
+        let mut max = row[0] / t;
+        for (shifted, z) in s.shifted[..width].iter_mut().zip(row) {
+            let v = z / t;
+            *shifted = v;
+            if v > max {
+                max = v;
+            }
+        }
+        for (shifted, e) in s.shifted[..width].iter_mut().zip(s.exps.iter_mut()) {
+            *shifted -= max;
+            *e = shifted.exp();
+        }
+        let log_sum = pairwise_sum(&s.exps[..width]).ln();
+        s.per_row[i] = s.shifted[rows.gold[i]] - log_sum;
+    }
+    -(pairwise_sum(&s.per_row) / s.per_row.len() as f64)
+}
+
+/// The ternary search on `log T` over `[TEMPERATURE_LO, TEMPERATURE_HI]`,
+/// [`TEMPERATURE_ITERS`] iterations, minimising [`nll`].
+fn search_temperature(rows: &NllRows<'_>) -> Result<TemperatureFit> {
     ensure!(
-        !rows.is_empty(),
+        !rows.bounds.is_empty(),
         "logits must be 2-D and non-empty, got 0 rows"
     );
-    let cfg = TemperatureConfig {
-        min_temperature: TEMPERATURE_LO,
-        max_temperature: TEMPERATURE_HI,
-        ..TemperatureConfig::default()
+    let widest = rows.bounds.iter().map(|(_, w)| *w).max().unwrap_or(0);
+    let mut scratch = NllScratch {
+        shifted: vec![0.0; widest],
+        exps: vec![0.0; widest],
+        per_row: vec![0.0; rows.bounds.len()],
     };
-    let budget = calibration_budget(rows.logits.len() + rows.width);
-    let scaler =
-        TemperatureScaler::fit_multiclass_f32(&rows.logits, rows.width, &rows.gold, &cfg, &budget)
-            .map_err(|e| format!("ojas-calibrate TemperatureScaler::fit_multiclass_f32: {e}"))?;
-    let temperature = scaler.temperature();
-    let nll_rows = NllRows {
-        z: rows.logits.iter().map(|v| f64::from(*v)).collect(),
-        bounds: (0..rows.len())
-            .map(|i| (i * rows.width, rows.width))
-            .collect(),
-        gold: &rows.gold,
-    };
-    let at_fit = nll_exact(&nll_rows, temperature);
+    let (lo, hi) = (TEMPERATURE_LO.ln(), TEMPERATURE_HI.ln());
+    let (mut a, mut b) = (lo, hi);
+    for _ in 0..TEMPERATURE_ITERS {
+        let m1 = a + (b - a) / 3.0;
+        let m2 = b - (b - a) / 3.0;
+        if nll(rows, m1.exp(), &mut scratch) < nll(rows, m2.exp(), &mut scratch) {
+            b = m2;
+        } else {
+            a = m1;
+        }
+    }
+    let temperature = ((a + b) / 2.0).exp();
+    ensure!(
+        temperature.is_finite() && temperature > 0.0,
+        "the temperature search produced {temperature}"
+    );
+    let at_fit = nll(rows, temperature, &mut scratch);
     Ok(TemperatureFit {
         temperature,
-        at_lower_bound: nll_exact(&nll_rows, TEMPERATURE_LO) <= at_fit,
-        at_upper_bound: nll_exact(&nll_rows, TEMPERATURE_HI) <= at_fit,
+        at_lower_bound: nll(rows, TEMPERATURE_LO, &mut scratch) <= at_fit,
+        at_upper_bound: nll(rows, TEMPERATURE_HI, &mut scratch) <= at_fit,
+    })
+}
+
+/// The temperature minimising held-out NLL: ternary search on `log T` over
+/// `[TEMPERATURE_LO, TEMPERATURE_HI]`, [`TEMPERATURE_ITERS`] iterations — `fit_temperature`.
+pub fn fit_temperature(rows: &LetterRows) -> Result<TemperatureFit> {
+    let width = rows.width;
+    search_temperature(&NllRows {
+        z: rows.logits.iter().map(|v| f64::from(*v)).collect(),
+        bounds: (0..rows.len()).map(|i| (i * width, width)).collect(),
+        gold: &rows.gold,
     })
 }
 
@@ -464,8 +497,8 @@ pub fn probability_cutoff_from_nonconformity(q_hat: f64) -> Result<f64> {
     Ok(1.0 - q_hat)
 }
 
-/// `expected_calibration_error`: fixed-width binned ECE over the top-class confidence, and the
-/// number of bins that carried mass, computed through `ojas-calibrate`'s [`CalibrationReport`].
+/// `expected_calibration_error`: equal-width binned ECE over the top-class confidence, and the
+/// number of bins that carried mass.
 pub fn expected_calibration_error(
     confidence: &[f64],
     correct: &[bool],
@@ -486,17 +519,32 @@ pub fn expected_calibration_error(
         "probs contain a non-finite value"
     );
     ensure!(n_bins >= 1, "n_bins must be >= 1, got {n_bins}");
-    let budget = calibration_budget(confidence.len() + n_bins * 4);
-    let report = CalibrationReport::binary(
-        confidence,
-        correct,
-        n_bins,
-        BinningStrategy::FixedWidth,
-        &budget,
-    )
-    .map_err(|e| format!("ojas-calibrate CalibrationReport::binary: {e}"))?;
-    let populated = report.bins.iter().filter(|b| b.count > 0).count();
-    Ok((report.ece, populated))
+    // `np.linspace(0, 1, n_bins + 1)`: `i * (1 / n_bins) + 0.0`; the interior edges are 1..n_bins.
+    let step = 1.0 / n_bins as f64;
+    let interior: Vec<f64> = (1..n_bins).map(|i| i as f64 * step + 0.0).collect();
+    let mut members: Vec<Vec<f64>> = vec![Vec::new(); n_bins];
+    let mut right = vec![0usize; n_bins];
+    for (c, ok) in confidence.iter().zip(correct) {
+        // `np.digitize(conf, interior, right=True)` is `searchsorted(side="left")`: the count of
+        // edges strictly below. Right-closed, so a confidence of exactly 1.0 lands in the last bin.
+        let bin = interior.partition_point(|edge| *edge < *c).min(n_bins - 1);
+        members[bin].push(*c);
+        right[bin] += usize::from(*ok);
+    }
+    let total = confidence.len() as f64;
+    let mut ece = 0.0;
+    let mut populated = 0usize;
+    for (bin, values) in members.iter().enumerate() {
+        let count = values.len();
+        if count == 0 {
+            continue;
+        }
+        populated += 1;
+        let accuracy = right[bin] as f64 / count as f64;
+        let mean_confidence = pairwise_sum(values) / count as f64;
+        ece += (count as f64 / total) * (accuracy - mean_confidence).abs();
+    }
+    Ok((ece, populated))
 }
 
 /// Fit a binary Platt logistic calibrator through `ojas-calibrate`.

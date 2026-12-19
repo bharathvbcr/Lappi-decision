@@ -71,7 +71,8 @@ class Letter:
 def calibrate(
     logits: Sequence[float], temperature: float, conformal_quantile: float = 1.0
 ) -> tuple[list[float], int, float, list[int]]:
-    """``calibration::calibrate``: f32 logits, f64 softmax, first-maximum top, margin, set.
+    """``calibration::calibrate``: f32 logits, f64 softmax, first-maximum top, margin, set
+    (possibly empty).
 
     The denominator is ``functools.reduce(operator.add, ...)`` -- a left-to-right sum, as
     Rust's ``Iterator::sum`` is. Python's own ``sum()`` of floats is compensated since 3.12
@@ -90,9 +91,9 @@ def calibrate(
     for i, p in enumerate(probs):
         if i != top and p > second:
             second = p
+    # Since #39 the set is exactly the rows at or above the quantile and may be empty (an empty
+    # set abstains); the top row is no longer forced in, as calibration::calibrate.
     members = [i for i, p in enumerate(probs) if p >= conformal_quantile]
-    if top not in members:
-        members = sorted([*members, top])
     return probs, top, probs[top] - second, members
 
 
