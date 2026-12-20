@@ -52,7 +52,7 @@ use crate::kb_match::{KB_MATCH_SLOT, KB_MATCH_TASK, admit_kb_match_request};
 use crate::refusal::{BackendError, QdError, Refusal};
 use crate::registry::{HeadRegistry, RegisteredHead, gemv};
 use crate::render::{
-    RenderCaps, RowLabel, SlotRender, permuted_slot_suffix, render, second_pass_permutation,
+    RenderCaps, RowLabel, SlotRender, permuted_slot_suffix_for, render, second_pass_permutation,
 };
 use crate::schema::{
     AnswerEnvelope, ConformalSet, DecisionRequest, RESERVED_NOUL_ROWS, Route, SlotAnswer, SlotKind,
@@ -316,9 +316,96 @@ pub fn answer(
         None => (None, None),
     };
 
-    // -- 3-5. one slot at a time, always from the snapshot ----------------------------------
+    // -- 3-5. answer slots from the snapshot (batching generic letter queries when possible) --
     let mut degraded = ctx.degraded || !identity.is_model;
     let mut slots: BTreeMap<String, SlotAnswer> = BTreeMap::new();
+
+    // Pre-batch generic `Choice` and `Score` letter queries when a request carries more than one
+    // such slot, so backends like `MetalBackend` can run all compatible suffixes in one forward.
+    let mut batched_logits: BTreeMap<usize, (Vec<Logits>, Vec<usize>, SlotIsolationCheck)> =
+        BTreeMap::new();
+    if head.is_none() {
+        let letter_plan_indices: Vec<usize> = plans
+            .iter()
+            .enumerate()
+            .filter(|(_, plan)| {
+                let served_by_kb = kb_score.is_some() && plan.spec.name() == KB_MATCH_SLOT;
+                let served_by_job = job_scores.is_some()
+                    && slot_contract::manifest().contains_slot(plan.spec.name());
+                !served_by_kb
+                    && !served_by_job
+                    && matches!(plan.spec, SlotSpec::Choice { .. } | SlotSpec::Score { .. })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if letter_plan_indices.len() >= 2 {
+            check_deadline(ctx.deadline)?;
+            let digest = request.digest();
+            struct SlotBatchMeta {
+                slot_index: usize,
+                perm: Vec<usize>,
+                permuted_suffix: Option<String>,
+            }
+            let mut metas: Vec<SlotBatchMeta> = Vec::with_capacity(letter_plan_indices.len());
+            for &slot_index in &letter_plan_indices {
+                let plan = &plans[slot_index];
+                match plan.spec {
+                    SlotSpec::Choice { options, .. } => {
+                        let perm =
+                            second_pass_permutation(&digest, plan.spec.name(), options.len());
+                        let permuted = permuted_slot_suffix_for(
+                            &request.task,
+                            &request.question,
+                            plan.spec,
+                            ctx.caps,
+                            &perm,
+                            slot_index,
+                        )?;
+                        metas.push(SlotBatchMeta {
+                            slot_index,
+                            perm,
+                            permuted_suffix: Some(permuted.suffix),
+                        });
+                    }
+                    SlotSpec::Score { .. } => {
+                        metas.push(SlotBatchMeta {
+                            slot_index,
+                            perm: Vec::new(),
+                            permuted_suffix: None,
+                        });
+                    }
+                    SlotSpec::Span { .. } => {}
+                }
+            }
+            let mut queries: Vec<SlotQuery<'_>> = Vec::with_capacity(metas.len() * 2);
+            for meta in &metas {
+                let plan = &plans[meta.slot_index];
+                queries.push(SlotQuery {
+                    slot_name: plan.spec.name(),
+                    suffix: &plan.render.suffix,
+                    rows: plan.rows,
+                    kind: QueryKind::Letters,
+                });
+                if let Some(perm_suffix) = meta.permuted_suffix.as_deref() {
+                    queries.push(SlotQuery {
+                        slot_name: plan.spec.name(),
+                        suffix: perm_suffix,
+                        rows: plan.rows,
+                        kind: QueryKind::Letters,
+                    });
+                }
+            }
+            let first_slot = metas[0].slot_index;
+            let (all_logits, check) =
+                readonly_decodes(ctx.backend, &mut snapshot, &queries, first_slot)?;
+            let mut cursor = all_logits.into_iter();
+            for meta in metas {
+                let count = if meta.permuted_suffix.is_some() { 2 } else { 1 };
+                let taken: Vec<Logits> = cursor.by_ref().take(count).collect();
+                batched_logits.insert(meta.slot_index, (taken, meta.perm, check.clone()));
+            }
+        }
+    }
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
@@ -340,7 +427,12 @@ pub fn answer(
                 (registered, None)
             }
             _ => {
-                let (a, checks) = answer_generic(ctx, request, plan, slot_index, &mut snapshot)?;
+                let (a, checks) =
+                    if let Some((logits, perm, check)) = batched_logits.remove(&slot_index) {
+                        answer_generic_from_logits(ctx, plan, &logits, &perm, check)?
+                    } else {
+                        answer_generic(ctx, request, plan, slot_index, &mut snapshot)?
+                    };
                 (a, Some(checks))
             }
         };
@@ -473,6 +565,105 @@ fn choice_head_answer(
     )))
 }
 
+/// Finish a generic `Choice` or `Score` slot from pre-batched read-only logits.
+fn answer_generic_from_logits(
+    ctx: &AnswerContext<'_>,
+    plan: &SlotPlan<'_>,
+    logits: &[Logits],
+    perm: &[usize],
+    check: SlotIsolationCheck,
+) -> Result<(SlotAnswer, Vec<SlotIsolationCheck>), QdError> {
+    let name = plan.spec.name();
+    let checks = vec![check];
+    match plan.spec {
+        SlotSpec::Choice { options, .. } => {
+            let (first, second) = (&logits[0], &logits[1]);
+            let cal = calibrate(name, &first.values, &plan.entry)?;
+            let noul_row = plan.rows - RESERVED_NOUL_ROWS;
+            let cal2 = calibrate(name, &second.values, &plan.entry)?;
+            let score = cal.margin.min(cal2.margin);
+
+            if cal.top == noul_row
+                || cal2.top == noul_row
+                || cal.set.is_empty()
+                || cal2.set.is_empty()
+            {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
+            if let Some(detector) = ctx.calibration.feature_ood()
+                && check_feature_ood(detector, name, first.final_hidden_row.as_deref())?
+            {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
+            let first_value = options.get(cal.top);
+            let second_value = perm.get(cal2.top).and_then(|i| options.get(*i));
+            let (Some(first_value), Some(second_value)) = (first_value, second_value) else {
+                return Err(BackendError::LogitShapeMismatch {
+                    slot: name.to_string(),
+                    expected: plan.rows,
+                    actual: plan.rows,
+                }
+                .into());
+            };
+            if first_value != second_value || score < plan.entry.noul_margin || cal.should_abstain {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
+            let set: Vec<String> = cal
+                .set
+                .iter()
+                .filter(|row| **row != noul_row)
+                .filter_map(|row| options.get(*row).cloned())
+                .collect();
+            Ok((
+                SlotAnswer::answered(
+                    SlotValue::Choice(first_value.clone()),
+                    Some(ConformalSet::Choices(set)),
+                    score,
+                ),
+                checks,
+            ))
+        }
+        SlotSpec::Score { bins, .. } => {
+            let logits = &logits[0];
+            let cal = calibrate_coral(name, &logits.values, &plan.entry)?;
+            let noul_row = plan.rows - RESERVED_NOUL_ROWS;
+            if cal.top == noul_row || cal.set.is_empty() || cal.should_abstain {
+                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            }
+            if let Some(detector) = ctx.calibration.feature_ood()
+                && check_feature_ood(detector, name, logits.final_hidden_row.as_deref())?
+            {
+                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            }
+            let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {
+                BackendError::LogitShapeMismatch {
+                    slot: name.to_string(),
+                    expected: *bins as usize + RESERVED_NOUL_ROWS,
+                    actual: plan.rows,
+                }
+            })?;
+            let set: Vec<u32> = cal
+                .set
+                .iter()
+                .filter(|row| **row != noul_row)
+                .filter_map(|row| bin_for_row(plan.render, *row))
+                .collect();
+            Ok((
+                SlotAnswer::answered(
+                    SlotValue::Score(bin),
+                    Some(ConformalSet::Scores(set)),
+                    cal.margin,
+                ),
+                checks,
+            ))
+        }
+        SlotSpec::Span { .. } => Err(BackendError::DecodeFailed {
+            detail: format!("slot `{name}` is a span slot and cannot be letter-batched"),
+        }
+        .into()),
+    }
+}
+
 /// A slot on the generic route: one or two 1-token queries against the snapshot.
 fn answer_generic(
     ctx: &AnswerContext<'_>,
@@ -495,7 +686,14 @@ fn answer_generic(
             // backend can run them as one batch. The isolation check is that one comparison.
             let digest = request.digest();
             let perm = second_pass_permutation(&digest, name, options.len());
-            let permuted = permuted_slot_suffix(plan.spec, ctx.caps, &perm, slot_index)?;
+            let permuted = permuted_slot_suffix_for(
+                &request.task,
+                &request.question,
+                plan.spec,
+                ctx.caps,
+                &perm,
+                slot_index,
+            )?;
             let second_query = SlotQuery {
                 slot_name: name,
                 suffix: &permuted.suffix,

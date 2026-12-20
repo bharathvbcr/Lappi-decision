@@ -76,16 +76,17 @@ pub const MARKERS: &[&str] = &[
 /// `python/tests/test_prompt_format_v5.py` parses this file and pins the two together, with the
 /// marker set and its order.
 ///
-/// Format 2 (v5, `campaign/v5-preregistered.DRAFT.json` `format.*`) renders the question line
-/// **after** the context: begin, format, schema version, task, route, the context block, then the
-/// question, then each slot's suffix. Format 1 (v4) had no format line and rendered the question
-/// between the route and the context. Only the question moved, so N questions with one task over
-/// one context share every byte through `<|qd_context_end|>`.
+/// Format 3 moves both `M_TASK` and `M_QUESTION` after `M_CTX_END` into each slot's continuation
+/// suffix so every task/question over the same context shares byte-identical prefix bytes through
+/// `<|qd_context_end|>\n` (e.g. all four `career.jd_triage` slots hit one cached `PrefixState`).
+/// Format 2 (v5) kept `M_TASK` before the context and `M_QUESTION` in the prefix after
+/// `<|qd_context_end|>`. Format 1 (v4) had no format line and rendered the question between route
+/// and context.
 ///
 /// It is not the wire `schema_version`, which stays 1. It is what a model was trained on, so a
 /// release binds it ([`crate::release`] refuses a release of another format) and the shard reader
 /// and the trainer's recipe record it.
-pub const PROMPT_FORMAT: u32 = 2;
+pub const PROMPT_FORMAT: u32 = 3;
 
 /// The 16 **named-option** letters the generic route decodes over: `docs/schema-api.md`, "one token
 /// over a 17-row `lm_head` slice: 16 option letters + 1 reserved `noul` row". The seventeenth row's
@@ -561,7 +562,9 @@ pub fn render(request: &DecisionRequest, caps: &RenderCaps) -> Result<RenderedPr
         });
     }
 
-    // Prompt format 2 (see `PROMPT_FORMAT`): the question line follows the context.
+    // Prompt format 3 (see `PROMPT_FORMAT`): the cached prefix covers the shared context block
+    // (`M_CTX_BEGIN` through `M_CTX_END`), and `M_TASK` + `M_QUESTION` move into each slot's
+    // continuation suffix so distinct task/question slots over one context share one `PrefixState`.
     let mut prefix = String::new();
     prefix.push_str(M_BEGIN);
     prefix.push('\n');
@@ -570,9 +573,6 @@ pub fn render(request: &DecisionRequest, caps: &RenderCaps) -> Result<RenderedPr
     prefix.push('\n');
     prefix.push_str(M_VERSION);
     prefix.push_str(&request.schema_version.to_string());
-    prefix.push('\n');
-    prefix.push_str(M_TASK);
-    prefix.push_str(&escape_inline(&request.task));
     prefix.push('\n');
     prefix.push_str(M_ROUTE);
     prefix.push_str(route_str(request.route));
@@ -585,13 +585,13 @@ pub fn render(request: &DecisionRequest, caps: &RenderCaps) -> Result<RenderedPr
     prefix.push('\n');
     prefix.push_str(M_CTX_END);
     prefix.push('\n');
-    prefix.push_str(M_QUESTION);
-    prefix.push_str(&escape_inline(&request.question));
-    prefix.push('\n');
 
+    let cont_header = slot_continuation_header(&request.task, &request.question);
     let mut slots = Vec::with_capacity(request.slots.len());
     for (index, slot) in request.slots.iter().enumerate() {
-        slots.push(slot_suffix(slot, caps, &[], index)?);
+        let mut sr = slot_suffix(slot, caps, &[], index)?;
+        sr.suffix = format!("{cont_header}{}", sr.suffix);
+        slots.push(sr);
     }
 
     let rendered = RenderedPrompt {
@@ -610,11 +610,24 @@ pub fn render(request: &DecisionRequest, caps: &RenderCaps) -> Result<RenderedPr
     Ok(rendered)
 }
 
-/// Render one `choice` slot's suffix with its options permuted.
+/// Render the per-slot continuation header (`M_TASK` and `M_QUESTION`) that sits at the start of
+/// every slot suffix in [`PROMPT_FORMAT`] 3.
+pub fn slot_continuation_header(task: &str, question: &str) -> String {
+    let mut header = String::new();
+    header.push_str(M_TASK);
+    header.push_str(&escape_inline(task));
+    header.push('\n');
+    header.push_str(M_QUESTION);
+    header.push_str(&escape_inline(question));
+    header.push('\n');
+    header
+}
+
+/// Render one `choice` slot's suffix with its options permuted (option block only, without the
+/// request's `M_TASK`/`M_QUESTION` continuation header).
 ///
-/// This is the contract's **second pass**: *"run a second pass with the options permuted and
-/// require agreement. Disagreement is `noul`."* The prefix is unchanged — the second pass reuses
-/// the same prefill and the same snapshot, so only the suffix is re-rendered.
+/// Callers building a full continuation suffix against [`RenderedPrompt::prefix`] should use
+/// [`permuted_slot_suffix_for`], which prepends [`slot_continuation_header`].
 pub fn permuted_slot_suffix(
     slot: &SlotSpec,
     caps: &RenderCaps,
@@ -622,6 +635,21 @@ pub fn permuted_slot_suffix(
     slot_index: usize,
 ) -> Result<SlotRender, Refusal> {
     slot_suffix(slot, caps, permutation, slot_index)
+}
+
+/// Render one `choice` slot's full continuation suffix (including `M_TASK` and `M_QUESTION`) with
+/// its options permuted for step 4's second pass.
+pub fn permuted_slot_suffix_for(
+    task: &str,
+    question: &str,
+    slot: &SlotSpec,
+    caps: &RenderCaps,
+    permutation: &[usize],
+    slot_index: usize,
+) -> Result<SlotRender, Refusal> {
+    let mut sr = slot_suffix(slot, caps, permutation, slot_index)?;
+    sr.suffix = format!("{}{}", slot_continuation_header(task, question), sr.suffix);
+    Ok(sr)
 }
 
 fn route_str(route: Route) -> &'static str {

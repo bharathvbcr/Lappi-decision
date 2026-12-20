@@ -34,7 +34,7 @@ const WIDTH: u64 = 1105;
 const SOURCE: &str = "test: the width the members were trained at";
 /// The prompt format a v5 checkpoint's source manifest states, and the one this runtime serves.
 /// Written as the wire number, not `render::PROMPT_FORMAT`, so the file pins the contract.
-const V5_PROMPT_FORMAT: u64 = 2;
+const V5_PROMPT_FORMAT: u64 = 3;
 
 /// The ensemble's table, fitted on the mean decode; not the reference table.
 fn ensemble_table() -> CalibrationTable {
