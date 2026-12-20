@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read};
 
+use qd_runtime::code_screen::{CodeRefusal, screen_code};
 use serde::{Deserialize, Serialize};
 
 use crate::lang::LangId;
@@ -149,10 +150,27 @@ impl std::fmt::Display for PoolError {
 
 impl std::error::Error for PoolError {}
 
-/// Read a JSONL pool, refusing any caller record by content. Blank lines are skipped; anything else that is not a record is an error.
+/// Screen a [`PoolRecord`]'s `source` and optional `prior_source` for secrets or PII.
+pub fn screen_record(record: &PoolRecord) -> Option<CodeRefusal> {
+    screen_code(&record.source).or_else(|| record.prior_source.as_deref().and_then(screen_code))
+}
+
+/// Read a JSONL pool, refusing any caller record by content and dropping records that match the
+/// shared secret/PII screen ([`qd_runtime::code_screen::screen_code`]). Blank lines are skipped;
+/// anything else that is not a record is an error.
 pub fn read_jsonl(reader: impl Read) -> Result<Vec<PoolRecord>, PoolError> {
+    let (records, _screened) = read_jsonl_screened(reader)?;
+    Ok(records)
+}
+
+/// Like [`read_jsonl`], also returning per-reason drop counts for records rejected by
+/// [`screen_record`].
+pub fn read_jsonl_screened(
+    reader: impl Read,
+) -> Result<(Vec<PoolRecord>, BTreeMap<String, u64>), PoolError> {
     let mut buffered = BufReader::new(reader);
     let mut out = Vec::new();
+    let mut screened_refused: BTreeMap<String, u64> = BTreeMap::new();
     let mut line_number = 0u64;
     let mut buf = Vec::new();
     loop {
@@ -195,9 +213,15 @@ pub fn read_jsonl(reader: impl Read) -> Result<Vec<PoolRecord>, PoolError> {
             line: line_number,
             detail: e.to_string(),
         })?;
+        if let Some(refusal) = screen_record(&record) {
+            *screened_refused
+                .entry(refusal.reason().to_string())
+                .or_insert(0) += 1;
+            continue;
+        }
         out.push(record);
     }
-    Ok(out)
+    Ok((out, screened_refused))
 }
 
 /// Count records by language, for the manifest's "what was in the pool" column.
@@ -371,5 +395,47 @@ mod tests {
         };
         assert_eq!(record.identity("f", 2), record.identity("f", 2));
         assert_ne!(record.identity("f", 2), record.identity("f", 3));
+    }
+
+    #[test]
+    fn pool_records_with_secrets_or_pii_are_dropped_by_read_jsonl() {
+        let secret_src = format!(
+            "fn auth() -> &'static str {{ \"{}{}\" }}\n",
+            "ghp_", "0123456789abcdef"
+        );
+        let secret_line = serde_json::json!({
+            "id": "r-secret",
+            "repo": "o/r",
+            "path": "a.rs",
+            "source": secret_src,
+        })
+        .to_string();
+        let prior_email_line = serde_json::json!({
+            "id": "r-prior-email",
+            "repo": "o/r",
+            "path": "b.rs",
+            "source": "fn clean() {}\n",
+            "prior_source": "// contact alice@example.com\nfn clean() {}\n",
+        })
+        .to_string();
+        let phone_line = serde_json::json!({
+            "id": "r-phone",
+            "repo": "o/r",
+            "path": "c.rs",
+            "source": "// support: +1 (415) 555-1234\nfn help() {}\n",
+        })
+        .to_string();
+        let clean_line = serde_json::json!({
+            "id": "r-clean",
+            "repo": "o/r",
+            "path": "d.rs",
+            "source": "fn add(a: i32, b: i32) -> i32 { a + b }\n",
+        })
+        .to_string();
+
+        let jsonl = format!("{secret_line}\n{prior_email_line}\n{phone_line}\n{clean_line}\n");
+        let records = read_jsonl(jsonl.as_bytes()).expect("parses");
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].id, "r-clean");
     }
 }

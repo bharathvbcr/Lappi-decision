@@ -44,7 +44,7 @@ impl ServedBy {
 /// caller that pipes a 2 GB file at `qd oneshot` gets an error, not an allocation. An empty vector
 /// means EOF with nothing read.
 ///
-/// Takes a [`BufRead`] rather than a [`Read`] on purpose: a reply arrives on a connection that
+/// Takes a [`BufRead`] rather than a [`std::io::Read`] on purpose: a reply arrives on a connection that
 /// stays open, so reading to EOF would block until the timeout, and a fresh `BufReader` per call
 /// would swallow whatever the previous call had buffered past its newline. Both matter — the second
 /// is what makes several requests on one connection work.

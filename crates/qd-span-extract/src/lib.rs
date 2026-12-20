@@ -13,7 +13,7 @@
 //! * [`posting`]: one feature vector per job posting, read by all four choice slots.
 //! * [`posting_arm`]: the rendered posting, the probe tops, and the cache writer both sides use.
 //! * [`ready`]: that vector against a torch cache, under the span pre-registration's relative-L2 bound.
-//! * [`tower`], [`extract`] and [`posting_forward`] (macOS only, where tessl builds): the forwards.
+//! * `tower`, `extract` and `posting_forward` (macOS only, where tessl builds): the forwards.
 //!
 //! Rows come through qd-train's shard door, so rule 3 (no held-out data) is enforced here
 //! exactly as in the trainer.

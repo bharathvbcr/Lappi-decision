@@ -129,8 +129,12 @@ def main(argv: list[str] | None = None) -> int:
         {"bigcode/commitpackft": list(commits), "rajpurkar/squad_v2": list(spans)},
         config=config,
     )
-    with pipeline.native_minhash(mixture.rows, config=config):
-        split_report = split(dedupe(list(mixture.rows), config=config), config=config)
+    # The pipeline's order since #90 (real_tokenizer_pipeline.run): dedupe in `qd-prep dedupe`,
+    # then split alone in the native block over the rows dedupe kept.
+    report = dedupe(list(mixture.rows), config=config)
+    with pipeline.native_minhash(report.kept, config=config) as block:
+        split_report = split(report, config=config)
+        block.split_only(split_report)
     train_labels, excluded = ft._labels(
         list(split_report.rows_by_split.get("train", ())), config=config
     )

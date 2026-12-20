@@ -253,6 +253,19 @@ the first scope still change Vani's pinned fixture (`fixtures/caller/career-jd-t
   - VitaminC and FEVER (CC BY-SA 3.0), for `claims.evidence_support`.
   - Mind2Web train (CC BY 4.0 plus research-only wording) for `jarvis.target`.
   - Re-read each card before its pool build.
+- **Audit profile (`DataConfig.audit()`, code-audit and security corpora).**
+  - Admits only `code_audit` and `security` domains with verified provenance (`human_curated`,
+    `owner_authored`, `verified_mutation`) and `adapter_visibility = public`, leaving default/v5/v6
+    builds and `data_snapshot_hash` unchanged.
+  - Registers permissive surveyed corpora: `zenodo/CodeReviewer` (`cc-by-4.0`, requires explicit
+    human fetch approval and recorded SHA-256 pins verified via `verify_archive_sha256_pins`),
+    `nebius/SWE-rebench` (`cc-by-4.0`, per-row permissive `license_name` filtering and SWE-bench /
+    SWE-bench_Lite / Loc-Bench overlap exclusion in `qd-prep convert --pool swe-rebench`),
+    `microsoft/llmail-inject-challenge` (`mit`), `deepset/prompt-injections` (`apache-2.0`), and
+    `Lakera/gandalf_ignore_instructions` (`mit`, class-balanced with benign controls in
+    `crates/qd-prep/src/convert_inject.rs`; BIPIA stays strictly held out).
+  - Keeps `google/code_x_glue_cc_defect_detection` refused under `c-uda` and `nuprl/AgentPack`
+    marked `Reachability.GATED`; requires explicit human opt-in for `synthetic-by-rule`.
 
 **Held out, never trained (rule 3 doors):**
 - owner labels;

@@ -136,6 +136,33 @@ pub fn validate_dense_config_value(root: &Value) -> Result<String, String> {
     ))
 }
 
+/// Derive the canonical shard-header `model_architecture` value (`"dense"` or `"hybrid_gdn"`)
+/// from a parsed Hugging Face `config.json`, synchronized with
+/// `python/qd_train/qwen_config.py::QwenDecoderConfig.shard_model_architecture` and
+/// `qd_train::shards::SHARD_MODEL_ARCHITECTURES`.
+///
+/// Refuses sparse/MoE configs and unrecognized `model_type` values fail-closed.
+pub fn shard_model_architecture(root: &Value) -> Result<&'static str, String> {
+    validate_dense_config_value(root)?;
+    let obj = root
+        .as_object()
+        .ok_or_else(|| "config.json root is not a JSON object".to_owned())?;
+    let root_mt = obj.get("model_type").and_then(Value::as_str);
+    let text_mt = obj
+        .get("text_config")
+        .and_then(Value::as_object)
+        .and_then(|tc| tc.get("model_type"))
+        .and_then(Value::as_str);
+    match root_mt.or(text_mt) {
+        Some("qwen3") => Ok("dense"),
+        Some("qwen3_5" | "qwen3_5_text") => Ok("hybrid_gdn"),
+        Some(other) => Err(format!(
+            "unsupported model_type {other:?} for shard_model_architecture (expected qwen3, qwen3_5, or qwen3_5_text)"
+        )),
+        None => Err("config.json states no model_type".to_owned()),
+    }
+}
+
 /// Inspect `config_path` (either a `config.json` file or a snapshot directory containing one)
 /// and verify that it describes a dense, non-MoE model.
 pub fn check_dense_model_config(config_path: Option<&Path>) -> TriState {
@@ -233,6 +260,28 @@ mod tests {
             "expected snapshot dir to pass, got {s_dir:?}"
         );
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn shard_model_architecture_matches_qwen3_and_qwen35_and_refuses_unknown() {
+        assert_eq!(
+            shard_model_architecture(&qwen3_8b_config()).unwrap(),
+            "dense"
+        );
+        let qwen35 = json!({
+            "model_type": "qwen3_5",
+            "text_config": {"model_type": "qwen3_5_text"}
+        });
+        assert_eq!(shard_model_architecture(&qwen35).unwrap(), "hybrid_gdn");
+        let qwen35_text = json!({"model_type": "qwen3_5_text"});
+        assert_eq!(
+            shard_model_architecture(&qwen35_text).unwrap(),
+            "hybrid_gdn"
+        );
+        let moe = json!({"model_type": "qwen3_moe", "num_experts": 64});
+        assert!(shard_model_architecture(&moe).is_err());
+        let unknown = json!({"model_type": "llama"});
+        assert!(shard_model_architecture(&unknown).is_err());
     }
 
     #[test]

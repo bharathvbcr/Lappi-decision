@@ -19,10 +19,9 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Checkout pinned sibling ojas monorepo
-        # Workspace crates (including portable qd-runtime via ojas-calibrate/ojas-core and
-        # monorepo extension paths under ../ojas/extensions/tessl) resolve path dependencies
-        # against a sibling ../ojas checkout. Fetch the exact commit pinned in upstream.lock.json
-        # before Swatinem/rust-cache@v2 runs `cargo metadata`.
+        # Workspace crates (including portable qd-runtime via ojas-calibrate/ojas-core) resolve
+        # path dependencies against a sibling ../ojas checkout. Fetch the exact commit pinned in
+        # upstream.lock.json before Swatinem/rust-cache@v2 runs `cargo metadata`.
         run: |
           set -euo pipefail
           parent="$(dirname "$GITHUB_WORKSPACE")"
@@ -35,6 +34,20 @@ jobs:
           git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
           git -C "$ojas_dir" checkout --detach FETCH_HEAD
 
+      - name: Checkout tessl sibling (tracks main)
+        # qd-metal and qd-export path-depend on ../tessl, and qd-span-extract and qd-train-metal
+        # on ../tessl/ojas-metal. Cargo loads every member's manifest, Linux included, so
+        # `cargo metadata` needs this checkout. It tracks tessl main, as ci.yml's does (owner,
+        # 2026-12-20: no tessl pin).
+        run: |
+          set -euo pipefail
+          tessl_dir="$(dirname "$GITHUB_WORKSPACE")/tessl"
+          rm -rf "$tessl_dir"
+          git init "$tessl_dir"
+          git -C "$tessl_dir" remote add origin https://github.com/bharathvbcr/tessl.git
+          git -C "$tessl_dir" fetch --depth 1 origin main
+          git -C "$tessl_dir" checkout --detach FETCH_HEAD
+
       - name: Verify ojas pin parity
         run: |
           set -euo pipefail
@@ -42,8 +55,9 @@ jobs:
           python3 tools/check_ojas_pin_parity.py --ojas-dir "$parent/ojas" --ojas-cuda-dir "$parent/ojas-cuda"
 
       - name: Install Rust toolchain (rustfmt + clippy)
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
+          toolchain: stable
           components: rustfmt, clippy
 
       - name: Cache Cargo artifacts
@@ -57,8 +71,121 @@ jobs:
       - name: Sync Python dev dependencies
         run: uv sync --extra dev
 
+      - name: Build portable qd-prep binary for code-screen tests
+        # python/tests/test_data_access.py and python/tests/test_shards.py delegate secret/PII
+        # screening to `qd-prep screen` via qd_data.code_screen (fail-closed if missing).
+        # Cargo.toml already sets opt-level = 3 for qd-prep in the dev profile.
+        run: cargo build --manifest-path Cargo.toml -p qd-prep --bin qd-prep
+
       - name: Run portable quality gates via qd-gate-run (--profile ci)
         # Preserves native tri-state exit codes: 0 PASS, 1 FAILED, 3 NotRun.
         # Any non-zero exit (both FAILED and NotRun) fails the CI job.
         run: |
           cargo run --manifest-path Cargo.toml -p qd-preflight --bin qd-gate-run -- --profile ci
+
+      - name: Check workspace rustdoc (broken intra-doc links)
+        run: |
+          RUSTDOCFLAGS="-D rustdoc::broken_intra_doc_links" cargo doc --workspace --no-deps
+
+  msrv:
+    name: MSRV (the rust-version Cargo.toml declares)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned sibling ojas monorepo
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          ojas_dir="$parent/ojas"
+          ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
+          ojas_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["revision"])')"
+          rm -rf "$ojas_dir"
+          git init "$ojas_dir"
+          git -C "$ojas_dir" remote add origin "$ojas_url"
+          git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
+          git -C "$ojas_dir" checkout --detach FETCH_HEAD
+
+      - name: Checkout tessl sibling (tracks main)
+        run: |
+          set -euo pipefail
+          tessl_dir="$(dirname "$GITHUB_WORKSPACE")/tessl"
+          rm -rf "$tessl_dir"
+          git init "$tessl_dir"
+          git -C "$tessl_dir" remote add origin https://github.com/bharathvbcr/tessl.git
+          git -C "$tessl_dir" fetch --depth 1 origin main
+          git -C "$tessl_dir" checkout --detach FETCH_HEAD
+
+      - name: Rust toolchain at the declared rust-version
+        run: |
+          set -euo pipefail
+          msrv=$(sed -n 's/^rust-version = "\([0-9.]*\)"/\1/p' Cargo.toml)
+          test -n "$msrv"
+          rustup toolchain install "$msrv" --profile minimal
+          rustup default "$msrv"
+          rustc --version
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check workspace at declared MSRV
+        run: cargo check --locked --workspace --all-targets
+
+  deny:
+    name: cargo-deny (licenses, advisories, bans, sources)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout pinned sibling ojas monorepo
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          ojas_dir="$parent/ojas"
+          ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
+          ojas_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["revision"])')"
+          rm -rf "$ojas_dir"
+          git init "$ojas_dir"
+          git -C "$ojas_dir" remote add origin "$ojas_url"
+          git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
+          git -C "$ojas_dir" checkout --detach FETCH_HEAD
+
+      - name: Checkout tessl sibling (tracks main)
+        run: |
+          set -euo pipefail
+          tessl_dir="$(dirname "$GITHUB_WORKSPACE")/tessl"
+          rm -rf "$tessl_dir"
+          git init "$tessl_dir"
+          git -C "$tessl_dir" remote add origin https://github.com/bharathvbcr/tessl.git
+          git -C "$tessl_dir" fetch --depth 1 origin main
+          git -C "$tessl_dir" checkout --detach FETCH_HEAD
+
+      - name: Install pinned cargo-deny binary
+        env:
+          CARGO_DENY_VERSION: '0.20.2'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/bin"
+          arch=$(uname -m)
+          os=$(uname -s)
+          case "$os:$arch" in
+            Linux:x86_64)  target="x86_64-unknown-linux-musl" ;;
+            Linux:aarch64) target="aarch64-unknown-linux-musl" ;;
+            Darwin:arm64)  target="aarch64-apple-darwin" ;;
+            Darwin:x86_64) target="x86_64-apple-darwin" ;;
+            *) echo "::error::Unsupported platform for cargo-deny: $os/$arch" >&2; exit 1 ;;
+          esac
+          url="https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-${target}.tar.gz"
+          curl -fsSL "$url" | tar -xz -C "$RUNNER_TEMP/bin" --strip-components=1 --wildcards '*/cargo-deny'
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Run cargo-deny check
+        run: |
+          set -euo pipefail
+          cargo-deny --log-level warn --manifest-path Cargo.toml --config deny.toml check

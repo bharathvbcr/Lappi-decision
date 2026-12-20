@@ -1093,6 +1093,7 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
         temperature: 1.0,
         conformal_quantile: 0.95,
         noul_margin: 0.01,
+        ..Default::default()
     };
     let options = ["stub", "logic", "cosmetic", "clean"];
     let req_val = choice_request(&options);
@@ -1106,7 +1107,8 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
     let cal2 = calibrate("verdict", &pass2_sharp, &strict_entry).unwrap();
     assert!(cal1.set.is_empty());
     assert!(!cal2.set.is_empty());
-    let table = CalibrationTable::new("strict").with_letters(SlotKind::Choice, 5, strict_entry);
+    let table =
+        CalibrationTable::new("strict").with_letters(SlotKind::Choice, 5, strict_entry.clone());
     let runtime = ScriptedLogits::runtime(
         vec![pass1_empty.clone(), pass2_sharp.clone()],
         None,
@@ -1194,6 +1196,7 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
             temperature: 1.0,
             conformal_quantile: 0.95,
             noul_margin: 0.0,
+            ..Default::default()
         },
     );
     let runtime = ScriptedLogits::runtime(vec![], None, reg_table, registry);
@@ -1212,12 +1215,14 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
         temperature: 1.5,
         conformal_quantile: 0.95,
         noul_margin: 0.01,
+        ..Default::default()
     };
     let job_table = CalibrationTable::new("strict-job").with_slot("role_fit", job_entry);
     let job_scores = vec![SlotScore {
         slot: "role_fit".to_string(),
         logits: vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         temperature: 1.5,
+        final_hidden_row: None,
     }];
     let runtime = ScriptedLogits::runtime(vec![], Some(job_scores), job_table, HeadRegistry::new());
     let job_req = common::request_with_slots(
@@ -1241,12 +1246,13 @@ fn permuted_choice_enforces_symmetric_margin_and_reports_min_score() {
         temperature: 1.0,
         conformal_quantile: 0.1,
         noul_margin: 0.3,
+        ..Default::default()
     };
     let options = ["stub", "logic", "cosmetic", "clean"];
     let req_val = choice_request(&options);
     let req = common::validated(&req_val);
     let perm = second_pass_permutation(&req.digest(), "verdict", options.len());
-    let table = CalibrationTable::new("sym").with_letters(SlotKind::Choice, 5, entry);
+    let table = CalibrationTable::new("sym").with_letters(SlotKind::Choice, 5, entry.clone());
 
     // Case A: pass 1 has high margin (>= 0.3), pass 2 agrees on "clean" but has low margin (< 0.3).
     let pass1 = logits_for_option(&options, None, "clean", 5.0, 0.0);
@@ -1322,6 +1328,7 @@ fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature(
         temperature: 2.0,
         conformal_quantile: 0.1,
         noul_margin: 0.05,
+        ..Default::default()
     };
     let raw_logits = vec![4.0f32, 1.0, 0.0, 0.0, 0.0, 0.0];
     let expected = calibrate("role_fit", &raw_logits, &entry).unwrap();
@@ -1331,6 +1338,7 @@ fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature(
         slot: "role_fit".to_string(),
         logits: raw_logits.clone(),
         temperature: 2.0,
+        final_hidden_row: None,
     }];
     let runtime = ScriptedLogits::runtime(vec![], Some(scores), table.clone(), HeadRegistry::new());
     let job_req = common::request_with_slots(
@@ -1352,6 +1360,7 @@ fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature(
         slot: "role_fit".to_string(),
         logits: raw_logits,
         temperature: 1.0,
+        final_hidden_row: None,
     }];
     let runtime = ScriptedLogits::runtime(vec![], Some(bad_scores), table, HeadRegistry::new());
     let req = common::validated(&job_req);

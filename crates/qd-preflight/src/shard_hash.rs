@@ -308,6 +308,31 @@ pub fn verify_shard_dir(header: &Value, shard_dir: &Path) -> Result<String, Shar
     {
         parts.push(format!("purpose:{purpose}").into_bytes());
     }
+    if let Some(lw) = obj.get("loss_weight_sha256").and_then(Value::as_str)
+        && !lw.is_empty()
+    {
+        parts.push(format!("loss_weight_sha256:{lw}").into_bytes());
+    }
+    if let Some(window) = obj.get("window")
+        && !window.is_null()
+    {
+        let text = py_json_dumps_sorted(window);
+        parts.push(format!("window:{text}").into_bytes());
+    }
+    if let Some(arch) = obj.get("model_architecture").and_then(Value::as_str)
+        && !arch.is_empty()
+    {
+        parts.push(format!("model_architecture:{arch}").into_bytes());
+    }
+    let packed = match obj.get("packed") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => false,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(_) => true,
+    };
+    if packed {
+        parts.push(b"packed:true".to_vec());
+    }
 
     let refs: Vec<&[u8]> = parts.iter().map(Vec::as_slice).collect();
     let recomputed = sha256_parts(&refs);
@@ -380,6 +405,121 @@ mod tests {
         fs::write(dir.join(SEQUENCE_INDEX_NAME), &tampered).unwrap();
         let err = verify_shard_dir(&header, &dir).unwrap_err();
         assert!(matches!(err, ShardHashError::PayloadMismatch(_)), "{err}");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_shard_dir_matches_qd_train_on_pr65_and_v7_headers_and_catches_tampering() {
+        use qd_train::shards::ShardHeader;
+
+        let dir = scratch_dir();
+        let seq_bytes = br#"{"format":"qd-sequence-index/1","sequences":[]}"#;
+        fs::write(dir.join(SEQUENCE_INDEX_NAME), seq_bytes).unwrap();
+        let seq_hash = sha256_file(&dir.join(SEQUENCE_INDEX_NAME)).unwrap();
+
+        let base_fields = |arch: Option<&str>, packed: bool, include_pr65: bool| -> Value {
+            let mut h = json!({
+                "format": SHARD_FORMAT,
+                "split": "train",
+                "data_snapshot_hash": "d".repeat(64),
+                "tokenizer_hash": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927",
+                "remap_hash": "9".repeat(64),
+                "vocab_size": 151936,
+                "n_sequences": 3,
+                "total_tokens": 4097,
+                "max_seq_len": 2048,
+                "buckets": [1024, 2048],
+                "packed": packed,
+                "dtype": "uint32",
+                "created_at": "2026-10-02T12:00:00+00:00",
+                "code_fingerprint": {
+                    "mixture.py": "c".repeat(64),
+                    "render.py": "a".repeat(64),
+                },
+                "corpus_rev": "92e1c74",
+                "sequence_index_hash": seq_hash,
+            });
+            let obj = h.as_object_mut().unwrap();
+            if include_pr65 {
+                obj.insert("loss_weight_sha256".into(), json!("e".repeat(64)));
+                obj.insert(
+                    "window".into(),
+                    json!({
+                        "path": "train",
+                        "tokens": 2048,
+                        "truncated_rows": 1,
+                        "tokens_cut_total": 12,
+                        "prepass_summary_sha256": "b".repeat(64),
+                    }),
+                );
+            }
+            if let Some(a) = arch {
+                obj.insert("model_architecture".into(), json!(a));
+            }
+            let digest = verify_shard_dir(&h, &dir).expect("preflight computes digest");
+            h["shard_hash"] = json!(digest);
+            h
+        };
+
+        // 1. Legacy unpacked (empty arch), PR #65 header (loss_weight + window + arch),
+        //    v7 dense unpacked, v7 dense packed, and v7 hybrid_gdn all match qd-train.
+        let cases = [
+            ("legacy unpacked", base_fields(None, false, false)),
+            (
+                "pr65 hybrid_gdn with loss_weight and window",
+                base_fields(Some("hybrid_gdn"), false, true),
+            ),
+            (
+                "v7 dense unpacked",
+                base_fields(Some("dense"), false, false),
+            ),
+            ("v7 dense packed", base_fields(Some("dense"), true, false)),
+            (
+                "v7 hybrid_gdn",
+                base_fields(Some("hybrid_gdn"), false, false),
+            ),
+        ];
+        for (label, hdr_json) in &cases {
+            let preflight_hash = verify_shard_dir(hdr_json, &dir)
+                .unwrap_or_else(|e| panic!("{label}: preflight refused valid header: {e}"));
+            let train_hdr = ShardHeader::from_json(hdr_json)
+                .unwrap_or_else(|e| panic!("{label}: qd-train refused valid header: {e}"));
+            let train_hash = train_hdr.shard_hash().expect("qd-train shard_hash");
+            assert_eq!(
+                preflight_hash, train_hash,
+                "{label}: preflight and qd-train shard_hash must match"
+            );
+        }
+
+        // Packed vs unpacked dense headers produce distinct digests.
+        assert_ne!(
+            cases[2].1["shard_hash"], cases[3].1["shard_hash"],
+            "v7 dense unpacked and packed headers must have distinct digests"
+        );
+
+        // 2. Flipping packed in either direction fails verify_shard_dir.
+        let mut flipped_to_packed = cases[2].1.clone();
+        flipped_to_packed["packed"] = json!(true);
+        assert!(matches!(
+            verify_shard_dir(&flipped_to_packed, &dir),
+            Err(ShardHashError::HeaderHashMismatch { .. })
+        ));
+
+        let mut flipped_to_unpacked = cases[3].1.clone();
+        flipped_to_unpacked["packed"] = json!(false);
+        assert!(matches!(
+            verify_shard_dir(&flipped_to_unpacked, &dir),
+            Err(ShardHashError::HeaderHashMismatch { .. })
+        ));
+
+        // 3. Altering model_architecture fails verify_shard_dir.
+        let mut altered_arch = cases[2].1.clone();
+        altered_arch["model_architecture"] = json!("hybrid_gdn");
+        assert!(matches!(
+            verify_shard_dir(&altered_arch, &dir),
+            Err(ShardHashError::HeaderHashMismatch { .. })
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

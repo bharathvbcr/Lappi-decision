@@ -288,17 +288,11 @@ def resolution_state(
         alpha=alpha,
         power=power,
     )
-    adequate = difference <= target
-    against = "a fixed reference" if against_known_reference else "another arm"
-    verdict = (
-        f"resolves {difference:.4f} against {against} at n={n_per_arm} per arm, "
-        f"sd={sd:.4f}, alpha={alpha}, power={power}; target {target:.4f}"
-    )
-    # This row's own correction, not a constant. The figure here used to read "~14% at
-    # n=5" on every row regardless of n or of which comparison was being made -- true of a
-    # two-sample comparison at 5 per arm and of nothing else, and printed unchanged on a
-    # one-sample row at n=8 where the honest figure is 16.4%. A number a reader is meant
-    # to act on has to be the number for their case.
+    # This row's own Student's t correction, not a constant. Because sd is estimated from
+    # these n runs rather than known, the honest resolvable difference uses Student's t on
+    # df = n - 1 (one-sample) or 2(n - 1) (two-sample). The gate judges adequacy against
+    # `honest`, and stores `honest` as the primary Ran.value while retaining the unadjusted
+    # normal bound in `detail` for traceability.
     penalty = estimated_sd_penalty(
         n_per_arm=n_per_arm,
         against_known_reference=against_known_reference,
@@ -306,27 +300,33 @@ def resolution_state(
         power=power,
     )
     honest = difference * penalty
+    adequate = honest <= target
+    df = n_per_arm - 1 if against_known_reference else 2 * (n_per_arm - 1)
+    against = "a fixed reference" if against_known_reference else "another arm"
+    verdict = (
+        f"honestly resolves {honest:.4f} (unadjusted normal bound {difference:.4f}) against "
+        f"{against} at n={n_per_arm} per arm, sd={sd:.4f}, alpha={alpha}, power={power}; "
+        f"target {target:.4f}"
+    )
     correction = (
         f"sd is ESTIMATED from these {n_per_arm} runs, not known, so the honest quantile is "
-        f"Student's t on {n_per_arm - 1 if against_known_reference else 2 * (n_per_arm - 1)} "
-        f"degrees of freedom and this bound is {100 * (penalty - 1):.1f}% too small: "
-        f"{honest:.4f}, not {difference:.4f}"
+        f"Student's t on {df} degrees of freedom and the unadjusted normal bound is "
+        f"{100 * (penalty - 1):.1f}% too small: {honest:.4f}, not {difference:.4f}"
     )
     if adequate:
         detail = (
-            f"{verdict} -- adequate against the KNOWN-sd bound, and that bound is the "
-            f"optimistic one: {correction}. A margin narrower than that has not been "
-            "demonstrated"
+            f"{verdict} -- adequate against the Student's t estimated-sd bound: {correction}. "
+            "A margin narrower than that has not been demonstrated"
         )
     else:
         detail = (
-            f"{verdict} -- UNDERPOWERED: this sweep cannot see its own target effect, so a "
-            f"null from it is not evidence of absence. It is worse than it looks: "
+            f"{verdict} -- UNDERPOWERED: this sweep cannot see its own target effect under "
+            f"the Student's t estimated-sd bound, so a null from it is not evidence of absence: "
             f"{correction}"
         )
     return Ran(
         passed=adequate,
-        value=difference,
+        value=honest,
         n=n_per_arm,
         n_total=n_per_arm,
         detail=detail,

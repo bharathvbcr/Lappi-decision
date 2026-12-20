@@ -328,6 +328,13 @@ def pool_data_config(config: DataConfig | None = None) -> DataConfig:
     do not move."""
     base = DataConfig() if config is None else config
     opted = {**DECISION_POOL_OPT_INS, **base.licence.admitted_sources_by_human}
+    admitted_licences = {
+        "synthetic-by-rule": (
+            "owner ruling 2026-10-08: rule-generated synthetic pool families admitted "
+            "for general-decision pool builds"
+        ),
+        **base.licence.admitted_by_human,
+    }
     bound = (
         POOL_MAX_CANDIDATE_PAIRS
         if base.max_candidate_pairs == DEFAULT_MAX_CANDIDATE_PAIRS
@@ -337,7 +344,7 @@ def pool_data_config(config: DataConfig | None = None) -> DataConfig:
         base,
         licence=dataclasses.replace(
             base.licence,
-            admitted_by_human=dict(base.licence.admitted_by_human),
+            admitted_by_human=admitted_licences,
             admitted_sources_by_human=opted,
         ),
         max_candidate_pairs=bound,
@@ -366,10 +373,16 @@ def rewrite_typed_decision(
             actual=raw.licence, detail=f"{where}: the source carries no per-row licence",
         )
     vis = config.adapter_visibility if visibility is None else visibility
-    admit_licence_for(raw.licence, visibility=vis, config=config.licence, source=where)
+    admit_licence_for(
+        raw.licence,
+        visibility=vis,
+        config=config.licence,
+        source=where,
+        source_id=raw.source_id,
+    )
     options = _checked_options(raw.options, where=where)
     pinned = source.pinned_split_of(raw.split)
-    if source.source_id in REPO_BACKED_DECISION_SOURCES:
+    if pinned is None or source.source_id in REPO_BACKED_DECISION_SOURCES:
         repo_key = raw.group_key.split("@", 1)[0]
     else:
         repo_key = f"{family_id}-{pinned}:{raw.group_key}"
@@ -394,7 +407,7 @@ def rewrite_typed_decision(
         metadata={
             "stratum": raw.stratum,
             "label_basis": raw.label_basis,
-            PINNED_SPLIT_KEY: str(pinned),
+            **({PINNED_SPLIT_KEY: str(pinned)} if pinned is not None else {}),
             # Exact-content dedupe, outside the MinHash search (DECISION_EXACT_CONTENT_FAMILIES).
             **(
                 {NEAR_DUPLICATE_POLICY_KEY: EXACT_CONTENT}
