@@ -85,22 +85,20 @@ fn batches(n: u64, seed: u64) -> Vec<Result<ToyBatch, TrainError>> {
 }
 
 fn config(total: u64, checkpoint: Option<CheckpointPolicy>) -> LappiTrainConfig {
-    LappiTrainConfig {
-        schedule: LrSchedule::real_ft(LR, total).unwrap(),
-        cap: WallClockCap::new(3600.0).unwrap(),
-        grad_accum: 1,
-        optimizer: OptimizerRecipe {
-            lr: LR,
-            beta2: recipe::DEFAULT_BETA2,
-            lower_layers: None,
-        },
-        max_grad_norm: recipe::MAX_GRAD_NORM,
-        epoch: 0,
-        epochs: 1,
-        seed: 7,
-        checkpoint,
-        eta: None,
-    }
+    LappiTrainConfig::new(
+        LrSchedule::real_ft(LR, total).unwrap(),
+        OptimizerRecipe::adamw(LR)
+            .with_beta2(recipe::DEFAULT_BETA2)
+            .with_lower_layers(None),
+        WallClockCap::new(3600.0).unwrap(),
+    )
+    .with_grad_accum(1)
+    .with_max_grad_norm(recipe::MAX_GRAD_NORM)
+    .with_epoch(0)
+    .with_epochs(1)
+    .with_seed(7)
+    .with_checkpoint(checkpoint)
+    .with_eta(None)
 }
 
 fn fresh(digest: Option<&str>) -> (ToyProvider, Obj) {

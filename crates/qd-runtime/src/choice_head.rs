@@ -40,6 +40,9 @@ pub struct SlotScore {
     pub slot: String,
     pub logits: Vec<f32>,
     pub temperature: f64,
+    /// Optional post-final-norm hidden vector used to score this slot, propagated for runtime
+    /// `feature_ood` enforcement.
+    pub final_hidden_row: Option<Vec<f32>>,
 }
 
 impl ChoiceHead {
@@ -191,6 +194,7 @@ pub fn score_posting_with_contract(
             slot: slot.to_owned(),
             logits,
             temperature: entry.temperature,
+            final_hidden_row: Some(vector.to_vec()),
         });
     }
     Ok(out)
@@ -232,46 +236,14 @@ mod tests {
 
     fn table() -> CalibrationTable {
         CalibrationTable::new("job-slots")
-            .with_slot(
-                "role_fit",
-                CalibrationEntry {
-                    temperature: 1.5,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            )
-            .with_slot(
-                "sponsorship",
-                CalibrationEntry {
-                    temperature: 1.1,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            )
-            .with_slot(
-                "work_mode",
-                CalibrationEntry {
-                    temperature: 1.2,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
-            )
-            .with_slot(
-                "seniority",
-                CalibrationEntry {
-                    temperature: 0.7,
-                    conformal_quantile: 0.4,
-                    noul_margin: 0.3,
-                },
-            )
+            .with_slot("role_fit", CalibrationEntry::new(1.5, 0.2, 0.1))
+            .with_slot("sponsorship", CalibrationEntry::new(1.1, 0.2, 0.1))
+            .with_slot("work_mode", CalibrationEntry::new(1.2, 0.2, 0.1))
+            .with_slot("seniority", CalibrationEntry::new(0.7, 0.4, 0.3))
             .with_letters(
                 crate::schema::SlotKind::Choice,
                 6,
-                CalibrationEntry {
-                    temperature: 9.0,
-                    conformal_quantile: 0.2,
-                    noul_margin: 0.1,
-                },
+                CalibrationEntry::new(9.0, 0.2, 0.1),
             )
     }
 
@@ -367,6 +339,7 @@ mod tests {
                 temperature: 1.3,
                 conformal_quantile: 0.25,
                 noul_margin: 0.12,
+                ..Default::default()
             },
         );
         let scores = score_posting(&heads, &[1.0, 1.0], &tbl, Some("p-v2")).unwrap();

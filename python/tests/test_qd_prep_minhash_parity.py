@@ -214,7 +214,7 @@ def test_dedupe_and_split_decide_identically_and_sign_only_the_canaries_in_pytho
     monkeypatch.setattr(minhash_module.MinHasher, "signature", counting)
     monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(prep_bin))
     with pipeline.native_minhash(rows, config=CONFIG):
-        assert dedupe_module.MinHasher is not MinHasher, "installed while the block runs"
+        assert split_module.MinHasher is not MinHasher, "installed while the block runs"
         got_report, got_split = _reports(rows)
     assert dedupe_module.MinHasher is MinHasher and split_module.MinHasher is MinHasher
     n_sets = len(_sets([r.dedupe_text for r in rows]))
@@ -226,9 +226,11 @@ def test_dedupe_and_split_decide_identically_and_sign_only_the_canaries_in_pytho
     assert got_split.near_duplicate_disjoint == want_split.near_duplicate_disjoint
 
 
-def test_ft_splits_dedupes_and_splits_inside_the_native_block(
+def test_ft_splits_dedupes_then_splits_inside_the_native_block(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """``run()``'s order since #90: dedupe (``qd-prep dedupe``) before the block, and the block
+    signs the rows dedupe kept and holds split alone."""
     pytest.importorskip("torch", reason="real_ft_run imports torch at module scope")
     import contextlib
     from types import SimpleNamespace
@@ -238,6 +240,7 @@ def test_ft_splits_dedupes_and_splits_inside_the_native_block(
     import qd_data.mixture as mixture_module
 
     rows = _corpus_rows()
+    kept = rows[:3]
     state = {"inside": False, "rows": -1}
     seen: list[tuple[str, bool]] = []
 
@@ -246,13 +249,13 @@ def test_ft_splits_dedupes_and_splits_inside_the_native_block(
         state["rows"] = len(list(block_rows))
         state["inside"] = True
         try:
-            yield
+            yield pipeline.NativeBlock()
         finally:
             state["inside"] = False
 
     def fake_dedupe(rows, *, config):  # type: ignore[no-untyped-def]
         seen.append(("dedupe", state["inside"]))
-        return "report"
+        return SimpleNamespace(kept=kept)
 
     class Stop(Exception):
         pass
@@ -272,8 +275,42 @@ def test_ft_splits_dedupes_and_splits_inside_the_native_block(
     with pytest.raises(Stop):
         rft.ft_splits(commitpackft=None, max_pairs=1, rev="r", config=CONFIG,
                       repo_history=False)
-    assert state["rows"] == len(rows), "every row of the mixture is signed up front"
-    assert seen == [("dedupe", True), ("split", True)]
+    assert state["rows"] == len(kept), "the rows dedupe kept are signed"
+    assert seen == [("dedupe", False), ("split", True)]
+
+
+def test_ft_splits_over_one_repo_split_runs_the_native_block(
+    prep_bin: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every row in one repo split, so ``split`` searches no pair and reads nothing from the
+    block. ``run()`` tells the block so (``split_only``) since #90; ``ft_split_report`` ran
+    dedupe inside the block instead, which no longer reads it, so the block refused its unread
+    table and the rebuild stopped. The decisions are the reference's."""
+    pytest.importorskip("torch", reason="real_ft_run imports torch at module scope")
+    from types import SimpleNamespace
+
+    import real_ft_run as rft
+    from test_composed_file_near_duplicates import _repo_in, _row
+
+    import qd_data.mixture as mixture_module
+
+    repo = _repo_in("train", "org/one")
+    rows = [
+        _row(f"o{i:02d}", repo=repo, text=" ".join(f"one{i}w{j}" for j in range(40)))
+        for i in range(6)
+    ]
+    want = split(dedupe(list(rows), config=CONFIG), config=CONFIG)
+    assert isinstance(want.near_duplicate_disjoint, pipeline.NotRun), "split must search nothing"
+    monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(prep_bin))
+    monkeypatch.setattr(pipeline, "base_sources", lambda **kw: SimpleNamespace(raw={}))
+    monkeypatch.setattr(
+        mixture_module, "build_mixture",
+        lambda raw, **kw: SimpleNamespace(rows=rows, prompt_consistency=None),
+    )
+    got = rft.ft_split_report(commitpackft=None, max_pairs=1, rev="r", config=CONFIG,
+                              repo_history=False)
+    assert got.assignments == want.assignments
+    assert got.rows_by_split == want.rows_by_split
 
 
 # -- the adapter refuses, loudly, everything that is not a working binary ---------------
@@ -371,7 +408,7 @@ def test_a_set_outside_the_table_and_an_unread_table_are_refused(
         pytest.raises(SystemExit, match="refusing to sign it in Python"),
         pipeline.native_minhash(rows, config=CONFIG),
     ):
-        dedupe_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed).signature(
+        split_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed).signature(
             frozenset({b"never seen"})
         )
     with (
@@ -407,14 +444,18 @@ def test_each_distinct_text_is_shingled_once_and_every_decision_is_unchanged(
         calls += 1
         return shingle(text, k=k, max_doc_bytes=max_doc_bytes)
 
+    monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(prep_bin))
+    # run()'s order since #90: dedupe runs in `qd-prep dedupe` outside the block (it shingles
+    # its own units), and the block holds split alone, over the rows dedupe kept.
+    got_report = dedupe(list(rows), config=CONFIG)
     for module in (minhash_module, dedupe_module, split_module):
         monkeypatch.setattr(module, "shingle", counting)
-    monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(prep_bin))
-    with pipeline.native_minhash(rows, config=CONFIG):
-        assert dedupe_module.shingle is not counting, "installed while the block runs"
-        got_report, got_split = _reports(rows)
+    with pipeline.native_minhash(got_report.kept, config=CONFIG) as block:
+        assert split_module.shingle is not counting, "installed while the block runs"
+        got_split = split(got_report, config=CONFIG)
+        block.split_only(got_split)
     assert dedupe_module.shingle is counting and split_module.shingle is counting, "restored"
-    assert calls == len({r.dedupe_text for r in rows}), "once per distinct text"
+    assert calls == len({r.dedupe_text for r in got_report.kept}), "once per distinct text"
     assert want_report.n_dropped_rows > 0, "the corpus must exercise a duplicate"
     assert got_report == want_report
     assert got_split.assignments == want_split.assignments
@@ -432,7 +473,7 @@ def test_a_text_outside_the_shingle_table_another_k_and_an_unread_table_are_refu
         pytest.raises(SystemExit, match="refusing to shingle it in Python"),
         pipeline.native_minhash(rows, config=CONFIG),
     ):
-        dedupe_module.shingle("a text no row carries", k=CONFIG.shingle_size)
+        split_module.shingle("a text no row carries", k=CONFIG.shingle_size)
     with (
         pytest.raises(SystemExit, match="the shingle table was built at k="),
         pipeline.native_minhash(rows, config=CONFIG),
@@ -442,7 +483,7 @@ def test_a_text_outside_the_shingle_table_another_k_and_an_unread_table_are_refu
         pytest.raises(SystemExit, match="shingle table was installed and never read"),
         pipeline.native_minhash(rows, config=CONFIG),
     ):
-        dedupe_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed).signature(signed)
+        split_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed).signature(signed)
     assert dedupe_module.shingle is shingle and split_module.shingle is shingle
 
 

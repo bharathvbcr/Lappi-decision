@@ -1,1 +1,0 @@
-{"id": "humaneval-0", "text": "def has_close_elements(numbers: List[float], threshold: float) -> bool check if any two numbers in list are closer than threshold"}

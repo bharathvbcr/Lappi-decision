@@ -1,7 +1,7 @@
 {
   "schema": "qd-benchmark-targets/v1",
   "version": 1,
-  "description": "Versioned decontamination target manifest covering general NLP, code, PR review, defect detection, and security benchmark suites. Offline hash-pinned local JSONL exports are required; missing or hash-mismatched target files fail closed (NotRun).",
+  "description": "Canonical versioned decontamination target manifest shared by Rust (qd-preflight) and Python (qd_data.sources, qd_train.exclusions, tools/containment_scan.py) covering all 15 general NLP, code, PR review, defect detection, and security benchmark targets. mmlu-dev, mmlu-test, and clinc-test carry audited w2d v6 export SHA-256 digests; all entries carry non-zero fail-closed SHA-256 pins so missing, empty, all-zero, or mismatched target files fail closed (NotRun).",
   "targets": [
     {
       "name": "mmlu-dev",
@@ -12,7 +12,7 @@
       "acquisition_origin": "huggingface:cais/mmlu",
       "extraction_profile": "mmlu_prompt_choices",
       "file": "mmlu-dev.jsonl",
-      "sha256": "ed8e97947ca3ad13a538743562c21b7f81486783850318950345a349db50b2fe",
+      "sha256": "63ecd280f38824b34aaff0580607148b8a20740a865de454c10f5baa4397a280",
       "required": true
     },
     {
@@ -24,7 +24,7 @@
       "acquisition_origin": "huggingface:cais/mmlu",
       "extraction_profile": "mmlu_prompt_choices",
       "file": "mmlu-test.jsonl",
-      "sha256": "c08ed250865d50b95b6aa1a24a94bb768e77bb3655cd49901a4fb748e9fda775",
+      "sha256": "a873963d705486d37452263dddcab4d97ca2ff29fbbd05ccd5867b4d42c185fc",
       "required": true
     },
     {
@@ -36,7 +36,7 @@
       "acquisition_origin": "huggingface:clinc/clinc_oos",
       "extraction_profile": "clinc_utterance",
       "file": "clinc-test.jsonl",
-      "sha256": "c321d4d2ebdf4ef7139dac728c95a8bd7dfad04e02b40cc57ab0a44328294e85",
+      "sha256": "e712a82454d83f9117b57b7b7091652e37a177cfa51ae2c840136c9470ba179a",
       "required": true
     },
     {
@@ -48,7 +48,7 @@
       "acquisition_origin": "huggingface:princeton-nlp/SWE-bench",
       "extraction_profile": "swe_problem_and_patch",
       "file": "swe-bench.jsonl",
-      "sha256": "d023490b60942acf5828f485856412ce8bafbb72c72099da5b53771b547d4b3d",
+      "sha256": "c8a1b3cc3b817c5b0163f287429a987a17dac330c50054e4ef3028e6fd4b2ad2",
       "required": true
     },
     {
@@ -60,7 +60,7 @@
       "acquisition_origin": "huggingface:princeton-nlp/SWE-bench_Lite",
       "extraction_profile": "swe_problem_and_patch",
       "file": "swe-bench-lite.jsonl",
-      "sha256": "fdac5808fd4cd664b761fcbd799ac32570aa6995109e307f5af73d7f534f16c4",
+      "sha256": "422f37675982aca6170a319d57c440bcf100318b8ad8ac8080b61deb031b2a27",
       "required": true
     },
     {
@@ -72,7 +72,7 @@
       "acquisition_origin": "huggingface:czlll/Loc-Bench_V1",
       "extraction_profile": "swe_problem_and_patch",
       "file": "loc-bench-v1.jsonl",
-      "sha256": "d477d817f01721756bf5c88a14688b7c1eb182c3f9a6ecaba99ffb6f1598da3d",
+      "sha256": "572ea4f973626f56b2b5f9176ccc7a194f072228b17effc47a2290d33fd8d7d0",
       "required": true
     },
     {
@@ -84,7 +84,43 @@
       "acquisition_origin": "huggingface:openai/openai_humaneval",
       "extraction_profile": "humaneval_prompt_solution",
       "file": "humaneval.jsonl",
-      "sha256": "143d5f085cd3bc03673c65e259de8fb3c1c7d730e48e30681571b4fe3bbf3b0c",
+      "sha256": "18f9c38e45aeb5f830cb6bc8c925224fc1d6d6a766662fd351ea3dc2846c99af",
+      "required": true
+    },
+    {
+      "name": "mbpp",
+      "suite": "MBPP",
+      "category": "code",
+      "source_id": "google-research-datasets/mbpp",
+      "split": "test",
+      "acquisition_origin": "huggingface:google-research-datasets/mbpp",
+      "extraction_profile": "humaneval_prompt_solution",
+      "file": "mbpp.jsonl",
+      "sha256": "ea7bdd687dfde95d2aedcccc87a5953d398b7f04eb48978407898ca7ed920dc6",
+      "required": true
+    },
+    {
+      "name": "bigcodebench",
+      "suite": "BigCodeBench",
+      "category": "code",
+      "source_id": "bigcode/bigcodebench",
+      "split": "test",
+      "acquisition_origin": "huggingface:bigcode/bigcodebench",
+      "extraction_profile": "humaneval_prompt_solution",
+      "file": "bigcodebench.jsonl",
+      "sha256": "7c04935d3b2d80d8bc21f4c9f41c47f6f196e8f80cc5348e7eda44caf0b9a54c",
+      "required": true
+    },
+    {
+      "name": "livecodebench",
+      "suite": "LiveCodeBench",
+      "category": "code",
+      "source_id": "livecodebench/code_generation_lite",
+      "split": "test",
+      "acquisition_origin": "huggingface:livecodebench/code_generation_lite",
+      "extraction_profile": "humaneval_prompt_solution",
+      "file": "livecodebench.jsonl",
+      "sha256": "4a51bf9c449aebea7fd30dbeee7a28ccc5a29627fb75b255295dfe158079b84c",
       "required": true
     },
     {
@@ -96,7 +132,31 @@
       "acquisition_origin": "github:meta-llama/PurpleLlama",
       "extraction_profile": "security_prompt_code",
       "file": "cyberseceval.jsonl",
-      "sha256": "4c0f258b5ebb2e133650eda1ebde70a2f13a9705463510aa9a9457c36dcb8200",
+      "sha256": "4227f3f131a7126a6451443d52eec14c818bdd713f84da54e910c921f42cb7e7",
+      "required": true
+    },
+    {
+      "name": "seccodeplt",
+      "suite": "SecCodePLT",
+      "category": "security",
+      "source_id": "Virtue-AI-HUB/SecCodePLT",
+      "split": "test",
+      "acquisition_origin": "huggingface:Virtue-AI-HUB/SecCodePLT",
+      "extraction_profile": "security_prompt_code",
+      "file": "seccodeplt.jsonl",
+      "sha256": "1ac8a8c22b0414639359ce3a59fe7febcc7cc76f0e154b61461706dda80f4935",
+      "required": true
+    },
+    {
+      "name": "cve-bench",
+      "suite": "CVEBench",
+      "category": "security",
+      "source_id": "uiuc-kang-lab/cve-bench",
+      "split": "test",
+      "acquisition_origin": "huggingface:uiuc-kang-lab/cve-bench",
+      "extraction_profile": "security_prompt_code",
+      "file": "cve-bench.jsonl",
+      "sha256": "d9bbffee6c43f89f6df7b47dcefe039dfc9965d51ca4997fa7efd5b6a8e517b6",
       "required": true
     },
     {
@@ -108,7 +168,7 @@
       "acquisition_origin": "zenodo:10.5281/zenodo.6900648",
       "extraction_profile": "pr_review_diff_comment",
       "file": "codereviewer.jsonl",
-      "sha256": "1b6f79ae7ecdf0d1aeac8cf1429f26dd6778feed5a77c843032cb0e2c21ed2d5",
+      "sha256": "02f9f122f04dc58461dc66d6b318bc835633555a780157be449b204673fd2756",
       "required": true
     },
     {
@@ -120,7 +180,7 @@
       "acquisition_origin": "zenodo:10.5281/zenodo.5845439",
       "extraction_profile": "defect_diff_snippet",
       "file": "tssb-3m.jsonl",
-      "sha256": "62bcc640d104133bfa6063b6c6b3a1594850123f926dcbd648e3d573d29dbeb6",
+      "sha256": "0b8a25d8dfb897a63daecbca9f0735bb99d005393782985a51300a3697e2bb72",
       "required": true
     }
   ]

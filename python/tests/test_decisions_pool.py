@@ -78,12 +78,18 @@ def test_every_decision_family_is_a_choice_family_of_a_registered_pinned_source(
         assert family.slot_kind is SlotKind.CHOICE
         assert family.description == description and description.strip()
         source = source_by_id(source_id)
-        assert dict(source.pinned_splits) == {"train": "train", "val": "val"}
+        if source_id == "lappi/own-commits":
+            assert source.pinned_splits == ()
+        else:
+            assert dict(source.pinned_splits) == {"train": "train", "val": "val"}
         assert source.licence_policy.licence_id in {
             "cc-by-4.0", "apache-2.0", "mit", "cc-by-sa-3.0", "cc-by-sa-4.0",
             "oanc", "odc-by-1.0", "synthetic-by-rule", "owner-granted",
         }
-        assert source.licence_policy.tier is LicenceTier.ALLOW
+        if source.licence_policy.licence_id == "synthetic-by-rule":
+            assert source.licence_policy.tier is LicenceTier.NEEDS_HUMAN_CALL
+        else:
+            assert source.licence_policy.tier is LicenceTier.ALLOW
 
 
 def _arc_row(i: int) -> TypedDecisionRow:
@@ -225,7 +231,7 @@ def test_own_commits_emits_canonical_unprefixed_repo_key() -> None:
         assert row.repo_key == "bharathvbcr/DevCouncil"
         assert f"-{split_name}" not in row.repo_key
         assert "@" not in row.repo_key
-        assert row.metadata[PINNED_SPLIT_KEY] == split_name
+        assert PINNED_SPLIT_KEY not in row.metadata
         assert row.identity_key.startswith("bharathvbcr/DevCouncil::")
     # Even a legacy slug@sha group_key is normalized to the canonical repository slug.
     legacy = _row(
@@ -438,6 +444,26 @@ def test_v6_licences_are_admitted_rows_by_row_through_the_mixture() -> None:
                    stratum=f"{fam}/choice", licence=lic, slot_name=slot)
         row = rewrite_typed_decision(raw, family_id=fam, index=0, config=config)
         assert row.licence_id == lic
+
+
+def test_unpinned_own_commits_row_uses_bare_repo_slug_and_omits_pinned_split() -> None:
+    config = pool_data_config()
+    raw = _row(
+        example_id="commit-type:alice/repo:111111111111",
+        source_id="lappi/own-commits",
+        family_id="gitpulse.commit_type",
+        stratum="gitpulse.commit_type/feat",
+        group_key="alice/repo",
+        licence="owner-granted",
+        slot_name="commit_type",
+        options=("feat", "fix"),
+        gold_option="feat",
+        context="diff --git a/x.py b/x.py\n+x = 1\n",
+    )
+    row = rewrite_typed_decision(raw, family_id="gitpulse.commit_type", index=0, config=config)
+    assert row.repo_key == "alice/repo"
+    assert row.identity_key.startswith("alice/repo::")
+    assert PINNED_SPLIT_KEY not in row.metadata
 
 
 @pytest.mark.parametrize(

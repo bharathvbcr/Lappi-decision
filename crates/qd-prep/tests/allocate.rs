@@ -679,3 +679,50 @@ fn a_duplicate_key_in_the_config_is_refused() {
         assert!(err.contains("duplicate key"), "{tag}: {err}");
     }
 }
+
+#[test]
+fn bare_context_commit_type_pool_allocates_alongside_pinned_pool() {
+    let d = scratch("bare-context-commit-type");
+    let ct_rows: Vec<Value> = (0..3)
+        .map(|i| {
+            json!({
+                "id": format!("commit-type:alice/repo:00000000000{i}"),
+                "source_id": "lappi/own-commits",
+                "family_id": "gitpulse.commit_type",
+                "stratum": "gitpulse.commit_type/feat",
+                "split": "train",
+                "group_key": "alice/repo",
+                "licence": "owner-granted",
+                "context": format!("diff --git a/f{i}.rs b/f{i}.rs\n+let x = {i};\n"),
+                "slot_name": "commit_type",
+                "options": ["feat", "fix", "refactor", "docs", "test", "chore", "perf", "build", "ci", "style", "revert"],
+                "gold_option": "feat",
+                "gold_noul": false,
+                "label_basis": "by_construction",
+            })
+        })
+        .collect();
+    let (p_ct, sha_ct) = pool(&d, "ct", &ct_rows);
+    let (p_other, sha_other) = pool(&d, "other", &many("o", "fam.one", "fam.one/x", "train", 3));
+    let cfg = config(
+        &d,
+        &[("ct", &sha_ct, "capped"), ("other", &sha_other, "capped")],
+        json!({"gitpulse.commit_type": 2, "fam.one": 2}),
+        json!({}),
+    );
+    let out = d.join("out");
+    ok(&run(&cfg, &[("ct", &p_ct), ("other", &p_other)], &out, 1));
+    let rows = rows_of(&out);
+    let ct_out: Vec<&Value> = rows
+        .iter()
+        .filter(|r| r["family_id"] == "gitpulse.commit_type")
+        .collect();
+    assert_eq!(ct_out.len(), 2);
+    assert!(ct_out.iter().all(|r| r["group_key"] == "alice/repo"));
+    assert!(ct_out.iter().all(|r| r["split"] == "train"));
+    assert!(
+        ct_out
+            .iter()
+            .all(|r| r["context"].as_str().unwrap().starts_with("diff --git "))
+    );
+}

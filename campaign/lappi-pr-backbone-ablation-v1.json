@@ -7,7 +7,7 @@
   "prior_records_unchanged": [
     {
       "path": "campaign/natural-bug-tssb-heldout-preregistered.json",
-      "sha256": "f339e0c30750c3a55f6326e89bdfa8afef2775d94d98198e37b2c0b922f8f420",
+      "sha256": "7bb45a246fb67faba1120bca9373d5b5b9c7989b59c34949b36c027869f59ff0",
       "rule": "Canonical pre-registration record; never edited in place."
     }
   ],

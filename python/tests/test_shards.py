@@ -224,6 +224,7 @@ def _write(
         **{  # type: ignore[arg-type]
             "tokenize": byte_tokenize,
             "token_offsets": byte_offsets,
+            "model_architecture": "hybrid_gdn",
             **kwargs,
         },
     )
@@ -1106,6 +1107,7 @@ def test_a_sequence_shorter_than_prompt_plus_answer_is_refused(
             tokenize=lambda _text: list(returned),
             config=snapshot.config,
             repo_root=snapshot.root,
+            model_architecture="hybrid_gdn",
         )
     assert "at least two" in str(excinfo.value)
     assert "row " in str(excinfo.value)
@@ -1122,6 +1124,7 @@ def test_a_tokenizer_returning_floats_is_refused(snapshot: Snapshot, tmp_path: P
             tokenize=lambda text: [float(b) for b in text.encode()],  # type: ignore[misc]
             config=snapshot.config,
             repo_root=snapshot.root,
+            model_architecture="hybrid_gdn",
         )
     assert "must be" in str(excinfo.value) and "integer" in str(excinfo.value)
 
@@ -1819,6 +1822,7 @@ def test_a_span_row_without_token_offsets_is_refused_not_guessed(
             config=snapshot.config,
             repo_root=snapshot.root,
             allow_unencodable=False,
+            model_architecture="hybrid_gdn",
         )
     text = str(excinfo.value)
     assert "token_offsets" in text or "abstain" in text
@@ -2091,10 +2095,21 @@ def test_the_trainer_accepts_these_batches_and_routes_spans_to_the_pointer_head(
         supervision = trainer.ft_supervision(batch)
         assert batch.slot_kind is not None
         is_span = batch.slot_kind == SLOT_SPAN
+        is_score = batch.slot_kind == SLOT_SCORE
+        is_choice = ~(is_span | is_score)
         # No span row contributes a supervised letter position.
         assert not supervision.mask[is_span].any(), "a span row was supervised as a letter"
-        # Every non-span row contributes exactly one.
-        assert np.all(supervision.mask[~is_span].sum(axis=1) == 1)
+        # No score row contributes a supervised letter position; score rows route to CORAL.
+        assert not supervision.mask[is_score].any(), "a score row was supervised as a letter"
+        # Every choice row contributes exactly one.
+        assert np.all(supervision.mask[is_choice].sum(axis=1) == 1)
+        if is_score.any():
+            assert supervision.score is not None
+            assert supervision.score.rows.size == int(is_score.sum())
+            assert np.array_equal(
+                supervision.score.query_index,
+                batch.target_index[is_score].astype(np.int64),  # type: ignore[index]
+            )
         if is_span.any():
             span_rows_seen += int(is_span.sum())
             assert supervision.span is not None
@@ -2763,9 +2778,10 @@ def test_shard_reader_refuses_not_run_manifest_unless_explicitly_allowed(
 
     # Re-pin header's data_snapshot_hash to the NotRun manifest so only the NotRun gate is tested.
     header_raw = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
-    header_raw["data_snapshot_hash"] = not_run_manifest.snapshot_hash()
-    header_raw.pop("shard_hash", None)
-    rebuilt_header = ShardHeader.from_json(header_raw)
+    rebuilt_header = dataclasses.replace(
+        ShardHeader.from_json(header_raw),
+        data_snapshot_hash=not_run_manifest.snapshot_hash(),
+    )
     (out / HEADER_NAME).write_text(json.dumps(rebuilt_header.to_json()), encoding="utf-8")
 
     with pytest.raises(HeldOutViolation, match="not_run"):
@@ -2780,4 +2796,23 @@ def test_shard_reader_refuses_not_run_manifest_unless_explicitly_allowed(
     )
     status = admitted.checks["manifest_snapshot_status"]
     assert isinstance(status, NotRun) and "bounded dedupe test" in status.reason
+
+
+def test_write_shards_requires_explicit_model_architecture(
+    snapshot: Snapshot, tmp_path: Path
+) -> None:
+    """Newly written v7 shards require explicit 'hybrid_gdn' or 'dense' model_architecture."""
+    for bad_arch in ("", "qwen3_moe"):
+        out = tmp_path / f"bad-{bad_arch or 'empty'}"
+        with pytest.raises(ShardContractViolation, match="model_architecture"):
+            _write(snapshot, "train", out, model_architecture=bad_arch)
+        assert not out.exists()
+
+    dense_out = tmp_path / "dense"
+    dense_hdr = _write(snapshot, "train", dense_out, model_architecture="dense")
+    assert dense_hdr.model_architecture == "dense"
+    assert dense_hdr.packed is False
+    raw = json.loads((dense_out / HEADER_NAME).read_text(encoding="utf-8"))
+    assert raw["model_architecture"] == "dense"
+    assert ShardHeader.from_json(raw) == dense_hdr
 

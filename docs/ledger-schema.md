@@ -104,7 +104,13 @@ an aggregate hides exactly the failure it is meant to catch:
 
 - `accuracy.k{2,3,4,8,16}` — one tri-state each
 - `accuracy.lang.{rust,go,swift,python,typescript}`
-- `brier.k{...}`, `ece.k{...}`, `ece.lang.{...}`
+- `brier.{kind}.k{...}` (multiclass Brier score, report-only), `ece.{kind}.k{...}` (canonical gated equal-width 15-bin ECE = `ece_ew15`), `ece.lang.{...}`
+- Explicit dual ECE and calibration diagnostics per slot shape `{kind}.k{...}` (report-only):
+  - `ece_ew15.{kind}.k{...}` — equal-width 15-bin ECE (canonical gated ECE metric across Python, `qd-runtime`, and `qd-heads`)
+  - `ece_em15.{kind}.k{...}` — equal-mass (quantile) 15-bin ECE, reported alongside `ece_ew15`
+  - `mce.{kind}.k{...}` — Maximum Calibration Error (15 equal-width bins)
+  - `classwise_ece.{kind}.k{...}` — Classwise ECE (15 equal-width bins)
+  - Pooled and per-language report-only readouts: `ece_ew15.report.{pooled,lang.*}`, `ece_em15.report.{pooled,lang.*}`, and `mce.report.{pooled,lang.*}`
 - `span_iou`, `span_exact`
 - `ordinal_mae`, `ordinal_spearman`
 - Per family, on a `tools/real_ft_run.py` FT `eval` row, **report-only** (never aggregated into
@@ -119,7 +125,10 @@ an aggregate hides exactly the failure it is meant to catch:
   - A row counts as answered when the runtime rule does not abstain on it and its decoded
     answer's uncalibrated probability is at least `tau`.
   - These are the confident-wrong readings v5 pre-registers (AUDIT/hallucination-2026-10-03/).
-  - `qd-gate-report` recomputes them.
+  - Alongside the four-point grid, `tools/real_ft_run.py` emits and `qd-gate-report` independently
+    recomputes selective-risk curve summaries per family (`selective_risk.family.{family_id}.*`)
+    and pooled (`selective_risk.pooled.*`): `aurc`, `e_aurc`, and `coverage_at_risk_{0.01,0.02,0.05,0.10}`.
+  - `qd-gate-report` recomputes every number.
 - `degenerate_head.choice.{shape}.top_class_share`: the share of the most predicted class.
   The verdict reads it under a share-only `degenerate_head_floor`.
 - `split_cache` (and `linear_option_control.split_cache` on option controls): records whether the

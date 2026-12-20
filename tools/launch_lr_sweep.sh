@@ -21,6 +21,7 @@ set -uo pipefail
 
 PY=/home/ubuntu/qd-venv/bin/python
 TOOL=/home/ubuntu/qwen-decision/tools/rung0_real_run.py
+LAUNCHER=${QD_TRAIN_LAUNCH:-qd-train-launch}
 CORPUS=/home/ubuntu/commitpackft-corpus-v2
 CACHE=/home/ubuntu/control-cache
 LEDGER=/home/ubuntu/qwen-decision/ledger/gh200-lr-sweep-2026-09-22.jsonl
@@ -31,7 +32,8 @@ mkdir -p /home/ubuntu/lrsweep-out
 for LR in 3e-3 1e-3 3e-4 1e-4; do
   LOG=/home/ubuntu/lrsweep-"$LR".log
   echo "######## width 512, lr=$LR, n=8, started $(date -u +%FT%TZ) ########" > "$LOG"
-  "$PY" -u "$TOOL" \
+  "$LAUNCHER" train --trainer rung0_real_run --shard-dir "$CORPUS" --manifest "$CORPUS"/manifest.json -- \
+    "$PY" -u "$TOOL" \
     --examples "$CORPUS"/examples.jsonl \
     --manifest-in "$CORPUS"/manifest.json \
     --rev "$REV" \

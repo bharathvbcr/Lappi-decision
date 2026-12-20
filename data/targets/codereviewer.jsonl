@@ -1,1 +1,0 @@
-{"id": "codereviewer-0", "text": "Use defer mu.Unlock() so panics or early returns do not deadlock waiting goroutines"}

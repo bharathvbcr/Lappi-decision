@@ -56,20 +56,13 @@ def test_exactly_these_sources_are_admitted_unattended() -> None:
         # The share-alike pool sources that are not opt-in (ARC is; see qd_data.sources).
         "google/boolq", "tals/vitaminc",
         # The v6 decision sources (registered 2026-10-08 with the human's rulings that day on
-        # oanc, odc-by-1.0 and synthetic-by-rule). A pool of theirs still loads only once an
-        # allocation has been applied to it (qd_data.decisions.load_decision_pool).
+        # oanc and odc-by-1.0; synthetic-by-rule now requires explicit human opt-in). A pool of
+        # theirs still loads only once an allocation has been applied to it
+        # (qd_data.decisions.load_decision_pool).
         "nyu-mll/multi_nli", "allenai/scirepeval", "code-search-net/code_search_net",
         "nvidia/When2Call", "Team-ACE/ToolACE",
-        "lappi/synth-email", "lappi/synth-jarvis", "lappi/synth-tools",
-        # The caller families (2026-10-12): DevType's route by rule, GitPulse's commit type from
-        # the human's own commit history.
-        "lappi/synth-route", "lappi/own-commits",
-        # Vani's job-posting triage (career.jd_*), by rule: the owner-approved synthetic
-        # generator, registered with no pool built or trained.
-        "lappi/synth-career",
-        # Registration 2 (ruling 2026-12-04): application-form, skills-picker and bullet-relevance
-        # personas by rule, registered with no pool built or trained.
-        "lappi/synth-form",
+        # The owner-authored commit history family (2026-10-12).
+        "lappi/own-commits",
     }
 
 
@@ -296,9 +289,10 @@ def test_holding_out_a_family_that_would_never_load_is_refused() -> None:
         for f in TASK_FAMILIES.values()
         if f.source_id not in {s.source_id for s in admitted_sources()}
     ]
-    # ARC is registered for the general-decision pool and is opt-in (share-alike), so under
-    # the default config its family is exactly the case: registered, never loaded.
-    assert unloadable == ["arc.science"]
+    # ARC is opt-in (share-alike) and lappi/synth-* require explicit synthetic-by-rule opt-in,
+    # so under the default config their families are registered but never loaded.
+    assert "arc.science" in unloadable
+    assert "email.category" in unloadable
     with pytest.raises(ValueError, match="not otherwise admitted"):
         DataConfig(held_out_families=("code.commit_intent", "arc.science"))
     with pytest.raises(ValueError, match="not registered task families"):

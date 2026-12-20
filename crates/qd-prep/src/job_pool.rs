@@ -71,7 +71,7 @@ pub const POOLS: [(&str, &str); 3] = [
 ];
 /// Every row's loss weight (ruling 1a; the amendment's single-reader pools).
 pub const LOSS_WEIGHT: f64 = 1.0;
-const PAIRS_FORMAT: &str = "qd-job-pairs.v2";
+const PAIRS_FORMATS: [&str; 2] = ["qd-job-pairs.v2", "qd-job-pairs.v3"];
 /// v2 (amendment_2026_11_13_j3_key_screen): refusals by `field:kind`, residual refusal records
 /// carry `field` and `residual_kinds`, and the title/location breakdown.
 const POOL_FORMAT: &str = "qd-job-pool.v2";
@@ -302,7 +302,7 @@ impl PoolOut {
     }
 
     fn admit(&mut self, slot: &str, family: &str, mut row: Value, line: &Line, pair: &str) {
-        let changed = ["emails", "phones", "names"]
+        let changed = ["emails", "phones", "names", "urls"]
             .iter()
             .any(|k| row["redaction"][k].as_u64().unwrap_or(0) > 0);
         row["family_id"] = json!(family);
@@ -475,16 +475,16 @@ fn pool_line(
     Ok(render)
 }
 
-/// A pinned report: its bytes must hash to `want`, and its format must be `format`.
-fn pinned_report(path: &Path, want: &str, format: &str, what: &str) -> Result<Value, String> {
+/// A pinned report: its bytes must hash to `want`, and its format must be in `formats`.
+fn pinned_report(path: &Path, want: &str, formats: &[&str], what: &str) -> Result<Value, String> {
     let bytes = files::read_bounded(path, MAX_REPORT_BYTES, what)?;
     let got = sha256_hex(&bytes);
     if got != want {
         return Err(format!("{what} hashes to {got}, not the pinned {want}"));
     }
     let report: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{what}: {e}"))?;
-    if report["format"].as_str() != Some(format) {
-        return Err(format!("{what} is not {format}"));
+    if !formats.contains(&report["format"].as_str().unwrap_or("")) {
+        return Err(format!("{what} is not {}", formats.join(" or ")));
     }
     Ok(report)
 }
@@ -499,7 +499,7 @@ pub(crate) fn pinned_door(
     let report = pinned_report(
         &split_dir.join("report.json"),
         split_report_sha256,
-        SPLIT_FORMAT,
+        &[SPLIT_FORMAT],
         "the split report",
     )?;
     let want = report["inputs"]["signatures_sha256"]
@@ -532,7 +532,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     let report = pinned_report(
         &io.pairs_dir.join("report.json"),
         io.pairs_report_sha256,
-        PAIRS_FORMAT,
+        &PAIRS_FORMATS,
         "the pairs report",
     )?;
     let contract = resolve_contract(io.slot_contract, &report)?;

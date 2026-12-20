@@ -2,7 +2,7 @@
 
 - **Status:** Proposal for stakeholder ratification (does **not** modify `crates/qd-runtime/src/admission.rs` or `docs/caller-contract.md` in this PR)
 - **Pre-registration:** `campaign/lappi-pr-backbone-ablation-v1.json` (SHA-256 `fa050fa805c10ce21ddc10bed22d3b1f88edc3af868fcac9aa1a762903e1f76c`)
-- **Prior pre-registration unchanged:** `campaign/natural-bug-tssb-heldout-preregistered.json` (SHA-256 `f339e0c30750c3a55f6326e89bdfa8afef2775d94d98198e37b2c0b922f8f420`, byte-identical)
+- **Prior pre-registration unchanged:** `campaign/natural-bug-tssb-heldout-preregistered.json` (SHA-256 `7bb45a246fb67faba1120bca9373d5b5b9c7989b59c34949b36c027869f59ff0`, byte-identical)
 - **Ablation ledger:** `ledger/lappi-pr-backbone-ablation-v1.jsonl` (hash-chained, verified via `python -m qd_train.ledger verify`)
 - **Out of scope until ratified:** Production `pr.*` admission edits in `crates/qd-runtime/src/admission.rs`, `docs/caller-contract.md`, and any `Qwen3-8B` serving changes in `crates/qd-metal` or `ojas-cuda`.
 

@@ -256,8 +256,12 @@ def test_a_consistency_pass_that_could_not_run_stops_the_run_at_stage_one(
     # The exclusion bundle (PR #35) is a precondition tested in test_pipeline_decontam_sidecar.py;
     # this test reads a later refusal, so the bundle check is stood in.
     monkeypatch.setattr(pipeline, "require_exclusion_bundle", lambda **_kw: None)
+    # #51's identity-keys refusal comes before this one; a verified empty list passes it.
+    from test_v6_data_rules import _empty_exclusion_list
+
     with pytest.raises(SystemExit, match="could not run its consistency pass"):
-        pipeline.run(out=tmp_path, max_pairs=2, blank_line_runs=False, rev="HEAD")
+        pipeline.run(out=tmp_path, max_pairs=2, blank_line_runs=False, rev="HEAD",
+                     exclude_identity_keys=_empty_exclusion_list(monkeypatch, tmp_path))
 
 
 def test_the_pipeline_bound_covers_the_corpus_that_was_not_run() -> None:

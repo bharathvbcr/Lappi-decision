@@ -795,6 +795,9 @@ pub struct Inputs {
     pub pool: String,
     /// CodeSearchNet's licence cache (`csn_licences.py`), pinned in the config.
     pub licence_cache: Option<PathBuf>,
+    /// Optional explicit quarantine JSONL path for `--pool injections` (strictly outside
+    /// `out_dir` and outside any training/evaluation split directory).
+    pub quarantine_out: Option<PathBuf>,
 }
 
 /// The pools and outputs `qd-prep convert --pool` names.
@@ -803,10 +806,10 @@ pub const POOLS: [&str; 8] = [
     "mnli",
     "scirepeval",
     "csn",
-    "swe-rebench",
-    "swe-rebench-filter",
-    "injections",
     "codereviewer",
+    "swe-rebench-filter",
+    "swe-rebench",
+    "injections",
 ];
 
 /// `qd-prep convert`: the config, the view record and one pool name in; `out_dir` out.
@@ -838,12 +841,20 @@ pub fn run(inputs: &Inputs, out_dir: &Path, threads: usize) -> Result<String, St
                 .ok_or("--licence-cache is required for csn")?;
             crate::convert_code::build_csn(&cfg, &views, cache, digests, threads)?
         }
-        "swe-rebench" => crate::convert_code::build_swe_rebench(&cfg, &views, digests, threads)?,
+        "codereviewer" => crate::convert_codereviewer::build(&cfg, &views, digests, threads)?,
         "swe-rebench-filter" => {
             return crate::convert_code::swe_rebench_filter(&cfg, &views, digests, out_dir);
         }
-        "injections" => return crate::convert_inject::run(&cfg, &views, digests, out_dir),
-        "codereviewer" => crate::convert_codereviewer::build(&cfg, &views, digests, threads)?,
+        "swe-rebench" => crate::convert_code::build_swe_rebench(&cfg, &views, digests, threads)?,
+        "injections" => {
+            return crate::convert_inject::run_with_quarantine(
+                &cfg,
+                &views,
+                digests,
+                out_dir,
+                inputs.quarantine_out.as_deref(),
+            );
+        }
         other => return Err(format!("--pool {other:?} is not one of {POOLS:?}")),
     };
     write_pool(out_dir, built, &views)
@@ -1202,11 +1213,12 @@ pub(crate) mod tests {
             "../../../data/convert/convert-v6-2026-10-06.json"
         ))
         .unwrap();
-        // swe-rebench (PR #17) postdates this dated config. Its conversion waits on the fetch
-        // sign-off in docs/lappi-v2-plan-2026-10-20.md, and its caps belong in a new dated
-        // config, so here it is refused by name rather than run with invented caps.
+        // swe-rebench (PR #17) and codereviewer (PR #84) postdate this dated config. Their
+        // conversion waits on the fetch sign-off in docs/lappi-v2-plan-2026-10-20.md, and their
+        // caps belong in a new dated config, so here they are refused by name rather than run
+        // with invented caps.
         for p in POOLS {
-            if matches!(p, "swe-rebench" | "codereviewer") {
+            if p == "swe-rebench" || p == "codereviewer" {
                 assert_eq!(c.pool(p).unwrap_err(), format!("config: no pools.{p}"));
             } else {
                 assert!(c.pool(p).is_ok(), "{p}");
@@ -1378,6 +1390,40 @@ pub(crate) mod tests {
             .offer("t/src", "t.fam", Ok(row("r", "g", 0, Some("mit"))))
             .unwrap_err();
         assert!(err.contains("refused, never truncated"));
+    }
+
+    #[test]
+    fn acc_offer_refuses_and_counts_secrets_entropy_and_pii_across_fields() {
+        let cfg = cfg();
+        let mut acc = Acc::new(&cfg);
+
+        let mut secret_ctx = row("r-secret", "g1", 0, Some("mit"));
+        secret_ctx.context = concat!("token = \"sk_", "live_0123456789abcdef0123\"").into();
+        acc.offer("t/src", "t.fam", Ok(secret_ctx)).unwrap();
+
+        let mut entropy_q = row("r-entropy", "g2", 0, Some("mit"));
+        entropy_q.question = concat!("Check k9M3pQ7vR2xL8nW4", "bY6cZ1fT5jH0dA3e?").into();
+        acc.offer("t/src", "t.fam", Ok(entropy_q)).unwrap();
+
+        let mut email_opt = row("r-email", "g3", 0, Some("mit"));
+        email_opt.options = vec!["alice@example.com".into(), "other".into()];
+        acc.offer("t/src", "t.fam", Ok(email_opt)).unwrap();
+
+        let mut phone_ctx = row("r-phone", "g4", 0, Some("mit"));
+        phone_ctx.context = "Support line: (415) 555-1234".into();
+        acc.offer("t/src", "t.fam", Ok(phone_ctx)).unwrap();
+
+        let clean = row("r-clean", "g5", 0, Some("mit"));
+        acc.offer("t/src", "t.fam", Ok(clean)).unwrap();
+
+        assert_eq!(acc.rows.len(), 1);
+        assert_eq!(acc.rows[0].id, "r-clean");
+        let t = &acc.tallies["t/src"];
+        assert_eq!(t.offered, 5);
+        assert_eq!(t.kept, 1);
+        assert_eq!(t.refused["secret_like"], 2);
+        assert_eq!(t.refused["pii_email"], 1);
+        assert_eq!(t.refused["pii_phone"], 1);
     }
 
     #[test]

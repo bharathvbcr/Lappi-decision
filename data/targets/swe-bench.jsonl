@@ -1,1 +1,0 @@
-{"id": "swe-bench-0", "text": "django queryset annotation fails when combining distinct count with window expression over related model fields in postgres backend"}

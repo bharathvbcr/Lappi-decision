@@ -138,7 +138,7 @@ CLIPPY_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: clippy
 # One `cargo fmt --check -p` per workspace member, never `--all`: --all follows path
 # dependencies into the ojas and tessl checkouts, which this repo does not format (rule 6).
 # test_fmt_gate.py asserts this list equals Cargo.toml's members, so it cannot drift.
-FMT_MEMBERS = qd-export qd-heads qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-span-extract qd-train qd-train-metal
+FMT_MEMBERS = qd-ast-norm qd-export qd-heads qd-lang qd-metal qd-mutate qd-preflight qd-prep qd-runtime qd-span-extract qd-train qd-train-metal
 FMT_CMD = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is not on PATH, so no Rust was examined.\n'; exit $(NOT_RUN); fi; if ! cargo fmt --version > /dev/null 2>&1; then printf 'NotRun: fmt - cargo is present but the rustfmt component is not installed.\n  Install it:  rustup component add rustfmt\n'; exit $(NOT_RUN); fi; rc=0; $(foreach m,$(FMT_MEMBERS),cargo fmt --manifest-path "$(REPO)/Cargo.toml" --check -p $(m) || rc=1;) exit $$rc
 
 # The sibling pin: does the ojas checkout sit at the commit `upstream.lock.json` names? The
@@ -306,6 +306,8 @@ RELEASE_REPLAY_CMD = FT_LEDGER="$(FT_LEDGER)" TRAIN_MANIFEST="$(TRAIN_MANIFEST)"
 qdrun = if ! command -v cargo > /dev/null 2>&1; then printf 'NotRun: $(1) - cargo is not on PATH.\n'; exit $(NOT_RUN); fi; cargo run --quiet --manifest-path "$(REPO)/Cargo.toml" -p qd-preflight --bin $(1) --
 need  = if [ -z "$(strip $(2))" ]; then printf 'NotRun: $(1) - $(3) is not set; this check has no default and did not run.\n'; exit $(NOT_RUN); fi;
 
+TRAIN_LAUNCH_CMD   = $(call need,qd-train-launch,$(TRAINER),TRAINER) $(call need,qd-train-launch,$(TRAIN_DATA_MANIFEST),TRAIN_DATA_MANIFEST) $(call need,qd-train-launch,$(BENCHMARK_TARGETS),BENCHMARK_TARGETS) $(call need,qd-train-launch,$(PREREG),PREREG) $(call need,qd-train-launch,$(SHARD_DIR),SHARD_DIR) $(call qdrun,qd-train-launch) train --repo "$(REPO)" --trainer "$(TRAINER)" --manifest "$(strip $(TRAIN_DATA_MANIFEST))" --shard-dir "$(SHARD_DIR)" $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)") --prereg "$(PREREG)" $(if $(strip $(ATTESTATION_OUT)),--attestation-out "$(strip $(ATTESTATION_OUT))") -- $(TRAINER_CMD)
+
 BASE_FRESH_CMD     = $(call qdrun,qd-base-fresh) --repo "$(REPO)" --into "$(BASE_INTO)"
 PREFLIGHT_HW_CMD   = $(call need,qd-preflight,$(PREFLIGHT_ARTIFACTS),PREFLIGHT_ARTIFACTS) $(call need,qd-preflight,$(PREFLIGHT_MIN_MEMORY_GIB),PREFLIGHT_MIN_MEMORY_GIB) $(call qdrun,qd-preflight) --require-all --artifacts "$(PREFLIGHT_ARTIFACTS)" --root "$(PREFLIGHT_ROOT)" --min-devices "$(PREFLIGHT_MIN_DEVICES)" --min-memory-gib "$(PREFLIGHT_MIN_MEMORY_GIB)"; rc=$$?; if [ $$rc -eq 2 ]; then exit $(NOT_RUN); fi; exit $$rc
 TRAIN_DATA_CMD     = $(call need,qd-train-data,$(TRAIN_SHARDS),TRAIN_SHARDS) $(call need,qd-train-data,$(TARGET_MANIFEST)$(BENCHMARK_TARGETS),TARGET_MANIFEST or BENCHMARK_TARGETS) $(call qdrun,qd-train-data) --train "$(TRAIN_SHARDS)" $(if $(strip $(TARGET_MANIFEST)),--target-manifest "$(strip $(TARGET_MANIFEST))") $(if $(strip $(TARGET_DIR)),--target-dir "$(strip $(TARGET_DIR))") $(if $(strip $(TRAIN_EXAMPLES)),--examples "$(TRAIN_EXAMPLES)") $(if $(strip $(RUN_TARGET)),--run-target "$(strip $(RUN_TARGET))") $(if $(strip $(TRAIN_DATA_MANIFEST)),--manifest "$(strip $(TRAIN_DATA_MANIFEST))") $(foreach t,$(BENCHMARK_TARGETS),--target "$(t)")
@@ -375,7 +377,10 @@ preflight-release:
 	done; \
 	$(call preflight_summary,preflight-release)
 
-.PHONY: all gates gates-ci gates-local help lint clippy fmt pin check-specs cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-hw preflight-train preflight-release release-replay
+train-launch:
+	@$(TRAIN_LAUNCH_CMD)
+
+.PHONY: all gates gates-ci gates-local train-launch help lint clippy fmt pin check-specs cargo-test pytest torch-pytest ledger-record ledger-verify gpu-pins preflight-hw preflight-train preflight-release release-replay
 
 all: gates
 
@@ -403,6 +408,8 @@ help:
 	@echo '                     needs PREFLIGHT_ARTIFACTS PREFLIGHT_MIN_MEMORY_GIB (PREFLIGHT_ROOT, PREFLIGHT_MIN_DEVICES optional)'
 	@echo '  preflight-train    before a training run: gates, qd-base-fresh, qd-preflight, qd-train-data, qd-prereg-bind'
 	@echo '                     needs PREFLIGHT_ARTIFACTS PREFLIGHT_MIN_MEMORY_GIB TRAIN_SHARDS PREREG SHARD_DIR (TARGET_MANIFEST defaults to data/targets/benchmark-targets-v1.json; TARGET_DIR, BENCHMARK_TARGETS, TRAIN_EXAMPLES, BASE_INTO optional); RUN_TARGET=mac|cloud has no default and vani-agreed rows need mac'
+	@echo '  train-launch       unified fail-closed launcher (qd-train-launch): runs qd-preflight, qd-train-data, byte-level qd-prereg-bind, emits attestation, and spawns TRAINER_CMD'
+	@echo '                     needs TRAINER TRAIN_SHARDS BENCHMARK_TARGETS PREREG SHARD_DIR TRAINER_CMD (TRAIN_DATA_MANIFEST, RUN_TARGET, ATTESTATION_OUT optional)'
 	@echo '  preflight-release  before a release: gates, qd-base-fresh, qd-release-check, qd-cite, gpu-pins'
 	@echo '                     needs RELEASE_DIR REPLAY_RESULTS MIN_ANSWERED (no defaults; BASE_INTO optional)'
 	@echo '  release-replay     build requests from the release + val rows, replay through the socket, check; writes REPLAY_RESULTS'

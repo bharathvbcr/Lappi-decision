@@ -1,0 +1,29 @@
+[package]
+name = "qd-ast-norm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Tree-sitter AST canonicalizer and lexical fallback normalizer for offline code decontamination."
+
+[lib]
+name = "qd_ast_norm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "qd-ast-norm"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+qd-lang = { path = "../qd-lang" }
+serde.workspace = true
+serde_json.workspace = true
+tree-sitter.workspace = true
+tree-sitter-go.workspace = true
+tree-sitter-python.workspace = true
+tree-sitter-rust.workspace = true
+tree-sitter-swift.workspace = true
+tree-sitter-typescript.workspace = true
