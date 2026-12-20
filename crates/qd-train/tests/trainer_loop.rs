@@ -102,6 +102,7 @@ fn config(total: u64) -> LappiTrainConfig {
             lr: LR,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: None,
+            matrix_lr: None,
         },
         max_grad_norm: recipe::MAX_GRAD_NORM,
         epoch: 0,
@@ -109,6 +110,9 @@ fn config(total: u64) -> LappiTrainConfig {
         seed: 7,
         checkpoint: None,
         eta: None,
+        on_nonfinite: Default::default(),
+        tokenizer_hash: [0u8; 32],
+        git_sha: [0u8; 20],
     }
 }
 

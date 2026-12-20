@@ -35,6 +35,12 @@ jobs:
           git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
           git -C "$ojas_dir" checkout --detach FETCH_HEAD
 
+      - name: Verify ojas pin parity
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          python3 tools/check_ojas_pin_parity.py --ojas-dir "$parent/ojas" --ojas-cuda-dir "$parent/ojas-cuda"
+
       - name: Install Rust toolchain (rustfmt + clippy)
         uses: dtolnay/rust-toolchain@stable
         with:

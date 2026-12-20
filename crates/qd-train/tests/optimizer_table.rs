@@ -53,6 +53,7 @@ fn f_recipe(o: &Value) -> OptimizerRecipe {
             n: 8,
             lr_scale: 0.1,
         }),
+        matrix_lr: None,
     };
     assert_eq!(common::fhex(&o["recipe"]["lr"]), r.lr);
     assert_eq!(common::fhex(&o["recipe"]["beta2"]), r.beta2);
@@ -314,6 +315,9 @@ fn the_loop_hands_adamw_step_exactly_the_validated_table() {
         seed: 0,
         checkpoint: None,
         eta: None,
+        on_nonfinite: Default::default(),
+        tokenizer_hash: [0u8; 32],
+        git_sha: [0u8; 20],
     };
     let batches: Vec<Result<ToyBatch, TrainError>> = (0..3).map(|i| Ok(toy_batch(i))).collect();
     let r = train(

@@ -252,6 +252,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
             lr: a.lr,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: a.lower_layers,
+            matrix_lr: None,
         },
         max_grad_norm: recipe::MAX_GRAD_NORM,
         epoch: 0,
@@ -262,6 +263,9 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
             every,
         }),
         eta: a.eta,
+        on_nonfinite: Default::default(),
+        tokenizer_hash: [0u8; 32],
+        git_sha: [0u8; 20],
     };
     let resume = match &a.resume {
         Some(dir) => {

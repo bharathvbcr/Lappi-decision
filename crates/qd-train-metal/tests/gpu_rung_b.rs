@@ -141,6 +141,7 @@ fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError
             lr: 1e-5,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: lower,
+            matrix_lr: None,
         },
         max_grad_norm,
         epoch: 0,
@@ -148,6 +149,9 @@ fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError
         seed: 0,
         checkpoint: None,
         eta: None,
+        on_nonfinite: Default::default(),
+        tokenizer_hash: [0u8; 32],
+        git_sha: [0u8; 20],
     };
     let source = Sequences::load().batches().into_iter().map(RealBatch::new);
     let result = train(
