@@ -21,11 +21,11 @@ SHA_B = "b" * 40
 class TestOjasPinParity(unittest.TestCase):
     def _write_lock(self, root: Path, sha: str) -> Path:
         lock = root / "upstream.lock.json"
-        lock.write_text(
-            json.dumps({"schema_version": 1, "ojas": {"url": "https://example/ojas.git", "revision": sha}})
-            + "\n",
-            encoding="utf-8",
-        )
+        payload = {
+            "schema_version": 1,
+            "ojas": {"url": "https://example/ojas.git", "revision": sha},
+        }
+        lock.write_text(json.dumps(payload) + "\n", encoding="utf-8")
         return lock
 
     def _write_cuda_pins(self, cuda_dir: Path, root_sha: str, trainer_sha: str) -> None:
@@ -39,7 +39,8 @@ class TestOjasPinParity(unittest.TestCase):
             lock = self._write_lock(root, SHA_A)
             cuda = root / "ojas-cuda"
             self._write_cuda_pins(cuda, SHA_A, SHA_A)
-            self.assertEqual(parity.check_parity(lock, ojas_cuda_dir=cuda, require_ojas_cuda=True), [])
+            errors = parity.check_parity(lock, ojas_cuda_dir=cuda, require_ojas_cuda=True)
+            self.assertEqual(errors, [])
 
     def test_fails_when_root_ojas_pin_disagrees(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
