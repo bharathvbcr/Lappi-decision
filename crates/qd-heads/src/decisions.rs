@@ -1340,10 +1340,14 @@ pub fn parse_comparator_confidences(body: &str) -> Result<Vec<Option<f64>>, Stri
     Ok(out)
 }
 
+/// One cell's parsed comparator records for [`d1_ultra_aggregate_rows`], keyed by the cell's
+/// name: the rows, each row's pair of readings, and each row's confidence when it has one.
+pub type D1UltraSet = (Vec<Row>, Vec<(Reading, Reading)>, Vec<Option<f64>>);
+
 /// Compute aggregate-only `d1-ultra` macro-F1 and ECE rows per slot and cell from parsed local
 /// comparator records (zero paid API calls; never emits per-row keys, texts, or predictions).
 pub fn d1_ultra_aggregate_rows(
-    sets: &BTreeMap<String, (Vec<Row>, Vec<(Reading, Reading)>, Vec<Option<f64>>)>,
+    sets: &BTreeMap<String, D1UltraSet>,
     specs: &[Spec],
 ) -> Result<Vec<Value>, String> {
     let mut rows_out = Vec::new();

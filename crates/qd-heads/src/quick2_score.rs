@@ -80,9 +80,10 @@ pub const HELDOUT_RULING: &str =
 pub const PER_SHARD_CAP_S: u64 = 14_400;
 /// Alias preserved for compatibility with earlier references (`test_employer` cap = 14,400 s).
 pub const TEST_EMPLOYER_CAP_S: u64 = PER_SHARD_CAP_S;
-/// Explicit wall-clock cap for `test_time` under the raised hygiene budget (16 h = 57,600 s,
-/// matching `tools/job_lora_score.py::DEFAULT_CAP_S`).
-pub const TEST_TIME_CAP_S: u64 = 57_600;
+/// Extended wall-clock cap for `test_time`: 12 h, the scorer's ceiling
+/// (`tools/job_lora_score.py::MAX_CAP_S`; the scorer refuses any `--wall-clock-cap-s` above it),
+/// so the full ~10k-row `test_time` split completes without hitting the 7,200 s default cap.
+pub const TEST_TIME_CAP_S: u64 = 12 * 3600;
 /// Registered total-wall-time budget for `test_time` (72 h across all three adapters).
 pub const TEST_TIME_BUDGET_S: u64 = 72 * 3600;
 /// Registered total-wall-time budget for `test_employer` (10 h across all three adapters).
@@ -1474,10 +1475,6 @@ pub struct ScoreRequest<'a> {
     /// `--wall-clock-cap-s` for the scorer; `None` leaves the scorer's own default.
     pub wall_clock_cap_s: Option<u64>,
 }
-
-/// Extended wall-clock cap for `test_time` (12 h, matching `tools/job_lora_score.py` MAX_CAP_S)
-/// so the full ~10k-row `test_time` split completes without hitting the 7,200 s default cap.
-pub const TEST_TIME_CAP_S: u64 = 12 * 3600;
 
 /// Resolve the held-out wall-clock cap with an explicit override or the extended `test_time` cap.
 pub fn heldout_cap_with_override(set: &str, override_cap_s: Option<u64>) -> Option<u64> {

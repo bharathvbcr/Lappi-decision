@@ -34,7 +34,7 @@ fn prompt_mode_labels_and_summaries_are_consistent() {
 #[test]
 fn test_time_cap_resolves_7200s_limit_with_override_support() {
     assert_eq!(TEST_TIME_CAP_S, 12 * 3600);
-    assert!(TEST_TIME_CAP_S > 7200);
+    const _: () = assert!(TEST_TIME_CAP_S > 7200);
     assert_eq!(
         heldout_cap_with_override("test_time", None),
         Some(TEST_TIME_CAP_S)
@@ -63,7 +63,7 @@ fn cluster_power_diagnostics_flag_underpowered_test_employer() {
 
     let req = required_clusters_for_mde(0.13, 0.25);
     assert!(
-        req >= 28 && req <= 32,
+        (28..=32).contains(&req),
         "expected ~29-30 clusters, got {req}"
     );
 }

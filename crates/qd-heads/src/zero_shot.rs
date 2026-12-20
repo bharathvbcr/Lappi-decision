@@ -812,9 +812,17 @@ mod tests {
         vec![Spec {
             slot: "role_fit".into(),
             task: "career.jd_role_fit".into(),
-            prompt: "Classify role fit.".into(),
+            question: "Classify role fit.".into(),
             options: vec!["strong_fit".into(), "mismatch".into()],
         }]
+    }
+
+    /// The refusal `eval_lines` gives for `bytes`; panics if it admitted them instead.
+    fn refusal(bytes: &[u8], specs: &[Spec]) -> String {
+        let Err(e) = eval_lines("val.jsonl", bytes, specs) else {
+            panic!("eval_lines admitted a row it should have refused");
+        };
+        e
     }
 
     fn eval_row(title: &str, location: &str, description: &str) -> Vec<u8> {
@@ -851,36 +859,30 @@ mod tests {
         assert!(ok[0].description.contains("[URL]"));
         assert!(!ok[0].description.contains("jobs@acme.example"));
 
-        let err_title = eval_lines(
-            "val.jsonl",
+        let err_title = refusal(
             &eval_row("Recruiter: Jane Doe", "Remote", "Clean description text"),
             &specs,
-        )
-        .unwrap_err();
+        );
         assert!(err_title.contains("title") && err_title.contains("residual PII"));
 
-        let err_loc = eval_lines(
-            "val.jsonl",
+        let err_loc = refusal(
             &eval_row(
                 "Engineer",
                 "Contact jobs@acme.example",
                 "Clean description text",
             ),
             &specs,
-        )
-        .unwrap_err();
+        );
         assert!(err_loc.contains("location") && err_loc.contains("residual PII"));
 
-        let err_secret = eval_lines(
-            "val.jsonl",
+        let err_secret = refusal(
             &eval_row(
                 "Engineer",
                 "Remote",
                 "Token sk-ant-api03-1234567890abcdef1234567890abcdef1234567890",
             ),
             &specs,
-        )
-        .unwrap_err();
+        );
         assert!(err_secret.contains("description") && err_secret.contains("credential-shaped"));
     }
 }
