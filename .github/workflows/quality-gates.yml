@@ -48,6 +48,12 @@ jobs:
           git -C "$tessl_dir" fetch --depth 1 origin main
           git -C "$tessl_dir" checkout --detach FETCH_HEAD
 
+      - name: Verify ojas pin parity
+        run: |
+          set -euo pipefail
+          parent="$(dirname "$GITHUB_WORKSPACE")"
+          python3 tools/check_ojas_pin_parity.py --ojas-dir "$parent/ojas" --ojas-cuda-dir "$parent/ojas-cuda"
+
       - name: Install Rust toolchain (rustfmt + clippy)
         uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
