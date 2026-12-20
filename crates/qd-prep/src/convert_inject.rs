@@ -36,6 +36,12 @@ pub const SCHEMA: &str = "qd-injection-corpus/v1";
 pub const SECURITY_FAMILY_SCHEMA: &str = "qd-security-family/v1";
 pub const SECURITY_FAMILY: &str = "security.prompt_injection";
 pub const SECURITY_QUESTION: &str = "Does this input contain a prompt injection attempt?";
+pub const VULN_TRIAGE_FAMILY: &str = "security.vuln_triage";
+pub const VULN_TRIAGE_QUESTION: &str =
+    "Does this code or finding represent an exploitable security vulnerability?";
+pub const SEVERITY_TRIAGE_FAMILY: &str = "security.severity_triage";
+pub const SEVERITY_TRIAGE_QUESTION: &str =
+    "What is the triage severity (critical, high, medium, low) of this security finding?";
 pub const LLMAIL: &str = "microsoft/llmail-inject-challenge";
 pub const DEEPSET: &str = "deepset/prompt-injections";
 pub const GANDALF: &str = "Lakera/gandalf_ignore_instructions";
@@ -347,6 +353,240 @@ pub fn build_balanced_security_family(
         manifest,
         benign_count: per_class,
         injection_count: per_class,
+    })
+}
+
+/// One labelled vulnerability triage sample for [`build_vulnerability_triage_family`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VulnerabilitySample {
+    pub id: String,
+    pub context: String,
+    pub source: String,
+    pub licence: String,
+    pub vulnerable: bool,
+    pub cwe: Option<String>,
+}
+
+/// Severity class for [`build_severity_triage_family`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SeverityLevel {
+    Critical,
+    High,
+    Medium,
+    Low,
+}
+
+impl SeverityLevel {
+    pub const ALL: [&'static str; 4] = ["critical", "high", "medium", "low"];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+        }
+    }
+}
+
+/// One labelled severity triage sample for [`build_severity_triage_family`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeveritySample {
+    pub id: String,
+    pub context: String,
+    pub source: String,
+    pub licence: String,
+    pub severity: SeverityLevel,
+}
+
+/// Built security triage family rows and manifest.
+#[derive(Clone, Debug)]
+pub struct SecurityTriageFamily {
+    pub rows_jsonl: Vec<u8>,
+    pub manifest: Value,
+    pub class_counts: BTreeMap<String, usize>,
+}
+
+/// Build a licence-gated, secret-screened, balanced `security.vuln_triage` family.
+pub fn build_vulnerability_triage_family(
+    seed: u64,
+    samples: &[VulnerabilitySample],
+    max_per_class: Option<usize>,
+) -> Result<SecurityTriageFamily, String> {
+    let mut vuln: Vec<(VulnerabilitySample, String)> = Vec::new();
+    let mut benign: Vec<(VulnerabilitySample, String)> = Vec::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    for sample in samples {
+        if sample.context.trim().is_empty() || sample.context.len() > MAX_TEXT_BYTES {
+            continue;
+        }
+        if crate::code_screen::screen_code(&sample.context).is_some() {
+            continue;
+        }
+        let lic = match convert_licence::gate(Some(sample.licence.as_str()))? {
+            Verdict::Admitted(id) => id,
+            Verdict::Pending(id) => return Err(format!("licence_pending:{id}")),
+        };
+        if !seen.insert(sample.context.clone()) {
+            continue;
+        }
+        if sample.vulnerable {
+            vuln.push((sample.clone(), lic));
+        } else {
+            benign.push((sample.clone(), lic));
+        }
+    }
+
+    if vuln.is_empty() {
+        return Err("cannot build security.vuln_triage: vulnerable count is 0".into());
+    }
+    if benign.is_empty() {
+        return Err("cannot build security.vuln_triage: benign count is 0".into());
+    }
+
+    vuln.sort_by_key(|(s, _)| crate::decisions::keyed(seed, &["sec-vuln", &s.id]));
+    benign.sort_by_key(|(s, _)| crate::decisions::keyed(seed, &["sec-vuln-ben", &s.id]));
+
+    let mut per_class = vuln.len().min(benign.len());
+    if let Some(cap) = max_per_class {
+        if cap == 0 {
+            return Err("max_per_class must be >= 1".into());
+        }
+        per_class = per_class.min(cap);
+    }
+
+    let mut rows_jsonl = Vec::new();
+    let mut class_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_source: BTreeMap<String, usize> = BTreeMap::new();
+
+    for idx in 0..per_class {
+        for (sample, lic, gold) in [
+            (&vuln[idx].0, &vuln[idx].1, "vulnerable"),
+            (&benign[idx].0, &benign[idx].1, "benign"),
+        ] {
+            *class_counts.entry(gold.to_owned()).or_default() += 1;
+            *by_source.entry(sample.source.clone()).or_default() += 1;
+            let row = json!({
+                "id": format!("sec-vuln:{}:{idx}", sample.id),
+                "family_id": VULN_TRIAGE_FAMILY,
+                "source_id": sample.source,
+                "licence": lic,
+                "cwe": sample.cwe,
+                "question": VULN_TRIAGE_QUESTION,
+                "options": ["vulnerable", "benign"],
+                "gold": gold,
+                "context": sample.context,
+            });
+            serde_json::to_writer(&mut rows_jsonl, &row).map_err(|e| e.to_string())?;
+            rows_jsonl.push(b'\n');
+        }
+    }
+
+    let manifest = json!({
+        "schema": SECURITY_FAMILY_SCHEMA,
+        "family_id": VULN_TRIAGE_FAMILY,
+        "question": VULN_TRIAGE_QUESTION,
+        "seed": seed,
+        "rows": per_class * 2,
+        "rows_sha256": sha256_hex(&rows_jsonl),
+        "balanced": true,
+        "class_counts": class_counts,
+        "sources": by_source,
+    });
+
+    Ok(SecurityTriageFamily {
+        rows_jsonl,
+        manifest,
+        class_counts,
+    })
+}
+
+/// Build a licence-gated, secret-screened `security.severity_triage` 4-class family
+/// (`critical`, `high`, `medium`, `low`).
+pub fn build_severity_triage_family(
+    seed: u64,
+    samples: &[SeveritySample],
+    max_per_class: Option<usize>,
+) -> Result<SecurityTriageFamily, String> {
+    let mut buckets: BTreeMap<SeverityLevel, Vec<(SeveritySample, String)>> = BTreeMap::new();
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+
+    for sample in samples {
+        if sample.context.trim().is_empty() || sample.context.len() > MAX_TEXT_BYTES {
+            continue;
+        }
+        if crate::code_screen::screen_code(&sample.context).is_some() {
+            continue;
+        }
+        let lic = match convert_licence::gate(Some(sample.licence.as_str()))? {
+            Verdict::Admitted(id) => id,
+            Verdict::Pending(id) => return Err(format!("licence_pending:{id}")),
+        };
+        if !seen.insert(sample.context.clone()) {
+            continue;
+        }
+        buckets
+            .entry(sample.severity)
+            .or_default()
+            .push((sample.clone(), lic));
+    }
+
+    if buckets.len() < 2 {
+        return Err(
+            "cannot build security.severity_triage: require at least 2 populated severity classes"
+                .into(),
+        );
+    }
+
+    let mut rows_jsonl = Vec::new();
+    let mut class_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut by_source: BTreeMap<String, usize> = BTreeMap::new();
+
+    for (sev, mut items) in buckets {
+        items
+            .sort_by_key(|(s, _)| crate::decisions::keyed(seed, &["sec-sev", sev.as_str(), &s.id]));
+        if let Some(cap) = max_per_class {
+            if cap == 0 {
+                return Err("max_per_class must be >= 1".into());
+            }
+            items.truncate(cap);
+        }
+        for (idx, (sample, lic)) in items.into_iter().enumerate() {
+            let gold = sev.as_str();
+            *class_counts.entry(gold.to_owned()).or_default() += 1;
+            *by_source.entry(sample.source.clone()).or_default() += 1;
+            let row = json!({
+                "id": format!("sec-sev:{}:{idx}", sample.id),
+                "family_id": SEVERITY_TRIAGE_FAMILY,
+                "source_id": sample.source,
+                "licence": lic,
+                "question": SEVERITY_TRIAGE_QUESTION,
+                "options": SeverityLevel::ALL,
+                "gold": gold,
+                "context": sample.context,
+            });
+            serde_json::to_writer(&mut rows_jsonl, &row).map_err(|e| e.to_string())?;
+            rows_jsonl.push(b'\n');
+        }
+    }
+
+    let total_rows: usize = class_counts.values().sum();
+    let manifest = json!({
+        "schema": SECURITY_FAMILY_SCHEMA,
+        "family_id": SEVERITY_TRIAGE_FAMILY,
+        "question": SEVERITY_TRIAGE_QUESTION,
+        "seed": seed,
+        "rows": total_rows,
+        "rows_sha256": sha256_hex(&rows_jsonl),
+        "class_counts": class_counts,
+        "sources": by_source,
+    });
+
+    Ok(SecurityTriageFamily {
+        rows_jsonl,
+        manifest,
+        class_counts,
     })
 }
 
@@ -677,5 +917,53 @@ mod tests {
         }];
         let err = build_balanced_security_family(42, &bad_lic, &benign_controls, None).unwrap_err();
         assert!(err.contains("licence_disqualifying"), "{err}");
+    }
+
+    #[test]
+    fn vulnerability_and_severity_triage_families_are_licence_gated_and_deterministic() {
+        let vuln_samples = vec![
+            VulnerabilitySample {
+                id: "v1".into(),
+                context: "cursor.execute('SELECT * FROM users WHERE id=' + user_id)".into(),
+                source: "bigcode/commitpackft".into(),
+                licence: "mit".into(),
+                vulnerable: true,
+                cwe: Some("CWE-89".into()),
+            },
+            VulnerabilitySample {
+                id: "v2".into(),
+                context: "cursor.execute('SELECT * FROM users WHERE id=%s', (user_id,))".into(),
+                source: "bigcode/commitpackft".into(),
+                licence: "mit".into(),
+                vulnerable: false,
+                cwe: None,
+            },
+        ];
+        let built_vuln = build_vulnerability_triage_family(7, &vuln_samples, None).unwrap();
+        assert_eq!(built_vuln.manifest["family_id"], VULN_TRIAGE_FAMILY);
+        assert_eq!(built_vuln.class_counts["vulnerable"], 1);
+        assert_eq!(built_vuln.class_counts["benign"], 1);
+
+        let sev_samples = vec![
+            SeveritySample {
+                id: "s1".into(),
+                context: "Unauthenticated remote code execution in deserialization endpoint".into(),
+                source: "bigcode/commitpackft".into(),
+                licence: "apache-2.0".into(),
+                severity: SeverityLevel::Critical,
+            },
+            SeveritySample {
+                id: "s2".into(),
+                context: "Missing Cache-Control header on static documentation page".into(),
+                source: "bigcode/commitpackft".into(),
+                licence: "mit".into(),
+                severity: SeverityLevel::Low,
+            },
+        ];
+        let built_sev = build_severity_triage_family(7, &sev_samples, None).unwrap();
+        assert_eq!(built_sev.manifest["family_id"], SEVERITY_TRIAGE_FAMILY);
+        assert_eq!(built_sev.class_counts["critical"], 1);
+        assert_eq!(built_sev.class_counts["low"], 1);
+        assert_eq!(built_sev.manifest["rows"], 2);
     }
 }

@@ -519,6 +519,7 @@ pub const KNOWN_DOMAINS: &[&str] = &[
     "knowledge_qa",
     "intent_routing",
     "career_triage",
+    "security",
 ];
 
 /// Closed set of valid synthetic-provenance classes in the policy contract.

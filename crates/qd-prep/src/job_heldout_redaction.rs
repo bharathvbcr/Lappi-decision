@@ -35,6 +35,8 @@ use crate::sha256::sha256_hex;
 use crate::vani_pool::{Refusal, text_screen};
 
 pub const FORMAT: &str = "qd-job-heldout-redaction.v1";
+pub const ALIGNED_EVAL_FORMAT: &str = "qd-job-eval-redaction-aligned.v1";
+pub const ALIGNED_PREPROCESSING_RULE: &str = "redacted-aligned";
 const PAIRS_FORMAT: &str = "qd-job-pairs.v2";
 const MAX_REPORT_BYTES: u64 = 16 << 20;
 const MAX_LINES_BYTES: u64 = 1 << 31;
@@ -298,6 +300,126 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     ))
 }
 
+/// Result of aligning one evaluation line's text preprocessing with the training pool's
+/// redaction and title/location screens (removing the `redacted-train, raw-eval` mismatch).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlignedEvalLine {
+    /// The JSON line with `description` replaced by its redacted form and
+    /// `text_preprocessing: "redacted-aligned"` recorded.
+    pub line: Value,
+    /// True if redaction removed at least one email, phone, or name span.
+    pub redaction_changed: bool,
+    /// Non-empty when the train-side text or title/location screen would refuse this line.
+    pub screen_refusal: Option<String>,
+}
+
+/// Apply the exact train-side text preprocessing (`vani_pool::text_screen` / `redact::redact`
+/// and `job_pool::screen_title_location`) to one evaluation line (`val`, `test_employer`,
+/// `test_time`, or `heldout_owner`) so evaluation text matches train text preprocessing.
+pub fn align_eval_line(line: &Value) -> Result<AlignedEvalLine, String> {
+    let key = str_field(line, "posting_key", "eval line")?;
+    let description = str_field(line, "description", "eval line")?;
+    let title = str_field(line, "title", "eval line")?;
+    let location = str_field(line, "location", "eval line")?;
+
+    let (redacted_text, changed, text_refusal) = match text_screen(key, description) {
+        Ok(r) => {
+            let changed = r.emails > 0 || r.phones > 0 || r.names > 0;
+            (r.text, changed, None)
+        }
+        Err(e) => {
+            let r = crate::redact::redact(description);
+            let changed = r.emails > 0 || r.phones > 0 || r.names > 0;
+            (r.text, changed, Some(e.kind().to_owned()))
+        }
+    };
+    let tl_refusal = screen_title_location(title, location)
+        .err()
+        .map(|_| title_location_field_kinds(title, location).join(","));
+    let screen_refusal = match (text_refusal, tl_refusal) {
+        (Some(a), Some(b)) => Some(format!("{a};{b}")),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+
+    let mut out = line.clone();
+    let obj = out
+        .as_object_mut()
+        .ok_or_else(|| "eval line must be a JSON object".to_owned())?;
+    obj.insert("description".to_owned(), json!(redacted_text));
+    obj.insert(
+        "text_preprocessing".to_owned(),
+        json!(ALIGNED_PREPROCESSING_RULE),
+    );
+    obj.insert("redaction_changed".to_owned(), json!(changed));
+
+    Ok(AlignedEvalLine {
+        line: out,
+        redaction_changed: changed,
+        screen_refusal,
+    })
+}
+
+/// Align an entire evaluation split (`val`, `test_employer`, `test_time`, or `heldout_owner`)
+/// with train-side redaction preprocessing, returning the aligned rows and a count-only summary.
+pub fn align_eval_split(lines: &[Value]) -> Result<(Vec<Value>, Value), String> {
+    let mut aligned = Vec::with_capacity(lines.len());
+    let mut changed = 0u64;
+    let mut refused = 0u64;
+    for line in lines {
+        let item = align_eval_line(line)?;
+        changed += u64::from(item.redaction_changed);
+        refused += u64::from(item.screen_refusal.is_some());
+        aligned.push(item.line);
+    }
+    let summary = json!({
+        "format": ALIGNED_EVAL_FORMAT,
+        "text_preprocessing": ALIGNED_PREPROCESSING_RULE,
+        "lines": aligned.len(),
+        "redaction_changed": changed,
+        "screen_refused": refused,
+        "train_eval_preprocessing_mismatch": false,
+    });
+    Ok((aligned, summary))
+}
+
 #[cfg(test)]
 #[path = "job_heldout_redaction_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod alignment_tests {
+    use super::*;
+
+    #[test]
+    fn align_eval_split_removes_redacted_train_raw_eval_mismatch_across_shifts() {
+        let raw_desc =
+            "We build distributed systems. Email jobs@acme.example or call 415-555-0199.";
+        let train_redacted = crate::redact::redact(raw_desc).text;
+        assert!(!train_redacted.contains("jobs@acme.example"));
+
+        let splits = [
+            json!({"task": JD_TASK, "split": "val", "posting_key": "gh:acme:1", "description": raw_desc, "title": "Senior Engineer", "location": "Remote", "uniform_sample": true}),
+            json!({"task": JD_TASK, "split": "test_employer", "posting_key": "gh:newco:2", "description": raw_desc, "title": "Staff Engineer", "location": "Hybrid", "uniform_sample": true}),
+            json!({"task": JD_TASK, "split": "test_time", "posting_key": "gh:acme:3", "description": raw_desc, "title": "Principal Engineer", "location": "Remote", "stratum": "new_employer", "uniform_sample": true}),
+        ];
+
+        let (aligned, summary) = align_eval_split(&splits).unwrap();
+        assert_eq!(aligned.len(), 3);
+        assert_eq!(summary["format"], ALIGNED_EVAL_FORMAT);
+        assert_eq!(summary["text_preprocessing"], ALIGNED_PREPROCESSING_RULE);
+        assert_eq!(summary["redaction_changed"], 3);
+        assert_eq!(summary["train_eval_preprocessing_mismatch"], false);
+
+        for row in &aligned {
+            assert_eq!(
+                row["description"].as_str().unwrap(),
+                train_redacted,
+                "eval description must match train redacted preprocessing identically"
+            );
+            assert_eq!(row["text_preprocessing"], ALIGNED_PREPROCESSING_RULE);
+            assert_eq!(row["redaction_changed"], true);
+        }
+    }
+}

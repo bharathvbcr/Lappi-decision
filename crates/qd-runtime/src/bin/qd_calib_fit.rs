@@ -692,7 +692,7 @@ fn fit_spans(
                 fit_span_entry(&rows, alpha, target_precision).map_err(|e| format!("span: {e}"))?;
             let e = fit.entry();
             for (i, s) in score_span_rows(&rows, &e)?.into_iter().enumerate() {
-                scored[i] = Some((s, e));
+                scored[i] = Some((s, e.clone()));
             }
             report["fit"] = fit_json(&fit);
             report["scored"] = summarise_spans(&scored, "in_sample")?;
@@ -730,16 +730,16 @@ fn fit_spans(
             // Every row scored with the parameters of the fold it was not fitted on.
             for fold in [Fold::A, Fold::B] {
                 let other = match fold.other() {
-                    Fold::A => out.fold_a,
-                    Fold::B => out.fold_b,
+                    Fold::A => out.fold_a.as_ref(),
+                    Fold::B => out.fold_b.as_ref(),
                 };
                 let Some(e) = other else { continue };
                 let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
-                for (k, s) in score_span_rows(&rows.subset(&idx)?, &e)?
+                for (k, s) in score_span_rows(&rows.subset(&idx)?, e)?
                     .into_iter()
                     .enumerate()
                 {
-                    scored[idx[k]] = Some((s, e));
+                    scored[idx[k]] = Some((s, e.clone()));
                 }
             }
             report["folds"] = Value::Object(folds_json);
@@ -915,12 +915,12 @@ fn run(args: &Args) -> Result<Outputs> {
                     .map_err(|e| format!("{key}: {e}"))?;
                 let e = fit.entry();
                 table_all = match &g.family_id {
-                    Some(fam) => table_all.with_family_letters(fam, g.kind, width, e),
-                    None => table_all.with_letters(g.kind, width, e),
+                    Some(fam) => table_all.with_family_letters(fam, g.kind, width, e.clone()),
+                    None => table_all.with_letters(g.kind, width, e.clone()),
                 };
                 fitted_keys.entry("all").or_default().push(key.clone());
                 for (i, s) in score_rows(&g.rows, &e)?.into_iter().enumerate() {
-                    scored[i] = Some((s, e));
+                    scored[i] = Some((s, e.clone()));
                 }
                 entry["fit"] = fit_json(&fit);
                 entry["scored"] = summarise(&scored, noul_row, "in_sample")?;
@@ -979,7 +979,7 @@ fn run(args: &Args) -> Result<Outputs> {
                         .into_iter()
                         .enumerate()
                     {
-                        scored[idx[k]] = Some((s, e));
+                        scored[idx[k]] = Some((s, e.clone()));
                     }
                 }
                 entry["folds"] = Value::Object(folds_json);
@@ -1014,9 +1014,9 @@ fn run(args: &Args) -> Result<Outputs> {
     if let Some(fit) = &span_fit {
         row_lines.extend_from_slice(&fit.rows);
         for (table, entry) in [
-            (&mut table_all, fit.all),
-            (&mut table_a, fit.fold_a),
-            (&mut table_b, fit.fold_b),
+            (&mut table_all, fit.all.clone()),
+            (&mut table_a, fit.fold_a.clone()),
+            (&mut table_b, fit.fold_b.clone()),
         ] {
             if let Some(entry) = entry {
                 *table = std::mem::replace(table, CalibrationTable::new("")).with_span(entry);
@@ -1025,9 +1025,9 @@ fn run(args: &Args) -> Result<Outputs> {
     }
     let span_in = |fitted_on: &str| -> &'static str {
         let entry = span_fit.as_ref().and_then(|f| match fitted_on {
-            "all" => f.all,
-            "fold-a" => f.fold_a,
-            _ => f.fold_b,
+            "all" => f.all.as_ref(),
+            "fold-a" => f.fold_a.as_ref(),
+            _ => f.fold_b.as_ref(),
         });
         if entry.is_some() {
             "fitted"

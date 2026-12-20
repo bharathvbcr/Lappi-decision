@@ -39,6 +39,8 @@
 use std::collections::BTreeMap;
 use std::time::Instant;
 
+use ojas_calibrate::DecisionOutcome;
+
 use crate::backend::{
     DecisionBackend, DecodeMode, Logits, QueryKind, SlotIsolationCheck, SlotQuery, StateSnapshot,
     validate_logits,
@@ -240,9 +242,10 @@ pub fn answer(
             }
             .into());
         }
-        let entry = *ctx
+        let entry = ctx
             .calibration
-            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
+            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?
+            .clone();
         plans.push(SlotPlan {
             spec,
             render: slot_render,
@@ -430,7 +433,24 @@ fn answer_generic(
             let (first, second) = (&pair[0], &pair[1]);
             let cal = calibrate(name, &first.values, &plan.entry)?;
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-            let cal2 = calibrate(name, &second.values, &plan.entry)?;
+            let unpermuted = plan.entry.has_shift_or_posthoc();
+            let cal2 = if unpermuted {
+                // Map permuted pass-2 logits back into canonical option order so binary
+                // post-hoc calibrators, Bayes prior-shift reweighting, and dual-threshold
+                // policies evaluate on the same semantic option order as pass 1.
+                let mut canon = vec![0.0f32; second.values.len()];
+                for (row, &orig_idx) in perm.iter().enumerate() {
+                    if orig_idx < options.len() && row < second.values.len() {
+                        canon[orig_idx] = second.values[row];
+                    }
+                }
+                if noul_row < second.values.len() {
+                    canon[noul_row] = second.values[noul_row];
+                }
+                calibrate(name, &canon, &plan.entry)?
+            } else {
+                calibrate(name, &second.values, &plan.entry)?
+            };
             let checks = vec![check];
 
             let score = cal.margin.min(cal2.margin);
@@ -439,6 +459,8 @@ fn answer_generic(
                 || cal2.top == noul_row
                 || cal.set.is_empty()
                 || cal2.set.is_empty()
+                || cal.decision == Some(DecisionOutcome::Abstain)
+                || cal2.decision == Some(DecisionOutcome::Abstain)
             {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
@@ -452,7 +474,11 @@ fn answer_generic(
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which
             // is the whole point: letter-position bias shows up here as disagreement.
             let first_value = options.get(cal.top);
-            let second_value = perm.get(cal2.top).and_then(|i| options.get(*i));
+            let second_value = if unpermuted {
+                options.get(cal2.top)
+            } else {
+                perm.get(cal2.top).and_then(|i| options.get(*i))
+            };
             let (Some(first_value), Some(second_value)) = (first_value, second_value) else {
                 return Err(BackendError::LogitShapeMismatch {
                     slot: name.to_string(),
@@ -461,7 +487,9 @@ fn answer_generic(
                 }
                 .into());
             };
-            if first_value != second_value || score < plan.entry.noul_margin {
+            if first_value != second_value
+                || (plan.entry.dual_threshold.is_none() && score < plan.entry.noul_margin)
+            {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
 
@@ -492,7 +520,11 @@ fn answer_generic(
             let cal = calibrate_coral(name, &logits.values, &plan.entry)?;
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-            if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+            if cal.top == noul_row
+                || cal.set.is_empty()
+                || cal.decision == Some(DecisionOutcome::Abstain)
+                || (plan.entry.dual_threshold.is_none() && cal.margin < plan.entry.noul_margin)
+            {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             if let Some(detector) = ctx.calibration.feature_ood()
@@ -551,12 +583,17 @@ fn answer_generic(
             // The weaker pointer bounds the span's confidence: a span is only as good as its less
             // certain end.
             let score = start.margin.min(end.margin);
-            if start.top == noul_row || end.top == noul_row || end.top < start.top {
+            if start.top == noul_row
+                || end.top == noul_row
+                || end.top < start.top
+                || start.decision == Some(DecisionOutcome::Abstain)
+                || end.decision == Some(DecisionOutcome::Abstain)
+            {
                 // A span that runs backwards is not a low-confidence span, it is not a span. It
                 // abstains rather than being silently reordered into a plausible-looking answer.
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
-            if score < plan.entry.noul_margin {
+            if plan.entry.dual_threshold.is_none() && score < plan.entry.noul_margin {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             Ok((
@@ -619,7 +656,11 @@ fn answer_registered(
         calibrate(name, &logits.values, &plan.entry)?
     };
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row
+        || cal.set.is_empty()
+        || cal.decision == Some(DecisionOutcome::Abstain)
+        || (plan.entry.dual_threshold.is_none() && cal.margin < plan.entry.noul_margin)
+    {
         return Ok(SlotAnswer::abstained(cal.margin, false));
     }
     match plan.spec {

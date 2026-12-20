@@ -33,6 +33,29 @@
     "path": "~/qd-campaign/v6-data-2026-10-06/heldout/natural-bugs/tssb-v1/",
     "rule": "rule 3: never read by a training process. The path carries a `heldout` segment; no train pool, shard or fit may name it."
   },
-  "builder": "a qd-prep subcommand (Rust, per the language policy), reading the zip's gzip members as a stream; the licence lookup reuses csn_licences.py's method as fetch tooling beside the data. It is not written yet.",
-  "scoring_protocol": "not fixed by this record. It is fixed by an amendment to this file, recorded before any model reads any selected row, naming: the rendering of a row into Lappi's defect task (context window, whether the diff or only the post-fix-reverted file is shown, so the answer is not marked by the diff itself: AUDIT/span-in-diff.md), the metric, the char-n-gram baseline it is compared with (teacher-plan.md:126), and the seeds."
+  "builder": {
+    "command": "qd-prep tssb-heldout --input <tssb_data_3M.zip> --licence-cache <licences.jsonl> [--train-repos <repos>...] [--train-pool <pool.jsonl>...] --out-dir <heldout-dir>",
+    "implementation": "crates/qd-prep/src/tssb_heldout.rs",
+    "status": "implemented (Rust, per the language policy); streams zip gzip members without loading the archive into memory, enforces strict step 1 bool typing, qd-lang Python admission, csn_licences.py cache + convert_licence::gate, repo + word-8-gram containment decontamination, one row per project by sha256(20261006|project|commit_sha|file_path), top-500 project ranking by sha256(20261006|project_url), and held-out path enforcement."
+  },
+  "scoring_protocol": {
+    "version": "tssb-heldout-scoring/v1",
+    "recorded_before_model_read": true,
+    "rendering": {
+      "task": "code.defect_class (span slot)",
+      "context_source": "post-fix-reverted (`before`) file window emitted in `rendered_context` by `qd-prep tssb-heldout`, with unified-diff headers and `+`/`-` markers stripped so the defect span is never leaked by diff syntax (AUDIT/span-in-diff.md).",
+      "mutation_class": "null (natural bugs carry no synthetic mutation class; scored on span localisation and calibrated abstention)"
+    },
+    "metrics": [
+      "exact_line_span_accuracy",
+      "top1_line_f1",
+      "selective_risk_at_coverage",
+      "expected_calibration_error (ECE)"
+    ],
+    "baseline": "CharNGramHasher + LinearBaseline (`qd-prep ngrams` / `qd-prep linfit`, docs/teacher-plan.md:126) trained on the same training pool and scored on the identical `rendered_context` rows.",
+    "seeds": {
+      "selection_seed": 20261006,
+      "evaluation_bootstrap_seeds": [20261006, 20261007, 20261008]
+    }
+  }
 }

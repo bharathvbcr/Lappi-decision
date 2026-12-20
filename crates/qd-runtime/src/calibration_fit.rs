@@ -50,12 +50,12 @@
 pub use ojas_calibrate::{
     BinningStrategy, CalibrationReport, Calibrator, DecisionOutcome, DualThresholdObjective,
     DualThresholdPolicy, DualThresholdSolution, DualThresholdSolver, IsotonicCalibrator,
-    PlattConfig, PlattScaler, ReliabilityBin, RiskCoveragePoint, TemperatureConfig,
-    TemperatureScaler,
+    PlattConfig, PlattScaler, PriorShiftReport, ReliabilityBin, RiskCoveragePoint,
+    TemperatureConfig, TemperatureScaler, adjust_prior_prob, adjust_prior_probs,
 };
 use ojas_core::Budget;
 
-use crate::calibration::{CalibrationEntry, calibrate};
+use crate::calibration::{CalibrationEntry, WeightedConformalMetadata, calibrate};
 use crate::schema::RESERVED_NOUL_ROWS;
 use serde_json::{Value, json};
 
@@ -404,11 +404,7 @@ pub fn score_rows(rows: &LetterRows, entry: &CalibrationEntry) -> Result<Vec<Row
 /// The entry that reads rows at `temperature` and nothing else: a set holding only the top row,
 /// no margin abstention. What the fit scores through before the other two parameters exist.
 pub fn temperature_only(temperature: f64) -> CalibrationEntry {
-    CalibrationEntry {
-        temperature,
-        conformal_quantile: 1.0,
-        noul_margin: 0.0,
-    }
+    CalibrationEntry::new(temperature, 1.0, 0.0)
 }
 
 /// `fit_noul_margin`: the smallest observed margin whose retained set (`margin >= thr`) reaches
@@ -482,6 +478,124 @@ pub fn split_conformal_nonconformity(p_gold: &[f64], alpha: f64) -> Result<f64> 
     let index = ((n - 1) as f64 * q).ceil() as usize;
     ensure!(index < n, "quantile index {index} is outside {n} scores");
     Ok(scores[index])
+}
+
+/// Fitted likelihood-ratio covariate-shift-weighted conformal quantile (Tibshirani et al. 2019).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WeightedConformalFit {
+    /// Weighted nonconformity quantile `q_hat` in `[0, 1]`.
+    pub nonconformity_quantile: f64,
+    /// Probability cutoff `1 - q_hat` in `[0, 1]` for `CalibrationEntry::conformal_quantile`.
+    pub probability_cutoff: f64,
+    /// Persistable metadata for `CalibrationTable::with_weighted_conformal`.
+    pub metadata: WeightedConformalMetadata,
+}
+
+/// Likelihood-ratio covariate-shift-weighted split-conformal nonconformity quantile
+/// (Tibshirani et al., NeurIPS 2019).
+///
+/// Given calibration gold probabilities `p_gold`, positive likelihood-ratio weights
+/// `weights[i] = dP_test(x_i) / dP_cal(x_i)`, test-point likelihood-ratio weight `test_weight`,
+/// and miscoverage `alpha` in `(0, 1)`:
+///
+/// 1. Forms nonconformity scores `s_i = 1 - p_gold[i]`.
+/// 2. Normalizes weights over calibration points plus the test point:
+///    `p_i = w_i / (sum_j w_j + test_weight)`.
+/// 3. Sorts `(s_i, p_i)` by `(s_i, original_index)` and returns the smallest `s_{(k)}` whose
+///    cumulative normalized weight reaches `>= 1 - alpha` (or `1.0` if the test point mass alone
+///    exceeds `alpha`, yielding a fail-safe probability cutoff of `0.0`).
+///
+/// When all calibration weights and `test_weight` are equal, this reduces identically to the
+/// finite-sample unweighted split-conformal quantile.
+pub fn weighted_conformal_nonconformity(
+    p_gold: &[f64],
+    weights: &[f64],
+    test_weight: f64,
+    alpha: f64,
+) -> Result<WeightedConformalFit> {
+    ensure!(
+        !p_gold.is_empty(),
+        "calibration probs must be non-empty, got 0 rows"
+    );
+    ensure!(
+        p_gold.len() == weights.len(),
+        "p_gold/weights length mismatch: {} vs {}",
+        p_gold.len(),
+        weights.len()
+    );
+    ensure!(
+        p_gold
+            .iter()
+            .all(|p| p.is_finite() && (0.0..=1.0).contains(p)),
+        "a calibrated probability is non-finite or outside [0, 1]"
+    );
+    ensure!(
+        weights.iter().all(|w| w.is_finite() && *w > 0.0),
+        "all likelihood-ratio weights must be finite and > 0"
+    );
+    ensure!(
+        test_weight.is_finite() && test_weight > 0.0,
+        "test_weight must be finite and > 0, got {test_weight}"
+    );
+    ensure!(
+        alpha.is_finite() && alpha > 0.0 && alpha < 1.0,
+        "alpha must be finite and in (0, 1), got {alpha}"
+    );
+
+    let n = p_gold.len();
+    let sum_w = pairwise_sum(weights);
+    let sum_w2 = pairwise_sum(&weights.iter().map(|w| w * w).collect::<Vec<f64>>());
+    let total_w = sum_w + test_weight;
+    ensure!(
+        total_w.is_finite() && total_w > 0.0,
+        "total likelihood-ratio weight is non-finite or non-positive: {total_w}"
+    );
+    ensure!(
+        sum_w2.is_finite() && sum_w2 > 0.0,
+        "sum of squared weights is non-finite or non-positive: {sum_w2}"
+    );
+
+    let ess = (sum_w * sum_w) / sum_w2;
+    let min_weight = weights.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_weight = weights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mean_weight = sum_w / n as f64;
+
+    let mut pairs: Vec<(f64, usize, f64)> = p_gold
+        .iter()
+        .zip(weights.iter())
+        .enumerate()
+        .map(|(i, (&p, &w))| (1.0 - p, i, w / total_w))
+        .collect();
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let target = 1.0 - alpha;
+    let mut cum = 0.0;
+    let mut q_hat = 1.0;
+    for (score, _, prob_mass) in &pairs {
+        cum += *prob_mass;
+        if cum + 1e-15 >= target {
+            q_hat = *score;
+            break;
+        }
+    }
+    let probability_cutoff = probability_cutoff_from_nonconformity(q_hat)?;
+    let metadata = WeightedConformalMetadata {
+        alpha,
+        nonconformity_quantile: q_hat,
+        probability_cutoff,
+        effective_sample_size: ess,
+        calibration_n: n,
+        min_weight,
+        max_weight,
+        mean_weight,
+        test_weight,
+    };
+    metadata.validate()?;
+    Ok(WeightedConformalFit {
+        nonconformity_quantile: q_hat,
+        probability_cutoff,
+        metadata,
+    })
 }
 
 /// `probability_cutoff_from_nonconformity`: `1 - q̂`, the number `conformal_quantile` means.
@@ -573,6 +687,20 @@ pub fn solve_dual_threshold(
         .map_err(|e| format!("ojas-calibrate DualThresholdSolver::solve: {e}"))
 }
 
+/// Evaluate a [`DualThresholdPolicy`] under class-prior shift from `source_prior` to
+/// `target_prior` through `ojas-calibrate`'s [`PriorShiftReport::evaluate`].
+pub fn evaluate_prior_shift(
+    probs: &[f64],
+    labels: &[bool],
+    source_prior: f64,
+    target_prior: f64,
+    policy: &DualThresholdPolicy,
+) -> Result<PriorShiftReport> {
+    let budget = calibration_budget(probs.len() * 8);
+    PriorShiftReport::evaluate(probs, labels, source_prior, target_prior, policy, &budget)
+        .map_err(|e| format!("ojas-calibrate PriorShiftReport::evaluate: {e}"))
+}
+
 /// What `ece_gate` returns, as data.
 #[derive(Debug, Clone, PartialEq)]
 pub enum EceState {
@@ -648,11 +776,11 @@ impl EntryFit {
     /// The runtime's entry. Ranges are checked where the fit is produced rather than where the
     /// table is loaded (`CalibrationEntryFit.__post_init__` / `CalibrationEntry::validate`).
     pub fn entry(&self) -> CalibrationEntry {
-        CalibrationEntry {
-            temperature: self.temperature.temperature,
-            conformal_quantile: self.conformal_quantile,
-            noul_margin: self.noul_margin,
-        }
+        CalibrationEntry::new(
+            self.temperature.temperature,
+            self.conformal_quantile,
+            self.noul_margin,
+        )
     }
 }
 
@@ -1488,7 +1616,7 @@ mod tests {
         let scored: Vec<_> = score_span_rows(&rows, &entry)
             .unwrap()
             .into_iter()
-            .map(|s| Some((s, entry)))
+            .map(|s| Some((s, entry.clone())))
             .collect();
         let summary = summarise_spans(&scored, "in_sample").unwrap();
         assert_eq!(summary["ece_after"]["state"], "ran");

@@ -21,11 +21,7 @@ const BIN: &str = env!("CARGO_BIN_EXE_qd-export-ensemble");
 const V5_PROMPT_FORMAT: u64 = 2;
 
 fn entry() -> CalibrationEntry {
-    CalibrationEntry {
-        temperature: 1.21,
-        conformal_quantile: 0.09,
-        noul_margin: 0.02,
-    }
+    CalibrationEntry::new(1.21, 0.09, 0.02)
 }
 
 fn write_json(path: &Path, value: &Value) -> PathBuf {

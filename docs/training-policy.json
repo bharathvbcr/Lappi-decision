@@ -212,19 +212,19 @@
       "notes": "SWE-rebench bug-fix pool, per-row licence verified, SWE-bench/Lite/Loc-Bench instance_ids dropped; audit profile (PR #17). Classified at merge 2026-12-18; owner to confirm."
     },
     "microsoft/llmail-inject-challenge": {
-      "domain": "intent_routing",
+      "domain": "security",
       "provenance": "human_verified",
-      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). Remapped from intent_routing to the security domain."
     },
     "deepset/prompt-injections": {
-      "domain": "intent_routing",
+      "domain": "security",
       "provenance": "human_verified",
-      "notes": "Prompt-injection corpus (apache-2.0); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+      "notes": "Prompt-injection corpus (apache-2.0); audit profile (PR #17). Remapped from intent_routing to the security domain."
     },
     "Lakera/gandalf_ignore_instructions": {
-      "domain": "intent_routing",
+      "domain": "security",
       "provenance": "human_verified",
-      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). classified intent_routing (benign vs injection request) at merge 2026-12-18 because the contract has no security domain; owner to confirm."
+      "notes": "Prompt-injection corpus (mit); audit profile (PR #17). Remapped from intent_routing to the security domain."
     },
     "lappi/synth-form": {
       "domain": "career_triage",
@@ -278,13 +278,33 @@
         "general_chat",
         "knowledge_qa",
         "intent_routing",
-        "career_triage"
+        "career_triage",
+        "security"
       ],
       "allowed_provenances": [
         "human_verified",
         "mutation_verified",
         "rule_synthetic",
         "llm_synthetic_unverified"
+      ],
+      "visibility_restricted_licences": [
+        "cc-by-4.0",
+        "cc-by-sa-3.0",
+        "cc-by-sa-4.0",
+        "synthetic-by-rule"
+      ]
+    },
+    "security-triage": {
+      "description": "Security triage profile admitting security and code-audit sources (prompt injection, vulnerability triage, and severity triage) with human-verified, mutation-verified, and rule-synthetic provenance.",
+      "visibility": "private",
+      "allowed_domains": [
+        "security",
+        "code_audit"
+      ],
+      "allowed_provenances": [
+        "human_verified",
+        "mutation_verified",
+        "rule_synthetic"
       ],
       "visibility_restricted_licences": [
         "cc-by-4.0",
