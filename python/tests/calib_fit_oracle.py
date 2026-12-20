@@ -19,6 +19,7 @@ import hashlib
 import json
 import math
 import operator
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +31,7 @@ from qd_train.calibration_fit import (
     MAX_OPTIONS,
     MIN_OPTIONS,
     RESERVED_NOUL_ROWS,
+    calibrate_coral,
     disjoint_three_way_split,
     ece_gate,
     expected_calibration_error,
@@ -39,6 +41,7 @@ from qd_train.calibration_fit import (
     fit_span_temperature,
     fit_table,
     fit_temperature,
+    fit_temperature_coral,
 )
 from qd_train.eval_harness import split_conformal_threshold
 from qd_train.tristate import Ran
@@ -103,6 +106,24 @@ def _nll(z: np.ndarray, y: np.ndarray, t: float) -> float:
     s = s - s.max(axis=1, keepdims=True)
     rows = np.arange(len(y))
     return float(-(s[rows, y] - np.log(np.exp(s).sum(axis=1))).mean())
+
+
+def _coral_nll(z: np.ndarray, y: np.ndarray, t: float) -> float:
+    """``fit_temperature_coral``'s inner ``nll``, restated for bound diagnostics."""
+    min_positive = sys.float_info.min
+    per_row = np.empty(len(y), dtype=np.float64)
+    for i in range(len(y)):
+        probs, _, _, _ = calibrate_coral(z[i], t)
+        per_row[i] = math.log(max(probs[int(y[i])], min_positive))
+    return float(-per_row.mean())
+
+
+def _calibrate_for_kind(
+    kind: str, logits: Sequence[float], temperature: float, conformal_quantile: float = 1.0
+) -> tuple[list[float], int, float, list[int]]:
+    if kind == "score":
+        return calibrate_coral(logits, temperature, conformal_quantile)
+    return calibrate(logits, temperature, conformal_quantile)
 
 
 def _f32(value: object) -> float:
@@ -254,12 +275,17 @@ def fit_rows(rows: list[Letter], *, alpha: float, target: float) -> dict[str, ob
     margin_rows = [rows[i] for i in margin_idx]
     conf_rows = [rows[i] for i in conf_idx]
 
+    kind = rows[0].kind
     z_temp = np.asarray([r.logits for r in temp_rows], dtype=np.float64)
     y_temp = np.asarray([r.gold for r in temp_rows], dtype=int)
-    t = fit_temperature(z_temp, y_temp)
+    t = (
+        fit_temperature_coral(z_temp, y_temp)
+        if kind == "score"
+        else fit_temperature(z_temp, y_temp)
+    )
 
     noul_row = rows[0].rows - RESERVED_NOUL_ROWS
-    read_margin = [calibrate(r.logits, t) for r in margin_rows]
+    read_margin = [_calibrate_for_kind(kind, r.logits, t) for r in margin_rows]
     non_noul = [
         (m, top == r.gold)
         for r, (_, top, m, _) in zip(margin_rows, read_margin, strict=True)
@@ -272,21 +298,22 @@ def fit_rows(rows: list[Letter], *, alpha: float, target: float) -> dict[str, ob
         correct = np.asarray([c for _, c in non_noul], dtype=bool)
         noul = fit_noul_margin(margins, correct, target_precision=target)
 
-    read_conf = [calibrate(r.logits, t) for r in conf_rows]
+    read_conf = [_calibrate_for_kind(kind, r.logits, t) for r in conf_rows]
     y_conf = np.asarray([r.gold for r in conf_rows], dtype=int)
     q_hat = split_conformal_threshold(
         np.asarray([p for p, _, _, _ in read_conf], dtype=np.float64), y_conf, alpha=alpha
     )
     entry = fit_entry(temperature=t, nonconformity_quantile=q_hat, noul_margin=noul)
-    at_t = _nll(z_temp, y_temp, t)
+    nll_fn = _coral_nll if kind == "score" else _nll
+    at_t = nll_fn(z_temp, y_temp, t)
     return {
         "n": len(rows),
         "n_temp": len(temp_rows),
         "n_margin": len(margin_rows),
         "n_conformal": len(conf_rows),
         "temperature": t,
-        "temperature_at_lower_bound": _nll(z_temp, y_temp, TEMPERATURE_LO) <= at_t,
-        "temperature_at_upper_bound": _nll(z_temp, y_temp, TEMPERATURE_HI) <= at_t,
+        "temperature_at_lower_bound": nll_fn(z_temp, y_temp, TEMPERATURE_LO) <= at_t,
+        "temperature_at_upper_bound": nll_fn(z_temp, y_temp, TEMPERATURE_HI) <= at_t,
         "nonconformity_quantile": q_hat,
         "conformal_quantile": entry.conformal_quantile,
         "noul_margin": entry.noul_margin,
@@ -296,8 +323,9 @@ def fit_rows(rows: list[Letter], *, alpha: float, target: float) -> dict[str, ob
 
 def _score(row: Letter, fit: dict[str, object]) -> dict[str, object]:
     entry = fit["_entry"]
-    probs, top, margin, members = calibrate(row.logits, entry.temperature,
-                                            entry.conformal_quantile)
+    probs, top, margin, members = _calibrate_for_kind(
+        row.kind, row.logits, entry.temperature, entry.conformal_quantile
+    )
     return {
         "scored": True, "top": top, "correct": top == row.gold, "p_gold": probs[row.gold],
         "confidence": probs[top], "margin": margin,
@@ -560,7 +588,7 @@ def run(
         noul_row = width - RESERVED_NOUL_ROWS
         if kind == "choice" and not MIN_OPTIONS <= width - RESERVED_NOUL_ROWS <= MAX_OPTIONS:
             raise OracleRefusal(f"{key}: outside the schema")
-        before = [calibrate(r.logits, 1.0) for r in rows]
+        before = [_calibrate_for_kind(kind, r.logits, 1.0) for r in rows]
         entry: dict[str, object] = {
             "kind": kind, "rows": width, "options": width - RESERVED_NOUL_ROWS, "n": len(rows),
             "gold_noul": sum(1 for r in rows if r.gold == noul_row),

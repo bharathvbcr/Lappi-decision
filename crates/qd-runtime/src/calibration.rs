@@ -712,16 +712,12 @@ pub fn calibrate_coral(
         .fold(0.0f64, f64::max);
     let margin = probs[top] - second;
 
-    let mut set: Vec<usize> = probs
+    let set: Vec<usize> = probs
         .iter()
         .enumerate()
         .filter(|(_, p)| **p >= entry.conformal_quantile)
         .map(|(i, _)| i)
         .collect();
-    if !set.contains(&top) {
-        set.push(top);
-        set.sort_unstable();
-    }
 
     Ok(Calibrated {
         probs,
@@ -862,6 +858,28 @@ mod tests {
         let noul = calibrate_coral("severity", &[-6.0, -6.0, -6.0, -6.0, -6.0, 6.0], &e).unwrap();
         assert_eq!(noul.top, 5);
         assert!(noul.probs[5] > 0.99, "{:?}", noul.probs);
+    }
+
+    #[test]
+    fn calibrate_coral_conformal_set_is_empty_when_no_row_clears_quantile() {
+        let entry = CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.95,
+            noul_margin: 0.01,
+        };
+        let cal = calibrate_coral("severity", &[4.0, 0.5, -2.0, -4.0, -4.0, -4.0], &entry).unwrap();
+        assert_eq!(cal.top, 1);
+        assert!(cal.margin >= entry.noul_margin, "margin {}", cal.margin);
+        assert!(
+            cal.probs[cal.top] < entry.conformal_quantile,
+            "max_p {}",
+            cal.probs[cal.top]
+        );
+        assert!(
+            cal.set.is_empty(),
+            "no row cleared conformal_quantile, so CORAL set must be empty: {:?}",
+            cal.set
+        );
     }
 
     #[test]
