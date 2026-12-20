@@ -955,3 +955,146 @@ fn all_five_routes_fail_closed_when_feature_ood_configured_and_hidden_missing() 
         );
     }
 }
+
+#[test]
+fn choice_two_pass_checks_second_hidden_fails_closed_and_returns_symmetric_score() {
+    use qd_runtime::calibration::calibrate;
+    use qd_runtime::render::second_pass_permutation;
+
+    type ScriptedDecode = (Vec<f32>, Option<Vec<f32>>);
+
+    struct TwoPassHiddenBackend {
+        inner: ReferenceBackend,
+        identity: BackendIdentity,
+        decodes: std::sync::Mutex<std::collections::VecDeque<ScriptedDecode>>,
+    }
+
+    impl TwoPassHiddenBackend {
+        fn new(table: &CalibrationTable, decodes: Vec<ScriptedDecode>) -> Self {
+            let inner = ReferenceBackend::new(true).declaring_calibration(table.hash());
+            let mut identity = inner.identity().clone();
+            identity.is_model = true;
+            identity.state_host_visible = true;
+            Self {
+                inner,
+                identity,
+                decodes: std::sync::Mutex::new(decodes.into()),
+            }
+        }
+    }
+
+    impl DecisionBackend for TwoPassHiddenBackend {
+        fn identity(&self) -> &BackendIdentity {
+            &self.identity
+        }
+
+        fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+            self.inner.prefill(prefix)
+        }
+
+        fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+            self.inner.snapshot(handle)
+        }
+
+        fn decode_slot(
+            &self,
+            _snapshot: &mut StateSnapshot,
+            query: &SlotQuery<'_>,
+            _mode: DecodeMode,
+        ) -> Result<Logits, BackendError> {
+            let (values, final_hidden_row) = self
+                .decodes
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("scripted decode exhausted");
+            Ok(Logits {
+                kind: query.kind,
+                values,
+                final_hidden_row,
+            })
+        }
+
+        fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+            self.inner.pooled_features(snapshot)
+        }
+    }
+
+    let entry = CalibrationEntry::new(1.0, 0.1, 0.05);
+    let table = CalibrationTable::new("choice-sym-ood")
+        .with_letters(SlotKind::Choice, 4, entry.clone())
+        .with_feature_ood(simple_detector());
+    table.validate().unwrap();
+
+    let req = choice_request();
+    let perm = second_pass_permutation(&req.digest(), "verdict", 3);
+    // Pass 1 picks option 0 ("alpha") with high margin; pass 2 agrees on "alpha" at its permuted
+    // position with a strictly smaller margin so min(cal.margin, cal2.margin) == cal2.margin.
+    let pass1_logits = vec![8.0f32, -8.0, -8.0, -8.0];
+    let pass2_winner = perm.iter().position(|&orig| orig == 0).unwrap();
+    let mut pass2_logits = vec![0.0f32; 4];
+    pass2_logits[pass2_winner] = 2.0;
+
+    let cal1 = calibrate("verdict", &pass1_logits, &entry).unwrap();
+    let cal2 = calibrate("verdict", &pass2_logits, &entry).unwrap();
+    let expected_score = cal1.margin.min(cal2.margin);
+    assert!(cal2.margin < cal1.margin);
+
+    let id_vec = vec![1.0f32, 0.0, 0.0, 0.0];
+    let ood_vec = vec![1.0f32, 4.0, 0.0, 0.0];
+    let registry = HeadRegistry::default();
+    let caps = RenderCaps::default();
+
+    // Case 1: pass 1 is ID, pass 2 is OOD -> abstains with symmetric score = min(cal1, cal2).
+    let backend = TwoPassHiddenBackend::new(
+        &table,
+        vec![
+            (pass1_logits.clone(), Some(id_vec.clone())),
+            (pass2_logits.clone(), Some(ood_vec.clone())),
+        ],
+    );
+    let env = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    let slot = &env.slots["verdict"];
+    assert!(slot.noul, "OOD on pass 2 must abstain");
+    assert!(slot.value.is_none());
+    assert!(
+        (slot.score - expected_score).abs() < 1e-12,
+        "expected symmetric score {expected_score}, got {}",
+        slot.score
+    );
+
+    // Case 2: pass 1 is ID, pass 2 omits final_hidden_row -> fails closed with DecodeFailed.
+    let backend = TwoPassHiddenBackend::new(
+        &table,
+        vec![(pass1_logits, Some(id_vec)), (pass2_logits, None)],
+    );
+    let err = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+        "Choice must fail closed with DecodeFailed when pass 2 final_hidden_row is None: {err:?}"
+    );
+}
