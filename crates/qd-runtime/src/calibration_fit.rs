@@ -43,19 +43,17 @@
 
 use std::collections::BTreeMap;
 
-// ojas-calibrate is the canonical owner of Platt, isotonic and dual-threshold fitting, which
-// this module re-exports. The temperature search and the ECE stay the bit-exact port of
-// `calibration_fit.py` above: ojas-calibrate's damped-Newton temperature fit lands up to 0.06
-// away from the oracle's ternary search on flat objectives (a single-class entry, fifty spans),
-// which test_calib_fit_parity.py's equality catches, so swapping them is a numerics decision of
-// its own, not a refactor.
+// ojas-calibrate is the canonical owner of Platt, isotonic, dual-threshold, temperature scaling
+// (with safeguarded bracketed fallback and ragged multiclass support), right-closed pairwise-summed
+// ECE, and deterministic pairwise summation. This module re-exports those primitives and wraps
+// them with Lappi-decision's split-conformal, Wilson-margin, and reporting contracts.
 pub use ojas_calibrate::{
     BinningStrategy, CalibrationReport, Calibrator, DecisionOutcome, DualThresholdObjective,
     DualThresholdPolicy, DualThresholdSolution, DualThresholdSolver, IsotonicCalibrator,
     PlattConfig, PlattScaler, ReliabilityBin, RiskCoveragePoint, TemperatureConfig,
-    TemperatureScaler,
+    TemperatureScaler, pairwise_sum,
 };
-use ojas_core::Budget;
+use ojas_core::{Budget, exp_f64, ln_f64};
 
 use crate::calibration::{
     CalibrationEntry, Calibrator as EntryCalibrator, ConformalMode, calibrate,
@@ -85,9 +83,6 @@ pub const WILSON_Z: f64 = 1.6448536269514722;
 /// finite-sample precision lower bound. Because `margin = p_top - p_second <= 1.0`, every row
 /// satisfies `margin < ABSTAIN_ALL_NOUL_MARGIN` and abstains.
 pub const ABSTAIN_ALL_NOUL_MARGIN: f64 = 2.0;
-
-/// numpy's `PW_BLOCKSIZE`.
-const PAIRWISE_BLOCK: usize = 128;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -133,41 +128,6 @@ pub fn wilson_lower_bound(successes: usize, trials: usize, z: f64) -> f64 {
     let center = p + z2 / (2.0 * n);
     let half = z * ((p * (1.0 - p) + z2 / (4.0 * n)) / n).sqrt();
     ((center - half) / denom).max(0.0)
-}
-
-/// numpy's float64 pairwise summation, exactly (`DOUBLE_pairwise_sum` in `loops_utils.h.src`).
-///
-/// Below 8 elements a sequential sum from 0.0; up to 128, eight interleaved accumulators
-/// combined as `((r0+r1)+(r2+r3)) + ((r4+r5)+(r6+r7))` and then the remainder; above that, split
-/// at the largest multiple of 8 not above half and recurse.
-pub fn pairwise_sum(a: &[f64]) -> f64 {
-    let n = a.len();
-    if n < 8 {
-        let mut res = 0.0;
-        for x in a {
-            res += *x;
-        }
-        res
-    } else if n <= PAIRWISE_BLOCK {
-        let mut r = [a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]];
-        let mut i = 8;
-        while i < n - (n % 8) {
-            for (j, acc) in r.iter_mut().enumerate() {
-                *acc += a[i + j];
-            }
-            i += 8;
-        }
-        let mut res = ((r[0] + r[1]) + (r[2] + r[3])) + ((r[4] + r[5]) + (r[6] + r[7]));
-        while i < n {
-            res += a[i];
-            i += 1;
-        }
-        res
-    } else {
-        let mut n2 = n / 2;
-        n2 -= n2 % 8;
-        pairwise_sum(&a[..n2]) + pairwise_sum(&a[n2..])
-    }
 }
 
 /// The letter rows of one table entry: one `(kind, rows)` shape, so every row has `width` logits.
@@ -269,16 +229,6 @@ pub struct TemperatureFit {
     pub at_upper_bound: bool,
 }
 
-/// Rows of logits for the NLL, each with its own width: a letter entry's rows are all one width,
-/// a span entry's pointer rows are as wide as each context has lines.
-struct NllRows<'a> {
-    /// Every row's logits, widened, back to back.
-    z: Vec<f64>,
-    /// `(offset into z, width)` per row.
-    bounds: Vec<(usize, usize)>,
-    gold: &'a [usize],
-}
-
 fn calibration_budget(elements: usize) -> Budget {
     let bytes = (elements.saturating_mul(std::mem::size_of::<f64>()))
         .saturating_mul(16)
@@ -286,86 +236,57 @@ fn calibration_budget(elements: usize) -> Budget {
     Budget::new(bytes as u64)
 }
 
-/// Reused buffers for [`nll`], so 400 evaluations allocate once.
-struct NllScratch {
-    shifted: Vec<f64>,
-    exps: Vec<f64>,
-    per_row: Vec<f64>,
-}
-
-/// `fit_temperature`'s `nll(t)`, operation for operation:
-/// `s = z / t; s = s - s.max(axis=1); -(s[rows, y] - log(exp(s).sum(axis=1))).mean()`. Per row
-/// it is the same arithmetic whatever the row's width, which is what lets one search serve the
-/// span entry's ragged rows (`fit_span_temperature`).
-fn nll(rows: &NllRows<'_>, t: f64, s: &mut NllScratch) -> f64 {
-    for (i, &(offset, width)) in rows.bounds.iter().enumerate() {
-        let row = &rows.z[offset..offset + width];
-        // `np.maximum.reduce` keeps the earlier element on a tie, which only matters for the
-        // sign of a zero; `d = s - max` then equals for both signs, and exp(+-0) is 1. Every
-        // logit is finite (`LetterRows::push`, `SpanRows::push`), so `>` is the whole comparison.
-        let mut max = row[0] / t;
-        for (shifted, z) in s.shifted[..width].iter_mut().zip(row) {
-            let v = z / t;
-            *shifted = v;
-            if v > max {
-                max = v;
+/// Mean multiclass NLL over CSR-packed `f32` rows at `temperature`, using the same
+/// `ojas_core::{exp_f64, ln_f64}` math as [`TemperatureScaler`] to detect boundary optima.
+fn ragged_nll_at(logits: &[f32], row_offsets: &[usize], gold: &[usize], temperature: f64) -> f64 {
+    let beta = 1.0 / temperature;
+    let mut total = 0.0f64;
+    for (i, &target) in gold.iter().enumerate() {
+        let row = &logits[row_offsets[i]..row_offsets[i + 1]];
+        let mut max_val = f64::NEG_INFINITY;
+        for &v in row {
+            let s = f64::from(v) * beta;
+            if s > max_val {
+                max_val = s;
             }
         }
-        for (shifted, e) in s.shifted[..width].iter_mut().zip(s.exps.iter_mut()) {
-            *shifted -= max;
-            *e = shifted.exp();
+        let mut sum_exp = 0.0f64;
+        for &v in row {
+            sum_exp += exp_f64(f64::from(v) * beta - max_val);
         }
-        let log_sum = pairwise_sum(&s.exps[..width]).ln();
-        s.per_row[i] = s.shifted[rows.gold[i]] - log_sum;
+        total += ln_f64(sum_exp) - (beta * f64::from(row[target]) - max_val);
     }
-    -(pairwise_sum(&s.per_row) / s.per_row.len() as f64)
+    total / gold.len() as f64
 }
 
-/// The ternary search on `log T` over `[TEMPERATURE_LO, TEMPERATURE_HI]`,
-/// [`TEMPERATURE_ITERS`] iterations, minimising [`nll`].
-fn search_temperature(rows: &NllRows<'_>) -> Result<TemperatureFit> {
+/// The temperature minimising held-out NLL over `[TEMPERATURE_LO, TEMPERATURE_HI]` via
+/// `ojas-calibrate`'s [`TemperatureScaler::fit_multiclass_f32`].
+pub fn fit_temperature(rows: &LetterRows) -> Result<TemperatureFit> {
     ensure!(
-        !rows.bounds.is_empty(),
+        !rows.is_empty(),
         "logits must be 2-D and non-empty, got 0 rows"
     );
-    let widest = rows.bounds.iter().map(|(_, w)| *w).max().unwrap_or(0);
-    let mut scratch = NllScratch {
-        shifted: vec![0.0; widest],
-        exps: vec![0.0; widest],
-        per_row: vec![0.0; rows.bounds.len()],
+    let config = TemperatureConfig {
+        min_temperature: TEMPERATURE_LO,
+        max_temperature: TEMPERATURE_HI,
+        ..TemperatureConfig::default()
     };
-    let (lo, hi) = (TEMPERATURE_LO.ln(), TEMPERATURE_HI.ln());
-    let (mut a, mut b) = (lo, hi);
-    for _ in 0..TEMPERATURE_ITERS {
-        let m1 = a + (b - a) / 3.0;
-        let m2 = b - (b - a) / 3.0;
-        if nll(rows, m1.exp(), &mut scratch) < nll(rows, m2.exp(), &mut scratch) {
-            b = m2;
-        } else {
-            a = m1;
-        }
-    }
-    let temperature = ((a + b) / 2.0).exp();
-    ensure!(
-        temperature.is_finite() && temperature > 0.0,
-        "the temperature search produced {temperature}"
-    );
-    let at_fit = nll(rows, temperature, &mut scratch);
+    let budget = calibration_budget(rows.logits.len() + rows.width);
+    let scaler = TemperatureScaler::fit_multiclass_f32(
+        &rows.logits,
+        rows.width,
+        &rows.gold,
+        &config,
+        &budget,
+    )
+    .map_err(|e| format!("ojas-calibrate TemperatureScaler::fit_multiclass_f32: {e}"))?;
+    let temperature = scaler.temperature();
+    let offsets: Vec<usize> = (0..=rows.len()).map(|i| i * rows.width).collect();
+    let at_fit = ragged_nll_at(&rows.logits, &offsets, &rows.gold, temperature);
     Ok(TemperatureFit {
         temperature,
-        at_lower_bound: nll(rows, TEMPERATURE_LO, &mut scratch) <= at_fit,
-        at_upper_bound: nll(rows, TEMPERATURE_HI, &mut scratch) <= at_fit,
-    })
-}
-
-/// The temperature minimising held-out NLL: ternary search on `log T` over
-/// `[TEMPERATURE_LO, TEMPERATURE_HI]`, [`TEMPERATURE_ITERS`] iterations — `fit_temperature`.
-pub fn fit_temperature(rows: &LetterRows) -> Result<TemperatureFit> {
-    let width = rows.width;
-    search_temperature(&NllRows {
-        z: rows.logits.iter().map(|v| f64::from(*v)).collect(),
-        bounds: (0..rows.len()).map(|i| (i * width, width)).collect(),
-        gold: &rows.gold,
+        at_lower_bound: ragged_nll_at(&rows.logits, &offsets, &rows.gold, TEMPERATURE_LO) <= at_fit,
+        at_upper_bound: ragged_nll_at(&rows.logits, &offsets, &rows.gold, TEMPERATURE_HI) <= at_fit,
     })
 }
 
@@ -497,14 +418,41 @@ pub fn probability_cutoff_from_nonconformity(q_hat: f64) -> Result<f64> {
     Ok(1.0 - q_hat)
 }
 
-/// `expected_calibration_error`: equal-width binned ECE (`ece_ew15` at `n_bins = 15`) over the
-/// top-class confidence, and the number of bins that carried mass. Canonical gated ECE metric.
+/// `expected_calibration_error`: equal-width right-closed binned ECE (`ece_ew15` at `n_bins = 15`)
+/// over the top-class confidence via `ojas-calibrate`'s [`CalibrationReport::binary`] with
+/// [`BinningStrategy::FixedWidthRightClosed`], and the number of bins that carried mass.
+/// Canonical gated ECE metric.
 pub fn expected_calibration_error(
     confidence: &[f64],
     correct: &[bool],
     n_bins: usize,
 ) -> Result<(f64, usize)> {
-    crate::eval_metrics::ece_ew(confidence, correct, n_bins)
+    ensure!(
+        !confidence.is_empty(),
+        "probs must be 2-D and non-empty, got 0 rows"
+    );
+    ensure!(
+        confidence.len() == correct.len(),
+        "confidence/correct length mismatch: {} vs {}",
+        confidence.len(),
+        correct.len()
+    );
+    ensure!(
+        confidence.iter().all(|c| c.is_finite()),
+        "probs contain a non-finite value"
+    );
+    ensure!(n_bins >= 1, "n_bins must be >= 1, got {n_bins}");
+    let budget = calibration_budget(confidence.len() * 4 + n_bins * 8);
+    let report = CalibrationReport::binary(
+        confidence,
+        correct,
+        n_bins,
+        BinningStrategy::FixedWidthRightClosed,
+        &budget,
+    )
+    .map_err(|e| format!("ojas-calibrate CalibrationReport::binary: {e}"))?;
+    let populated = report.bins.iter().filter(|b| b.count > 0).count();
+    Ok((report.ece, populated))
 }
 
 /// Fit a binary Platt logistic calibrator through `ojas-calibrate`.
@@ -797,84 +745,46 @@ impl SpanRows {
     }
 }
 
-/// Per-example joint span log-likelihood under one temperature: for each span example `i`,
-/// `log P_start(gold_start_i | T) + log P_end(gold_end_i | T)`, averaged over the `n` examples.
-fn span_joint_nll(
-    rows: &SpanRows,
-    t: f64,
-    shifted: &mut [f64],
-    exps: &mut [f64],
-    per_example: &mut [f64],
-) -> f64 {
-    let row_ll = |scores: &[f32], gold: usize, shifted: &mut [f64], exps: &mut [f64]| -> f64 {
-        let width = scores.len();
-        let mut max = f64::from(scores[0]) / t;
-        for (dst, &raw) in shifted[..width].iter_mut().zip(scores) {
-            let v = f64::from(raw) / t;
-            *dst = v;
-            if v > max {
-                max = v;
-            }
-        }
-        for (dst, e) in shifted[..width].iter_mut().zip(exps.iter_mut()) {
-            *dst -= max;
-            *e = dst.exp();
-        }
-        let log_sum = pairwise_sum(&exps[..width]).ln();
-        shifted[gold] - log_sum
-    };
-    for i in 0..rows.len() {
-        let ll_s = row_ll(&rows.start[i], rows.gold_start[i], shifted, exps);
-        let ll_e = row_ll(&rows.end[i], rows.gold_end[i], shifted, exps);
-        per_example[i] = ll_s + ll_e;
-    }
-    -(pairwise_sum(per_example) / per_example.len() as f64)
-}
-
 /// The span entry's temperature: one, because `answer.rs` reads both pointers through the one
 /// span entry. Minimizes per-example joint NLL `-(1/n) * sum_i (log P_start(gs_i) + log P_end(ge_i))`
-/// over the `n` span examples — `calibration_fit.py::fit_span_temperature`.
+/// over the `n` span examples via `ojas-calibrate`'s [`TemperatureScaler::fit_ragged_multiclass_f32`].
 pub fn fit_span_temperature(rows: &SpanRows) -> Result<TemperatureFit> {
     ensure!(!rows.is_empty(), "span rows must be non-empty, got 0 rows");
-    let widest = (0..rows.len()).map(|i| rows.width(i)).max().unwrap_or(0);
-    let mut shifted = vec![0.0; widest];
-    let mut exps = vec![0.0; widest];
-    let mut per_example = vec![0.0; rows.len()];
-    let (lo, hi) = (TEMPERATURE_LO.ln(), TEMPERATURE_HI.ln());
-    let (mut a, mut b) = (lo, hi);
-    for _ in 0..TEMPERATURE_ITERS {
-        let m1 = a + (b - a) / 3.0;
-        let m2 = b - (b - a) / 3.0;
-        if span_joint_nll(rows, m1.exp(), &mut shifted, &mut exps, &mut per_example)
-            < span_joint_nll(rows, m2.exp(), &mut shifted, &mut exps, &mut per_example)
-        {
-            b = m2;
-        } else {
-            a = m1;
-        }
+    let total_elems: usize = (0..rows.len()).map(|i| 2 * rows.width(i)).sum();
+    let mut logits = Vec::with_capacity(total_elems);
+    let mut row_offsets = Vec::with_capacity(2 * rows.len() + 1);
+    let mut labels = Vec::with_capacity(2 * rows.len());
+    row_offsets.push(0);
+    for i in 0..rows.len() {
+        logits.extend_from_slice(&rows.start[i]);
+        row_offsets.push(logits.len());
+        labels.push(rows.gold_start[i]);
+
+        logits.extend_from_slice(&rows.end[i]);
+        row_offsets.push(logits.len());
+        labels.push(rows.gold_end[i]);
     }
-    let temperature = ((a + b) / 2.0).exp();
-    ensure!(
-        temperature.is_finite() && temperature > 0.0,
-        "the temperature search produced {temperature}"
-    );
-    let at_fit = span_joint_nll(rows, temperature, &mut shifted, &mut exps, &mut per_example);
+    let config = TemperatureConfig {
+        min_temperature: TEMPERATURE_LO,
+        max_temperature: TEMPERATURE_HI,
+        ..TemperatureConfig::default()
+    };
+    let widest = (0..rows.len()).map(|i| rows.width(i)).max().unwrap_or(0);
+    let budget = calibration_budget(logits.len() + widest);
+    let scaler = TemperatureScaler::fit_ragged_multiclass_f32(
+        &logits,
+        &row_offsets,
+        &labels,
+        &config,
+        &budget,
+    )
+    .map_err(|e| format!("ojas-calibrate TemperatureScaler::fit_ragged_multiclass_f32: {e}"))?;
+    let temperature = scaler.temperature();
+    let at_fit = ragged_nll_at(&logits, &row_offsets, &labels, temperature);
     Ok(TemperatureFit {
         temperature,
-        at_lower_bound: span_joint_nll(
-            rows,
-            TEMPERATURE_LO,
-            &mut shifted,
-            &mut exps,
-            &mut per_example,
-        ) <= at_fit,
-        at_upper_bound: span_joint_nll(
-            rows,
-            TEMPERATURE_HI,
-            &mut shifted,
-            &mut exps,
-            &mut per_example,
-        ) <= at_fit,
+        at_lower_bound: ragged_nll_at(&logits, &row_offsets, &labels, TEMPERATURE_LO) <= at_fit,
+        at_upper_bound: ragged_nll_at(&logits, &row_offsets, &labels, TEMPERATURE_HI) <= at_fit,
     })
 }
 

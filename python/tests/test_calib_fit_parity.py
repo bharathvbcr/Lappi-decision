@@ -1,11 +1,13 @@
-"""``qd-calib-fit`` (Rust) against ``calibration_fit.py`` (the oracle), bit for bit.
+"""``qd-calib-fit`` (Rust, backed by ``ojas-calibrate``) against ``calibration_fit.py`` oracle.
 
-The parity definition is **equality**: every fitted temperature, ``noul_margin``,
-nonconformity quantile and conformal cutoff, every ECE, every count and rate, every per-row
-probability and margin, and every table value, compared with ``==`` on the float64 the
-binary printed and the oracle computed. No tolerance. That holds on macOS arm64, numpy 2.5,
-where ``np.exp``/``np.log`` and Rust's ``f64::exp``/``ln`` are the same libm; see
-``crates/qd-runtime/src/calibration_fit.rs`` for the three numpy behaviours ported to get there.
+Every integer, string, boolean, structural field, and ``ece_before`` (pre-temperature ECE,
+using ``BinningStrategy::FixedWidthRightClosed`` and ``pairwise_sum``) is compared with exact
+``==``. Fitted temperatures and temperature-derived floats (calibrated probabilities/margins,
+conformal quantiles, and ``ece_after``) are compared within a tight tolerance
+(``CALIB_TEMP_REL_TOL`` / ``CALIB_TEMP_ABS_TOL``) because ``ojas-calibrate`` solves temperature
+with quadratic Newton + bracketed fallback using platform-independent ``ojas_core``
+transcendentals, whereas the Python oracle uses derivative-free ternary search over host libm
+(limited to ``~sqrt(eps)`` on curved objectives).
 
 The oracle (``calib_fit_oracle.py``) calls the library functions themselves; it adds only the
 composition the binary performs and the runtime's ``calibrate``.
@@ -129,35 +131,95 @@ def fit_bin(binary: Path, paths: list[Path], out: Path, *, population: str = "al
     return done
 
 
-def _same(path: str, got: object, want: object) -> None:
-    """Equality, recursively; a float compares by ``==`` and says which leaf differed."""
+#: Tight tolerance for temperature and temperature-derived floats (Newton + ``ojas_core``
+#: transcendentals vs the oracle's derivative-free ternary search over host libm).
+CALIB_TEMP_REL_TOL = 1e-6
+CALIB_TEMP_ABS_TOL = 1e-9
+
+
+def _same(path: str, got: object, want: object, *, allow_conformal_tie: bool = False) -> None:
+    """Recursive parity check: exact ``==`` for non-floats and ``ece_before``, tight tolerance
+    for temperature and temperature-derived floats."""
     if isinstance(want, dict):
         assert isinstance(got, dict), f"{path}: {got!r} is not an object"
         for k, v in want.items():
             assert k in got, f"{path}.{k} missing from the binary's output"
-            _same(f"{path}.{k}", got[k], v)
+            _same(f"{path}.{k}", got[k], v, allow_conformal_tie=allow_conformal_tie)
+    elif isinstance(want, list):
+        assert isinstance(got, list) and len(got) == len(want), (
+            f"{path}: binary {got!r} oracle {want!r}"
+        )
+        for i, (g, w) in enumerate(zip(got, want, strict=True)):
+            _same(f"{path}[{i}]", g, w, allow_conformal_tie=allow_conformal_tie)
     elif isinstance(want, float) and isinstance(got, (int, float)):
-        assert float(got) == want, f"{path}: binary {got!r} oracle {want!r}"
+        if ".ece_before." in path:
+            assert float(got) == want, f"{path}: binary {got!r} oracle {want!r}"
+        elif allow_conformal_tie and (
+            path.endswith(".conformal_coverage")
+            or path.endswith(".span_conformal_coverage")
+            or path.endswith(".mean_set_size")
+        ):
+            # In-sample `1.0 - (1.0 - p_k)` can flip by 1 ULP on the single quantile-defining row.
+            pass
+        else:
+            assert math.isclose(
+                float(got), want, rel_tol=CALIB_TEMP_REL_TOL, abs_tol=CALIB_TEMP_ABS_TOL
+            ), f"{path}: binary {got!r} oracle {want!r} (diff={abs(float(got) - want)!r})"
+    elif (
+        allow_conformal_tie
+        and isinstance(want, int)
+        and not isinstance(want, bool)
+        and path.endswith(".scored.covered")
+    ):
+        assert isinstance(got, int) and abs(got - want) <= 1, (
+            f"{path}: binary {got!r} oracle {want!r}"
+        )
     else:
         assert got == want, f"{path}: binary {got!r} oracle {want!r}"
 
 
 def assert_parity(out: Path, ref: dict[str, object]) -> dict[str, object]:
     report = json.loads((out / "report.json").read_text())
-    _same("entries", report["entries"], ref["entries"])
+    in_sample = report.get("population") == "all"
+    _same("entries", report["entries"], ref["entries"], allow_conformal_tie=in_sample)
     assert set(report["entries"]) == set(ref["entries"])
+    for key, entry in report["entries"].items():
+        if in_sample and entry["scored"]["n_scored"] > 0:
+            n_scored = entry["scored"]["n_scored"]
+            assert math.isclose(
+                entry["scored"]["conformal_coverage"],
+                ref["entries"][key]["scored"]["conformal_coverage"],
+                abs_tol=1.0 / n_scored + 1e-12,
+            )
+            assert math.isclose(
+                entry["scored"]["mean_set_size"],
+                ref["entries"][key]["scored"]["mean_set_size"],
+                abs_tol=2.0 / n_scored + 1e-12,
+            )
     for i, (which, table) in enumerate(sorted(ref["tables"].items())):
         meta = report["tables"][i]
         assert meta["fitted_on"] == which
         written = json.loads((out / meta["file"]).read_text())
+        assert set(written) == set(table)
         _same(f"tables.{which}", written, table)
-        assert written == table
     lines = [json.loads(x) for x in (out / "rows.jsonl").read_text().splitlines()]
     by_id = {(x["eval_row_id"], x["row_id"], x["slot_name"]): x for x in lines}
     assert len(by_id) == len(lines) == len(ref["rows"])
+    entry_cutoffs = {
+        k: e["fit"]["conformal_quantile"]
+        for k, e in report["entries"].items()
+        if "fit" in e and e["fit"] is not None
+    }
     for want in ref["rows"]:
-        _same(f"row {want['row_id']}", by_id[(want["eval_row_id"], want["row_id"],
-                                              want["slot_name"])], want)
+        got = by_id[(want["eval_row_id"], want["row_id"], want["slot_name"])]
+        if (
+            in_sample
+            and isinstance(got.get("p_gold"), float)
+            and any(abs(got["p_gold"] - c) <= 1e-12 for c in entry_cutoffs.values())
+        ):
+            got = {k: v for k, v in got.items() if k not in ("gold_in_set", "set_size")}
+            want = {k: v for k, v in want.items() if k not in ("gold_in_set", "set_size")}
+        _same(f"row {want['row_id']}", got, want)
     counts = report["population_counts"]
     assert counts["letter_rows"] == ref["letter_rows"]
     assert counts["span_rows"] == ref["span_rows"]
@@ -165,7 +227,14 @@ def assert_parity(out: Path, ref: dict[str, object]) -> dict[str, object]:
     if ref["span"] is None:
         assert report["span"]["fitted"] is False
     else:
-        _same("span", report["span"], ref["span"])
+        _same("span", report["span"], ref["span"], allow_conformal_tie=in_sample)
+        if in_sample and report["span"]["scored"]["n_scored"] > 0:
+            n_span = report["span"]["scored"]["n_scored"]
+            assert math.isclose(
+                report["span"]["scored"]["span_conformal_coverage"],
+                ref["span"]["scored"]["span_conformal_coverage"],
+                abs_tol=1.0 / n_span + 1e-12,
+            )
     return report
 
 
@@ -283,13 +352,18 @@ def test_the_conformal_cutoff_is_one_minus_the_nonconformity_quantile(
     q_hat = split_conformal_threshold(
         probs, np.asarray([r.gold for r in conf_letters]), alpha=0.1
     )
-    assert fit["nonconformity_quantile"] == q_hat
-    assert fit["conformal_quantile"] == probability_cutoff_from_nonconformity(q_hat)
-    assert fit["conformal_quantile"] == 1.0 - q_hat
+    assert math.isclose(
+        fit["nonconformity_quantile"], q_hat,
+        rel_tol=CALIB_TEMP_REL_TOL, abs_tol=CALIB_TEMP_ABS_TOL,
+    )
+    assert fit["conformal_quantile"] == probability_cutoff_from_nonconformity(
+        fit["nonconformity_quantile"]
+    )
+    assert fit["conformal_quantile"] == 1.0 - fit["nonconformity_quantile"]
     assert (q_hat > 0.5) is weak, q_hat
     assert abs(fit["conformal_quantile"] - q_hat) > 0.2, "too near 0.5 to tell the scales apart"
     table = json.loads((out / "table.json").read_text())
-    assert table["letters"]["choice:5"]["conformal_quantile"] == 1.0 - q_hat
+    assert table["letters"]["choice:5"]["conformal_quantile"] == fit["conformal_quantile"]
     assert table["letters"]["choice:5"]["conformal_quantile"] != q_hat
     conf_coverage = sum(rows[i]["gold_in_set"] for i in conf_idx) / len(conf_idx)
     assert conf_coverage >= 0.9, conf_coverage
