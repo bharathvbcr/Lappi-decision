@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "J4's head trainer: the gate that admits feature caches by their ledger rows, and the per-slot grid fit over qd_train::posting_head."
 
 # Its own crate (Fable's head-trainer ruling, Q1): qd-span-extract's sha is evidence for refusals

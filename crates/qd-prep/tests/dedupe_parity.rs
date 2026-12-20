@@ -30,14 +30,14 @@ fn hex_bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-/// The `QDPDDIN2` request for `case` over the fixture's units, as the Python test encodes it.
+/// The `QDPDDIN3` request for `case` over the fixture's units, as the Python test encodes it.
 fn request(fixture: &Value, case: &Value) -> Vec<u8> {
     let units = fixture["units"].as_array().expect("units");
     let family = &fixture["family"];
     let key = hex_bytes(family["key_hex"].as_str().expect("key_hex"));
     let (a, b) = (u64s(&family["a"]), u64s(&family["b"]));
     let field = |name: &str| case[name].as_u64().expect(name);
-    let mut out = dedupe::INPUT_MAGIC.to_vec();
+    let mut out = dedupe::INPUT_MAGIC_V3.to_vec();
     out.extend_from_slice(
         &case["threshold"]
             .as_f64()
@@ -48,6 +48,11 @@ fn request(fixture: &Value, case: &Value) -> Vec<u8> {
     for name in ["bands", "rows", "min_agreement_permille", "keep_rule"] {
         out.extend_from_slice(&u32::try_from(field(name)).expect("u32").to_le_bytes());
     }
+    out.push(u8::from(
+        case["dedupe_within_repo"]
+            .as_bool()
+            .expect("dedupe_within_repo"),
+    ));
     out.extend_from_slice(&field("max_pairs").to_le_bytes());
     out.extend_from_slice(&(units.len() as u64).to_le_bytes());
     for name in ["key", "repo"] {
@@ -173,6 +178,7 @@ fn the_keep_rule_alone_moves_the_survivor_to_the_eval_copy() {
     let cases = fixture["cases"].as_array().expect("cases");
     let mut v6 = cases[1].clone();
     v6["keep_rule"] = Value::from(dedupe::KEEP_LEXICAL);
+    v6["dedupe_within_repo"] = Value::from(false);
     let got = dedupe::parse(&request(&fixture, &v6))
         .expect("parses")
         .run(2)

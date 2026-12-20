@@ -31,6 +31,7 @@ pub type SlotThresholds = Vec<Vec<Vec<Option<f64>>>>;
 
 pub const METRICS_KIND: &str = "job-model-j4-heldout-metrics";
 pub const DECISIONS_KIND: &str = "job-model-j4-decisions";
+pub const COMPARATOR_AGGREGATE_KIND: &str = "job-model-v2-d1-ultra-comparator-metrics";
 pub const REPORT_FORMAT: &str = "qd-j4-heldout-metrics.v1";
 pub const SETS: [&str; 2] = ["test_time", "test_employer"];
 /// `noise_floor_and_comparisons` caps, in the comparison's units.
@@ -105,6 +106,8 @@ impl Metric {
 pub struct Bundle {
     pub macro_f1: Option<f64>,
     pub ece_cal: Option<f64>,
+    pub ece_ew15_cal: Option<f64>,
+    pub ece_em15_cal: Option<f64>,
     pub f1: Vec<Option<f64>>,
     pub recall90: Vec<Option<f64>>,
 }
@@ -169,6 +172,8 @@ fn arm_bundle(
             Bundle {
                 macro_f1: (!idx.is_empty() && m.macro_f1.is_finite()).then_some(m.macro_f1),
                 ece_cal: m.ece_cal,
+                ece_ew15_cal: m.ece_ew15_cal,
+                ece_em15_cal: m.ece_em15_cal,
                 f1: hl.iter().map(|&o| m.per_class_f1[o]).collect(),
                 recall90: m.recall.iter().map(|r| r[0].0).collect(),
             }
@@ -184,6 +189,8 @@ fn mean_bundle(per: &[Bundle], h: usize) -> Bundle {
     Bundle {
         macro_f1: col(&|b| b.macro_f1),
         ece_cal: col(&|b| b.ece_cal),
+        ece_ew15_cal: col(&|b| b.ece_ew15_cal),
+        ece_em15_cal: col(&|b| b.ece_em15_cal),
         f1: (0..h).map(|i| col(&|b| b.f1[i])).collect(),
         recall90: (0..h).map(|i| col(&|b| b.recall90[i])).collect(),
     }
@@ -196,6 +203,8 @@ fn haiku_bundle(idx: &[usize], set: &SetData, spec: &Spec) -> Bundle {
     Bundle {
         macro_f1: (m.covered > 0 && m.macro_f1.is_finite()).then_some(m.macro_f1),
         ece_cal: None,
+        ece_ew15_cal: None,
+        ece_em15_cal: None,
         f1: hl.iter().map(|&o| m.per_class_f1[o]).collect(),
         recall90: vec![None; hl.len()],
     }
@@ -206,6 +215,57 @@ fn haiku_bundle(idx: &[usize], set: &SetData, spec: &Spec) -> Bundle {
 pub enum Restrict {
     All,
     HaikuCovered,
+}
+
+/// Minimum recommended cluster count for 80% power at two-sided alpha=0.05 on a 0.13 macro-F1
+/// minimum detectable effect (`HANDOFF/job-model-lora-quick2-2026-11-19.md`).
+pub const DEFAULT_MIN_CLUSTERS_FOR_POWER: usize = 30;
+
+/// Cluster-level statistical power diagnostic for a held-out evaluation cell.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClusterPowerDiagnostic {
+    pub cell: String,
+    pub clusters: usize,
+    pub min_required: usize,
+    pub adequately_powered: bool,
+    pub power_ratio: f64,
+    pub minimum_detectable_effect_95: f64,
+}
+
+/// Required independent clusters for two-sided 80% power at alpha=0.05 given `target_mde` and
+/// cluster-level outcome std `sigma`.
+pub fn required_clusters_for_mde(target_mde: f64, sigma: f64) -> usize {
+    if !(target_mde.is_finite() && target_mde > 0.0 && sigma.is_finite() && sigma > 0.0) {
+        return DEFAULT_MIN_CLUSTERS_FOR_POWER;
+    }
+    // z_{0.975} + z_{0.80} = 1.95996 + 0.84162 = 2.80158
+    let z = 2.801_58_f64;
+    ((z * sigma / target_mde).powi(2)).ceil() as usize
+}
+
+/// Evaluate cluster statistical power for `cell` with `clusters` independent clusters.
+pub fn evaluate_cluster_power(
+    cell: &str,
+    clusters: usize,
+    min_required: usize,
+) -> ClusterPowerDiagnostic {
+    let min_req = min_required.max(1);
+    let adequately_powered = clusters >= min_req;
+    let power_ratio = (clusters as f64 / min_req as f64).min(1.0);
+    // Conservative cluster-level std sigma=0.25 (worst-case binary/F1 variance upper bound).
+    let minimum_detectable_effect_95 = if clusters == 0 {
+        f64::INFINITY
+    } else {
+        2.801_58 * 0.25 / (clusters as f64).sqrt()
+    };
+    ClusterPowerDiagnostic {
+        cell: cell.to_owned(),
+        clusters,
+        min_required: min_req,
+        adequately_powered,
+        power_ratio,
+        minimum_detectable_effect_95,
+    }
 }
 
 /// The cell's clusters and draws, and a lazy cache of seed-mean series.
@@ -937,6 +997,8 @@ fn cell_points(e: &mut Engine<'_>, spec: &Spec, cell: usize) -> Result<Value, St
             both.insert(
                 if b1 { "b1" } else { "all" }.into(),
                 json!({"n": n, "macro_f1": col(&|b| b.macro_f1), "ece_after": col(&|b| b.ece_cal),
+                    "ece_ew15_after": col(&|b| b.ece_ew15_cal),
+                    "ece_em15_after": col(&|b| b.ece_em15_cal),
                     "per_class_f1": hl.iter().enumerate().map(|(h, x)| json!({"class": x.1, "f1": col(&|b| b.f1[h])})).collect::<Vec<_>>(),
                     "recall_at_p90": hl.iter().enumerate().map(|(h, x)| json!({"class": x.1, "recall": col(&|b| b.recall90[h])})).collect::<Vec<_>>(),
                     "mean_bundle_macro_f1": m.macro_f1}),
@@ -1060,10 +1122,26 @@ pub fn evaluate(w: &World) -> Result<(Value, Vec<Value>, Value), String> {
     } else {
         "2b"
     };
+    let cluster_power: Vec<Value> = CELLS
+        .iter()
+        .zip(&e.cluster_ids)
+        .map(|(c, &n)| {
+            let diag = evaluate_cluster_power(c.0, n, DEFAULT_MIN_CLUSTERS_FOR_POWER);
+            json!({
+                "cell": diag.cell,
+                "clusters": diag.clusters,
+                "min_required": diag.min_required,
+                "adequately_powered": diag.adequately_powered,
+                "power_ratio": diag.power_ratio,
+                "minimum_detectable_effect_95": diag.minimum_detectable_effect_95,
+            })
+        })
+        .collect();
     let report = json!({"format": REPORT_FORMAT, "cells": cells, "decisions": decisions,
         "size_pick_overall": overall, "flags_for_owner": flags,
         "encoder_signal": "not_run (arm b not_run)",
         "cluster_counts": CELLS.iter().zip(&e.cluster_ids).map(|(c, n)| json!({"cell": c.0, "clusters": n})).collect::<Vec<_>>(),
+        "cluster_power": cluster_power,
         "provenance": w.provenance,
         "rules": ["amendment_2026_11_15_j4_step_11", "amendment_2026_11_15_j4_decisions",
                   "amendment_2026_11_15_j4_decisions_addendum",
@@ -1238,4 +1316,125 @@ pub fn run(
     }
     let decision = append_row(ledger, &decision)?;
     Ok(decision)
+}
+
+/// Parse optional per-record `d1-ultra` confidence values (`d1_p` or `d1_confidence` in `[0, 1]`)
+/// from a local comparator JSONL file, aligned with [`parse_comparators`].
+pub fn parse_comparator_confidences(body: &str) -> Result<Vec<Option<f64>>, String> {
+    let mut out = Vec::new();
+    for (i, l) in body.lines().enumerate() {
+        let at = format!("comparator record {}", i + 1);
+        let v: Value = serde_json::from_str(l).map_err(|_| format!("{at}: not JSON"))?;
+        let conf = match v.get("d1_p").or_else(|| v.get("d1_confidence")) {
+            None | Some(Value::Null) => None,
+            Some(val) => {
+                let p = val
+                    .as_f64()
+                    .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
+                    .ok_or_else(|| format!("{at}: invalid d1 confidence"))?;
+                Some(p)
+            }
+        };
+        out.push(conf);
+    }
+    Ok(out)
+}
+
+/// One cell's parsed comparator records for [`d1_ultra_aggregate_rows`], keyed by the cell's
+/// name: the rows, each row's pair of readings, and each row's confidence when it has one.
+pub type D1UltraSet = (Vec<Row>, Vec<(Reading, Reading)>, Vec<Option<f64>>);
+
+/// Compute aggregate-only `d1-ultra` macro-F1 and ECE rows per slot and cell from parsed local
+/// comparator records (zero paid API calls; never emits per-row keys, texts, or predictions).
+pub fn d1_ultra_aggregate_rows(
+    sets: &BTreeMap<String, D1UltraSet>,
+    specs: &[Spec],
+) -> Result<Vec<Value>, String> {
+    let mut rows_out = Vec::new();
+    for spec in specs {
+        let hlo: Vec<usize> = headline(spec).iter().map(|h| h.0).collect();
+        let mut cells_out = Vec::new();
+        for cell in CELLS {
+            let Some((rows, readers, confs)) = sets.get(cell.1) else {
+                continue;
+            };
+            if rows.len() != readers.len() || rows.len() != confs.len() {
+                return Err(format!(
+                    "{}: comparator rows, readings, and confidences length mismatch",
+                    cell.1
+                ));
+            }
+            let idx: Vec<usize> = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.slot == spec.slot && in_cell(cell, cell.1, r.stratum.as_deref()))
+                .map(|(i, _)| i)
+                .collect();
+            let d1_readings: Vec<Reading> = readers.iter().map(|r| r.0).collect();
+            let m = reader_metrics(&idx, &d1_readings, rows, spec.options.len(), &hlo);
+            let mut ece_rows: Vec<(f64, usize, bool)> = Vec::new();
+            for &i in &idx {
+                if let (Reading::Option(pred), Some(p)) = (d1_readings[i], confs[i]) {
+                    ece_rows.push((p, rows[i].row, pred == rows[i].reference));
+                }
+            }
+            let ece_val = crate::metrics::ece(&mut ece_rows);
+            let macro_f1_val = (m.covered > 0 && m.macro_f1.is_finite()).then_some(m.macro_f1);
+            cells_out.push(json!({
+                "cell": cell.0,
+                "n": idx.len(),
+                "covered": m.covered,
+                "uncovered": m.uncovered,
+                "ambiguous": m.ambiguous,
+                "coverage": if idx.is_empty() { Value::Null } else { json!(m.covered as f64 / idx.len() as f64) },
+                "macro_f1": macro_f1_val,
+                "ece": ece_val,
+                "ece_rows": ece_rows.len(),
+                "ece_status": if ece_val.is_some() { "computed" } else { "unavailable_no_probabilities" },
+            }));
+        }
+        rows_out.push(json!({
+            "kind": COMPARATOR_AGGREGATE_KIND,
+            "family": spec.task,
+            "comparator": "d1-ultra",
+            "slot": spec.slot,
+            "paid_api_calls": 0,
+            "cost_usd": 0.0,
+            "cells": cells_out,
+            "note": "offline aggregate d1-ultra comparator metrics from local mode-0400 records; zero paid API spend",
+        }));
+    }
+    Ok(rows_out)
+}
+
+/// Offline reporter: read existing local mode-0400 comparator record files with
+/// [`parse_comparators`], compute aggregate `d1-ultra` macro-F1 and ECE rows, and append them to
+/// a chain-verified ledger with zero paid API calls.
+pub fn report_d1_ultra_offline(
+    comparator_files: &[(&str, &Path)],
+    out_ledger: &Path,
+    exe: &str,
+    code_commit: &str,
+) -> Result<Vec<Value>, String> {
+    let specs = synth_career::fixture()?;
+    let mut sets = BTreeMap::new();
+    let mut input_shas = serde_json::Map::new();
+    for &(set_name, path) in comparator_files {
+        let body = files::read_bounded(path, MAX_RECORDS_BYTES, "comparator records")?;
+        input_shas.insert(set_name.to_owned(), json!(sha256_hex(&body)));
+        let text = String::from_utf8(body)
+            .map_err(|_| format!("{}: comparator records are not UTF-8", path.display()))?;
+        let (rows, readers) = parse_comparators(&text)?;
+        let confs = parse_comparator_confidences(&text)?;
+        sets.insert(set_name.to_owned(), (rows, readers, confs));
+    }
+    let rows = d1_ultra_aggregate_rows(&sets, &specs)?;
+    let mut written = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        row["comparator_records_sha256"] = Value::Object(input_shas.clone());
+        row["binary_sha256"] = json!(exe);
+        row["code_commit"] = json!(code_commit);
+        written.push(append_row(out_ledger, &row)?);
+    }
+    Ok(written)
 }

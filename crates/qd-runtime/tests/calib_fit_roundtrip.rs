@@ -182,11 +182,7 @@ fn refusal_kind(response: &Response) -> Option<&'static str> {
 #[test]
 fn a_fitted_number_survives_the_trip_through_json_bit_for_bit() {
     let x = f64::from_bits(0x3fef_f2fa_0476_b9d0);
-    let entry = CalibrationEntry {
-        temperature: 1.0,
-        conformal_quantile: x,
-        noul_margin: 0.0,
-    };
+    let entry = CalibrationEntry::new(1.0, x, 0.0);
     let table = CalibrationTable::new("ulp").with_letters(SlotKind::Choice, 5, entry);
     let bytes = serde_json::to_vec(&table).expect("serializes");
     let back: CalibrationTable = serde_json::from_slice(&bytes).expect("parses");
@@ -645,4 +641,137 @@ fn per_family_entries_resolve_independently_and_abstain_all_abstains_100pct() {
         weak_ans.slots["sev"].noul,
         "fam.weak with noul_margin > 1.0 must abstain on 100% of rows"
     );
+}
+
+#[test]
+fn fitted_tables_populate_by_slot_and_pass_choice_head_score_posting() {
+    use qd_runtime::choice_head::{ChoiceHead, DTYPE_F32, score_posting};
+    use qd_runtime::slot_contract::v2_five_slot;
+
+    let slots = [
+        ("role_fit", 6usize, Some("prompt-v2")),
+        ("sponsorship", 5, None),
+        ("work_mode", 5, None),
+        ("seniority", 6, None),
+        ("domain_fit", 5, Some("prompt-v2")),
+    ];
+
+    let dir = scratch("by-slot-career");
+    let verdicts = dir.join("verdicts.jsonl");
+    let mut mix = Mix(42);
+    let mut out = String::new();
+    for i in 0..240 {
+        for &(slot, rows, _) in &slots {
+            let gold = (mix.next() % (rows - 1) as u64) as usize;
+            let mut logits: Vec<f32> = (0..rows).map(|_| (mix.unit() * 2.0) as f32).collect();
+            let winner = if mix.unit() < 0.85 {
+                gold
+            } else {
+                (gold + 1) % (rows - 1)
+            };
+            logits[winner] += 4.0;
+            let top = (0..rows).fold(0, |best, j| if logits[j] > logits[best] { j } else { best });
+            let line = json!({
+                "eval_row_id": "E-career",
+                "seed": 0,
+                "row_id": format!("post-{i}"),
+                "family_id": "career.jd_triage",
+                "kind": "choice",
+                "slot_name": slot,
+                "correct": top == gold,
+                "top": top,
+                "gold_row": gold,
+                "rows": rows,
+                "noul_row": rows - 1,
+                "row_logits": logits.iter().map(|v| f64::from(*v)).collect::<Vec<_>>(),
+            });
+            out.push_str(&line.to_string());
+            out.push('\n');
+        }
+    }
+    std::fs::write(&verdicts, out).expect("write verdicts");
+
+    let v2 = v2_five_slot();
+    let heads: Vec<ChoiceHead> = slots
+        .iter()
+        .map(|&(slot, rows, prompt)| ChoiceHead {
+            slot: slot.to_string(),
+            rows,
+            hidden: 2,
+            weight: vec![0.5; rows * 2],
+            bias: vec![0.0; rows],
+            dtype: DTYPE_F32.to_string(),
+            fixture_sha256: v2.fixture_sha256.to_string(),
+            prompt_hash: prompt.map(str::to_string),
+        })
+        .collect();
+
+    // 1. --population all
+    let out_all = dir.join("fit-all");
+    let done = Command::new(BIN)
+        .arg("--verdicts")
+        .arg(&verdicts)
+        .args(["--population", "all", "--name", "career-all", "--out-dir"])
+        .arg(&out_all)
+        .output()
+        .expect("run qd-calib-fit all");
+    assert!(
+        done.status.success(),
+        "qd-calib-fit all failed: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let bytes = std::fs::read(out_all.join("table.json")).expect("table.json");
+    let table_all: CalibrationTable = serde_json::from_slice(&bytes).expect("parse table_all");
+    table_all.validate().expect("validate table_all");
+    assert_eq!(
+        qd_runtime::hex(&qd_runtime::sha256(&bytes)),
+        table_all.hash()
+    );
+    for &(slot, rows, _) in &slots {
+        assert!(
+            table_all.lookup_named_slot(slot, rows).is_ok(),
+            "missing by_slot entry for {slot} in --population all"
+        );
+    }
+    let scores = score_posting(&heads, &[1.0, 0.5], &table_all, Some("prompt-v2"))
+        .expect("score_posting must succeed on --population all fitted table");
+    assert_eq!(scores.len(), 5);
+
+    // 2. --population two-fold
+    let out_tf = dir.join("fit-twofold");
+    let done = Command::new(BIN)
+        .arg("--verdicts")
+        .arg(&verdicts)
+        .args([
+            "--population",
+            "two-fold",
+            "--split-key",
+            "career-split-v1",
+            "--name",
+            "career-tf",
+            "--out-dir",
+        ])
+        .arg(&out_tf)
+        .output()
+        .expect("run qd-calib-fit two-fold");
+    assert!(
+        done.status.success(),
+        "qd-calib-fit two-fold failed: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    for file in ["table.fold-a.json", "table.fold-b.json"] {
+        let bytes = std::fs::read(out_tf.join(file)).expect(file);
+        let table: CalibrationTable = serde_json::from_slice(&bytes).expect("parse fold table");
+        table.validate().expect("validate fold table");
+        assert_eq!(qd_runtime::hex(&qd_runtime::sha256(&bytes)), table.hash());
+        for &(slot, rows, _) in &slots {
+            assert!(
+                table.lookup_named_slot(slot, rows).is_ok(),
+                "missing by_slot entry for {slot} in {file}"
+            );
+        }
+        let scores = score_posting(&heads, &[1.0, 0.5], &table, Some("prompt-v2"))
+            .unwrap_or_else(|e| panic!("score_posting failed on {file}: {e}"));
+        assert_eq!(scores.len(), 5);
+    }
 }

@@ -36,8 +36,8 @@
 //! fail-open shape the plan's log-grep had: a check that passes without establishing
 //! the thing it is supposed to establish.
 
-mod artifacts;
-mod cuda;
+use qd_preflight::artifacts;
+use qd_preflight::cuda;
 
 use std::path::PathBuf;
 
@@ -50,7 +50,12 @@ use qd_preflight::tristate::{TriState, aggregate};
 #[derive(Parser, Debug)]
 #[command(
     name = "qd-preflight",
-    about = "Preflight gate for the qwen-decision training box"
+    about = "Preflight gate for the qwen-decision training box (CUDA serving deferred to qd-cuda)",
+    long_about = "Preflight gate for the qwen-decision training box.\n\n\
+                  CUDA training (Qwen3.5 hybrid and dense Qwen3 via qd-train-cuda) is supported.\n\
+                  CUDA serving is NOT yet implemented: the greenfield `qd-cuda` serving crate is\n\
+                  deferred to phase two. Pass `--require-cuda-serving` to enforce a fail-closed\n\
+                  serving gate; use Apple Metal serving (`qd-metal-serve`) for inference in phase one."
 )]
 struct Args {
     /// JSON manifest of pinned artifacts (name, path, sha256).
@@ -87,6 +92,13 @@ struct Args {
     /// nobody inspected has not been cleared as dense, and `--require-all` exits 2 on it.
     #[arg(long)]
     model_config: Option<PathBuf>,
+
+    /// Require a CUDA serving backend (`qd-cuda`).
+    ///
+    /// Fails closed (exit 1) until the greenfield `qd-cuda` serving crate lands in phase two.
+    /// Omit this flag for CUDA training preflight or Apple Metal (`qd-metal-serve`) deployments.
+    #[arg(long)]
+    require_cuda_serving: bool,
 
     /// Exit non-zero unless every check RAN and PASSED.
     ///
@@ -198,6 +210,19 @@ fn check_device_memory(probe: Option<&cuda::CudaProbe>, want: Option<f64>) -> Tr
     }
 }
 
+/// Fail-closed gate for CUDA serving until `qd-cuda` lands in phase two.
+fn check_cuda_serving(require_cuda_serving: bool) -> Option<TriState> {
+    if require_cuda_serving {
+        Some(TriState::fail(
+            "CUDA serving is not yet implemented: the `qd-cuda` serving crate is deferred to \
+             phase two. Use Apple Metal serving (`qd-metal-serve`) for inference or \
+             `qd-train-cuda` for CUDA training.",
+        ))
+    } else {
+        None
+    }
+}
+
 fn main() -> std::process::ExitCode {
     let args = Args::parse();
 
@@ -206,14 +231,18 @@ fn main() -> std::process::ExitCode {
     let memory_state = check_device_memory(probe.as_ref(), args.min_memory_gib);
     let artifact_state = artifacts::check_artifacts(args.artifacts.as_deref(), &args.root);
     let model_config_state = model_config::check_dense_model_config(args.model_config.as_deref());
+    let cuda_serving_state = check_cuda_serving(args.require_cuda_serving);
 
-    let parts = [
+    let mut parts = vec![
         ("cuda_driver", cuda_state.clone()),
         ("device_count", device_state.clone()),
         ("device_memory", memory_state.clone()),
         ("artifacts", artifact_state.clone()),
         ("model_config", model_config_state.clone()),
     ];
+    if let Some(ref serving) = cuda_serving_state {
+        parts.push(("cuda_serving", serving.clone()));
+    }
     let overall = aggregate("preflight", &parts);
 
     let report = Report {
@@ -257,10 +286,16 @@ fn main() -> std::process::ExitCode {
             "\nNOTE: this gate does NOT establish which GDN implementation will run.\n\
              That is Python-level dispatch, observable only from inside the training\n\
              process. Run stack/verify_fast_path.py --require-fast as well; neither\n\
-             check subsumes the other."
+             check subsumes the other.\n\
+             NOTE: CUDA serving (qd-cuda) is deferred to phase two and fails closed if\n\
+             requested via --require-cuda-serving. Use qd-metal-serve on Apple Silicon\n\
+             for serving, or qd-train-cuda for CUDA training."
         );
     }
 
+    if cuda_serving_state.as_ref().is_some_and(|s| !s.is_pass()) {
+        return std::process::ExitCode::from(1);
+    }
     if args.require_all && !overall.is_pass() {
         // 1 = ran and failed (broken box); 2 = did not run (unknown state).
         return std::process::ExitCode::from(if overall.did_run() { 1 } else { 2 });
@@ -492,5 +527,28 @@ mod tests {
         ];
         let overall = aggregate("preflight", &parts);
         assert!(overall.did_run() && !overall.is_pass());
+    }
+
+    #[test]
+    fn require_cuda_serving_fails_closed_naming_qd_cuda() {
+        assert!(check_cuda_serving(false).is_none());
+        let state = check_cuda_serving(true).expect("required serving check runs");
+        assert!(state.did_run() && !state.is_pass());
+        match state {
+            TriState::Ran { detail, .. } => {
+                assert!(detail.contains("qd-cuda"), "{detail}");
+                assert!(detail.contains("qd-metal-serve"), "{detail}");
+            }
+            TriState::NotRun { .. } => panic!("expected Ran(Fail)"),
+        }
+    }
+
+    #[test]
+    fn cli_help_documents_interim_cuda_serving_limitation() {
+        use clap::CommandFactory;
+        let help = Args::command().render_long_help().to_string();
+        assert!(help.contains("qd-cuda"), "{help}");
+        assert!(help.contains("--require-cuda-serving"), "{help}");
+        assert!(help.contains("qd-metal-serve"), "{help}");
     }
 }

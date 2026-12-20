@@ -46,13 +46,19 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::code_screen::{self, CodeRefusal};
 use crate::files;
 use crate::heldout::check_held_out_path;
 use crate::job_dedupe;
 use crate::job_split::{self, JobPosting, Placement, SPLIT_UNSIGNABLE, Version};
 use crate::own_repos::days_from_civil;
 use crate::posting_door::PostingDoor;
+use crate::redact;
 use crate::sha256::sha256_hex;
+use crate::vani_pool::TEXT_SCREEN_MODE;
+
+/// Output format version for `qd-prep job-pairs` (v3 enforces split-wide redaction and screening).
+pub const PAIRS_FORMAT: &str = "qd-job-pairs.v3";
 
 /// The four `career.jd_*` slots, in the fixture's order.
 pub const SLOTS: [&str; 4] = ["role_fit", "seniority", "sponsorship", "work_mode"];
@@ -1992,6 +1998,142 @@ impl Counts {
     }
 }
 
+/// Counts-only redaction and PII/secret refusal summaries per task and split.
+#[derive(Default)]
+struct SplitRedaction {
+    redaction_changed: u64,
+    spans_removed: BTreeMap<&'static str, u64>,
+    refused_lines: u64,
+    refused_by_field_kind: BTreeMap<String, u64>,
+}
+
+impl SplitRedaction {
+    fn to_json(&self) -> Value {
+        json!({
+            "redaction_changed": self.redaction_changed,
+            "spans_removed": self.spans_removed,
+            "refused_lines": self.refused_lines,
+            "refused_by_field_kind": self.refused_by_field_kind,
+        })
+    }
+}
+
+#[derive(Default)]
+struct RedactionCounts(BTreeMap<String, BTreeMap<String, SplitRedaction>>);
+
+impl RedactionCounts {
+    fn record_redacted(&mut self, task: &str, split: &str, r: &redact::Redacted) {
+        let entry = self
+            .0
+            .entry(task.to_owned())
+            .or_default()
+            .entry(split.to_owned())
+            .or_default();
+        let spans = [
+            ("emails", r.emails),
+            ("phones", r.phones),
+            ("names", r.names),
+            ("urls", r.urls),
+        ];
+        if spans.iter().any(|(_, n)| *n > 0) {
+            entry.redaction_changed += 1;
+        }
+        for (k, n) in spans {
+            if n > 0 {
+                *entry.spans_removed.entry(k).or_default() += n as u64;
+            }
+        }
+    }
+
+    fn record_refusal(&mut self, task: &str, split: &str, field_kinds: &[String]) {
+        let entry = self
+            .0
+            .entry(task.to_owned())
+            .or_default()
+            .entry(split.to_owned())
+            .or_default();
+        entry.refused_lines += 1;
+        for fk in field_kinds {
+            *entry.refused_by_field_kind.entry(fk.clone()).or_default() += 1;
+        }
+    }
+
+    fn only(&self, splits: &[&str]) -> Value {
+        let mut out = serde_json::Map::new();
+        for (task, by_split) in &self.0 {
+            let kept: BTreeMap<&String, Value> = by_split
+                .iter()
+                .filter(|(s, _)| splits.contains(&s.as_str()))
+                .map(|(s, c)| (s, c.to_json()))
+                .collect();
+            out.insert(task.clone(), json!(kept));
+        }
+        Value::Object(out)
+    }
+}
+
+fn screen_export_field(
+    field: &str,
+    value: &str,
+    residual_kinds: Vec<&'static str>,
+    refusals: &mut Vec<String>,
+) {
+    for k in &residual_kinds {
+        refusals.push(format!("{field}:{k}"));
+    }
+    if let Some(code_refusal) = code_screen::screen_code(value) {
+        match code_refusal {
+            CodeRefusal::SecretLike(_) => refusals.push(format!("{field}:secret")),
+            CodeRefusal::PiiEmail => {
+                if !residual_kinds.contains(&"email") {
+                    refusals.push(format!("{field}:pii_email"));
+                }
+            }
+            CodeRefusal::PiiPhone => {
+                if !residual_kinds.contains(&"phone") {
+                    refusals.push(format!("{field}:pii_phone"));
+                }
+            }
+        }
+    }
+}
+
+/// Redact `description` and fail-closed screen `description`, `title`, `location`, and
+/// `posting_key` for residual PII or credential-shaped strings before writing any split line.
+fn screen_export_row(
+    key: &str,
+    title: &str,
+    location: &str,
+    description: &str,
+) -> Result<redact::Redacted, Vec<String>> {
+    let redacted = redact::redact(description);
+    let mut refusals = Vec::new();
+    screen_export_field(
+        "description",
+        &redacted.text,
+        redact::residual(&redacted.text),
+        &mut refusals,
+    );
+    screen_export_field("title", title, redact::residual(title), &mut refusals);
+    screen_export_field(
+        "location",
+        location,
+        redact::residual(location),
+        &mut refusals,
+    );
+    screen_export_field(
+        "posting_key",
+        key,
+        redact::residual_identifier(key),
+        &mut refusals,
+    );
+    if refusals.is_empty() {
+        Ok(redacted)
+    } else {
+        Err(refusals)
+    }
+}
+
 fn stratum(split: &str, company: &str, known: &HashSet<String>) -> &'static str {
     let key = job_dedupe::normalize_employer(company);
     match split {
@@ -2075,6 +2217,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
     let sonnet_role_fit = sonnet_role_fit(&records);
 
     let mut counts = Counts::default();
+    let mut redaction_counts = RedactionCounts::default();
     let mut reference: BTreeMap<String, u64> = BTreeMap::new();
     let mut lines: BTreeMap<(&'static str, String), Vec<String>> = BTreeMap::new();
     for ((task, key), recs) in &by_key {
@@ -2102,6 +2245,20 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             counts.add(task, export, "excluded:ambiguous_render".into());
             continue;
         }
+        let redacted = match screen_export_row(key, &info.title, &info.location, &info.text) {
+            Ok(r) => {
+                redaction_counts.record_redacted(task, export, &r);
+                r
+            }
+            Err(field_kinds) => {
+                redaction_counts.record_refusal(task, export, &field_kinds);
+                counts.add(task, export, "excluded:pii_or_secret".into());
+                for fk in &field_kinds {
+                    counts.add(task, export, format!("refused:{fk}"));
+                }
+                continue;
+            }
+        };
         let mut line_readers = Vec::new();
         for reader in &readers {
             match reading_of(reader, &version) {
@@ -2198,7 +2355,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             "posting_key": key, "task": task, "split": export,
             "stratum": stratum(export, company.get(*key).copied().unwrap_or(""), &known),
             "row_version_sha256": version, "title": info.title, "location": info.location,
-            "description": info.text, "readers": readers_json, "pairs": pairs,
+            "description": redacted.text, "readers": readers_json, "pairs": pairs,
             "no_pair": no_pair, "uniform_sample": uniform, "in_b1": in_b1,
         });
         if task == KB_TASK {
@@ -2206,7 +2363,7 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
                 .get(&(*key, version.as_str()))
                 .copied()
                 .flatten();
-            let eligible = production_eligible(role_fit, &info.text);
+            let eligible = production_eligible(role_fit, &redacted.text);
             counts.add(
                 task,
                 export,
@@ -2275,11 +2432,13 @@ pub fn run(io: &Inputs<'_>) -> Result<String, String> {
             }
         }
         let mut report = json!({
-            "format": "qd-job-pairs.v2",
+            "format": PAIRS_FORMAT,
+            "text_mode": TEXT_SCREEN_MODE,
             "inputs": inputs,
             "ledger": ledger_json,
             "readings_by_source_and_kind": tally.to_json(),
             "lines_and_exclusions": counts.only(&[splits, &["excluded"][..]].concat()),
+            "redaction": redaction_counts.only(splits),
             "files": manifest,
             "note": "counts only: no key, text, slot value or option outside the held-out \
                      reference counts; no agreed or disagreed count",

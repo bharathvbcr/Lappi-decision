@@ -21,6 +21,7 @@ set -uo pipefail
 
 PY=/home/ubuntu/qd-venv/bin/python
 TOOL=/home/ubuntu/qwen-decision/tools/rung0_real_run.py
+LAUNCHER=${QD_TRAIN_LAUNCH:-qd-train-launch}
 CORPUS=/home/ubuntu/commitpackft-corpus-v2
 CACHE=/home/ubuntu/control-cache
 LEDGER=/home/ubuntu/qwen-decision/ledger/gh200-tuned-capacity-2026-09-22.jsonl
@@ -32,7 +33,8 @@ run() {
   local width="$1" lr="$2"
   local log=/home/ubuntu/tunedcap-w"$width"-lr"$lr".log
   echo "######## width=$width lr=$lr n=8 started $(date -u +%FT%TZ) ########" > "$log"
-  "$PY" -u "$TOOL" \
+  "$LAUNCHER" train --trainer rung0_real_run --shard-dir "$CORPUS" --manifest "$CORPUS"/manifest.json -- \
+    "$PY" -u "$TOOL" \
     --examples "$CORPUS"/examples.jsonl \
     --manifest-in "$CORPUS"/manifest.json \
     --rev "$REV" \

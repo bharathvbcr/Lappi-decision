@@ -1,19 +1,24 @@
 [workspace]
 resolver = "3"
-members = ["crates/qd-export", "crates/qd-heads", "crates/qd-lang", "crates/qd-metal", "crates/qd-mutate", "crates/qd-preflight", "crates/qd-prep", "crates/qd-runtime", "crates/qd-span-extract", "crates/qd-train", "crates/qd-train-metal"]
+members = ["crates/qd-ast-norm", "crates/qd-export", "crates/qd-heads", "crates/qd-lang", "crates/qd-metal", "crates/qd-mutate", "crates/qd-preflight", "crates/qd-prep", "crates/qd-runtime", "crates/qd-span-extract", "crates/qd-train", "crates/qd-train-metal"]
 # Agent worktrees and the local ojas/tessl/devtools symlinks live under .claude/ (gitignored), and
 # the lead's integration worktree and its ojas/tessl symlinks under build/ (gitignored). Without
 # these, cargo resolving a path dependency reached through either finds this root in its cache of
 # loaded workspace roots and inherits `workspace.package` from it instead of from ojas's own root
 # (python/tests/test_cargo_workspace_exclude.py).
-exclude = [".claude", "build"]
+#
+# crates/qd-cuda is out of the workspace until the ojas-cuda sibling it depends on
+# (`../../../ojas-cuda/ojas-cuda`) is pinned in upstream.lock.json and present in CI. As a member,
+# a missing path dependency fails every cargo command, `--exclude` included.
+exclude = [".claude", "build", "crates/qd-cuda"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-repository = "https://github.com/bharath/qwen-decision"
+repository = "https://github.com/bharathvbcr/Lappi-decision"
 rust-version = "1.100"
+publish = false
 
 # Grammar versions are pinned to the set `devmap-extract` already links
 # (DevCouncil/rust/Cargo.toml:105-121), so a function this repo mutates parses
@@ -70,3 +75,38 @@ opt-level = 3
 [patch.crates-io]
 ojas-core = { path = "../ojas/ojas-core" }
 ojas-io = { path = "../ojas/ojas-io" }
+
+# tessl (the `../tessl` sibling; qd-metal, qd-export) and its ojas-metal (qd-span-extract,
+# qd-train-metal) take their ojas crates from git, pinned in tessl's
+# `[workspace.dependencies]` to one ojas rev. This repository takes the same crates by path from
+# `../ojas`, at the rev upstream.lock.json pins. Cargo counts a git source and a path source as
+# two packages, so without this patch every ojas crate both sides reach is built twice, and an
+# ojas-core type from one copy is not the same type as the other's. Each git crate maps to its
+# path copy so the build resolves one ojas, the one upstream.lock.json pins.
+#
+# The list is every ojas crate tessl's manifests take from git, not only the ones this graph
+# reaches today: a crate left out comes back as a second copy the day tessl starts using it.
+# Cargo records an entry nothing reaches as an unused patch in Cargo.lock.
+[patch."https://github.com/bharathvbcr/ojas.git"]
+# tessl's own [dependencies]; ojas-metal, ojas-cluster-metal and ojas-qwen35-metal [dependencies].
+ojas-core = { path = "../ojas/ojas-core" }
+# tessl's own [dependencies]; ojas-qwen35-metal [dependencies]; ojas-metal [dev-dependencies].
+ojas-io = { path = "../ojas/ojas-io" }
+# ojas-metal [dependencies].
+ojas-device = { path = "../ojas/ojas-device" }
+# ojas-metal and ojas-qwen35-metal [dev-dependencies].
+ojas-cpu = { path = "../ojas/ojas-cpu" }
+# ojas-metal and ojas-qwen35-metal [dev-dependencies].
+ojas-autograd = { path = "../ojas/ojas-autograd" }
+# ojas-metal [dev-dependencies].
+ojas-data = { path = "../ojas/ojas-data" }
+# ojas-metal and ojas-qwen35-metal [dev-dependencies].
+ojas-train = { path = "../ojas/ojas-train" }
+# ojas-qwen35-metal [dependencies]; ojas-metal [dev-dependencies].
+ojas-model = { path = "../ojas/ojas-model" }
+# ojas-metal [dev-dependencies].
+ojas-oracle = { path = "../ojas/ojas-oracle" }
+# ojas-cluster-metal [dependencies].
+ojas-cluster = { path = "../ojas/ojas-cluster" }
+# ojas-qwen35-metal [dependencies].
+ojas-qwen35 = { path = "../ojas/ojas-qwen35" }

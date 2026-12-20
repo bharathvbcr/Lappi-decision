@@ -31,6 +31,7 @@ sys.path.insert(0, str(REPO / "python"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from containment_scan import (  # noqa: E402
+    ast_normalization_block,
     run_containment,
     runnable_scans,
     scan_sets,
@@ -291,8 +292,17 @@ def _scan(
     sets, strip = scan_sets(report, config=config)
     request = out.with_name(out.name + ".request.bin")
     with request.open("xb") as fh:
-        write_request(fh, sets, runnable_scans(sets), corpus=corpus,
-                      export={"template_strip": strip}, checks=splitter_checks(report))
+        write_request(
+            fh,
+            sets,
+            runnable_scans(sets),
+            corpus=corpus,
+            export={
+                "template_strip": strip,
+                "ast_normalization": ast_normalization_block(),
+            },
+            checks=splitter_checks(report),
+        )
     run_containment(binary, request, out, threads=4, timeout_s=120.0)
     return json.loads((out / ATTESTATION_NAME).read_text(encoding="utf-8"))
 
@@ -353,7 +363,7 @@ def test_read_exclusions_verifies_normalization_version_and_required_benchmark_t
 
     # When all required benchmark targets are recorded as enforced with 0 remaining hits, accepted.
     req = list(required_benchmark_target_names())
-    assert "target:humaneval-test" in req and "target:cvebench-test" in req
+    assert "target:humaneval" in req and "target:cve-bench" in req and "target:swe-bench" in req
 
     def _add_all_targets(a: dict) -> None:
         a["corpus"] = v6_corpus

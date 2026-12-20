@@ -264,7 +264,7 @@ class ParityBudgets:
 def metal_exact_numerics_metadata(*, numerics_mode: str = "exact") -> dict[str, Any]:
     """Return structured Metal ``Numerics::Exact`` subnormal FTZ and op-scope metadata.
 
-    Mirrors ``ojas/ojas-metal/src/backend.rs`` (``MetalBackend::benchmark_numerics_metadata``)
+    Mirrors ``tessl/ojas-metal/src/backend.rs`` (``MetalBackend::benchmark_numerics_metadata``)
     so cross-backend parity reports clearly flag Apple GPU subnormal flush-to-zero behavior.
     """
     return {
