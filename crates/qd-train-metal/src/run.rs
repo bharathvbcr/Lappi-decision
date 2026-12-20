@@ -121,6 +121,33 @@ fn quick_reason(
 }
 
 /// Run `a` to completion. See the module docs for the order of checks.
+/// The hardware this trainer runs on, as `qd-preflight --hardware-target` names it.
+pub const HARDWARE_TARGET: &str = "mac";
+
+/// The shared training preflight gate as `run` runs it: `qd-preflight --require-all` on the
+/// `mac` hardware target, so the CUDA device checks do not bind (there is no CUDA device under a
+/// Metal trainer) while the artifact manifest and the snapshot's dense-only config check do.
+pub fn preflight_gate(a: &TrainArgs) -> PreflightGate {
+    PreflightGate {
+        train_shards: a.shards.clone(),
+        manifest: Some(a.manifest.clone()),
+        examples: None,
+        run_target: Some(qd_train::pool_rule::RunTarget::this_host().render()),
+        benchmark_targets: a.preflight_targets.clone(),
+        repo_root: a.repo.clone(),
+        prereg: a.prereg.clone(),
+        shard_dir: Some(a.shards.clone()),
+        require_prereg: false,
+        require_all_preflight: true,
+        hardware_target: Some(HARDWARE_TARGET.to_owned()),
+        artifacts: a.preflight_artifacts.clone(),
+        model_config: Some(a.snapshot.clone()),
+        train_data_bin: a.train_data_bin.clone(),
+        preflight_bin: a.preflight_bin.clone(),
+        prereg_bind_bin: a.prereg_bind_bin.clone(),
+    }
+}
+
 pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     // ---- host-side refusals, before the GPU ------------------------------------------------
     if a.promotable && a.unpinned_ojas {
@@ -141,22 +168,7 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     .map_err(RunError::Refused)?;
     // Shared training preflight gate (qd-train-data + qd-preflight + optional qd-prereg-bind),
     // before opening training shards or initializing Metal GPU. Never bypassed by --unpinned-ojas.
-    let run_target = qd_train::pool_rule::RunTarget::this_host();
-    let gate = PreflightGate {
-        train_shards: a.shards.clone(),
-        manifest: Some(a.manifest.clone()),
-        examples: None,
-        run_target: Some(run_target.render()),
-        benchmark_targets: a.preflight_targets.clone(),
-        repo_root: a.repo.clone(),
-        prereg: a.prereg.clone(),
-        shard_dir: Some(a.shards.clone()),
-        require_prereg: false,
-        require_all_preflight: true,
-        train_data_bin: a.train_data_bin.clone(),
-        preflight_bin: a.preflight_bin.clone(),
-        prereg_bind_bin: a.prereg_bind_bin.clone(),
-    };
+    let gate = preflight_gate(a);
     run_training_preflight(&gate)?;
     let plan = a.preflight.as_ref().ok_or_else(|| {
         RunError::Refused(

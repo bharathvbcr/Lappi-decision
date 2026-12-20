@@ -49,6 +49,70 @@ impl HardwareTarget {
             )),
         }
     }
+
+    /// The flag value `parse` reads back.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cuda => "cuda",
+            Self::Mac => "mac",
+            Self::Cpu => "cpu",
+        }
+    }
+}
+
+/// The CUDA device checks, under the names both `qd-train-launch` and `qd-preflight` report.
+pub const CUDA_DEVICE_CHECKS: [&str; 3] = ["cuda_driver", "device_count", "device_memory"];
+
+/// The hardware checks one target binds, split from the ones that do not apply to it.
+#[derive(Debug, Clone)]
+pub struct HardwareChecks {
+    /// Checks that bind on this target, evaluated, in report order.
+    pub applicable: Vec<(&'static str, TriState)>,
+    /// Checks that do not apply on this target, with why. They were not run and are never
+    /// counted as passes: a caller aggregates `applicable` only and reports these by name.
+    pub not_applicable: Vec<(&'static str, String)>,
+}
+
+/// Which hardware checks bind on `target`: the one owner of that choice, for
+/// `qd-train-launch` (`evaluate_hw_preflight`) and `qd-preflight --hardware-target`.
+///
+/// On `cuda` the three CUDA device checks bind and `cuda_checks` evaluates them (driver,
+/// device count, device memory, in that order). On `mac` and `cpu` there is no CUDA device to
+/// check, so `cuda_checks` is never called and the three are returned as not applicable. The
+/// artifact manifest is not a hardware check: it binds on every target, and each caller adds it.
+pub fn select_hardware_checks(
+    target: HardwareTarget,
+    cuda_checks: impl FnOnce() -> [TriState; 3],
+) -> HardwareChecks {
+    match target {
+        HardwareTarget::Cuda => {
+            let [driver, count, memory] = cuda_checks();
+            HardwareChecks {
+                applicable: vec![
+                    (CUDA_DEVICE_CHECKS[0], driver),
+                    (CUDA_DEVICE_CHECKS[1], count),
+                    (CUDA_DEVICE_CHECKS[2], memory),
+                ],
+                not_applicable: Vec::new(),
+            }
+        }
+        HardwareTarget::Mac | HardwareTarget::Cpu => HardwareChecks {
+            applicable: Vec::new(),
+            not_applicable: CUDA_DEVICE_CHECKS
+                .iter()
+                .map(|name| {
+                    (
+                        *name,
+                        format!(
+                            "not applicable on {}: CUDA device checks bind only on \
+                             --hardware-target cuda",
+                            target.as_str()
+                        ),
+                    )
+                })
+                .collect(),
+        },
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -215,24 +279,17 @@ fn check_cuda_device_memory(probe: Option<&cuda::CudaProbe>, want: Option<f64>) 
 /// Gate 2 (`preflight`): run `qd-preflight` hardware and artifact verification.
 pub fn evaluate_hw_preflight(cfg: &TrainLaunchConfig) -> TriState {
     let artifact_state = check_artifacts(cfg.artifacts.as_deref(), &cfg.repo);
-    match cfg.hardware_target {
-        HardwareTarget::Cuda => {
-            let (cuda_state, probe) = cuda::check_cuda();
-            let device_state = check_cuda_device_count(probe.as_ref(), cfg.min_devices);
-            let memory_state = check_cuda_device_memory(probe.as_ref(), cfg.min_memory_gib);
-            let parts = [
-                ("cuda_driver", cuda_state),
-                ("device_count", device_state),
-                ("device_memory", memory_state),
-                ("artifacts", artifact_state),
-            ];
-            aggregate("qd-preflight", &parts)
-        }
-        HardwareTarget::Mac | HardwareTarget::Cpu => {
-            let parts = [("artifacts", artifact_state)];
-            aggregate("qd-preflight", &parts)
-        }
-    }
+    let hardware = select_hardware_checks(cfg.hardware_target, || {
+        let (cuda_state, probe) = cuda::check_cuda();
+        [
+            cuda_state,
+            check_cuda_device_count(probe.as_ref(), cfg.min_devices),
+            check_cuda_device_memory(probe.as_ref(), cfg.min_memory_gib),
+        ]
+    });
+    let mut parts = hardware.applicable;
+    parts.push(("artifacts", artifact_state));
+    aggregate("qd-preflight", &parts)
 }
 
 fn git_head(repo: &Path) -> Result<String, String> {
@@ -693,5 +750,58 @@ pub fn run_ci_profile(cfg: &CiConfig) -> CiReport {
         gates: results,
         overall,
         exit_code,
+    }
+}
+
+#[cfg(test)]
+mod hardware_selection_tests {
+    use super::*;
+
+    #[test]
+    fn cuda_binds_the_three_device_checks_in_report_order() {
+        let checks = select_hardware_checks(HardwareTarget::Cuda, || {
+            [
+                TriState::pass("driver"),
+                TriState::fail("count"),
+                TriState::not_run("memory"),
+            ]
+        });
+        let names: Vec<&str> = checks.applicable.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, CUDA_DEVICE_CHECKS);
+        assert!(checks.not_applicable.is_empty());
+        assert!(checks.applicable[0].1.is_pass());
+        assert!(!checks.applicable[1].1.is_pass());
+    }
+
+    #[test]
+    fn mac_and_cpu_never_probe_cuda_and_name_what_does_not_apply() {
+        for target in [HardwareTarget::Mac, HardwareTarget::Cpu] {
+            let checks = select_hardware_checks(target, || {
+                panic!("the CUDA probe ran on {}", target.as_str())
+            });
+            assert!(checks.applicable.is_empty());
+            let names: Vec<&str> = checks.not_applicable.iter().map(|(n, _)| *n).collect();
+            assert_eq!(names, CUDA_DEVICE_CHECKS);
+            for (_, why) in &checks.not_applicable {
+                assert!(
+                    why.starts_with(&format!("not applicable on {}", target.as_str())),
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_flag_value_round_trips_and_an_unknown_one_is_refused() {
+        for target in [
+            HardwareTarget::Cuda,
+            HardwareTarget::Mac,
+            HardwareTarget::Cpu,
+        ] {
+            assert_eq!(HardwareTarget::parse(target.as_str()), Ok(target));
+        }
+        assert!(HardwareTarget::parse("tpu").is_err());
+        assert!(HardwareTarget::parse("").is_err());
+        assert!(HardwareTarget::parse("Mac").is_err());
     }
 }
