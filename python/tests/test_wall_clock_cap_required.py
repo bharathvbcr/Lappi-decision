@@ -4,12 +4,14 @@ GAP-LORA2B-REDUCED-RUN-DEFAULT-CAP-1800S-2026-10-17 and
 GAP-RUN-CONTROL-DEFAULT-CAP-CALLERS-OUTSIDE-L-OPS-2026-10-17: ``real_ft_run.py`` filled in a
 1800 s cap when ``--wall-clock-cap-s`` was left out, and a registered, non-quick run silently
 stopped after about 13 steps. ``WallClockCap.resolve(cap, quick)`` is the Python twin of
-``WallClockCap::resolve`` in ojas-train's ``lappi/run_control.rs``, which qd-train re-exports as
-``qd_train::run_control`` (the Lappi copy moved to ojas with card ft-d066187f); the tests pin the
-two to one value and one refusal. The Rust text is read through the resolved sibling checkout
-``<repo>/../ojas`` and a missing file is an error, never a skip: rule 4 (a wall-clock cap is
-required) is asserted here or the suite fails. ``crates/qd-train/tests/wall_clock_cap_boundary.rs``
-asserts the same rule at Lappi's own call boundary.
+``WallClockCap::resolve`` in ojas-train's ``src/run_control.rs`` (``src/lappi/run_control.rs``
+before ojas be33cce; still reached as ``ojas_train::lappi::run_control``), which qd-train
+re-exports as ``qd_train::run_control`` (the Lappi copy moved to ojas with card ft-d066187f);
+the tests pin the two to one value and one refusal. The Rust text is read through the resolved
+sibling checkout ``<repo>/../ojas`` and a missing file is an error, never a skip: rule 4 (a
+wall-clock cap is required) is asserted here or the suite fails.
+``crates/qd-train/tests/wall_clock_cap_boundary.rs`` asserts the same rule at Lappi's own call
+boundary.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ sys.path.insert(0, str(REPO / "python"))
 from qd_train.run_control import MAX_CAP_S, QUICK_CAP_S, WallClockCap  # noqa: E402
 
 TORCH_REASON = "torch is an optional 'mac' extra, not in .venv"
-OJAS_RUN_CONTROL = REPO.parent / "ojas" / "ojas-train" / "src" / "lappi" / "run_control.rs"
+OJAS_RUN_CONTROL = REPO.parent / "ojas" / "ojas-train" / "src" / "run_control.rs"
 
 
 def _rust_source() -> str:

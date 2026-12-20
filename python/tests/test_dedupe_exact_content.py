@@ -322,3 +322,28 @@ def test_a_bound_below_one_is_refused() -> None:
         dataclasses.replace(DataConfig.legacy_v5(), max_candidate_pairs=0)
     with pytest.raises(ValueError, match="max_candidate_pairs"):
         dedupe(_distinct_problems(2), config=DataConfig.legacy_v5(), max_candidate_pairs=0)
+
+
+def test_exact_content_conflict_checks_all_searched_units_sharing_digest() -> None:
+    """When multiple searched units share a digest with an exact-content unit, conflict detection
+    must inspect ALL searched units sharing that digest, not only the single selected owner."""
+    text = f"{PROSE} {_facts(77)}"
+    # Two searched units in the same repo under legacy_v5 (so MinHash does not merge them):
+    # s1 sorts first and is chosen as the lexical owner with gold="yes" (matching exact_1),
+    # while s2 carries conflicting gold="no". Checking only searched_owner would miss s2.
+    rows = [
+        _row("s1", repo="org/same", text=text, gold="yes", policy=None),
+        _row("s2", repo="org/same", text=text, gold="no", policy=None),
+        _row("exact1", repo="org/exact", text=text, gold="yes", policy=EXACT_CONTENT),
+    ]
+    report = dedupe(rows, config=DataConfig.legacy_v5())
+    assert report.kept == ()
+    assert report.dropped_row_ids == frozenset({"s1", "s2", "exact1"})
+    assert report.n_conflicting_gold_clusters == 1
+    assert report.n_conflicting_gold_dropped_units == 3
+    assert report.n_conflicting_gold_dropped_rows == 3
+    [cluster] = report.exact_content_clusters
+    assert cluster.kept_unit_key is None
+    assert cluster.minhash_unit_key is None
+    assert len(cluster.dropped_unit_keys) == 3
+

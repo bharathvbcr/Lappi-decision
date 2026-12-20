@@ -178,6 +178,7 @@ mod tests {
             temperature: 1.0,
             conformal_quantile: 0.1,
             noul_margin: 0.10,
+            ..Default::default()
         };
         let cal_metal = calibrate("defect_class", &metal_logits, &entry).unwrap();
         let cal_aligned = calibrate("defect_class", &aligned_logits, &entry).unwrap();

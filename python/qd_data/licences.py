@@ -149,11 +149,11 @@ LICENCE_POLICY: Final[dict[str, LicencePolicy]] = {
             ),
         ),
         _p(
-            "synthetic-by-rule", _A,
+            "synthetic-by-rule", _H, "synthetic-provenance",
             note=(
-                "rows written by rule by qd-prep synth (lappi/synth-*), from no person's data: "
-                "the human's 'Synthetic only' ruling (2026-10-06) for the caller families, and "
-                "the human's allowance of this licence id on 2026-10-08"
+                "rows written by rule by qd-prep synth (lappi/synth-*), from no person's data. "
+                "Requires explicit provenance admission (admitted_by_human or source opt-in in "
+                "admitted_sources_by_human) rather than global ALLOW."
             ),
         ),
         # -- copyleft / non-standard / absent: default-deny --------------
@@ -220,10 +220,10 @@ _ALIASES: Final[dict[str, str]] = {
     "apache license 2.0": "apache-2.0",
     "apache-2": "apache-2.0",
     "apache2.0": "apache-2.0",
-    "bsd 2-clause \"simplified\" license": "bsd-2-clause",
+    'bsd 2-clause "simplified" license': "bsd-2-clause",
     "bsd 2-clause license": "bsd-2-clause",
     "bsd 3-clause": "bsd-3-clause",
-    "bsd 3-clause \"new\" or \"revised\" license": "bsd-3-clause",
+    'bsd 3-clause "new" or "revised" license': "bsd-3-clause",
     "bsd 3-clause license": "bsd-3-clause",
     "bsd license (3 clause)": "bsd-3-clause",
     "bsd-2": "bsd-2-clause",
@@ -348,6 +348,7 @@ def admit_licence(
     *,
     config: LicenceConfig = DEFAULT_LICENCE_CONFIG,
     source: str = "<unnamed>",
+    source_id: str | None = None,
 ) -> LicencePolicy:
     """Return the policy for an admitted licence, or raise :class:`LicenceRefused`.
 
@@ -365,6 +366,12 @@ def admit_licence(
             ),
         )
     if config.admits(policy.licence_id):
+        return policy
+    if (
+        policy.licence_id == "synthetic-by-rule"
+        and source_id is not None
+        and config.admits_source(source_id)
+    ):
         return policy
     raise LicenceRefused(
         expected="a licence on the permissive allowlist", actual=policy.licence_id,
@@ -435,9 +442,10 @@ def admit_licence_for(
     visibility: AdapterVisibility,
     config: LicenceConfig = DEFAULT_LICENCE_CONFIG,
     source: str = "<unnamed>",
+    source_id: str | None = None,
 ) -> LicencePolicy:
     """:func:`admit_licence`, then the visibility gate. It narrows only: it never admits more."""
-    policy = admit_licence(raw, config=config, source=source)
+    policy = admit_licence(raw, config=config, source=source, source_id=source_id)
     if visibility is AdapterVisibility.PUBLIC:
         reason = private_only_reason(policy.licence_id)
         if reason is not None:

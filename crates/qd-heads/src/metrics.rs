@@ -173,10 +173,23 @@ pub fn draws(n_clusters: &[usize]) -> Vec<Vec<Vec<usize>>> {
         .collect()
 }
 
-/// ECE over `(probability, row index, correct)`: rows sorted by probability ascending, ties by
-/// row index; bin i takes sorted rows `floor(i n / 15)` to `floor((i + 1) n / 15) - 1`; a bin
-/// with no row is skipped. `None` on no row.
-pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
+/// Equal-width 15-bin ECE (`ece_ew15`, canonical gated ECE metric shared with `qd-runtime`
+/// and Python `qd_train.calibration_fit`). `None` on no row.
+pub fn ece_ew15(rows: &[(f64, usize, bool)]) -> Option<f64> {
+    if rows.is_empty() {
+        return None;
+    }
+    let conf: Vec<f64> = rows.iter().map(|r| r.0).collect();
+    let ok: Vec<bool> = rows.iter().map(|r| r.2).collect();
+    qd_runtime::eval_metrics::ece_ew(&conf, &ok, ECE_BINS)
+        .ok()
+        .map(|(v, _)| v)
+}
+
+/// Equal-mass 15-bin ECE (`ece_em15`) over `(probability, row index, correct)`: rows sorted by
+/// probability ascending, ties by row index; bin i takes sorted rows `floor(i n / 15)` to
+/// `floor((i + 1) n / 15) - 1`; a bin with no row is skipped. `None` on no row.
+pub fn ece_em15(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
     let n = rows.len();
     if n == 0 {
         return None;
@@ -194,6 +207,12 @@ pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
         e += (bin.len() as f64 / n as f64) * (acc - conf).abs();
     }
     Some(e)
+}
+
+/// Alias for [`ece_em15`] kept for registered J4 step-11 amendment compatibility.
+/// For the canonical gated equal-width ECE metric, call [`ece_ew15`].
+pub fn ece(rows: &mut [(f64, usize, bool)]) -> Option<f64> {
+    ece_em15(rows)
 }
 
 /// A class's operating point on test: answered = top-1 is the class and its calibrated
@@ -263,6 +282,70 @@ pub fn threshold(classes: &[Value], option: usize, target: f64) -> Result<Option
     }
 }
 
+/// Export all attainable per-class operating thresholds at `target` precision from a `classes`
+/// thresholds array (as produced by the posting-head trainer) into the `BTreeMap<String, f64>`
+/// shape consumed by `qd-runtime::CalibrationEntry::class_thresholds` and `qd-calib-fit`.
+///
+/// Key resolution order for each entry:
+/// 1. `option_names[option]` if `option_names` is provided and in bounds,
+/// 2. `entry["value"]` if it is a non-empty string,
+/// 3. `option.to_string()`.
+pub fn export_class_thresholds(
+    classes: &[Value],
+    target: f64,
+    option_names: Option<&[String]>,
+) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    if !target.is_finite() || target <= 0.0 || target > 1.0 {
+        return Err(format!("target precision must be in (0, 1], got {target}"));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for c in classes {
+        if c["target"].as_f64() != Some(target) {
+            continue;
+        }
+        let option = c["option"]
+            .as_u64()
+            .ok_or_else(|| "threshold entry missing integer `option`".to_owned())?
+            as usize;
+        let Some(t) = threshold(classes, option, target)? else {
+            continue;
+        };
+        if !t.is_finite() || !(0.0..=1.0).contains(&t) {
+            return Err(format!(
+                "option {option} at {target}: threshold {t} is outside [0, 1]"
+            ));
+        }
+        let key = option_names
+            .and_then(|names| names.get(option))
+            .cloned()
+            .or_else(|| {
+                c["value"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| option.to_string());
+        out.insert(key, t);
+    }
+    Ok(out)
+}
+
+/// Convenience wrapper around [`export_class_thresholds`] that accepts either a bare JSON array
+/// of class threshold entries or an object containing a `"classes"` array.
+pub fn export_class_thresholds_from_report(
+    report: &Value,
+    target: f64,
+    option_names: Option<&[String]>,
+) -> Result<std::collections::BTreeMap<String, f64>, String> {
+    let classes = report
+        .as_array()
+        .or_else(|| report.get("classes").and_then(Value::as_array))
+        .ok_or_else(|| {
+            "threshold report must be an array or an object with `classes`".to_owned()
+        })?;
+    export_class_thresholds(classes, target, option_names)
+}
+
 /// One seed's metrics over a multiset of records of one slot.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SeedMetrics {
@@ -273,6 +356,12 @@ pub struct SeedMetrics {
     pub recall: Vec<Vec<(Option<f64>, Point, bool)>>,
     pub ece_raw: Option<f64>,
     pub ece_cal: Option<f64>,
+    /// Canonical gated equal-width 15-bin ECE (`ece_ew15`), raw and calibrated.
+    pub ece_ew15_raw: Option<f64>,
+    pub ece_ew15_cal: Option<f64>,
+    /// Equal-mass 15-bin ECE (`ece_em15`), raw and calibrated.
+    pub ece_em15_raw: Option<f64>,
+    pub ece_em15_cal: Option<f64>,
 }
 
 /// `thresholds[t][h]`: the seed's val threshold for headline option `h` at target `t`.
@@ -331,12 +420,20 @@ pub fn seed_metrics(
             )
         })
         .collect();
+    let ece_ew15_raw = ece_ew15(&raw);
+    let ece_ew15_cal = ece_ew15(&cal);
+    let ece_em15_raw = ece_em15(&mut raw);
+    let ece_em15_cal = ece_em15(&mut cal);
     SeedMetrics {
         macro_f1: m.value,
         per_class_f1: m.per_option,
         recall,
-        ece_raw: ece(&mut raw),
-        ece_cal: ece(&mut cal),
+        ece_raw: ece_em15_raw,
+        ece_cal: ece_em15_cal,
+        ece_ew15_raw,
+        ece_ew15_cal,
+        ece_em15_raw,
+        ece_em15_cal,
     }
 }
 

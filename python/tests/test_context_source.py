@@ -23,6 +23,7 @@ from data_fixtures import mutate_row as row
 from qd_train.mutate_adapter import (
     CONTEXT_AFTER,
     CONTEXT_DIFF,
+    CONTEXT_DIFF_UNMARKED,
     CONTEXT_SOURCES,
     EmptyDiffContext,
     MalformedExample,
@@ -44,9 +45,9 @@ def decode(decision) -> bytes:
 # ---------------------------------------------------------------------------
 
 
-def test_the_two_sources_are_named_and_after_is_the_default():
+def test_the_sources_are_named_and_after_is_the_default():
     """A default of `diff` would silently redefine every recorded row's meaning."""
-    assert CONTEXT_SOURCES == (CONTEXT_AFTER, CONTEXT_DIFF)
+    assert CONTEXT_SOURCES == (CONTEXT_AFTER, CONTEXT_DIFF, CONTEXT_DIFF_UNMARKED)
     default = to_decision(parse_example(row()), max_context_bytes=WIDE)
     assert decode(default) == row()["after"].encode("utf-8")
 

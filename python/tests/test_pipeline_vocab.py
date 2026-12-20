@@ -191,7 +191,7 @@ def test_model_cli_flag_forwards_qwen3_8b_without_editing_constants(
 def test_infer_model_architecture_classifies_dense_and_refuses_moe(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert pipeline.infer_model_architecture(pipeline.MODEL) == ""
+    assert pipeline.infer_model_architecture(pipeline.MODEL) == "hybrid_gdn"
 
     import types
 

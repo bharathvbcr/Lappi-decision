@@ -1705,6 +1705,7 @@ fn s6_an_existing_out_dir_or_a_file_in_its_place_is_refused_before_any_input_is_
                 view_record: missing.clone(),
                 pool: "tools".to_owned(),
                 licence_cache: None,
+                quarantine_out: None,
             },
             out_dir,
             1,

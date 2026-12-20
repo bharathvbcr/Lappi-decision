@@ -493,15 +493,7 @@ fn ensemble_aggregates_member_hidden_rows_and_enforces_fail_closed_feature_ood()
         calibration_n: 100,
     };
     let table = CalibrationTable::new("ensemble-ood")
-        .with_letters(
-            SlotKind::Choice,
-            5,
-            CalibrationEntry {
-                temperature: 1.0,
-                conformal_quantile: 0.1,
-                noul_margin: 0.05,
-            },
-        )
+        .with_letters(SlotKind::Choice, 5, CalibrationEntry::new(1.0, 0.1, 0.05))
         .with_feature_ood(detector);
     table.validate().unwrap();
     let cal_hash = table.hash();
@@ -604,16 +596,18 @@ fn ensemble_aggregates_member_hidden_rows_and_enforces_fail_closed_feature_ood()
     )
     .unwrap();
     match missing_rt.answer(&request(), None) {
-        Response::Ok(env) => {
-            assert!(
-                env.slots["verdict"].noul,
-                "missing member hidden row must fail closed and abstain"
+        Response::Error(envelope) => {
+            assert_eq!(
+                envelope.error.kind(),
+                "decode_failed",
+                "missing member hidden row must fail closed with decode_failed: {:?}",
+                envelope.error
             );
         }
-        other => panic!("expected Ok response with abstention, got {other:?}"),
+        other => panic!("expected Error response (decode_failed), got {other:?}"),
     }
 
-    // 4. Mismatched member hidden dimensions -> decode_slot returns None -> fail-closed abstention.
+    // 4. Mismatched member hidden dimensions -> decode_slot returns None -> fail-closed decode error.
     let mismatch_members: Vec<Arc<dyn DecisionBackend>> = vec![
         Arc::new(HiddenMember::new(
             "ens-dim-0",
@@ -642,12 +636,14 @@ fn ensemble_aggregates_member_hidden_rows_and_enforces_fail_closed_feature_ood()
     )
     .unwrap();
     match mismatch_rt.answer(&request(), None) {
-        Response::Ok(env) => {
-            assert!(
-                env.slots["verdict"].noul,
-                "mismatched member hidden dims must fail closed and abstain"
+        Response::Error(envelope) => {
+            assert_eq!(
+                envelope.error.kind(),
+                "decode_failed",
+                "mismatched member hidden dims must fail closed with decode_failed: {:?}",
+                envelope.error
             );
         }
-        other => panic!("expected Ok response with abstention, got {other:?}"),
+        other => panic!("expected Error response (decode_failed), got {other:?}"),
     }
 }

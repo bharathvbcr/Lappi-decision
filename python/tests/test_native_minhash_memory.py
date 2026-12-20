@@ -20,14 +20,13 @@ from pathlib import Path
 
 import pytest
 from test_composed_file_near_duplicates import CONFIG, _repo_in, _row
+from test_native_minhash_packed import _block_decisions
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "python"))
 sys.path.insert(0, str(REPO / "tools"))
 
 import real_tokenizer_pipeline as pipeline  # noqa: E402
-
-from qd_data.dedupe import dedupe  # noqa: E402
 
 BOUND_MIB = 16
 N_TEXTS = 60
@@ -54,9 +53,9 @@ def test_table_build_shares_equal_shingles(
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
-        with pipeline.native_minhash(rows, config=CONFIG):
+        with pipeline.native_minhash(rows, config=CONFIG) as block:
             held = tracemalloc.get_traced_memory()[0] - before
-            dedupe(list(rows), config=CONFIG)
+            _block_decisions(block, rows)
     finally:
         tracemalloc.stop()
     assert held < BOUND_MIB << 20, f"{held / (1 << 20):.1f} MiB held after the table build"

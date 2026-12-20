@@ -239,6 +239,29 @@ pub(crate) fn check(
 ) -> Result<GateRecord> {
     let k = RefusalKind::Calibration;
     let table_sha = hex(&sha256(table_bytes));
+    table.validate().map_err(|refusal| {
+        refuse(
+            k,
+            format!("calibration table failed schema validation: {refusal}"),
+        )
+    })?;
+    // Verify deterministic SHA-256 hash binding through serde round-trip.
+    let canonical_hash = table.hash();
+    let roundtrip: CalibrationTable = serde_json::from_slice(
+        &serde_json::to_vec(table)
+            .map_err(|e| refuse(k, format!("calibration table re-serialization failed: {e}")))?,
+    )
+    .map_err(|e| refuse(k, format!("calibration table round-trip parse failed: {e}")))?;
+    if roundtrip.hash() != canonical_hash {
+        return Err(refuse(
+            k,
+            format!(
+                "calibration table hash is not deterministic across round-trip: {} vs {}",
+                canonical_hash,
+                roundtrip.hash()
+            ),
+        ));
+    }
 
     let report_bytes = read_small(report_path, k)?;
     let report: Value = serde_json::from_slice(&report_bytes)
@@ -323,12 +346,22 @@ pub(crate) fn check(
         }
     }
 
+    let mut calibrator_modes: BTreeMap<String, &str> = BTreeMap::new();
+    let mut conformal_modes: BTreeMap<String, &str> = BTreeMap::new();
+    for (entry_key, entry) in table.iter_entries() {
+        calibrator_modes.insert(entry_key.clone(), entry.calibrator.mode_name());
+        conformal_modes.insert(entry_key, entry.conformal_mode.mode_name());
+    }
+
     let block = json!({
         "report_sha256": hex(&sha256(&report_bytes)),
         "report_path": report_path.display().to_string(),
         "table_sha256": table_sha,
+        "canonical_table_hash": canonical_hash,
         "ece_threshold": ECE_THRESHOLD,
         "ece_after_by_shape": checked,
+        "calibrator_modes": calibrator_modes,
+        "conformal_modes": conformal_modes,
         "rule": "every recorded (admitted family, slot shape) has a table entry whose recorded ece_after ran and passed at the registered threshold; a not_run check is a refusal",
     });
     Ok(GateRecord { block })

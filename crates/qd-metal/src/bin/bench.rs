@@ -7,7 +7,7 @@
 //!     --ledger ledger/mac-qd-metal-<date>.jsonl                        # writes a quick row
 //! ```
 //!
-//! `--decision` is [`qd_metal::decision`]: prefill + 2 read-only passes + 3 state digests +
+//! `--decision` is `qd_metal::decision`: prefill + 2 read-only passes + 3 state digests +
 //! readback, interleaved over `--arms` (default and only arm `product`; an A/B adds an arm per
 //! flag it varies), min-of-7 and median, `tessl::infer_trace` counts, one `throughput` row.
 //! Exit 0 when the row says completed and every sample agreed bit for bit, 1 when it records a

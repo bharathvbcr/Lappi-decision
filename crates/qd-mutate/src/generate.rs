@@ -60,8 +60,9 @@ use crate::manifest::{Manifest, PoolReport, sha256_hex};
 use crate::normalize::{self, Normalization};
 use crate::ops::{self, Candidate, MutationClass, OpCtx, OpId};
 use crate::parse::{Refusal, parse_bounded};
-use crate::pool::{FunctionIdentity, Hunk, PoolRecord};
+use crate::pool::{FunctionIdentity, Hunk, PoolRecord, screen_record};
 use crate::span::{self, LineSpan};
+use qd_runtime::code_screen::{CodeRefusal, screen_code_fields};
 
 /// Function bodies one file may contribute. A generated or vendored file with tens of thousands of
 /// bodies would otherwise dominate the mixture on its own.
@@ -70,6 +71,15 @@ pub const MAX_BODIES_PER_FILE: usize = 256;
 pub const MAX_EXAMPLES_PER_FILE: usize = 32;
 /// Lines of unified-diff context carried on each example.
 pub const DIFF_CONTEXT: usize = 3;
+
+/// Map a [`CodeRefusal`] from `qd_runtime::code_screen` to [`Refusal`] for manifest accounting.
+fn code_refusal_to_parse_refusal(refusal: CodeRefusal) -> Refusal {
+    match refusal {
+        CodeRefusal::SecretLike(_) => Refusal::SecretLike,
+        CodeRefusal::PiiEmail => Refusal::PiiEmail,
+        CodeRefusal::PiiPhone => Refusal::PiiPhone,
+    }
+}
 
 /// What an example's `before` and `diff` are taken from.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -344,6 +354,10 @@ impl Generator {
                 continue;
             }
             manifest.note_file(language_id);
+            if let Some(refusal) = screen_record(record) {
+                manifest.note_file_refused(language_id, &code_refusal_to_parse_refusal(refusal));
+                continue;
+            }
 
             let (source, normalization) = normalize::normalize(&record.source);
             let language = crate::lang::for_id(language_id);
@@ -576,6 +590,13 @@ impl Generator {
                     emitted_here,
                 ) {
                     Ok(example) => {
+                        if let Some(refusal) =
+                            screen_code_fields(&[&example.before, &example.after, &example.diff])
+                        {
+                            manifest
+                                .note_refusal(language_id, &code_refusal_to_parse_refusal(refusal));
+                            continue;
+                        }
                         if !cap.admit(&example.cluster_key, example.class) {
                             continue;
                         }

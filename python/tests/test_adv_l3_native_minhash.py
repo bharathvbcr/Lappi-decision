@@ -23,7 +23,7 @@ from typing import Any
 import numpy as np
 import pytest
 from test_composed_file_near_duplicates import CONFIG, _repo_in, _row
-from test_native_minhash_packed import _decisions, _fixture
+from test_native_minhash_packed import _block_decisions, _decisions, _fixture
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "python"))
@@ -33,8 +33,7 @@ import real_tokenizer_pipeline as pipeline  # noqa: E402
 
 import qd_data.dedupe as dedupe_module  # noqa: E402
 import qd_data.split as split_module  # noqa: E402
-from qd_data.dedupe import dedupe  # noqa: E402
-from qd_data.minhash import MinHasher, exact_jaccard, shingle  # noqa: E402
+from qd_data.minhash import MinHasher, candidate_pairs, exact_jaccard, shingle  # noqa: E402
 from qd_data.rows import DataRow  # noqa: E402
 
 OLD_REV = "d09222d"
@@ -61,26 +60,27 @@ def _old_pipeline() -> types.ModuleType:
     return module
 
 
-def _outcome(rows: list[DataRow]) -> tuple[Any, ...]:
+def _outcome(rows: list[DataRow], block: pipeline.NativeBlock | None = None) -> tuple[Any, ...]:
     try:
-        return ("ok", _decisions(rows))
+        return ("ok", _decisions(rows) if block is None else _block_decisions(block, rows))
     except BaseException as exc:
         return ("raised", type(exc).__name__)
 
 
 def _in_block(rows: list[DataRow], batch: int, body: Any) -> dict[str, Any]:
-    """Run ``body`` inside the block, then ``dedupe``+``split`` so the block's own read and band
-    checks are satisfied; return what ``body`` returned, or ``{"refused": message}`` when the
-    block refused anywhere. A refusal that only says the block was never read or banded is a
-    harness fault, not a verdict, and raises."""
+    """Run ``body`` inside the block, then ``dedupe``+``split`` in ``run()``'s shape
+    (:func:`_block_decisions`) so the block's own read and band checks are satisfied; return
+    what ``body`` returned, or ``{"refused": message}`` when the block refused anywhere. A
+    refusal that only says the block was never read or banded is a harness fault, not a
+    verdict, and raises."""
     box: dict[str, Any] = {}
     try:
-        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=batch):
+        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=batch) as block:
             try:
                 box.update(body())
             except SystemExit as exc:
                 box["refused"] = str(exc)
-            _decisions(rows)
+            _block_decisions(block, rows)
     except SystemExit as exc:
         box["refused"] = str(exc)
     msg = box.get("refused", "")
@@ -134,14 +134,31 @@ def test_old_and_new_native_agree_with_the_reference_on_seeded_random_corpora(
         monkeypatch.delenv(pipeline.PREP_BIN_ENV)
         want = _outcome(rows)
         monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(prep))
-        with old.native_minhash(rows, config=CONFIG):
-            old_got = _outcome(rows)
+        # The old oracle predates #90 and checks that qd_data.dedupe carries the minhash names
+        # it installs into; #90's dedupe no longer imports them (it bands in qd-prep dedupe and
+        # reads none of them), so this arm alone gets them back, as they were at OLD_REV. The
+        # old block also counted on dedupe reading its table; when split searched nothing it now
+        # refuses the unread table on exit, after its decisions were made. That one refusal is
+        # accepted only where the new block, told the split was its only work, excused it too.
+        old_unread = False
+        with monkeypatch.context() as m:
+            m.setattr(dedupe_module, "candidate_pairs", candidate_pairs, raising=False)
+            m.setattr(dedupe_module, "exact_jaccard", exact_jaccard, raising=False)
+            try:
+                with old.native_minhash(rows, config=CONFIG):
+                    old_got = _outcome(rows)
+            except SystemExit as exc:
+                if "was installed and never read" not in str(exc):
+                    raise
+                old_unread = True
         batch = random.Random(seed).choice([1, 2, 3, 7, pipeline.NATIVE_MINHASH_BATCH_SETS])
         try:
-            with pipeline.native_minhash(rows, config=CONFIG, batch_sets=batch):
-                new_got = _outcome(rows)
+            with pipeline.native_minhash(rows, config=CONFIG, batch_sets=batch) as block:
+                new_got = _outcome(rows, block)
         except BaseException as exc:
             new_got = ("block raised", type(exc).__name__, str(exc)[:120])
+        if old_unread and block.searched_nothing is None:
+            bad.append(f"seed {seed}: the old block went unread but the new split searched")
         if not (want == old_got == new_got):
             bad.append(f"seed {seed} batch {batch}: ref {want[:1]} old {old_got[:1]} new {new_got}")
         compared += 1
@@ -221,11 +238,11 @@ def test_BREAK_a_collision_between_two_different_sets_is_not_silently_merged(
     reference = MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
 
     def body() -> dict[str, Any]:
-        pa = dedupe_module.shingle(rows[0].dedupe_text, k=CONFIG.shingle_size).shingles
-        pb = dedupe_module.shingle(rows[1].dedupe_text, k=CONFIG.shingle_size).shingles
-        hasher = dedupe_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
+        pa = split_module.shingle(rows[0].dedupe_text, k=CONFIG.shingle_size).shingles
+        pb = split_module.shingle(rows[1].dedupe_text, k=CONFIG.shingle_size).shingles
+        hasher = split_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
         return {"sig": tuple(hasher.signature(pb)),
-                "jac": dedupe_module.exact_jaccard(pa, pb)}
+                "jac": split_module.exact_jaccard(pa, pb)}
 
     got = _in_block(rows, 1, body)
     if "refused" in got:
@@ -256,7 +273,7 @@ def test_BREAK_a_packed_set_from_an_earlier_block_is_signed_by_row_number_not_co
     kept: dict[str, Any] = {}
 
     def grab() -> dict[str, Any]:
-        kept["stale"] = dedupe_module.shingle(
+        kept["stale"] = split_module.shingle(
             first[4].dedupe_text, k=CONFIG.shingle_size).shingles
         return {}
 
@@ -268,7 +285,7 @@ def test_BREAK_a_packed_set_from_an_earlier_block_is_signed_by_row_number_not_co
     reference = MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
 
     def sign_stale() -> dict[str, Any]:
-        hasher = dedupe_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
+        hasher = split_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
         return {"sig": tuple(hasher.signature(kept["stale"]))}
 
     got = _in_block(other, 2, sign_stale)
@@ -346,7 +363,7 @@ def test_a_bad_reply_in_any_batch_is_refused_and_nothing_stays_installed(
     ):
         raise AssertionError("opened on a bad reply")
     assert dedupe_module.MinHasher is MinHasher and split_module.MinHasher is MinHasher
-    assert dedupe_module.exact_jaccard is exact_jaccard
+    assert split_module.exact_jaccard is exact_jaccard
 
 
 @pytest.mark.parametrize("mode", ["dup_rows", "swap01"])
@@ -378,9 +395,9 @@ def test_per_row_python_objects_after_the_build_stay_small(prep: Path) -> None:
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
-        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=500):
+        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=500) as block:
             held = tracemalloc.get_traced_memory()[0] - before
-            dedupe(list(rows), config=CONFIG)
+            _block_decisions(block, rows)
     finally:
         tracemalloc.stop()
     per = held / len(rows)

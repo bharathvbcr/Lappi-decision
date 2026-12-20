@@ -622,3 +622,23 @@ fn v2_five_slot_contract_fails_closed_on_unknown_sixth_slot() {
     );
     assert!(!out.exists(), "refused run must not write output dir");
 }
+
+#[test]
+fn url_redaction_increments_redaction_changed_and_records_url_count() {
+    let mut d = Dir::new("url-redaction-counter");
+    let body = format!(
+        "{} Connect at https://www.linkedin.com/in/jane-doe-123 today",
+        text("urlpost")
+    );
+    d.write_lines(&[line("k1", &body)]);
+    let (got, out) = d.run("pool");
+    got.unwrap();
+    let rep = report(&out);
+    assert_eq!(
+        rep["pools"]["agreed"]["slots"]["role_fit"]["redaction_changed"],
+        1
+    );
+    let admitted = rows(&out, "agreed", "rows.jsonl");
+    assert_eq!(admitted[0]["redaction"]["urls"], 1);
+    assert!(admitted[0]["context"].as_str().unwrap().contains("[URL]"));
+}
