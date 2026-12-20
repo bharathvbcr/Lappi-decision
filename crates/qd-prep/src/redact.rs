@@ -33,6 +33,7 @@ use crate::pyunicode;
 pub const EMAIL_PLACEHOLDER: &str = "[EMAIL]";
 pub const PHONE_PLACEHOLDER: &str = "[PHONE]";
 pub const NAME_PLACEHOLDER: &str = "[NAME]";
+pub const URL_PLACEHOLDER: &str = "[URL]";
 
 /// A redacted posting keeps at least this many words that are not placeholders.
 pub const MIN_WORDS_AFTER: usize = 8;
@@ -49,6 +50,7 @@ pub struct Redacted {
     pub emails: usize,
     pub phones: usize,
     pub names: usize,
+    pub urls: usize,
 }
 
 fn is_local(c: char) -> bool {
@@ -181,6 +183,70 @@ fn email_spans(chars: &[char]) -> Vec<(usize, usize)> {
             spans.push((start, j));
             floor = j;
             i = j;
+        } else {
+            i += 1;
+        }
+    }
+    spans
+}
+
+fn is_url_char(c: char) -> bool {
+    !c.is_whitespace()
+        && !c.is_control()
+        && !matches!(
+            c,
+            '<' | '>' | '"' | '\'' | '`' | '[' | ']' | '{' | '}' | '(' | ')'
+        )
+}
+
+/// Match a personal profile or scheduling URL (`linkedin.com/in/...` or `calendly.com/...`,
+/// with or without `http://`/`https://` and `www.` or 2-letter LinkedIn subdomain) at `i`.
+fn match_personal_url_at(chars: &[char], i: usize) -> Option<usize> {
+    if i > 0 && (chars[i - 1].is_alphanumeric() || matches!(chars[i - 1], '.' | '/' | '_')) {
+        return None;
+    }
+    let mut j = i;
+    if let Some(after) = word_at(chars, j, "https://").or_else(|| word_at(chars, j, "http://")) {
+        j = after;
+    }
+    let after_www = word_at(chars, j, "www.");
+    let path_start = if let Some(w) = after_www {
+        word_at(chars, w, "linkedin.com/in/").or_else(|| word_at(chars, w, "calendly.com/"))?
+    } else if let Some(p) =
+        word_at(chars, j, "linkedin.com/in/").or_else(|| word_at(chars, j, "calendly.com/"))
+    {
+        p
+    } else if j + 3 < chars.len()
+        && chars[j].is_ascii_alphabetic()
+        && chars[j + 1].is_ascii_alphabetic()
+        && chars[j + 2] == '.'
+    {
+        word_at(chars, j + 3, "linkedin.com/in/")?
+    } else {
+        return None;
+    };
+    let mut end = path_start;
+    while end < chars.len() && is_url_char(chars[end]) {
+        end += 1;
+    }
+    while end > path_start && matches!(chars[end - 1], '.' | ',' | ';' | ':' | '!' | '?') {
+        end -= 1;
+    }
+    if end > path_start && chars[path_start..end].iter().any(|c| c.is_alphanumeric()) {
+        Some(end)
+    } else {
+        None
+    }
+}
+
+/// Personal profile and scheduling URL spans of `chars` as `(start, end)`, in order and disjoint.
+fn url_spans(chars: &[char]) -> Vec<(usize, usize)> {
+    let mut spans = Vec::new();
+    let mut i = 0usize;
+    while i < chars.len() {
+        if let Some(end) = match_personal_url_at(chars, i) {
+            spans.push((i, end));
+            i = end;
         } else {
             i += 1;
         }
@@ -401,10 +467,106 @@ fn name_token(tok: &str) -> bool {
         .all(|c| c.is_alphabetic() || matches!(c, '-' | '\'' | '\u{2019}'))
 }
 
-/// Whether `s` (trimmed) is one to four name tokens, and nothing else.
-fn name_like(s: &str) -> bool {
-    let toks: Vec<&str> = s.split_whitespace().collect();
-    !toks.is_empty() && toks.len() <= MAX_NAME_TOKENS && toks.iter().all(|t| name_token(t))
+const NAME_HONORIFICS: [&str; 5] = ["dr.", "mr.", "mrs.", "ms.", "prof."];
+
+fn is_honorific(tok: &str) -> bool {
+    NAME_HONORIFICS.iter().any(|h| tok.eq_ignore_ascii_case(h))
+}
+
+fn is_name_boundary_punct(c: char) -> bool {
+    matches!(
+        c,
+        ',' | '.' | '!' | ';' | ':' | '|' | '(' | '\u{2013}' | '\u{2014}'
+    )
+}
+
+/// Whether `after` is a valid suffix after a leading 1-to-4-token name: end of line, a trailing
+/// delimiter/punctuation/parenthetical (such as `, Senior Recruiter (she/her)`, `| Talent`,
+/// `- Manager`, `(he/him)`, `.`, `!`), or an already-redacted placeholder.
+fn valid_name_suffix(after: &str) -> bool {
+    let trimmed = after.trim_start();
+    if trimmed.is_empty() {
+        return true;
+    }
+    if trimmed.starts_with(EMAIL_PLACEHOLDER)
+        || trimmed.starts_with(PHONE_PLACEHOLDER)
+        || trimmed.starts_with(URL_PLACEHOLDER)
+    {
+        return true;
+    }
+    matches!(
+        trimmed.chars().next(),
+        Some(',' | '|' | '-' | '\u{2013}' | '\u{2014}' | '/' | '(' | '.' | '!' | ';' | ':')
+    )
+}
+
+/// Byte length of a leading 1-to-4-token name in `s` (which must already be `trim_start`ed),
+/// allowing trailing job titles, commas, pipes, dashes, parentheticals, or terminal punctuation.
+fn leading_name_len(s: &str) -> Option<usize> {
+    let mut tokens = 0usize;
+    let mut name_end = 0usize;
+    let mut pos = 0usize;
+    let mut saw_non_honorific = false;
+    while pos < s.len() && tokens < MAX_NAME_TOKENS {
+        let rem = &s[pos..];
+        let ws = rem.len() - rem.trim_start().len();
+        pos += ws;
+        if pos >= s.len() {
+            break;
+        }
+        let tok_start = pos;
+        let tok_len = s[tok_start..]
+            .find(char::is_whitespace)
+            .unwrap_or(s.len() - tok_start);
+        let tok = &s[tok_start..tok_start + tok_len];
+        if name_token(tok) {
+            tokens += 1;
+            name_end = tok_start + tok_len;
+            saw_non_honorific = true;
+            pos = name_end;
+            continue;
+        }
+        if is_honorific(tok) && tokens + 1 < MAX_NAME_TOKENS {
+            tokens += 1;
+            name_end = tok_start + tok_len;
+            pos = name_end;
+            continue;
+        }
+        // Check for a name token directly followed by trailing punctuation or `(` (e.g. `Doe,`
+        // or `Doe.` or `Doe(she/her)`).
+        if let Some(split_at) = tok.find(is_name_boundary_punct) {
+            let core = &tok[..split_at];
+            if name_token(core) {
+                tokens += 1;
+                name_end = tok_start + split_at;
+                saw_non_honorific = true;
+            }
+        }
+        break;
+    }
+    if tokens == 0 || !saw_non_honorific {
+        return None;
+    }
+    if valid_name_suffix(&s[name_end..]) {
+        Some(name_end)
+    } else {
+        None
+    }
+}
+
+/// Match an ASCII lowercase `phrase` case-insensitively at the start of `s`, returning the exact
+/// UTF-8 byte length consumed in `s` without calling `to_lowercase` on the rest of the line.
+fn match_phrase_prefix_ci(s: &str, phrase: &str) -> Option<usize> {
+    let mut iter = s.char_indices();
+    let mut end = 0usize;
+    for want in phrase.chars() {
+        let (idx, ch) = iter.next()?;
+        if !eq_ci(ch, want) {
+            return None;
+        }
+        end = idx + ch.len_utf8();
+    }
+    Some(end)
 }
 
 fn sign_off_key(line: &str) -> String {
@@ -426,20 +588,20 @@ fn ends_in_sign_off(line: &str) -> bool {
         .is_some_and(|i| line[i + 1..].starts_with(' ') && is_sign_off(&line[i + 1..]))
 }
 
-/// The byte range within `line` of a name to replace, if the line carries one on its own
-/// (`Jane Doe`), after a sign-off (`Regards, Jane Doe`) or after a label (`Recruiter: Jane Doe`).
+/// The byte range within `line` of a name to replace, if the line carries one after a sign-off
+/// (`Regards, Jane Doe`) or after a label (`Recruiter: Jane Doe, Senior Recruiter (she/her)`).
+///
+/// Uses Unicode-safe char-offset prefix matching so byte-length-changing case folds (such as
+/// `U+0130` in `İsmail Yılmaz`) map accurately to the original slice.
 fn inline_name(line: &str) -> Option<(usize, usize)> {
-    let lower = line.to_lowercase();
-    let lead = line.len() - line.trim_start().len();
-    // `to_lowercase` can change byte lengths; positions are only taken when it did not.
-    if lower.len() != line.len() {
-        return None;
-    }
+    let trimmed_start = line.trim_start();
+    let lead = line.len() - trimmed_start.len();
     for phrase in SIGN_OFFS.iter().chain(NAME_LABELS.iter()) {
-        if !lower.get(lead..)?.starts_with(phrase) {
+        let Some(phrase_bytes) = match_phrase_prefix_ci(trimmed_start, phrase) else {
             continue;
-        }
-        let tail = line.get(lead + phrase.len()..)?;
+        };
+        let tail_start = lead + phrase_bytes;
+        let tail = &line[tail_start..];
         // A comma, colon or dash must follow: "Best of luck", "Best Practices" and "Contact Us"
         // are not sign-offs and labels.
         // ("Posted by", "Sent by" and "Reach out to" take the name directly.)
@@ -451,13 +613,10 @@ fn inline_name(line: &str) -> Option<(usize, usize)> {
         if direct && tail.len() == sep.len() {
             continue;
         }
-        let name = sep
-            .trim_start_matches([',', ':', '-', '\u{2013}', '\u{2014}', ' '])
-            .trim_end();
-        if name_like(name) {
-            // `name` is a suffix of the line less its trailing whitespace.
-            let end = line.trim_end().len();
-            return Some((end - name.len(), end));
+        let rest = sep.trim_start_matches([',', ':', '-', '\u{2013}', '\u{2014}', ' ']);
+        let rest_start = line.len() - rest.len();
+        if let Some(name_len) = leading_name_len(rest) {
+            return Some((rest_start, rest_start + name_len));
         }
     }
     None
@@ -483,9 +642,9 @@ fn redact_names(text: &str) -> (String, usize) {
             line.replace_range(a..b, NAME_PLACEHOLDER);
             count += 1;
             after_sign_off = false;
-        } else if after_sign_off && name_like(trimmed) {
+        } else if after_sign_off && let Some(name_len) = leading_name_len(trimmed) {
             let lead = content.len() - content.trim_start().len();
-            line.replace_range(lead..lead + trimmed.len(), NAME_PLACEHOLDER);
+            line.replace_range(lead..lead + name_len, NAME_PLACEHOLDER);
             count += 1;
             after_sign_off = false;
         } else {
@@ -509,9 +668,12 @@ fn replace_spans(chars: &[char], spans: &[(usize, usize)], placeholder: &str) ->
     out
 }
 
-/// Remove emails, phone numbers and signature-block names.
+/// Remove personal URLs, emails, phone numbers and signature-block names.
 pub fn redact(text: &str) -> Redacted {
     let chars: Vec<char> = text.chars().collect();
+    let urls = url_spans(&chars);
+    let after_url = replace_spans(&chars, &urls, URL_PLACEHOLDER);
+    let chars: Vec<char> = after_url.chars().collect();
     let emails = email_spans(&chars);
     let after_email = replace_spans(&chars, &emails, EMAIL_PLACEHOLDER);
     let chars: Vec<char> = after_email.chars().collect();
@@ -523,6 +685,7 @@ pub fn redact(text: &str) -> Redacted {
         emails: emails.len(),
         phones: phones.len(),
         names,
+        urls: urls.len(),
     }
 }
 
@@ -536,6 +699,9 @@ pub fn residual(text: &str) -> Vec<&'static str> {
     }
     if !phone_spans(&chars).is_empty() {
         kinds.push("phone");
+    }
+    if !url_spans(&chars).is_empty() {
+        kinds.push("url");
     }
     let (_, names) = redact_names(text);
     if names > 0 {
@@ -568,7 +734,8 @@ pub fn content_words(text: &str) -> usize {
     let stripped = text
         .replace(EMAIL_PLACEHOLDER, " ")
         .replace(PHONE_PLACEHOLDER, " ")
-        .replace(NAME_PLACEHOLDER, " ");
+        .replace(NAME_PLACEHOLDER, " ")
+        .replace(URL_PLACEHOLDER, " ");
     pyunicode::words(&pyunicode::lower(&stripped)).len()
 }
 
@@ -734,7 +901,124 @@ mod tests {
 
     #[test]
     fn content_words_ignore_placeholders() {
-        assert_eq!(content_words("[EMAIL] [PHONE] [NAME]"), 0);
-        assert_eq!(content_words("one two [NAME] three"), 3);
+        assert_eq!(content_words("[EMAIL] [PHONE] [NAME] [URL]"), 0);
+        assert_eq!(content_words("one two [NAME] [URL] three"), 3);
+    }
+
+    #[test]
+    fn unicode_byte_expanding_names_are_redacted_and_detected_by_residual() {
+        for (raw, want) in [
+            (
+                "Recruiter: \u{0130}smail Y\u{0131}lmaz",
+                "Recruiter: [NAME]",
+            ),
+            (
+                "Recruiter: \u{0130}smail Y\u{0131}lmaz, Senior Recruiter (he/him)",
+                "Recruiter: [NAME], Senior Recruiter (he/him)",
+            ),
+            (
+                "Best regards,\n\u{0130}smail Y\u{0131}lmaz\nTalent Partner",
+                "Best regards,\n[NAME]\nTalent Partner",
+            ),
+            (
+                "Best,\n\u{0130}smail Y\u{0131}lmaz (he/him)",
+                "Best,\n[NAME] (he/him)",
+            ),
+        ] {
+            assert_eq!(residual(raw), vec!["name"], "{raw}");
+            let r = redact(raw);
+            assert_eq!(r.text, want, "{raw}");
+            assert_eq!(r.names, 1, "{raw}");
+            assert_eq!(redact(&r.text).text, r.text, "idempotent: {raw}");
+            assert!(residual(&r.text).is_empty(), "residual left: {:?}", r.text);
+        }
+    }
+
+    #[test]
+    fn personal_profile_and_scheduling_urls_are_redacted_and_detected_by_residual() {
+        for (raw, want) in [
+            (
+                "Connect at https://www.linkedin.com/in/jane-doe-123/ today.",
+                "Connect at [URL] today.",
+            ),
+            (
+                "Profile: http://linkedin.com/in/jane_doe.",
+                "Profile: [URL].",
+            ),
+            ("See www.linkedin.com/in/jane-doe?trk=public", "See [URL]"),
+            ("linkedin.com/in/jane-doe", "[URL]"),
+            ("https://uk.linkedin.com/in/ismail-yilmaz", "[URL]"),
+            (
+                "Book a chat: https://calendly.com/jane-doe/30min!",
+                "Book a chat: [URL]!",
+            ),
+            (
+                "Schedule at (www.calendly.com/recruiter-jane)",
+                "Schedule at ([URL])",
+            ),
+            ("calendly.com/jane-doe/intro", "[URL]"),
+            ("HTTPS://WWW.CALENDLY.COM/JANE/15MIN", "[URL]"),
+        ] {
+            assert_eq!(residual(raw), vec!["url"], "{raw}");
+            let r = redact(raw);
+            assert_eq!(r.text, want, "{raw}");
+            assert_eq!(r.urls, 1, "{raw}");
+            assert_eq!(redact(&r.text).text, r.text, "idempotent: {raw}");
+            assert!(residual(&r.text).is_empty(), "residual left: {:?}", r.text);
+        }
+        // Non-personal LinkedIn pages and bare calendly domains stay intact.
+        for clean in [
+            "Follow us at https://www.linkedin.com/company/acme-corp",
+            "Apply at https://www.linkedin.com/jobs/view/12345",
+            "We use https://calendly.com/ for scheduling",
+            "See mycalendly.com/foo for details",
+        ] {
+            assert_eq!(red(clean), clean, "{clean}");
+            assert!(residual(clean).is_empty(), "{clean}");
+        }
+    }
+
+    #[test]
+    fn titled_parenthetical_and_punctuated_names_are_redacted_and_detected() {
+        for (raw, want) in [
+            (
+                "Recruiter: Jane Doe, Senior Recruiter (she/her)",
+                "Recruiter: [NAME], Senior Recruiter (she/her)",
+            ),
+            (
+                "Hiring manager: Jane Doe | Staff Engineering",
+                "Hiring manager: [NAME] | Staff Engineering",
+            ),
+            (
+                "Contact: Jane Doe - Talent Partner",
+                "Contact: [NAME] - Talent Partner",
+            ),
+            ("Posted by Jane Doe (she/her)", "Posted by [NAME] (she/her)"),
+            ("Regards, Jane Doe.", "Regards, [NAME]."),
+            (
+                "Best regards,\nJane Doe, Senior Recruiter (she/her)",
+                "Best regards,\n[NAME], Senior Recruiter (she/her)",
+            ),
+            (
+                "Thanks,\nJane Doe | Recruiting Lead",
+                "Thanks,\n[NAME] | Recruiting Lead",
+            ),
+            (
+                "Best,\nDr. Jane Doe, Director of Engineering",
+                "Best,\n[NAME], Director of Engineering",
+            ),
+            ("Reach out to J. Smith!", "Reach out to [NAME]!"),
+        ] {
+            assert_eq!(residual(raw), vec!["name"], "{raw}");
+            let r = redact(raw);
+            assert_eq!(r.text, want, "{raw}");
+            assert_eq!(r.names, 1, "{raw}");
+            assert_eq!(redact(&r.text).text, r.text, "idempotent: {raw}");
+            assert!(residual(&r.text).is_empty(), "residual left: {:?}", r.text);
+        }
+        // Ordinary prose after a sign-off is not redacted.
+        let prose = "Best regards,\nWe are excited to meet applicants for this role.";
+        assert_eq!(red(prose), prose);
+        assert!(residual(prose).is_empty());
     }
 }

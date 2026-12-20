@@ -89,6 +89,7 @@ pub struct RunSummary {
     pub optimizer_steps: u64,
     pub export: Option<ExportSummary>,
     pub masters: Option<ExportSummary>,
+    pub preflight_attestation_sha256: String,
 }
 
 /// The arm's quick reason. Every row this binary writes is quick (rule 8).
@@ -128,7 +129,10 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
              must use the pinned ojas commit in upstream.lock.json",
         );
     }
-    // The ojas pin first: a run at an unlocked ojas writes nothing unless --unpinned-ojas.
+    // Preflight attestation first: refuse any unattested, tampered, or unpinned run before
+    // opening shards, snapshots, or the GPU.
+    let attestation = crate::attestation::verify_for_metal(a).map_err(RunError::Refused)?;
+    // The ojas pin: a run at an unlocked ojas writes nothing unless --unpinned-ojas.
     let pin = pin::check_ojas(
         Path::new(pin::LOCK_PATH),
         Path::new(pin::OJAS_DIR),
@@ -244,14 +248,21 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         None => LrSchedule::real_ft(a.lr, total_steps),
     }
     .map_err(failed("the schedule"))?;
+    // ojas-train's config and recipe are #[non_exhaustive] since ojas be33cce, so they are built
+    // through their constructors. Every field this run decides is still set here; the fields
+    // ojas added since (`matrix_lr`: `None` is pure AdamW; `on_nonfinite`: `Abort`; the
+    // checkpoint tokenizer and git digests: unset) keep the constructors' defaults.
+    let optimizer = OptimizerRecipe::adamw(a.lr)
+        .with_beta2(recipe::DEFAULT_BETA2)
+        .with_lower_layers(a.lower_layers);
     let train_cfg = LappiTrainConfig::new(
         schedule,
-        OptimizerRecipe::adamw(a.lr)
-            .with_beta2(recipe::DEFAULT_BETA2)
-            .with_lower_layers(a.lower_layers),
+        optimizer,
         WallClockCap::new(a.cap_s).map_err(failed("the cap"))?,
     )
+    .with_grad_accum(1)
     .with_max_grad_norm(recipe::MAX_GRAD_NORM)
+    .with_epoch(0)
     .with_epochs(a.epochs)
     .with_seed(a.seed)
     .with_checkpoint(a.checkpoint_every.map(|every| CheckpointPolicy {
@@ -661,5 +672,6 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
         optimizer_steps: result.optimizer_steps,
         export: scored,
         masters,
+        preflight_attestation_sha256: attestation.attestation_sha256,
     })
 }

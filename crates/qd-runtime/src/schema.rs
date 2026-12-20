@@ -28,7 +28,7 @@ pub const MAX_BINS: u32 = 16;
 /// # Why this exists
 ///
 /// Every other caller-supplied string on this wire has a byte cap — context, question, task and
-/// option text all do. A slot name had none: [`crate::wire::parse_slot`] checked it non-empty and
+/// option text all do. A slot name had none: `crate::wire::parse_slot` checked it non-empty and
 /// stopped there, so a 4096-byte name parsed cleanly and [`crate::wire::MAX_PAYLOAD_BYTES`] was
 /// the only thing bounding it. That made [`crate::wire::PayloadBudget::total`] a *lower* bound on
 /// the worst-case request rather than the worst case, which is the wrong shape for a number the
@@ -48,7 +48,7 @@ pub const MAX_BINS: u32 = 16;
 /// # Both sides state this number
 ///
 /// The cap is enforced on all four readers of a slot name, so no lane refuses what another
-/// accepts: [`check_slot_name`] guards the request (called by [`crate::wire::parse_slot`], the sole
+/// accepts: [`check_slot_name`] guards the request (called by `crate::wire::parse_slot`, the sole
 /// constructor of [`SlotSpec`]) and the prompt (called by `render::slot_suffix`), and the answer
 /// map's keys are checked by [`AnswerEnvelope`]'s `Deserialize` here and by
 /// `qd_wire.answer.parse_answer_envelope` on the Python side. Python does not transcribe the

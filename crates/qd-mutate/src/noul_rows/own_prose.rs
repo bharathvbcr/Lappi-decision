@@ -48,6 +48,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use qd_mutate::manifest::sha256_hex;
+use qd_runtime::code_screen::screen_code;
 
 use crate::hunk::{has_char_in, order_key, short_hash};
 
@@ -509,6 +510,9 @@ fn unit_ok(
         if text.chars().count() > MAX_PARAGRAPH_CHARS {
             return Err("paragraph_over_max_chars");
         }
+    }
+    if let Some(refusal) = screen_code(text) {
+        return Err(refusal.reason());
     }
     Ok(n)
 }
@@ -1262,5 +1266,25 @@ mod tests {
         ] {
             assert_eq!(unit_ok(text, FORM_QUESTION, &r), Err(why), "{text}");
         }
+    }
+
+    #[test]
+    fn unit_ok_blocks_secrets_and_pii_in_paragraphs_and_questions() {
+        let r = [(0x200B, 0x200F)];
+        let padding = "This documentation explains how the local build pipeline verifies every record before writing output files to disk for downstream training runs in our workspace. ";
+        let secret_para = format!(
+            "{padding}Do not commit {}{} to version control.",
+            "sk_live_", "0123456789abcdef"
+        );
+        assert_eq!(
+            unit_ok(&secret_para, FORM_PARAGRAPH, &r),
+            Err("secret_like")
+        );
+
+        let email_para = format!("{padding}Contact maintainer alice@example.com for access.");
+        assert_eq!(unit_ok(&email_para, FORM_PARAGRAPH, &r), Err("pii_email"));
+
+        let phone_q = "Should we call support at (415) 555-1234 when the build fails?";
+        assert_eq!(unit_ok(phone_q, FORM_QUESTION, &r), Err("pii_phone"));
     }
 }

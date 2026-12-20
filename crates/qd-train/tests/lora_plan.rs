@@ -53,7 +53,9 @@ fn tables(block: &Value) -> (Vec<ParamSpec>, Vec<ParamSpec>) {
 }
 
 fn recipe_lora() -> OptimizerRecipe {
-    OptimizerRecipe::adamw(2e-4).with_beta2(recipe::DEFAULT_BETA2)
+    OptimizerRecipe::adamw(2e-4)
+        .with_beta2(recipe::DEFAULT_BETA2)
+        .with_lower_layers(None)
 }
 
 #[test]

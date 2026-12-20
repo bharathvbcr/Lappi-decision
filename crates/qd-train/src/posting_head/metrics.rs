@@ -255,6 +255,18 @@ pub fn class_threshold(
     option: usize,
     target: f64,
 ) -> ClassThreshold {
+    class_threshold_with_min_positives(probs, refs, option, target, MIN_VAL_POSITIVES)
+}
+
+/// Same operating-point rule as [`class_threshold`] with an explicit minimum validation positive
+/// count.
+pub fn class_threshold_with_min_positives(
+    probs: &[Vec<f64>],
+    refs: &[usize],
+    option: usize,
+    target: f64,
+    min_val_positives: usize,
+) -> ClassThreshold {
     let positives = refs.iter().filter(|&&r| r == option).count();
     let mut cand_probs = Vec::new();
     let mut cand_labels = Vec::new();
@@ -299,7 +311,7 @@ pub fn class_threshold(
             }
             _ => Some((precision, answered)),
         };
-        if positives >= MIN_VAL_POSITIVES && precision >= target {
+        if positives >= min_val_positives && precision >= target {
             best = match best {
                 Some(b) if b.recall > recall || (b.recall == recall && b.threshold >= t) => Some(b),
                 _ => Some(OperatingPoint {
@@ -318,10 +330,81 @@ pub fn class_threshold(
     }
 }
 
+/// Export fitted per-class operating thresholds into the `BTreeMap<String, f64>` shape consumed
+/// by `qd-runtime::CalibrationEntry::class_thresholds` and `qd-calib-fit`.
+///
+/// Classes whose target precision was unattainable on validation (`at_target == None`) are
+/// omitted. Keys are `option_names[t.option]` when provided, otherwise `t.option.to_string()`.
+pub fn export_class_thresholds(
+    thresholds: &[ClassThreshold],
+    option_names: Option<&[String]>,
+) -> std::collections::BTreeMap<String, f64> {
+    let mut out = std::collections::BTreeMap::new();
+    for ct in thresholds {
+        let Some(op) = &ct.at_target else {
+            continue;
+        };
+        let key = option_names
+            .and_then(|names| names.get(ct.option))
+            .cloned()
+            .unwrap_or_else(|| ct.option.to_string());
+        out.insert(key, op.threshold);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ojas_calibrate::Calibrator;
+
+    #[test]
+    fn export_class_thresholds_maps_attainable_classes_only() {
+        let thresholds = vec![
+            ClassThreshold {
+                option: 0,
+                val_positives: 120,
+                at_target: Some(OperatingPoint {
+                    threshold: 0.82,
+                    precision: 0.91,
+                    recall: 0.65,
+                }),
+                highest_precision: Some((0.95, 40)),
+            },
+            ClassThreshold {
+                option: 1,
+                val_positives: 40,
+                at_target: None,
+                highest_precision: Some((0.70, 10)),
+            },
+            ClassThreshold {
+                option: 2,
+                val_positives: 150,
+                at_target: Some(OperatingPoint {
+                    threshold: 0.91,
+                    precision: 0.92,
+                    recall: 0.50,
+                }),
+                highest_precision: Some((0.92, 80)),
+            },
+        ];
+
+        let names = vec![
+            "sponsors".to_string(),
+            "no_sponsorship".to_string(),
+            "citizenship_or_clearance_required".to_string(),
+        ];
+        let named = export_class_thresholds(&thresholds, Some(&names));
+        assert_eq!(named.len(), 2);
+        assert_eq!(named["sponsors"], 0.82);
+        assert_eq!(named["citizenship_or_clearance_required"], 0.91);
+        assert!(!named.contains_key("no_sponsorship"));
+
+        let indexed = export_class_thresholds(&thresholds, None);
+        assert_eq!(indexed.len(), 2);
+        assert_eq!(indexed["0"], 0.82);
+        assert_eq!(indexed["2"], 0.91);
+    }
 
     #[test]
     fn ojas_calibrate_helpers_round_trip() {

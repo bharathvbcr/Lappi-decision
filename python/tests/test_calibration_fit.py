@@ -394,3 +394,15 @@ def test_calibrate_coral_decodes_cumulative_probabilities():
         [-5.0, -5.0, -5.0, -5.0, 6.0], temperature=1.0, conformal_quantile=0.5
     )
     assert top_noul == 4
+
+
+def test_calibrate_coral_emits_empty_set_when_no_row_clears_quantile():
+    # Predicted bin is 1 (index 1) with probability < 0.95, so a high conformal_quantile
+    # must produce an empty conformal set instead of forcing `top` into `members`.
+    probs, top, margin, members = calibrate_coral(
+        [4.0, 1.5, -1.0, -4.0, -4.0], temperature=1.0, conformal_quantile=0.95
+    )
+    assert top != 4
+    assert probs[top] < 0.95
+    assert margin > 0.05
+    assert members == []

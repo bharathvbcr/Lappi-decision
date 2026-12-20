@@ -61,9 +61,29 @@ DEVICE: Final[str] = "mps"
 DTYPE: Final[str] = "bf16"
 #: Bounds: a rows file cannot exhaust memory before a refusal, and a forward cannot run unbounded.
 MAX_EVAL_ROWS: Final[int] = 100_000
-MAX_CAP_S: Final[float] = 4 * 3600.0
+MAX_CAP_S: Final[float] = 12 * 3600.0
 DEFAULT_CAP_S: Final[float] = 2 * 3600.0
+DEFAULT_SHARD_ROWS: Final[int] = 4_000
+PER_SHARD_CAP_S: Final[float] = 14_400.0
 OUT_FILES: Final[tuple[str, ...]] = ("logits.f32", "index.json", "env.json")
+
+V2_NAME: Final[str] = "job-model-lora-v2-2026-12-19"
+V2_REL: Final[str] = "campaign/job-model-lora-v2-preregistered.json"
+V2_FORMAT: Final[str] = "lappi-job-preregistration.v2"
+V2_REGISTRATION_PATH: Path = REPO / V2_REL
+V2_SEEDS: Final[tuple[int, ...]] = (0, 1, 2)
+V2_SCORING_SECTION: Final[str] = "scoring_readings"
+V2_BINDING: Final[drv.Binding] = drv.Binding(
+    name=V2_NAME,
+    rel=V2_REL,
+    family="job-model-lora-v2",
+    kind_prefix="job-model-lora-v2",
+    exception="PENDING-OWNER-APPROVAL-V2-LORA",
+    in_force_scopes=(),
+    scopes=("train", "eval"),
+    train_cap_s=9 * 3600.0,
+)
+SCORING_BINDINGS: Final[tuple[drv.Binding, ...]] = (drv.QUICK2_BINDING, V2_BINDING)
 
 
 class ScoreRefusal(drv.JobLoraRefusal):
@@ -100,8 +120,94 @@ class ScoreConfig:
     seed: int
     out: Path
     wall_clock_cap_s: float = DEFAULT_CAP_S
+    shard_index: int = 0
+    shard_count: int = 1
     checkpoint_dir: Path | None = None
     checkpoint_every_batches: int = 1
+
+
+def select_shard_rows(
+    rows: Sequence[EvalRow], shard_index: int, shard_count: int
+) -> tuple[EvalRow, ...]:
+    """Partition `rows` into `shard_count` contiguous chunks and return chunk `shard_index`."""
+    if shard_count < 1 or not (0 <= shard_index < shard_count):
+        raise ScoreRefusal(
+            f"invalid shard specification: shard_index={shard_index}, shard_count={shard_count}"
+        )
+    if shard_count == 1:
+        return tuple(rows)
+    n = len(rows)
+    base, rem = divmod(n, shard_count)
+    start = shard_index * base + min(shard_index, rem)
+    end = start + base + (1 if shard_index < rem else 0)
+    return tuple(rows[start:end])
+
+
+def merge_shard_outputs(shard_dirs: Sequence[Path], out_dir: Path) -> dict[str, Any]:
+    """Losslessly merge sharded `logits.f32` + `index.json` outputs into a single result dir."""
+    import numpy as np
+
+    if not shard_dirs:
+        raise ScoreRefusal("merge_shard_outputs requires at least one shard directory")
+    require_held_out_path(*shard_dirs, out_dir)
+    for name in OUT_FILES:
+        if os.path.lexists(out_dir / name):
+            raise ScoreRefusal(f"{out_dir / name} already exists: refusing to overwrite a result")
+
+    indices: list[dict[str, Any]] = []
+    arrays: list[np.ndarray] = []
+    for d in shard_dirs:
+        idx = json.loads((d / "index.json").read_text(encoding="utf-8"))
+        kmax = int(idx["kmax"])
+        n = int(idx["n"])
+        arr = np.fromfile(d / "logits.f32", dtype="<f4").reshape(n, kmax)
+        indices.append(idx)
+        arrays.append(arr)
+
+    first = indices[0]
+    for idx in indices[1:]:
+        for key in (
+            "format",
+            "kmax",
+            "rows_manifest_sha256",
+            "adapter_sha256",
+            "seed",
+            "dtype",
+            "device",
+        ):
+            if idx[key] != first[key]:
+                raise ScoreRefusal(f"shard mismatch on {key}: {idx[key]!r} != {first[key]!r}")
+
+    merged_logits = np.concatenate(arrays, axis=0)
+    merged_ordinals = [o for idx in indices for o in idx["ordinals"]]
+    merged_k = [k for idx in indices for k in idx["k"]]
+    merged_slots = [s for idx in indices for s in idx["slots"]]
+    if merged_ordinals != list(range(len(merged_ordinals))):
+        raise ScoreRefusal("merged shard ordinals are not contiguous 0..N-1")
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path = out_dir / "logits.f32"
+    merged_logits.astype("<f4").tofile(path)
+    merged_index = {
+        "format": first["format"],
+        "n": len(merged_ordinals),
+        "kmax": int(first["kmax"]),
+        "k": merged_k,
+        "slots": merged_slots,
+        "ordinals": merged_ordinals,
+        "rows_manifest_sha256": first["rows_manifest_sha256"],
+        "adapter_sha256": first["adapter_sha256"],
+        "seed": first["seed"],
+        "dtype": first["dtype"],
+        "device": first["device"],
+        "forward_wall_s": sum(float(idx["forward_wall_s"]) for idx in indices),
+        "merged_shards": len(shard_dirs),
+    }
+    (out_dir / "index.json").write_text(json.dumps(merged_index, sort_keys=True), encoding="utf-8")
+    (out_dir / "env.json").write_text(
+        (shard_dirs[0] / "env.json").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    return {**merged_index, "logits_sha256": drv.file_sha256(path)}
 
 
 def require_held_out_path(*paths: Path) -> None:
@@ -504,6 +610,58 @@ def environment(device: str, dtype: str) -> dict[str, Any]:
     }
 
 
+def load_scoring_registration(path: Path) -> drv.Registration:
+    """Load a scoring registration for either quick2 or the versioned v2 LoRA arm.
+
+    Delegates quick2 (and any other v1 registration) to frozen ``job_lora_run.load_registration``
+    so stopped arms remain refused; validates ``lappi-job-preregistration.v2`` directly against
+    ``V2_BINDING`` without modifying the frozen driver.
+    """
+    p = Path(path)
+    if not p.is_file():
+        raise ScoreRefusal(f"{p}: registration file not found")
+    raw = p.read_bytes()
+    data = drv._loads(raw.decode("utf-8"), str(p))
+    if isinstance(data, dict) and data.get("format") == V2_FORMAT and data.get("name") == V2_NAME:
+        if p.resolve() != V2_REGISTRATION_PATH.resolve():
+            raise ScoreRefusal(
+                f"{p}: not the bound v2 registration path {V2_REGISTRATION_PATH}"
+            )
+        if not isinstance(data.get(V2_SCORING_SECTION), dict):
+            raise ScoreRefusal(f"{V2_SCORING_SECTION} is absent from v2 registration")
+        label = data.get("label_on_every_row")
+        if not isinstance(label, str) or not label.strip():
+            raise ScoreRefusal(f"{p}: missing label_on_every_row")
+        trainer = data.get("trainer")
+        if not isinstance(trainer, dict):
+            raise ScoreRefusal(f"{p}: missing trainer section")
+        seeds = tuple(trainer.get("seeds", ()))
+        if seeds != V2_SEEDS:
+            raise ScoreRefusal(f"{p}: trainer.seeds must be {list(V2_SEEDS)}")
+        epochs = trainer.get("epochs")
+        batch_tokens = trainer.get("batch_tokens")
+        if not drv._is_int(epochs) or epochs < 1:
+            raise ScoreRefusal(f"{p}: invalid trainer.epochs {epochs!r}")
+        if not drv._is_int(batch_tokens) or batch_tokens < 1:
+            raise ScoreRefusal(f"{p}: invalid trainer.batch_tokens {batch_tokens!r}")
+        return drv.Registration(
+            path=p,
+            sha256=hashlib.sha256(raw).hexdigest(),
+            data=data,
+            label=label,
+            seeds=seeds,
+            epochs=epochs,
+            batch_tokens=batch_tokens,
+            binding=V2_BINDING,
+        )
+    reg = drv.load_registration(p)
+    if reg.binding is not drv.QUICK2_BINDING:
+        raise ScoreRefusal("this scorer accepts only the quick2 or v2 LoRA registrations")
+    if not isinstance(reg.data.get(drv.QUICK2_IN_FORCE_AMENDMENT), dict):
+        raise ScoreRefusal(f"{drv.QUICK2_IN_FORCE_AMENDMENT} is absent: the scoring readings")
+    return reg
+
+
 def run_score(
     cfg: ScoreConfig,
     *,
@@ -518,13 +676,9 @@ def run_score(
     from qd_train import lora
 
     check_scoring_environment()
-    reg = drv.load_registration(cfg.registration)
-    if reg.binding is not drv.QUICK2_BINDING:
-        raise ScoreRefusal("this scorer is the quick2 arm's")
-    if not isinstance(reg.data.get(drv.QUICK2_IN_FORCE_AMENDMENT), dict):
-        raise ScoreRefusal(f"{drv.QUICK2_IN_FORCE_AMENDMENT} is absent: the scoring readings")
-    if cfg.seed not in drv.QUICK2_SEEDS:
-        raise ScoreRefusal(f"seed {cfg.seed} is not one of {drv.QUICK2_SEEDS}")
+    reg = load_scoring_registration(cfg.registration)
+    if cfg.seed not in reg.seeds:
+        raise ScoreRefusal(f"seed {cfg.seed} is not one of {reg.seeds}")
     if not 0.0 < cfg.wall_clock_cap_s <= MAX_CAP_S:
         raise ScoreRefusal(f"--wall-clock-cap-s must be in (0, {MAX_CAP_S}]")
     if not drv.SHA256_RE.fullmatch(cfg.adapter_sha256):
@@ -543,7 +697,11 @@ def run_score(
         if os.path.lexists(cfg.out / name):
             raise ScoreRefusal(f"{cfg.out / name} already exists: refusing to overwrite a result")
     drv.check_base(cfg.base, adm.manifest["pins"]["base_safetensors_sha256"])
-    rows = adm.rows
+    rows = select_shard_rows(adm.rows, cfg.shard_index, cfg.shard_count)
+    if not rows:
+        raise ScoreRefusal(
+            f"shard {cfg.shard_index}/{cfg.shard_count} selected 0 rows"
+        )
     budget = reg.batch_tokens
     widest = max(len(r.ids) for r in rows)
     if widest > budget:
@@ -612,6 +770,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     p.add_argument("--seed", type=int, required=True)
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--wall-clock-cap-s", type=float, default=DEFAULT_CAP_S)
+    p.add_argument("--shard-index", type=int, default=0)
+    p.add_argument("--shard-count", type=int, default=1)
     p.add_argument("--checkpoint-dir", type=Path, default=None)
     p.add_argument("--checkpoint-every-batches", type=int, default=1)
     return p.parse_args(argv)
@@ -630,6 +790,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 seed=args.seed,
                 out=args.out,
                 wall_clock_cap_s=args.wall_clock_cap_s,
+                shard_index=args.shard_index,
+                shard_count=args.shard_count,
                 checkpoint_dir=args.checkpoint_dir,
                 checkpoint_every_batches=args.checkpoint_every_batches,
             ),

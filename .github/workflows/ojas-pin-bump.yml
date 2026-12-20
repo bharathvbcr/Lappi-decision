@@ -40,6 +40,16 @@ jobs:
           rm -rf "$ojas_dir"
           git clone --branch main --single-branch "$ojas_url" "$ojas_dir"
 
+      - name: Checkout tessl sibling (tracks main)
+        run: |
+          set -euo pipefail
+          tessl_dir="$(dirname "$GITHUB_WORKSPACE")/tessl"
+          rm -rf "$tessl_dir"
+          git init "$tessl_dir"
+          git -C "$tessl_dir" remote add origin https://github.com/bharathvbcr/tessl.git
+          git -C "$tessl_dir" fetch --depth 1 origin main
+          git -C "$tessl_dir" checkout --detach FETCH_HEAD
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 

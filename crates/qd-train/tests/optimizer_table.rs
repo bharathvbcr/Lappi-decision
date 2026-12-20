@@ -306,7 +306,13 @@ fn the_loop_hands_adamw_step_exactly_the_validated_table() {
         f_recipe(&o),
         WallClockCap::new(3600.0).unwrap(),
     )
-    .with_max_grad_norm(recipe::MAX_GRAD_NORM);
+    .with_grad_accum(1)
+    .with_max_grad_norm(recipe::MAX_GRAD_NORM)
+    .with_epoch(0)
+    .with_epochs(1)
+    .with_seed(0)
+    .with_checkpoint(None)
+    .with_eta(None);
     let batches: Vec<Result<ToyBatch, TrainError>> = (0..3).map(|i| Ok(toy_batch(i))).collect();
     let r = train(
         &mut p,

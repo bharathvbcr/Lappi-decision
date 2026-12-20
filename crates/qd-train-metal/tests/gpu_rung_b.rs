@@ -140,7 +140,13 @@ fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError
             .with_lower_layers(lower),
         WallClockCap::new(3600.0).unwrap(),
     )
-    .with_max_grad_norm(max_grad_norm);
+    .with_grad_accum(1)
+    .with_max_grad_norm(max_grad_norm)
+    .with_epoch(0)
+    .with_epochs(1)
+    .with_seed(0)
+    .with_checkpoint(None)
+    .with_eta(None);
     let source = Sequences::load().batches().into_iter().map(RealBatch::new);
     let result = train(
         &mut p,
