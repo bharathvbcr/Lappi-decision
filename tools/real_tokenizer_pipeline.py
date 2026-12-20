@@ -125,6 +125,7 @@ from qd_train.contrast import ContrastRecord, apply_contrast
 from qd_train.exclusions import (
     ATTESTATION_NAME,
     SAME_FAMILY_SCOPE_KEY,
+    ExclusionRefusal,
     Exclusions,
     apply_exclusions,
     drop_before_dedupe,
@@ -1679,13 +1680,13 @@ def checkpoint_vocab_rows(*, tokenizer_len: int, model: str = MODEL) -> int:
 def infer_model_architecture(model: str) -> str:
     """Return the ``ShardHeader.model_architecture`` contract for ``model``.
 
-    Returns ``""`` for the default ``Qwen/Qwen3.5-2B-Base`` so existing v4/v5 shard headers
-    and hashes stay identical. For any other model (e.g. ``Qwen/Qwen3-8B``), inspects its
-    config, refuses MoE/sparse architectures, and returns ``"dense"`` when there are zero
-    linear-attention layers or ``"hybrid_gdn"`` otherwise.
+    Returns ``"hybrid_gdn"`` for the default ``Qwen/Qwen3.5-2B-Base`` so newly written v7
+    shards declare an explicit architecture. For any other model (e.g. ``Qwen/Qwen3-8B``),
+    inspects its config, refuses MoE/sparse architectures, and returns ``"dense"`` when there
+    are zero linear-attention layers or ``"hybrid_gdn"`` otherwise.
     """
     if model == MODEL:
-        return ""
+        return "hybrid_gdn"
     try:
         from transformers import AutoConfig
     except ModuleNotFoundError:
@@ -1725,18 +1726,25 @@ class GeneralLoad:
     refused_reads: dict[str, str]
 
 
-def fetch_record_entries(record: Path) -> tuple[bytes, list[dict[str, Any]]]:
+def fetch_record_entries(
+    record: Path,
+    *,
+    allowed_datasets: frozenset[str] | None = None,
+) -> tuple[bytes, list[dict[str, Any]]]:
     """``(raw bytes, entries)`` of a fetch record, bounded and shape-checked, nothing read.
 
-    Every entry must be an object naming one of :data:`GENERAL_DATASETS` or
-    ``qd_data.sources.BENCHMARK_TARGET_SPLITS``. The one parser of the record's outer shape:
-    :func:`general_rows` reads the caches through it, ``containment_scan.benchmark_target_sets``
-    reads benchmark target splits through it, and ``real_ft_run`` asks it which datasets a
-    record supplies before a rebuild starts.
+    Every entry must be an object naming one of ``allowed_datasets`` (defaults to
+    :data:`GENERAL_DATASETS` union ``qd_data.sources.BENCHMARK_TARGET_SPLITS``). The one
+    parser of the record's outer shape: :func:`general_rows` reads the caches through it,
+    ``containment_scan.benchmark_target_sets`` reads benchmark target splits through it, and
+    ``real_ft_run`` asks it which datasets a record supplies before a rebuild starts.
     """
-    from qd_data.sources import BENCHMARK_TARGET_SPLITS
+    if allowed_datasets is None:
+        from qd_data.sources import BENCHMARK_TARGET_SPLITS
 
-    allowed = set(GENERAL_DATASETS) | set(BENCHMARK_TARGET_SPLITS)
+        allowed: frozenset[str] = frozenset(GENERAL_DATASETS) | frozenset(BENCHMARK_TARGET_SPLITS)
+    else:
+        allowed = allowed_datasets
     raw_bytes = record.read_bytes()
     if len(raw_bytes) > MAX_FETCH_RECORD_BYTES:
         raise SystemExit(f"{record}: {len(raw_bytes)} bytes is not a fetch record")
@@ -2457,7 +2465,6 @@ def native_minhash(
     that signed and never banded is refused. ``python/tests/test_qd_prep_lsh_parity.py``
     holds the parity.
     """
-    import qd_data.dedupe as dedupe_module
     import qd_data.split as split_module
     from qd_data.minhash import (
         DEFAULT_MAX_DOC_BYTES,
@@ -2475,7 +2482,7 @@ def native_minhash(
             f"{PREP_BIN_ENV} is unset. MinHash signing runs in crates/qd-prep; the Python "
             f"MinHasher is the parity oracle, not a fallback. {_PREP_BUILD}"
         )
-    modules = (dedupe_module, split_module)
+    modules = (split_module,)
     for module in modules:
         if getattr(module, "MinHasher", None) is not MinHasher or (
             getattr(module, "shingle", None) is not shingle
@@ -4190,6 +4197,11 @@ def run(
         # Verified now, before minutes of building: the same check runs again where it is
         # applied, after the split.
         read_exclusions(exclude_identity_keys, corpus=containment)
+    elif purpose != "parity":
+        raise ExclusionRefusal(
+            f"fail-closed decontamination: --exclude-identity-keys is required for purpose="
+            f"{purpose!r} builds (bypass is allowed only for explicit --purpose parity builds)"
+        )
     if pre_dedupe_drops is not None:
         # The list's own form, now; its keys are checked against the rows where it applies.
         read_pre_dedupe_drops(pre_dedupe_drops)
@@ -4371,9 +4383,10 @@ def run(
         print(f"\n== stage 1b: pre-dedupe drops ==\n  {len(dropped_rows)} train row(s), "
               f"{len(drops.keys)} key(s), sha256 {drops.sha256}, by family "
               f"{dict(sorted(by_family.items()))}")
-    with native_minhash(deduped_rows, config=config):
-        report = dedupe(list(deduped_rows), config=config)
+    report = dedupe(list(deduped_rows), config=config)
+    with native_minhash(report.kept, config=config) as block:
         split_report = split(report, config=config)
+        block.split_only(split_report)
     if dedupe_report_out is not None:
         with dedupe_report_out.open("x", encoding="utf-8") as fh:
             json.dump(report.to_json(), fh, sort_keys=True)

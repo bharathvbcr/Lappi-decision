@@ -16,8 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from qd_data.config import DataConfig
-from qd_data.decisions import rewrite_typed_decision
+from qd_data.decisions import pool_data_config, rewrite_typed_decision
 from qd_data.loaders import TypedDecisionRow
 from qd_data.schema import ChoiceSlot
 from qd_data.sources import DECISION_FAMILIES, source_by_id
@@ -58,7 +57,7 @@ def test_a_pool_row_becomes_the_request_the_app_sends(
     assert len(context.encode()) == wire["context_len"]
     slot = wire["slots"][0]
     raw = _row(family, source, licence, slot["name"], slot["options"], context, slot["options"][0])
-    row = rewrite_typed_decision(raw, family_id=family, index=0, config=DataConfig())
+    row = rewrite_typed_decision(raw, family_id=family, index=0, config=pool_data_config())
     request = row.request
     assert request.task == wire["task"]
     assert request.question == wire["question"]
@@ -126,7 +125,9 @@ def test_a_career_pool_row_becomes_the_request_vani_sends() -> None:
         options = [o["value"] for o in slot["options"]]  # type: ignore[index]
         raw = _row(str(fam["task"]), "lappi/synth-career", "synthetic-by-rule",
                    slot["name"], options, context, options[-1])  # type: ignore[index]
-        row = rewrite_typed_decision(raw, family_id=str(fam["task"]), index=0, config=DataConfig())
+        row = rewrite_typed_decision(
+            raw, family_id=str(fam["task"]), index=0, config=pool_data_config()
+        )
         request = row.request
         assert request.task == fam["task"]
         assert request.question == fam["question"]

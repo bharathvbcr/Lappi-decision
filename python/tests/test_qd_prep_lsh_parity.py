@@ -35,7 +35,6 @@ sys.path.insert(0, str(REPO / "tools"))
 
 import real_tokenizer_pipeline as pipeline  # noqa: E402
 
-import qd_data.dedupe as dedupe_module  # noqa: E402
 import qd_data.minhash as minhash_module  # noqa: E402
 import qd_data.split as split_module  # noqa: E402
 from qd_data.config import DataConfig  # noqa: E402
@@ -185,14 +184,18 @@ def test_dedupe_and_split_decide_identically_and_band_only_the_canaries_in_pytho
         sizes.append(len(signatures))
         return candidate_pairs(signatures, config=config, max_pairs=max_pairs)
 
-    for module in (minhash_module, dedupe_module, split_module):
+    for module in (minhash_module, split_module):
         monkeypatch.setattr(module, "candidate_pairs", counting)
-    with pipeline.native_minhash(rows, config=CONFIG):
-        assert dedupe_module.candidate_pairs is not counting, "installed while the block runs"
-        got_report, got_split = _reports(rows)
-    assert dedupe_module.candidate_pairs is counting and split_module.candidate_pairs is counting
+    # run()'s order since #90: dedupe bands in `qd-prep dedupe` (its parity is
+    # test_qd_prep_dedupe_parity.py), and the block holds split alone.
+    got_report = dedupe(list(rows), config=CONFIG)
+    with pipeline.native_minhash(got_report.kept, config=CONFIG) as block:
+        assert split_module.candidate_pairs is not counting, "installed while the block runs"
+        got_split = split(got_report, config=CONFIG)
+        block.split_only(got_split)
+    assert minhash_module.candidate_pairs is counting and split_module.candidate_pairs is counting
     assert len(rows) > 6 * pipeline.NATIVE_LSH_CANARIES, "the corpus must outnumber the canaries"
-    assert len(sizes) == 2, "one canary check for dedupe, one for split"
+    assert len(sizes) == 1, "one canary check, for split: dedupe no longer bands in Python"
     assert max(sizes) <= 6 * pipeline.NATIVE_LSH_CANARIES, f"the reference banded {sizes} keys"
     assert want_report.n_dropped_rows > 0, "the corpus must exercise a duplicate"
     assert want_report.n_candidate_pairs > 0, "the corpus must exercise the LSH search"
@@ -203,20 +206,25 @@ def test_dedupe_and_split_decide_identically_and_band_only_the_canaries_in_pytho
 
 
 def test_a_truncated_search_is_the_reference_truncated_search(qd_prep: Path) -> None:
-    """At a bound of one pair dedupe reports NotRun; the native block reports the same
-    NotRun, after re-running the whole reference search to confirm the prefix."""
+    """At a bound of one pair dedupe reports NotRun (in ``qd-prep dedupe`` since #90, outside
+    the block); the block's banding at the same bound answers the reference's truncated prefix,
+    after re-running the whole reference search to confirm it."""
     rows = _corpus_rows()
-    with pipeline.native_minhash(rows, config=CONFIG):
-        got = dedupe(list(rows), config=CONFIG, max_candidate_pairs=1)
-    assert got == dedupe(list(rows), config=CONFIG, max_candidate_pairs=1)
+    got = dedupe(list(rows), config=CONFIG, max_candidate_pairs=1)
     assert "hit its bound of 1" in str(got.status)
+    with pipeline.native_minhash(rows, config=CONFIG):
+        sigs = _table_signatures(rows)
+        native = split_module.candidate_pairs(sigs, config=BANDS, max_pairs=1)
+        want = candidate_pairs(sigs, config=BANDS, max_pairs=1)
+    assert want[1], "the corpus must hold more than one candidate pair"
+    assert native == want
 
 
 def _table_signatures(rows) -> dict[str, tuple[int, ...]]:
     """Signatures as the block hands them out, for calling the swapped name directly."""
-    hasher = dedupe_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
+    hasher = split_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
     return {
-        r.row_id: hasher.signature(dedupe_module.shingle(r.dedupe_text, k=CONFIG.shingle_size)
+        r.row_id: hasher.signature(split_module.shingle(r.dedupe_text, k=CONFIG.shingle_size)
                                    .shingles)
         for r in rows
     }
@@ -230,11 +238,11 @@ def test_the_reference_refusals_and_a_huge_bound_behave_as_the_reference(
     with pipeline.native_minhash(rows, config=CONFIG):
         sigs = _table_signatures(rows)
         with pytest.raises(ValueError, match="max_pairs must be >= 0"):
-            dedupe_module.candidate_pairs(sigs, config=BANDS, max_pairs=-1)
+            split_module.candidate_pairs(sigs, config=BANDS, max_pairs=-1)
         wide = BandConfig(bands=BANDS.bands + 1, rows=BANDS.rows, threshold=0.8)
         with pytest.raises(ValueError, match="band configuration needs"):
             split_module.candidate_pairs(sigs, config=wide, max_pairs=10**6)
-        got = dedupe_module.candidate_pairs(sigs, config=BANDS, max_pairs=10**18)
+        got = split_module.candidate_pairs(sigs, config=BANDS, max_pairs=10**18)
     assert got == candidate_pairs(sigs, config=BANDS, max_pairs=10**18)
     assert got[0], "the corpus must have candidate pairs"
     said = capsys.readouterr().err
@@ -249,7 +257,7 @@ def test_a_signature_the_block_did_not_sign_is_refused(qd_prep: Path) -> None:
         pytest.raises(SystemExit, match=r"2 of 2 signatures .* were not signed by"),
         pipeline.native_minhash(rows, config=CONFIG),
     ):
-        dedupe_module.candidate_pairs(alien, config=BANDS, max_pairs=10)
+        split_module.candidate_pairs(alien, config=BANDS, max_pairs=10)
     with (
         pytest.raises(SystemExit, match="1 of 2 signatures"),
         pipeline.native_minhash(rows, config=CONFIG),
@@ -258,7 +266,7 @@ def test_a_signature_the_block_did_not_sign_is_refused(qd_prep: Path) -> None:
         # Equal to a signed tuple but not one: only what the block signed is banded.
         signed["copy"] = tuple(list(next(iter(signed.values()))))
         split_module.candidate_pairs(signed, config=BANDS, max_pairs=10)
-    assert dedupe_module.candidate_pairs is candidate_pairs
+    assert split_module.candidate_pairs is candidate_pairs
 
 
 def test_a_module_that_bands_through_another_function_is_refused_before_signing(
@@ -274,7 +282,7 @@ def test_a_module_that_bands_through_another_function_is_refused_before_signing(
     ):
         raise AssertionError("the block ran over a module it cannot serve")
     assert split_module.candidate_pairs is other
-    assert dedupe_module.candidate_pairs is candidate_pairs
+    assert minhash_module.candidate_pairs is candidate_pairs
 
 
 def test_a_block_that_signs_and_never_bands_is_refused(qd_prep: Path) -> None:
@@ -284,7 +292,7 @@ def test_a_block_that_signs_and_never_bands_is_refused(qd_prep: Path) -> None:
         pipeline.native_minhash(rows, config=CONFIG),
     ):
         _table_signatures(rows)
-    assert dedupe_module.candidate_pairs is candidate_pairs
+    assert split_module.candidate_pairs is candidate_pairs
 
 
 @pytest.mark.parametrize("drift", ["drops a pair", "adds a pair", "flips the flag"])
@@ -319,8 +327,8 @@ def test_a_binary_whose_pairs_drift_is_refused_by_the_canaries(
         sigs = _table_signatures([*near, other])
         want, _ = candidate_pairs(sigs, config=BANDS, max_pairs=100)
         assert len(want) == 15, "the six near-copies pair with each other and nothing else"
-        dedupe_module.candidate_pairs(sigs, config=BANDS, max_pairs=100)
-    assert dedupe_module.candidate_pairs is candidate_pairs
+        split_module.candidate_pairs(sigs, config=BANDS, max_pairs=100)
+    assert split_module.candidate_pairs is candidate_pairs
 
 
 def _lsh_reply(flag: int, pairs: list[tuple[int, int]], n_pairs: int | None = None) -> bytes:
@@ -453,7 +461,7 @@ def test_the_native_crossing_search_is_the_references(qd_prep: Path, monkeypatch
         sizes.append(len(signatures))
         return candidate_pairs(signatures, config=config, max_pairs=max_pairs)
 
-    for module in (minhash_module, dedupe_module, split_module):
+    for module in (minhash_module, split_module):
         monkeypatch.setattr(module, "candidate_pairs", counting)
     with pipeline.native_minhash(rows, config=CONFIG):
         assert split_module._crossing_near_duplicates is not reference

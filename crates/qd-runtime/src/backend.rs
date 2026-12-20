@@ -270,14 +270,38 @@ pub trait DecisionBackend: Send + Sync {
     /// real token of the prefill. The four job-choice heads read that same vector.
     fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError>;
 
-    /// Score the four job-choice heads on the posting vector this prefill kept.
+    /// Optional post-final-norm hidden vector for `feature_ood` scoring on the registered route.
+    ///
+    /// Defaults to `Ok(None)` so backends that do not expose a hidden row fail closed whenever
+    /// `feature_ood` is configured in the calibration table.
+    fn final_hidden_row(&self, snapshot: &StateSnapshot) -> Result<Option<Vec<f32>>, BackendError> {
+        let _ = snapshot;
+        Ok(None)
+    }
+
+    /// Score the job-choice heads on the posting vector this prefill kept.
     ///
     /// The default refuses. A backend that has not loaded the heads leaves letter decode as it
-    /// was. qd-metal overrides this and scales each slot by its own calibration entry.
+    /// was. qd-metal overrides this and scores every slot in the active [`crate::slot_contract::SlotContract`].
     fn score_job_slots(&self, snapshot: &StateSnapshot) -> Result<Vec<SlotScore>, BackendError> {
         let _ = snapshot;
         Err(BackendError::Unavailable {
-            detail: "this backend does not serve the four job-choice heads".into(),
+            detail: "this backend does not serve job-choice heads".into(),
+        })
+    }
+
+    /// Score a `career.kb_match` posting vector against a digest-bound full-precision head.
+    ///
+    /// The default returns `Unavailable`, leaving generic letter decode in charge when no
+    /// dedicated `kb_match` head is loaded.
+    fn score_kb_match(
+        &self,
+        snapshot: &StateSnapshot,
+        digest_sha256: &str,
+    ) -> Result<SlotScore, BackendError> {
+        let _ = (snapshot, digest_sha256);
+        Err(BackendError::Unavailable {
+            detail: "this backend does not serve a career.kb_match head".into(),
         })
     }
 }

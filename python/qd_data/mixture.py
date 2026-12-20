@@ -75,6 +75,7 @@ from .defect_class import (
     NOUL_ROUTE_KEY,
     SPAN_SLOT,
     DefectRow,
+    strip_diff_markers_for_span,
 )
 from .errors import LicenceRefused, QdRefusal
 from .licences import AdapterVisibility, admit_licence_for, classify
@@ -401,9 +402,10 @@ def rewrite_commitpackft(
     vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
         raw.licence,
-        config=config.licence,
         visibility=vis,
+        config=config.licence,
         source=f"bigcode/commitpackft row {index}",
+        source_id="bigcode/commitpackft",
     )
 
     repo = raw.primary_repo
@@ -607,9 +609,10 @@ def rewrite_clinc(
     vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
         source.declared_licence,
-        config=config.licence,
         visibility=vis,
+        config=config.licence,
         source=source.source_id,
+        source_id=source.source_id,
     )
     refuse_benchmark_target_row(source.source_id, raw.upstream_split, config=config)
 
@@ -694,9 +697,10 @@ def rewrite_squad(
     vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
         source.declared_licence,
-        config=config.licence,
         visibility=vis,
+        config=config.licence,
         source=source.source_id,
+        source_id=source.source_id,
     )
 
     passage = raw.context
@@ -785,6 +789,7 @@ def rewrite_defect_class(
     family_id: str,
     index: int,
     config: DataConfig,
+    strip_span_diff_markers: bool = False,
     visibility: AdapterVisibility | None = None,
 ) -> DataRow:
     """One qd-mutate example: which class of change, and which lines it touched.
@@ -813,9 +818,10 @@ def rewrite_defect_class(
     vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
         raw.licence,
-        config=config.licence,
         visibility=vis,
+        config=config.licence,
         source=f"{DEFECT_SOURCE_ID} {raw.example_id}",
+        source_id=DEFECT_SOURCE_ID,
     )
     if not raw.repo.strip():
         raise RowRefused(
@@ -843,12 +849,15 @@ def rewrite_defect_class(
     # The final newline is dropped so the context does not end on an empty line that is
     # a span candidate pointing at nothing; every earlier line keeps its number.
     body = raw.diff[:-1] if raw.diff.endswith("\n") else raw.diff
+    effective_span = raw.diff_span
+    if strip_span_diff_markers:
+        body, effective_span = strip_diff_markers_for_span(body, effective_span)
     context = header + body
 
-    if raw.diff_span is None:
+    if effective_span is None:
         span_gold = GoldAnswer(slot_name=SPAN_SLOT, value=None, is_noul=True)
     else:
-        start, end = raw.diff_span
+        start, end = effective_span
         span_gold = GoldAnswer(
             slot_name=SPAN_SLOT,
             value=(start + CONTEXT_HEADER_LINES, end + CONTEXT_HEADER_LINES),
@@ -1537,13 +1546,32 @@ def build_mixture(
     try:
         for source_id in sorted(raw_by_source):
             source = source_by_id(source_id)
-            reasons = source.admission_refusals(config.licence)
+            reasons = source.admission_refusals(
+                config.licence,
+                visibility=config.adapter_visibility,
+                allowed_domains=config.allowed_domains,
+                allowed_provenances=config.allowed_provenances,
+            )
+            if not source.in_profile(config.profile) and not config.licence.admits_source(
+                source_id
+            ):
+                reasons = (
+                    *reasons,
+                    f"profile: {source_id!r} is not in profile {config.profile!r} "
+                    f"(source profiles: {source.profiles})",
+                )
             if reasons:
                 refused_sources[source_id] = reasons
                 policy = source.licence_policy
-                if any("licence" in r for r in reasons):
+                if any(
+                    "licence" in r
+                    or "visibility" in r
+                    or "share-alike" in r
+                    or "research-only" in r
+                    for r in reasons
+                ):
                     raise LicenceRefused(
-                        expected="a licence on the permissive allowlist",
+                        expected="a licence admitted for this adapter visibility",
                         actual=policy.licence_id,
                         detail=(
                             f"{source_id}: refused at load. licence {policy.licence_id!r} -- "
@@ -1551,8 +1579,14 @@ def build_mixture(
                         ),
                     )
                 raise SourceUnavailableRefusal(
-                    expected="a source reachable unattended",
-                    actual=source.reachability.value,
+                    expected=(
+                        "an admitted source matching profile, domain, provenance, and reachability"
+                    ),
+                    actual=(
+                        f"profile={config.profile}, domain={source.domain.value}, "
+                        f"provenance={source.provenance.value}, "
+                        f"reachability={source.reachability.value}"
+                    ),
                     detail=f"{source_id}: refused at load -- " + "; ".join(reasons),
                 )
 

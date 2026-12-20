@@ -343,3 +343,45 @@ def test_a_span_no_hunk_represents_is_refused_rather_than_pointed_somewhere_near
             context_source=CONTEXT_DIFF,
             span_in_diff=True,
         )
+
+
+def test_unmarked_diff_context_strips_plus_markers_and_preserves_span_mapping() -> None:
+    """Req 5 (AUDIT/span-in-diff.md): unmarked diff context removes ``+``/``-``/``@@`` markers
+    while keeping exact line-start offsets for every post-image line in the hunk."""
+    from qd_train.mutate_adapter import CONTEXT_DIFF_UNMARKED, unmarked_diff_context
+    from qd_train.span_null import (
+        assert_no_diff_marker_leakage,
+        has_diff_marker_leakage,
+        plus_line_null,
+    )
+
+    unmarked, offsets = unmarked_diff_context(REAL)
+    assert b"@@" not in unmarked
+    assert b"-\tfor" not in unmarked
+    assert b"+\tfor" not in unmarked
+    assert _line_at(unmarked, offsets[6]) == b"\tfor i := 0; i <= runs; i++ {"
+
+    dec = to_decision(
+        _example(AFTER, REAL, 6, 6),
+        max_context_bytes=4096,
+        context_source=CONTEXT_DIFF_UNMARKED,
+    )
+    assert dec.gold_span_line is not None
+    assert dec.gold_span_end_line == dec.gold_span_line
+    first_bytes = [dec.context.ids[s] for s in dec.context.starts]
+    assert not has_diff_marker_leakage([(first_bytes, dec.gold_span_line)])
+    assert_no_diff_marker_leakage([(first_bytes, dec.gold_span_line)])
+    assert plus_line_null([(first_bytes, dec.gold_span_line)]) == (0.0, 1, 0)
+
+    # Contrast with marked CONTEXT_DIFF where '+' leakage is detected and refused.
+    marked = to_decision(
+        _example(AFTER, REAL, 6, 6),
+        max_context_bytes=4096,
+        context_source=CONTEXT_DIFF,
+        span_in_diff=True,
+    )
+    marked_first = [marked.context.ids[s] for s in marked.context.starts]
+    assert has_diff_marker_leakage([(marked_first, marked.gold_span_line)])
+    with pytest.raises(ValueError, match="diff-marker leakage"):
+        assert_no_diff_marker_leakage([(marked_first, marked.gold_span_line)])
+

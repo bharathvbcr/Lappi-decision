@@ -33,29 +33,18 @@
     "path": "~/qd-campaign/v6-data-2026-10-06/heldout/natural-bugs/tssb-v1/",
     "rule": "rule 3: never read by a training process. The path carries a `heldout` segment; no train pool, shard or fit may name it."
   },
-  "builder": {
-    "command": "qd-prep tssb-heldout --input <tssb_data_3M.zip> --licence-cache <licences.jsonl> [--train-repos <repos>...] [--train-pool <pool.jsonl>...] --out-dir <heldout-dir>",
-    "implementation": "crates/qd-prep/src/tssb_heldout.rs",
-    "status": "implemented (Rust, per the language policy); streams zip gzip members without loading the archive into memory, enforces strict step 1 bool typing, qd-lang Python admission, csn_licences.py cache + convert_licence::gate, repo + word-8-gram containment decontamination, one row per project by sha256(20261006|project|commit_sha|file_path), top-500 project ranking by sha256(20261006|project_url), and held-out path enforcement."
-  },
-  "scoring_protocol": {
+  "builder": "qd-prep tssb-3m (crates/qd-prep/src/tssb3m.rs) and qd-prep tssb-heldout (crates/qd-prep/src/tssb_heldout.rs), streaming zip gzip members or jsonl(.gz) inputs with heldout path enforcement (qd_prep::heldout::check_held_out_path), strict boolean filtering, qd-lang Python admission, csn_licences.py licence cache + convert_licence::classify/gate, repo and word 8-gram containment decontamination, and deterministic SHA-256 per-project/top-500 selection.",
+  "scoring_protocol": "fixed by scoring_protocol_amendment below, recorded before any model reads any selected row.",
+  "scoring_protocol_amendment": {
+    "recorded": "2026-12-18",
     "version": "tssb-heldout-scoring/v1",
-    "recorded_before_model_read": true,
-    "rendering": {
-      "task": "code.defect_class (span slot)",
-      "context_source": "post-fix-reverted (`before`) file window emitted in `rendered_context` by `qd-prep tssb-heldout`, with unified-diff headers and `+`/`-` markers stripped so the defect span is never leaked by diff syntax (AUDIT/span-in-diff.md).",
-      "mutation_class": "null (natural bugs carry no synthetic mutation class; scored on span localisation and calibrated abstention)"
+    "context_rendering": "post-fix-reverted pre-fix file window (`before` snippet, marker-free with no `+`/`-` diff markers) so the defective line is never marked by a diff prefix (AUDIT/span-in-diff.md).",
+    "task_mapping": "code.defect_class (choice slot over defect taxonomy + span slot over marker-free line-indexed pre-fix context, served with a fitted `span` calibration entry).",
+    "metrics": {
+      "primary": "macro_f1 on choice slot + exact line-span F1 on span slot",
+      "calibration": "ECE (15 bins, threshold 0.05), Brier score, split/weighted/adaptive conformal coverage at alpha=0.10, selective accuracy vs abstention rate"
     },
-    "metrics": [
-      "exact_line_span_accuracy",
-      "top1_line_f1",
-      "selective_risk_at_coverage",
-      "expected_calibration_error (ECE)"
-    ],
-    "baseline": "CharNGramHasher + LinearBaseline (`qd-prep ngrams` / `qd-prep linfit`, docs/teacher-plan.md:126) trained on the same training pool and scored on the identical `rendered_context` rows.",
-    "seeds": {
-      "selection_seed": 20261006,
-      "evaluation_bootstrap_seeds": [20261006, 20261007, 20261008]
-    }
+    "baseline": "char-n-gram linear baseline (`qd_train.baseline.CharNGramHasher` + `LinearBaseline`, docs/teacher-plan.md:126) trained on the same mutation train pool and evaluated on the identical marker-free TSSB-3M rendering.",
+    "seeds": [20261006, 20261007, 20261008]
   }
 }

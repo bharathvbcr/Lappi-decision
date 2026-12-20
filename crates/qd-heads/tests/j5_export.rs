@@ -1114,3 +1114,78 @@ fn the_cli_refuses_synthetic_only_with_pool_files_and_a_full_export_without_them
     assert!(String::from_utf8_lossy(&neither.stderr).contains("a full export needs"));
     assert!(!w.root.join("cli-out").exists());
 }
+
+#[test]
+fn quick2_synthetic_export_supports_v2_five_slot_domain_fit_while_v1_stays_default() {
+    let w = world("v2-5slot-domain-fit", Case::default());
+    let mut floor = fixture("floor-rows.jsonl");
+    let mut domain_row = floor[0].clone();
+    domain_row["family"] = json!("career.jd_domain_fit");
+    domain_row["slot"] = json!("domain_fit");
+    domain_row["class_index"] = json!(0);
+    domain_row["class"] = json!("strong_fit");
+    floor.push(domain_row);
+    let floor_body = jsonl(&floor);
+    std::fs::write(&w.floor, &floor_body).unwrap();
+    let floor_sha = sha256_hex(floor_body.as_bytes());
+
+    let mut reg = read_json(&w.registration);
+    reg["exception"] = json!(qd_preflight::pool_policy::QUICK2_EXCEPTION_ID);
+    reg["rows"]["train_synthetic"]["rows_sha256"] = json!(floor_sha);
+
+    // Default v1-4slot refuses career.jd_domain_fit.
+    std::fs::write(&w.registration, reg.to_string()).unwrap();
+    let err = j5_export::run(&Inputs {
+        registration: &w.registration,
+        tokenizer: &w.tokenizer,
+        floor_rows: &w.floor,
+        rows: Rows::SyntheticOnly,
+        out: &w.root.join("out-v1"),
+        code_commit: "deadbeef",
+        door_pool_pin: "",
+        door_stopped: &[],
+    })
+    .unwrap_err();
+    assert!(err.contains("no fixture spec"), "{err}");
+
+    // Mismatched slot_contract and fixture_version fails closed.
+    reg["slot_contract"] = json!("v2-5slot");
+    reg["fixture_version"] = json!(2);
+    std::fs::write(&w.registration, reg.to_string()).unwrap();
+    let err = j5_export::run(&Inputs {
+        registration: &w.registration,
+        tokenizer: &w.tokenizer,
+        floor_rows: &w.floor,
+        rows: Rows::SyntheticOnly,
+        out: &w.root.join("out-mismatch"),
+        code_commit: "deadbeef",
+        door_pool_pin: "",
+        door_stopped: &[],
+    })
+    .unwrap_err();
+    assert!(err.contains("fixture_version"), "{err}");
+
+    // Valid v2-5slot synthetic export succeeds and records contract metadata.
+    reg["fixture_version"] = json!(3);
+    std::fs::write(&w.registration, reg.to_string()).unwrap();
+    let out = w.root.join("out-v2");
+    let summary = j5_export::run(&Inputs {
+        registration: &w.registration,
+        tokenizer: &w.tokenizer,
+        floor_rows: &w.floor,
+        rows: Rows::SyntheticOnly,
+        out: &out,
+        code_commit: "deadbeef",
+        door_pool_pin: "",
+        door_stopped: &[],
+    })
+    .unwrap();
+    assert_eq!(summary.synthetic, floor.len() as u64);
+    let manifest = read_json(&out.join("manifest.json"));
+    assert_eq!(manifest["slot_contract"], json!("v2-5slot"));
+    assert_eq!(manifest["fixture_version"], json!(3));
+    assert_eq!(
+        manifest["counts"]["by_slot"]["career.jd_domain_fit"],
+        json!(1)
+    );
+}

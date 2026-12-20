@@ -8,9 +8,9 @@
 //! `val.jsonl` from the train-side pairs directory and `test_time.jsonl`, `test_employer.jsonl`
 //! and `heldout_owner.jsonl` from the held-out one. Each report must hash to its pinned sha256
 //! and each file to what its report records. Every line goes through the pools' own text screen
-//! ([`vani_pool::text_screen`]: redaction, the emptied check, and the residual and secret screens
+//! ([`crate::vani_pool::text_screen`]: redaction, the emptied check, and the residual and secret screens
 //! on the redacted description and the key) and their title/location screen
-//! ([`job_pool::screen_title_location`]), with no door: these lines are held out by design.
+//! ([`crate::job_pool::screen_title_location`]), with no door: these lines are held out by design.
 //!
 //! Counts per cell: lines, lines redaction changed (an email, phone or name span removed, the
 //! pools' `redaction_changed` rule), spans removed by kind, lines the text screen would refuse
@@ -37,7 +37,7 @@ use crate::vani_pool::{Refusal, text_screen};
 pub const FORMAT: &str = "qd-job-heldout-redaction.v1";
 pub const ALIGNED_EVAL_FORMAT: &str = "qd-job-eval-redaction-aligned.v1";
 pub const ALIGNED_PREPROCESSING_RULE: &str = "redacted-aligned";
-const PAIRS_FORMAT: &str = "qd-job-pairs.v2";
+const PAIRS_FORMATS: [&str; 2] = ["qd-job-pairs.v2", "qd-job-pairs.v3"];
 const MAX_REPORT_BYTES: u64 = 16 << 20;
 const MAX_LINES_BYTES: u64 = 1 << 31;
 /// The split read from the train-side pairs directory, and those read from the held-out one:
@@ -89,7 +89,7 @@ impl Cell {
 /// What the pools' screens do to one line.
 struct Verdict {
     changed: bool,
-    spans: [(&'static str, usize); 3],
+    spans: [(&'static str, usize); 4],
     text_refusal: Option<(&'static str, Vec<String>)>,
     title_location: Option<Vec<String>>,
 }
@@ -101,6 +101,7 @@ fn verdict(key: &str, description: &str, title: &str, location: &str) -> Verdict
                 ("emails", r.emails),
                 ("phones", r.phones),
                 ("names", r.names),
+                ("urls", r.urls),
             ];
             (spans.iter().any(|(_, n)| *n > 0), spans, None)
         }
@@ -111,6 +112,7 @@ fn verdict(key: &str, description: &str, title: &str, location: &str) -> Verdict
                 ("emails", r.emails),
                 ("phones", r.phones),
                 ("names", r.names),
+                ("urls", r.urls),
             ];
             // Counted by field:kind as job_pool's refuse_gated counts them: one per kind.
             let field_kinds = match &e {
@@ -169,7 +171,7 @@ fn add(cell: &mut Cell, v: &Verdict) {
     cell.changed_or_refused += u64::from(v.changed || refused);
 }
 
-/// A pinned pairs report: its bytes hash to `want` and its format is [`PAIRS_FORMAT`].
+/// A pinned pairs report: its bytes hash to `want` and its format is in [`PAIRS_FORMATS`].
 fn pinned(dir: &Path, want: &str, what: &str) -> Result<(Value, String), String> {
     let bytes = files::read_bounded(&dir.join("report.json"), MAX_REPORT_BYTES, what)?;
     let got = sha256_hex(&bytes);
@@ -177,8 +179,8 @@ fn pinned(dir: &Path, want: &str, what: &str) -> Result<(Value, String), String>
         return Err(format!("{what} hashes to {got}, not the pinned {want}"));
     }
     let report: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{what}: {e}"))?;
-    if report["format"].as_str() != Some(PAIRS_FORMAT) {
-        return Err(format!("{what} is not {PAIRS_FORMAT}"));
+    if !PAIRS_FORMATS.contains(&report["format"].as_str().unwrap_or("")) {
+        return Err(format!("{what} is not {}", PAIRS_FORMATS.join(" or ")));
     }
     Ok((report, got))
 }

@@ -1207,6 +1207,7 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
         slot: "role_fit".to_string(),
         logits: vec![2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
         temperature: 1.5,
+        final_hidden_row: None,
     }];
     let runtime = ScriptedLogits::runtime(vec![], Some(job_scores), job_table, HeadRegistry::new());
     let job_req = common::request_with_slots(
@@ -1312,6 +1313,7 @@ fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature(
         slot: "role_fit".to_string(),
         logits: raw_logits.clone(),
         temperature: 2.0,
+        final_hidden_row: None,
     }];
     let runtime = ScriptedLogits::runtime(vec![], Some(scores), table.clone(), HeadRegistry::new());
     let job_req = common::request_with_slots(
@@ -1333,6 +1335,7 @@ fn job_choice_answer_scales_raw_logits_once_in_calibrate_and_checks_temperature(
         slot: "role_fit".to_string(),
         logits: raw_logits,
         temperature: 1.0,
+        final_hidden_row: None,
     }];
     let runtime = ScriptedLogits::runtime(vec![], Some(bad_scores), table, HeadRegistry::new());
     let req = common::validated(&job_req);

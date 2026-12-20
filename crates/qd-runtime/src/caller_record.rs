@@ -953,12 +953,13 @@ fn is_entropy_token_byte(b: u8) -> bool {
 
 /// Calibrated high-entropy token detector for unlabeled credentials (such as AWS secret access
 /// keys or random base64/base62 API tokens) without flagging git SHAs, SHA-256 digests, UUIDs,
-/// URLs, file paths, or CamelCase/snake_case identifiers.
+/// `base64,` data URIs, URLs, file paths, or CamelCase/snake_case identifiers.
 ///
 /// A candidate token must:
 /// - be delimited by non-token characters (note `.`, `:`, `?`, `&`, `#`, `@`, whitespace, quotes,
 ///   and brackets all end a token, excluding URLs, domain names, and dotted module paths),
 /// - have length `>= 24`,
+/// - not be immediately preceded by a `base64,` data URI prefix,
 /// - contain at least one ASCII uppercase letter, one ASCII lowercase letter, and two ASCII digits,
 /// - not start or end with `/`, contain more than 3 `/` characters, start with `0x`/`0X`, or match
 ///   [`is_placeholder`],
@@ -980,7 +981,17 @@ pub fn detect_high_entropy_secret(s: &str) -> Option<&'static str> {
         if token.len() < ENTROPY_MIN_LEN {
             continue;
         }
-        if (start > 0 && bytes[start - 1] == b'.') || (i < len && bytes[i] == b'.') {
+        let preceded_by_dot = start > 0 && bytes[start - 1] == b'.';
+        let followed_by_internal_dot =
+            i + 1 < len && bytes[i] == b'.' && is_entropy_token_byte(bytes[i + 1]);
+        if preceded_by_dot || followed_by_internal_dot {
+            continue;
+        }
+        let mut bstart = start.saturating_sub(16);
+        while bstart < start && !s.is_char_boundary(bstart) {
+            bstart += 1;
+        }
+        if s[bstart..start].to_ascii_lowercase().contains("base64,") {
             continue;
         }
         if token.starts_with('/')
@@ -1185,5 +1196,57 @@ fn kind_of(v: &Value) -> &'static str {
         Value::String(_) => "a string",
         Value::Array(_) => "an array",
         Value::Object(_) => "an object",
+    }
+}
+
+#[cfg(test)]
+mod high_entropy_period_tests {
+    use super::*;
+
+    #[test]
+    fn sentence_ending_high_entropy_secret_is_flagged_while_dotted_identifiers_stay_clean() {
+        let secret = concat!("k9P3mX7qL2vN8wR4", "tY6zB1cD5fG0hJ8kM2nQ");
+        assert!(shannon_entropy(secret) >= ENTROPY_THRESHOLD);
+
+        // Sentence-ending secrets followed by a period must be flagged.
+        let at_eof = format!("Use API token {secret}.");
+        assert_eq!(
+            detect_high_entropy_secret(&at_eof),
+            Some("high-entropy"),
+            "trailing period at end of string must not bypass entropy detection"
+        );
+        let before_next_sentence = format!("Rotate {secret}. Then restart the worker.");
+        assert_eq!(
+            detect_high_entropy_secret(&before_next_sentence),
+            Some("high-entropy"),
+            "trailing period before whitespace must not bypass entropy detection"
+        );
+        let in_quotes = format!("Token is \"{secret}.\"");
+        assert_eq!(
+            detect_high_entropy_secret(&in_quotes),
+            Some("high-entropy"),
+            "trailing period before closing quote must not bypass entropy detection"
+        );
+        let in_parens = format!("(token {secret}.)");
+        assert_eq!(
+            detect_high_entropy_secret(&in_parens),
+            Some("high-entropy"),
+            "trailing period before closing paren must not bypass entropy detection"
+        );
+
+        // Dotted identifiers, package paths, domains, and file extensions must stay unflagged.
+        assert_eq!(
+            detect_high_entropy_secret("com.example.pkg.FooBarBaz"),
+            None
+        );
+        assert_eq!(
+            detect_high_entropy_secret(&format!("com.example.pkg.{secret}")),
+            None
+        );
+        assert_eq!(
+            detect_high_entropy_secret(&format!("{secret}.example.com")),
+            None
+        );
+        assert_eq!(detect_high_entropy_secret(&format!("{secret}.rs")), None);
     }
 }

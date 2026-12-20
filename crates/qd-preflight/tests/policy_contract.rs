@@ -194,12 +194,16 @@ fn run_policy_check_stdin(
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .as_mut()
-        .unwrap()
-        .write_all(manifest_bytes.as_bytes())
-        .unwrap();
+    if let Some(mut stdin) = child.stdin.take() {
+        // `qd-policy-check` validates `--visibility` and loads `--policy` before
+        // reading stdin, so it may exit (closing the pipe) before `write_all`
+        // runs on early-exit paths such as a malformed policy file.
+        match stdin.write_all(manifest_bytes.as_bytes()) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => {}
+            Err(e) => panic!("failed to write manifest to qd-policy-check stdin: {e}"),
+        }
+    }
     let out = child.wait_with_output().unwrap();
     let stdout = String::from_utf8_lossy(&out.stdout);
     let parsed: Value = serde_json::from_str(stdout.trim()).unwrap_or_else(|e| {
@@ -575,6 +579,90 @@ fn security_domain_remaps_prompt_injection_sources_and_security_triage_profile_e
         None,
     )
     .unwrap();
-    assert!(!pr_findings.is_clean());
-    assert_eq!(pr_findings.disallowed_domains.count, 1);
+    assert!(
+        pr_findings.is_clean(),
+        "pr-audit-public admits permissive security corpora: {}",
+        pr_findings.describe()
+    );
+}
+
+#[test]
+fn security_domain_and_pr_audit_attribution_profile_rules() {
+    let policy = default_policy_path();
+    let contract = PolicyContract::load(&policy).expect("policy loads");
+
+    // All three prompt-injection corpora must be classified under the security domain.
+    for sid in [
+        "microsoft/llmail-inject-challenge",
+        "deepset/prompt-injections",
+        "Lakera/gandalf_ignore_instructions",
+    ] {
+        let cls = contract
+            .sources
+            .get(sid)
+            .unwrap_or_else(|| panic!("missing source {sid}"));
+        assert_eq!(cls.domain, "security", "{sid} domain mismatch");
+    }
+
+    // pr-audit-attribution must exist and admit cc-by-4.0 code_audit + permissive security corpora.
+    assert!(contract.profiles.contains_key("pr-audit-attribution"));
+    let m_ok = make_manifest(
+        Some("public"),
+        Some("pr-audit-attribution"),
+        Some(&contract.sha256),
+        vec![
+            entry("cr1", "zenodo/CodeReviewer", "cc-by-4.0"),
+            entry("swe1", "nebius/SWE-rebench", "cc-by-4.0"),
+            entry("cp1", "bigcode/commitpackft", "mit"),
+            entry("sec1", "microsoft/llmail-inject-challenge", "mit"),
+            entry("sec2", "deepset/prompt-injections", "apache-2.0"),
+            entry("sec3", "Lakera/gandalf_ignore_instructions", "mit"),
+        ],
+    );
+    let (code, body) =
+        run_policy_check_stdin(&policy, "pr-audit-attribution", &m_ok, Some("public"));
+    assert_eq!(code, Some(0), "pr-audit-attribution should pass: {body}");
+    assert_eq!(body["passed"], json!(true));
+
+    // pr-audit-public must still reject cc-by-4.0 corpora.
+    let m_pub_ccby = make_manifest(
+        Some("public"),
+        Some("pr-audit-public"),
+        Some(&contract.sha256),
+        vec![entry("cr1", "zenodo/CodeReviewer", "cc-by-4.0")],
+    );
+    let (pub_code, pub_body) =
+        run_policy_check_stdin(&policy, "pr-audit-public", &m_pub_ccby, Some("public"));
+    assert_eq!(
+        pub_code,
+        Some(1),
+        "pr-audit-public must still reject cc-by-4.0: {pub_body}"
+    );
+    assert_eq!(pub_body["passed"], json!(false));
+
+    // pr-audit-attribution must still reject share-alike, synthetic-by-rule, and non-audit domains.
+    for (label, bad_entry) in [
+        (
+            "cc_by_sa",
+            entry("r1", "bigcode/commitpackft", "cc-by-sa-4.0"),
+        ),
+        (
+            "synth",
+            entry("r1", "lappi/synth-career", "synthetic-by-rule"),
+        ),
+        ("helpsteer2", entry("r1", "nvidia/HelpSteer2", "cc-by-4.0")),
+        ("mmlu", entry("r1", "cais/mmlu", "mit")),
+        ("toolace", entry("r1", "Team-ACE/ToolACE", "apache-2.0")),
+    ] {
+        let m_bad = make_manifest(
+            Some("public"),
+            Some("pr-audit-attribution"),
+            Some(&contract.sha256),
+            vec![bad_entry],
+        );
+        let (c, b) =
+            run_policy_check_stdin(&policy, "pr-audit-attribution", &m_bad, Some("public"));
+        assert_eq!(c, Some(1), "pr-audit-attribution must reject {label}: {b}");
+        assert_eq!(b["passed"], json!(false), "{label}: {b}");
+    }
 }

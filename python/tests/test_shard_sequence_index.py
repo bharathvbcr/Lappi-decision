@@ -122,7 +122,8 @@ def _write(
     manifest, rows, config = _train(tmp_path)
     header = write_shards(
         manifest, rows, out_dir=out, remap=_remap(), tokenize=_tokenize,
-        token_offsets=_offsets, config=config, repo_root=tmp_path, buckets=None, **kw,  # type: ignore[arg-type]
+        token_offsets=_offsets, config=config, repo_root=tmp_path, buckets=None,
+        model_architecture="hybrid_gdn", **kw,  # type: ignore[arg-type]
     )
     return header, rows, config
 
@@ -206,8 +207,7 @@ def test_a_set_without_an_index_reports_slot_coverage_not_run(tmp_path: Path) ->
     out = tmp_path / "shards"
     _, _, config = _write(tmp_path, out, allow_unencodable=True)
     raw = json.loads((out / HEADER_NAME).read_text(encoding="utf-8"))
-    raw.pop("sequence_index_hash")
-    header = ShardHeader.from_json({k: v for k, v in raw.items() if k != "shard_hash"})
+    header = dataclasses.replace(ShardHeader.from_json(raw), sequence_index_hash="")
     (out / HEADER_NAME).write_text(json.dumps(header.to_json()), encoding="utf-8")
     (out / SEQUENCE_INDEX_NAME).unlink()
     reader = ShardReader(
@@ -235,7 +235,7 @@ def _write_rows(tmp_path: Path, rows_of, **kw: object) -> tuple[ShardHeader, Dat
     header = write_shards(
         manifest, rows_of(rows), out_dir=tmp_path / "shards", remap=_remap(),
         tokenize=_tokenize, token_offsets=_offsets, config=config, repo_root=tmp_path,
-        allow_unencodable=True, **kw,  # type: ignore[arg-type]
+        allow_unencodable=True, model_architecture="hybrid_gdn", **kw,  # type: ignore[arg-type]
     )
     return header, config
 

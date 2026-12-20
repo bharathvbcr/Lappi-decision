@@ -96,4 +96,4 @@ if bad:
 print("PIN CHECK OK")
 PYEOF
 
-echo "j5_colab_setup: OK. venv $VENV. Next: $PY tools/job_lora_run.py --mode smoke-parity ..."
+echo "j5_colab_setup: OK. venv $VENV. Next: qd-train-launch train --trainer job_lora_run ... -- $PY tools/job_lora_run.py --mode smoke-parity ..."

@@ -79,7 +79,17 @@ from run_cost import n_gpus_for_device  # noqa: E402
 
 from qd_data.caller_records import jsonl_lines  # noqa: E402
 from qd_data.config import DataConfig  # noqa: E402
+from qd_data.errors import HeldOutViolation  # noqa: E402
 from qd_data.mutate_build import V6_MUTATE_CONFIG, generate_command  # noqa: E402
+from qd_train.artifacts import (  # noqa: E402
+    ShardContractViolation,
+    ShardHeader,
+    assert_shard_trainable,
+)
+from qd_train.attestation import (  # noqa: E402
+    PreflightAttestationRefusal,
+    verify_preflight_attestation,
+)
 from qd_train.baseline import LinearBaseline, context_texts  # noqa: E402
 from qd_train.byte_batch import BatchPlan, plan_batch, span_supervision  # noqa: E402
 from qd_train.byte_context import ID_PAD, SpanOutsideWindow  # noqa: E402
@@ -90,6 +100,7 @@ from qd_train.control_cache import control_key, load_control, store_control  # n
 from qd_train.data_access import (  # noqa: E402
     PreflightRefusal,
     admit_shard_directory,
+    assert_path_not_held_out,
     open_training_data,
     run_training_preflight,
 )
@@ -1421,6 +1432,49 @@ def train_once(
     }
 
 
+def validate_training_doors(
+    manifest_path: Path, shard_dir: Path, *, repo_root: Path = REPO
+) -> None:
+    """Route ``manifest_path`` and ``shard_dir`` through ``open_training_data`` and
+    ``assert_shard_trainable`` after preflight attestation validation."""
+    config = DataConfig()
+    try:
+        assert_path_not_held_out(manifest_path, config=config, repo_root=repo_root)
+        assert_path_not_held_out(shard_dir, config=config, repo_root=repo_root)
+    except HeldOutViolation as exc:
+        raise SystemExit(f"held-out path refused: {exc}") from exc
+
+    if manifest_path.is_file():
+        try:
+            raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise SystemExit(f"{manifest_path}: unreadable manifest ({exc})") from exc
+        if isinstance(raw, dict) and "entries" in raw:
+            try:
+                open_training_data(
+                    manifest_path, config=config, repo_root=repo_root, run_target=this_host()
+                )
+            except (HeldOutViolation, ValueError) as exc:
+                raise SystemExit(f"{manifest_path}: open_training_data refused ({exc})") from exc
+
+    for candidate in (shard_dir, shard_dir / "shards" / "train"):
+        header_path = candidate / "header.json"
+        if header_path.is_file():
+            try:
+                header = ShardHeader.from_json(json.loads(header_path.read_text(encoding="utf-8")))
+                assert_shard_trainable(header, config=config, path=candidate, repo_root=repo_root)
+            except (
+                OSError,
+                json.JSONDecodeError,
+                ValueError,
+                HeldOutViolation,
+                ShardContractViolation,
+            ) as exc:
+                raise SystemExit(
+                    f"{candidate}: assert_shard_trainable refused ({exc})"
+                ) from exc
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="scratch directory for the corpus")
@@ -1676,6 +1730,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="the manifest.json beside --examples; it is what data_snapshot_hash is taken from",
     )
     parser.add_argument(
+        "--preflight-attestation",
+        type=Path,
+        default=None,
+        help=(
+            "path to the preflight attestation JSON emitted by qd-train-launch "
+            "(or set QD_PREFLIGHT_ATTESTATION)"
+        ),
+    )
+    parser.add_argument(
         "--shards",
         type=Path,
         default=None,
@@ -1758,6 +1821,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         n_layers=args.layers,
         n_heads=args.heads,
     )
+
+    manifest_path = (
+        args.manifest_in if args.manifest_in is not None else (args.out / "manifest.json")
+    )
+    attestation_shard_dir = (
+        args.shards
+        if args.shards is not None
+        else (args.examples.parent if args.examples is not None else args.out)
+    )
+    try:
+        attestation = verify_preflight_attestation(
+            args.preflight_attestation,
+            expected_trainer="rung0_real_run",
+            manifest_path=manifest_path,
+            shard_dir=attestation_shard_dir,
+        )
+    except PreflightAttestationRefusal as exc:
+        raise SystemExit(f"preflight attestation refused: {exc}") from exc
+    print(f"preflight attestation: {attestation.attestation_sha256}")
+    validate_training_doors(manifest_path, attestation_shard_dir)
 
     data_cfg = DataConfig()
     # Route shard directories through open_training_data + assert_shard_trainable so no raw
