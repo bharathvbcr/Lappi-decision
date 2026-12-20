@@ -12,9 +12,28 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import tempfile
+import unittest
 from pathlib import Path
+from typing import Any
 
-import pytest
+try:
+    import pytest
+except ModuleNotFoundError:  # pragma: no cover - system python3 -m unittest without pytest
+
+    class _PytestStub:
+        class _Mark:
+            @staticmethod
+            def parametrize(*_args: Any, **_kwargs: Any) -> Any:
+                return lambda fn: fn
+
+        mark = _Mark()
+
+        @staticmethod
+        def raises(*_args: Any, **_kwargs: Any) -> Any:
+            raise RuntimeError("pytest is required for pytest-only tests")
+
+    pytest = _PytestStub()  # type: ignore[assignment]
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -216,6 +235,9 @@ def test_every_committed_ledger_parses_unchanged_and_its_chain_verifies() -> Non
         led.verify_chain()
         for line in led.raw_lines():
             raw = json.loads(line)
+            if is_flat_job_row(raw):
+                lines += 1
+                continue
             row = LedgerRow.from_json(raw)
             out = row.to_json()
             # Rows written after W2-1 may state the two fields (ojas-train-readiness-parity-legs
@@ -386,3 +408,42 @@ def test_the_flat_predicate() -> None:
     assert not is_flat_job_row({"kind": "k", "family": None})
     assert not is_flat_job_row({"kind": "k", "protocol": {}})
     assert LedgerState  # the classification type is exported
+
+
+class TestLedgerRowSchemaUnittest(unittest.TestCase):
+    """Unittest entry point so ``python3 -m unittest python/tests/test_ledger_row_schema.py``
+    verifies every committed ledger, the 6 pinned legacy ledgers, and chain-verified flat v2 rows.
+    """
+
+    def test_legacy_table_pins_unchanged(self) -> None:
+        test_the_legacy_table_is_exactly_the_six_pinned_files()
+
+    def test_committed_ledgers_verify(self) -> None:
+        test_every_committed_ledger_parses_unchanged_and_its_chain_verifies()
+
+    def test_roundtrip_and_oracle_fixture(self) -> None:
+        test_val_without_train_round_trips_through_the_line()
+        test_a_row_recording_nothing_writes_neither_key_and_reads_back_none()
+        test_train_manifest_sha256_round_trips_and_is_not_in_the_protocol()
+        test_the_rust_oracle_fixture_is_what_python_reads_from_it()
+        test_the_flat_predicate()
+
+    def test_new_v2_flat_ledger_verifies_and_legacy_refuses_append(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            v2_ledger = root / "job-model-lora-v2-2026-12-19.jsonl"
+            led = Ledger(v2_ledger)
+            led.append_flat(
+                {"kind": "job-model-lora-v2-train", "family": "job-model-lora-v2", "seed": 0}
+            )
+            led.append_flat(
+                {
+                    "kind": "job-model-v2-d1-ultra-comparator-metrics",
+                    "family": "career.jd_sponsorship",
+                    "paid_api_calls": 0,
+                }
+            )
+            self.assertEqual(classify_ledger(v2_ledger).kind, "verified")
+            for legacy_name in sorted(LEGACY_PINS):
+                with self.assertRaises(LedgerChainError):
+                    Ledger(root / legacy_name).append_flat({"kind": "job-model-v2-train"})

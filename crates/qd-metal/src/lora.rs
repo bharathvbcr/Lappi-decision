@@ -228,19 +228,31 @@ fn parse_module_name(module: &str, cfg: &ModelConfig) -> Result<(usize, LoraTarg
 fn target_geometry(cfg: &ModelConfig, target: LoraTarget) -> Result<(usize, usize, usize, usize)> {
     let h = cfg.hidden;
     let inter = cfg.intermediate;
-    let gdn = cfg.gdn_layout()?;
-    let attn = cfg.attn_layout()?;
-    let [qg, kd, vd_attn] = attn.part_widths();
+    let [qg, kd, vd_attn] = cfg.attn_proj_widths();
+    let attn_width = cfg.attn_proj_width() as usize;
     let qd = (cfg.q_heads * cfg.head_dim) as usize;
-    let gdn_v = gdn.value_dim() as usize;
     Ok(match target {
-        LoraTarget::AttnQ => (h, qg, attn.width() as usize, 0),
-        LoraTarget::AttnK => (h, kd, attn.width() as usize, attn.k_off() as usize),
-        LoraTarget::AttnV => (h, vd_attn, attn.width() as usize, attn.v_off() as usize),
+        LoraTarget::AttnQ => (h, qg, attn_width, 0),
+        LoraTarget::AttnK => (h, kd, attn_width, qg),
+        LoraTarget::AttnV => (h, vd_attn, attn_width, qg + kd),
         LoraTarget::AttnO => (qd, h, h, 0),
-        LoraTarget::GdnInQkv => (h, gdn.conv_dim() as usize, gdn.width() as usize, 0),
-        LoraTarget::GdnInZ => (h, gdn_v, gdn.width() as usize, gdn.z_off() as usize),
-        LoraTarget::GdnOut => (gdn_v, h, h, 0),
+        LoraTarget::GdnInQkv => {
+            let gdn = cfg.gdn_layout()?;
+            (h, gdn.conv_dim() as usize, gdn.width() as usize, 0)
+        }
+        LoraTarget::GdnInZ => {
+            let gdn = cfg.gdn_layout()?;
+            (
+                h,
+                gdn.value_dim() as usize,
+                gdn.width() as usize,
+                gdn.z_off() as usize,
+            )
+        }
+        LoraTarget::GdnOut => {
+            let gdn = cfg.gdn_layout()?;
+            (gdn.value_dim() as usize, h, h, 0)
+        }
         LoraTarget::MlpGate => (h, inter, inter, 0),
         LoraTarget::MlpUp => (h, inter, inter, 0),
         LoraTarget::MlpDown => (inter, h, h, 0),

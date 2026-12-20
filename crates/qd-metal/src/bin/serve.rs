@@ -7,7 +7,7 @@
 //! Same socket, same JSON-lines protocol, same lifecycle as `qd serve`: every line goes through
 //! `qd_runtime::Service::handle_line`. The difference is the runtime it builds: a
 //! `MetalBackend` loaded from `--release`, bound to that release by `Runtime::from_release`. The
-//! wiring is `qd_metal::serve` ([`qd_metal::serve::release_factory`]).
+//! wiring is `qd_metal::serve` (`qd_metal::serve::release_factory`).
 //!
 //! **This loads the model on the GPU** (3.8 GB of bf16 weights) on the first request and again
 //! after every idle eviction. The release is opened and checked at startup; a directory that is

@@ -37,10 +37,11 @@
 //! nonzero count in a pre-registered build reopens it as a pool-format change, never a lossy one.
 //!
 //! **Caps.** At most [`PER_REPO_CAP`] rows per repository, drawn in a seeded order among the rows
-//! that passed every other rule (DevCouncil and scholarlm are 67% of the supply). Val is a seeded
-//! 5% of repositories, drawn once per repository slug; `group_key` is the canonical repository
-//! slug. Amendment 2 is met by reporting every count split by agent-authored (a `Co-Authored-By`
-//! trailer) and human-authored.
+//! that passed every other rule (DevCouncil and scholarlm are 67% of the supply). All surviving
+//! rows are emitted with `split: "train"` and canonical repository slug `group_key` so Python's
+//! `qd_data.split.assign_repo` owns the repository-level train/val/heldout split alongside the
+//! other `own-repos` families. Amendment 2 is met by reporting every count split by
+//! agent-authored (a `Co-Authored-By` trailer) and human-authored.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -70,8 +71,6 @@ pub const SOURCE: &str = "lappi/own-commits";
 pub const LICENCE: &str = "owner-granted";
 /// R5: DevCouncil and scholarlm are 67% of the supply.
 pub const PER_REPO_CAP: usize = 400;
-/// R5: "Val is 5%, within the train repos."
-pub const VAL_SHARE: f64 = 0.05;
 /// Repositories that are never a producer of this family: its held-out eval. A repository is
 /// refused by ANY of: its manifest slug, its repository directory name, its origin remote's
 /// `owner/name` (all compared lowercased), or one of its root commits ([`REFUSED_ROOT_COMMITS`]):
@@ -366,26 +365,19 @@ pub fn candidates_capped(
         refuse_producer(view, t)?;
     }
     let mut collected: Vec<(usize, bool, Candidate)> = Vec::new();
-    let mut tallies: Vec<(&TrainRepo, &'static str, Tally)> = Vec::with_capacity(view.train.len());
+    let mut tallies: Vec<Tally> = (0..view.train.len()).map(|_| Tally::default()).collect();
     let mut per_repo = serde_json::Map::new();
     let mut by_type: BTreeMap<&str, usize> = BTreeMap::new();
     for (repo_idx, t) in view.train.iter().enumerate() {
-        let split = if decisions::unit_draw(seed, &["commit-type-val", &t.slug]) < VAL_SHARE {
-            "val"
-        } else {
-            "train"
-        };
-        tallies.push((t, split, Tally::default()));
         let mut eligible: Vec<(String, Option<String>, String, usize, bool)> = Vec::new();
         for (sha, parent, message) in commits(&view.code_root, t)? {
-            let tally = &mut tallies[repo_idx].2;
-            tally.commits += 1;
+            tallies[repo_idx].commits += 1;
             let agent = is_agent_authored(&message);
             match prefix_of(&message) {
-                Prefix::None => tally.drop("no_conventional_prefix", agent),
+                Prefix::None => tallies[repo_idx].drop("no_conventional_prefix", agent),
                 Prefix::Other(ty) => {
-                    *tally.other_types.entry(ty).or_default() += 1;
-                    tally.drop("type_not_in_known_types", agent);
+                    *tallies[repo_idx].other_types.entry(ty).or_default() += 1;
+                    tallies[repo_idx].drop("type_not_in_known_types", agent);
                 }
                 Prefix::Known(i) => eligible.push((sha, parent, message, i, agent)),
             }
@@ -395,7 +387,7 @@ pub fn candidates_capped(
         let mut taken = 0usize;
         for (sha, parent, _message, gold, agent) in eligible {
             if taken >= per_repo_cap {
-                tallies[repo_idx].2.drop("repo_cap", agent);
+                tallies[repo_idx].drop("repo_cap", agent);
                 continue;
             }
             // The human's struck paths, nested repositories (admitted, excluded or held out) and
@@ -414,27 +406,27 @@ pub fn candidates_capped(
                 }
             }
             if let Some(reason) = refusal {
-                tallies[repo_idx].2.drop(reason, agent);
+                tallies[repo_idx].drop(reason, agent);
                 continue;
             }
             let Some(bytes) = diff_bytes(&view.code_root, t, &sha, parent.as_deref())? else {
-                tallies[repo_idx].2.drop("context_over_bound", agent);
+                tallies[repo_idx].drop("context_over_bound", agent);
                 continue;
             };
             let Ok(context) = String::from_utf8(bytes) else {
-                tallies[repo_idx].2.drop("context_not_utf8", agent);
+                tallies[repo_idx].drop("context_not_utf8", agent);
                 continue;
             };
             if context.trim().is_empty() {
-                tallies[repo_idx].2.drop("empty_diff", agent);
+                tallies[repo_idx].drop("empty_diff", agent);
                 continue;
             }
             if let Some(refusal) = crate::code_screen::screen_code(&context) {
-                tallies[repo_idx].2.drop(refusal.reason(), agent);
+                tallies[repo_idx].drop(refusal.reason(), agent);
                 continue;
             }
             if crate::pyunicode::check_assigned(&context).is_err() {
-                tallies[repo_idx].2.drop("unassigned_code_point", agent);
+                tallies[repo_idx].drop("unassigned_code_point", agent);
                 continue;
             }
             let c = Candidate {
@@ -450,7 +442,7 @@ pub fn candidates_capped(
                 options: KNOWN_TYPES.iter().map(|k| (*k).to_owned()).collect(),
                 gold: Gold::Option(gold),
                 label_basis: "by_construction",
-                split,
+                split: "train",
             };
             if let Some(reason) = decisions::structural_refusal(&c) {
                 return Err(format!(
@@ -478,7 +470,7 @@ pub fn candidates_capped(
     for ((repo_idx, agent, c), outcome) in collected.into_iter().zip(plan.outcomes) {
         match outcome {
             pool::DedupeOutcome::Keep => {
-                let tally = &mut tallies[repo_idx].2;
+                let tally = &mut tallies[repo_idx];
                 tally.kept += 1;
                 if agent {
                     tally.kept_agent += 1;
@@ -491,20 +483,18 @@ pub fn candidates_capped(
                 out.push(c);
             }
             pool::DedupeOutcome::ExactDuplicate { .. } => {
-                tallies[repo_idx].2.drop("exact_duplicate", agent);
+                tallies[repo_idx].drop("exact_duplicate", agent);
             }
             pool::DedupeOutcome::ConflictingGold => {
-                tallies[repo_idx]
-                    .2
-                    .drop("conflicting_gold_duplicate", agent);
+                tallies[repo_idx].drop("conflicting_gold_duplicate", agent);
             }
         }
     }
-    for (t, split, tally) in tallies {
+    for (t, tally) in view.train.iter().zip(tallies) {
         per_repo.insert(
             t.repo.clone(),
             json!({
-                "slug": t.slug, "head": t.head, "split": split, "commits": tally.commits,
+                "slug": t.slug, "head": t.head, "commits": tally.commits,
                 "kept": tally.kept, "kept_agent_authored": tally.kept_agent,
                 "kept_human_authored": tally.kept_human, "dropped": tally.drops,
                 "dropped_agent_authored": tally.drops_agent,
@@ -519,7 +509,6 @@ pub fn candidates_capped(
         "exact_duplicates": plan.exact_duplicates,
         "conflicting_gold_duplicates_dropped": plan.conflicting_gold_duplicates_dropped,
         "per_repo_cap": per_repo_cap,
-        "val_share": VAL_SHARE,
         "heldout_repos_not_read": view.heldout,
         "refused_producers": REFUSED_PRODUCERS,
         "heldout_blob_ids_checked": heldout_blobs.len(),

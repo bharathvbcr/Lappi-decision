@@ -198,10 +198,7 @@ pub fn run(a: &ExtractArgs) -> Result<(), String> {
     let (a1, s1_digest) = heads::checkpoint_head(&seed1, 1, hidden)?;
 
     let ojas_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../ojas"));
-    let tessl_dir = PathBuf::from(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../../ojas/extensions/tessl"
-    ));
+    let tessl_dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tessl"));
     let identity = Map::from_iter([
         ("split".to_owned(), json!(a.split)),
         ("shard_hash".to_owned(), json!(shard_hash)),

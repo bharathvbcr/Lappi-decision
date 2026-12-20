@@ -62,7 +62,7 @@ use qd_runtime::backend::{
     BackendIdentity, DecisionBackend, DecodeMode, Logits, PrefillHandle, QueryKind, SlotQuery,
     StateBuffer, StateSnapshot,
 };
-use qd_runtime::choice_head::{SLOTS, SlotScore};
+use qd_runtime::choice_head::SlotScore;
 
 use crate::choice::ServedChoices;
 use crate::error::{MetalError, Result};
@@ -229,6 +229,11 @@ enum Job {
     ScoreChoices {
         snapshot: StateSnapshot,
         reply: SyncSender<std::result::Result<Vec<SlotScore>, BackendError>>,
+    },
+    ScoreKbMatch {
+        snapshot: StateSnapshot,
+        digest_sha256: String,
+        reply: SyncSender<std::result::Result<SlotScore, BackendError>>,
     },
 }
 
@@ -438,6 +443,20 @@ impl DecisionBackend for MetalBackend {
     ) -> std::result::Result<Vec<SlotScore>, BackendError> {
         let snapshot = snapshot.clone();
         self.submit(|reply| Job::ScoreChoices { snapshot, reply })
+    }
+
+    fn score_kb_match(
+        &self,
+        snapshot: &StateSnapshot,
+        digest_sha256: &str,
+    ) -> std::result::Result<SlotScore, BackendError> {
+        let snapshot = snapshot.clone();
+        let digest_sha256 = digest_sha256.to_owned();
+        self.submit(|reply| Job::ScoreKbMatch {
+            snapshot,
+            digest_sha256,
+            reply,
+        })
     }
 }
 
@@ -675,6 +694,16 @@ impl Worker {
                     let r = self.guard().and_then(|()| self.score_choices(&snapshot));
                     let _gone = reply.send(r);
                 }
+                Job::ScoreKbMatch {
+                    snapshot,
+                    digest_sha256,
+                    reply,
+                } => {
+                    let r = self
+                        .guard()
+                        .and_then(|()| self.score_kb_match(&snapshot, &digest_sha256));
+                    let _gone = reply.send(r);
+                }
             }
         }
     }
@@ -741,6 +770,46 @@ impl Worker {
             });
         };
         served.score(&posting).map_err(decode_failed)
+    }
+
+    fn score_kb_match(
+        &mut self,
+        snapshot: &StateSnapshot,
+        digest_sha256: &str,
+    ) -> std::result::Result<SlotScore, BackendError> {
+        if self
+            .choice
+            .as_ref()
+            .and_then(|c| c.kb_match.as_ref())
+            .is_none()
+        {
+            return Err(BackendError::Unavailable {
+                detail: "no career.kb_match head is loaded in this release".into(),
+            });
+        }
+        let id = self
+            .lookup(&snapshot.backend, &snapshot.state, &snapshot.prompt_digest)
+            .map_err(decode_failed)?;
+        let (posting, is_prefill) = {
+            let e = self
+                .entries
+                .get(&id)
+                .ok_or_else(|| decode_failed("snapshot entry vanished"))?;
+            (Rc::clone(&e.posting), e.is_prefill)
+        };
+        refuse_prefill_handle(is_prefill)?;
+        let Some(served) = &self.choice else {
+            return Err(BackendError::Unavailable {
+                detail: "no career.kb_match head is loaded in this release".into(),
+            });
+        };
+        match served.score_kb_match(&posting, digest_sha256) {
+            Ok(Some(score)) => Ok(score),
+            Ok(None) => Err(BackendError::Unavailable {
+                detail: "no career.kb_match head is loaded in this release".into(),
+            }),
+            Err(e) => Err(decode_failed(e)),
+        }
     }
 
     fn tick(&mut self) -> u64 {
@@ -1225,7 +1294,11 @@ impl Worker {
     ) -> std::result::Result<(Vec<Logits>, StateSnapshot), BackendError> {
         let heads: Vec<QueryHead> = queries.iter().map(QueryHead::from_owned).collect();
         // A job-choice slot is scored from the posting vector, not from a letter-row batch.
-        if self.choice.is_some() && queries.iter().any(|q| SLOTS.contains(&q.slot.as_str())) {
+        if let Some(served) = &self.choice
+            && queries
+                .iter()
+                .any(|q| served.contains_slot(q.slot.as_str()))
+        {
             return self.decode_each(snapshot, queries, mode);
         }
         // Same predicate as `decode_slots`. A write-back, a pointer head, one query, or queries

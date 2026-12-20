@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Final
 
 __all__ = [
+    "ALL_ZERO_SHA256",
     "DEFAULT_TARGET_MANIFEST",
     "EXTRACTION_PROFILES",
     "REQUIRED_BENCHMARK_SUITES",
@@ -27,6 +28,7 @@ __all__ = [
     "validate_sha256_hex",
 ]
 
+ALL_ZERO_SHA256: Final[str] = "0" * 64
 TARGET_MANIFEST_SCHEMA: Final[str] = "qd-benchmark-targets/v1"
 TARGET_MANIFEST_VERSION: Final[int] = 1
 DEFAULT_TARGET_MANIFEST: Final[Path] = (
@@ -41,7 +43,12 @@ REQUIRED_BENCHMARK_SUITES: Final[tuple[str, ...]] = (
     "SWE-bench_Lite",
     "Loc-Bench_V1",
     "HumanEval",
+    "MBPP",
+    "BigCodeBench",
+    "LiveCodeBench",
     "CyberSecEval",
+    "SecCodePLT",
+    "CVEBench",
     "CodeReviewer",
     "TSSB-3M",
 )
@@ -96,6 +103,8 @@ class TargetManifest:
 def validate_sha256_hex(value: str, *, where: str) -> str:
     if not isinstance(value, str) or not _SHA256_RE.match(value):
         raise ValueError(f"{where}: sha256 must be 64 lowercase hex characters, got {value!r}")
+    if value == ALL_ZERO_SHA256:
+        raise ValueError(f"{where}: sha256 must not be all-zero placeholder")
     return value
 
 
@@ -273,9 +282,23 @@ def extract_target_rows(
         return entries
 
     if profile == "humaneval_prompt_solution":
-        row_id = _first_str(obj, ("task_id", "id")) or default_id
+        row_id = _first_str(obj, ("task_id", "question_id", "id")) or default_id
         entries = _field_entries(
-            obj, row_id, ("prompt", "canonical_solution", "test", "text"),
+            obj,
+            row_id,
+            (
+                "prompt",
+                "complete_prompt",
+                "instruct_prompt",
+                "code_prompt",
+                "question_content",
+                "starter_code",
+                "canonical_solution",
+                "code",
+                "solution",
+                "test",
+                "text",
+            ),
         )
         if not entries:
             raise ValueError(
@@ -293,8 +316,11 @@ def extract_target_rows(
                 "mutated_prompt",
                 "prompt",
                 "origin_code",
+                "patched_code",
+                "patch",
                 "code",
                 "pattern_desc",
+                "description",
                 "text",
             ),
         )

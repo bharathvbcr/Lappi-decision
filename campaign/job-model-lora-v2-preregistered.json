@@ -1,0 +1,140 @@
+{
+  "format": "lappi-job-preregistration.v2",
+  "name": "job-model-lora-v2-2026-12-19",
+  "written_utc": "2026-12-19",
+  "status": "New v2 full-recipe 2B LoRA pre-registration aimed at promotion on career.jd_triage (Fable ruling 2026-11-28, Path B). Pending explicit owner approval on all four prerequisites in prerequisites_pending_owner_approval before any compute, cloud upload, or Vani owner labeling starts. Canonical J1/J2/quick2 records and legacy unchained ledgers remain untouched.",
+  "label_on_every_row": "v2 full-recipe 2B LoRA candidate; pending owner approval on fable-ruling-2026-11-28-v2-path prerequisites; J4 refuter verdict stands",
+  "prerequisites_pending_owner_approval": {
+    "ruling_ref": "AUDIT/job-model-2026-11-09/fable-ruling-2026-11-28-v2-path.md:L19-L26",
+    "items": [
+      {
+        "id": "v2_arm_registration",
+        "question": "Register a new full-recipe 2B LoRA arm although J4's refuter reads 'not pursued (underpowered)' (prereg:109)? yes/no.",
+        "status": "pending_owner_approval"
+      },
+      {
+        "id": "training_host_ruling_12",
+        "question": "May this arm train on one Colab A100 on redacted agreed rows and still count as promotable, amending ruling 12 beyond 'quick2 only'? yes/no.",
+        "status": "pending_owner_approval"
+      },
+      {
+        "id": "epoch_selection_on_val",
+        "question": "Ruling 13 says one epoch; register epoch selection on val? yes/no.",
+        "status": "pending_owner_approval"
+      },
+      {
+        "id": "d1_eval_amendment_2",
+        "question": "Commit campaign/d1-vani-jdtriage-eval-amendment-2.draft.json before any per-slot owner label is read.",
+        "status": "pending_owner_approval"
+      }
+    ]
+  },
+  "scope": {
+    "slots": [
+      "career.jd_role_fit",
+      "career.jd_sponsorship",
+      "career.jd_work_mode",
+      "career.jd_seniority"
+    ],
+    "excluded": "career.kb_match (separate lane; never blocks the four career.jd_* slots)"
+  },
+  "base": {
+    "model": "Qwen/Qwen3.5-2B-Base",
+    "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d"
+  },
+  "split_and_validation": {
+    "dedupe_mode": "v2_t5",
+    "dedupe_impl": "crates/qd-prep/src/job_split.rs::DedupeMode::ExactBoilerplateAware",
+    "oof_fallback": {
+      "enabled": true,
+      "k_folds": 5,
+      "stratified": true,
+      "scope": "train_plus_val_only",
+      "held_out_leakage": "forbidden"
+    },
+    "min_val_positives_per_class": 100,
+    "precision_targets": [0.90, 0.80],
+    "calibration_gate": {
+      "precision_unattainable_on_val": 0,
+      "max_calibrated_ece": 0.05
+    }
+  },
+  "text_rendering": {
+    "text_mode": "redacted_v1",
+    "train_and_eval_consistent": true,
+    "prompt": "qd_runtime::render format 2, bare context (empty target summary), screened with vani_pool::TEXT_SCREEN_MODE on both train and eval"
+  },
+  "trainer": {
+    "tool": "tools/job_lora_v2_run.py",
+    "derived_from_frozen": "tools/job_lora_run.py",
+    "seeds": [0, 1, 2],
+    "epochs": 3,
+    "batch_tokens": 16384,
+    "loss": {
+      "supported_modes": ["class_balanced", "focal", "ce"],
+      "default_mode": "class_balanced",
+      "class_weight_mode": "effective_num",
+      "effective_num_beta": 0.999,
+      "focal_gamma": 2.0,
+      "label_smoothing": 0.02
+    },
+    "regularization": {
+      "lora_r": 16,
+      "lora_alpha": 16,
+      "lora_dropout": 0.05,
+      "weight_decay": 0.02,
+      "max_grad_norm": 1.0
+    }
+  },
+  "scoring_readings": {
+    "tool": "tools/job_lora_score.py",
+    "rust_wrapper": "crates/qd-heads/src/quick2_score.rs",
+    "device": "mps",
+    "dtype": "bf16",
+    "fp32_fallback": false,
+    "sharding": {
+      "default_shard_rows": 4000,
+      "per_shard_cap_s": 14400,
+      "checkpoint_dir_enabled": true,
+      "test_sets": ["test_time", "test_employer"],
+      "test_time_budget_s": 259200,
+      "test_employer_budget_s": 36000
+    },
+    "stability_and_parity_gates": {
+      "max_3seed_macro_f1_range": {
+        "sponsorship": 3.0,
+        "seniority": 3.0
+      },
+      "max_calibrated_ece_all_slots": 0.05,
+      "not_run_cells_allowed": 0
+    }
+  },
+  "baselines_and_comparators": {
+    "arms": ["2b/c", "2b/d"],
+    "readers": ["haiku", "d1-ultra"],
+    "d1_ultra_offline_reporter": {
+      "source": "local mode-0400 comparator records via crates/qd-heads/src/decisions.rs",
+      "paid_api_calls": 0,
+      "cost_usd": 0.0,
+      "ledger_kind": "job-model-v2-d1-ultra-comparator-metrics"
+    }
+  },
+  "ledger": {
+    "path": "ledger/job-model-lora-v2-2026-12-19.jsonl",
+    "chain_verified": true,
+    "legacy_unchained_append_forbidden": true
+  },
+  "promotion": {
+    "vani_shadow_config": {
+      "decide_shadow": "lappi",
+      "shadow_every": 1,
+      "enable_only_after": "v2 candidate frozen and all held-out gates pass"
+    },
+    "owner_windows": ["window-1", "window-2"],
+    "window_immutability_and_verdict_unchanged": true
+  },
+  "privacy_and_spend_guardrails": {
+    "paid_api_budget_usd": 0.0,
+    "held_out_and_owner_labels_off_cloud_vms": true
+  }
+}

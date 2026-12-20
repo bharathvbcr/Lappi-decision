@@ -53,8 +53,8 @@ use std::sync::Arc;
 
 use tessl::gemm::cast_f32_to_bf16_into;
 use tessl::qwen35::{
-    self, AttnProjLayout, AttnShape, AttnTargets, Cols, GdnParams, GdnProjLayout, GdnWorkspace,
-    LmHead, OutCols, StateIn,
+    self, AttnShape, AttnTargets, Cols, GdnParams, GdnProjLayout, GdnWorkspace, LmHead, OutCols,
+    QkvColumns, StateIn,
 };
 use tessl::tensor::gpu_copy;
 use tessl::{DType, Epilogue, GemmBackend, GpuBuffer, GpuRuntime, Tensor, gemm, gemm_epilogue, nn};
@@ -62,7 +62,7 @@ use tessl::{DType, Epilogue, GemmBackend, GpuBuffer, GpuRuntime, Tensor, gemm, g
 use crate::config::ModelConfig;
 use crate::error::{GpuContext, MetalError, Result};
 use crate::lora::{GpuLoraPair, LoraTarget, RuntimeLora};
-use crate::safetensors::SafeTensors;
+use crate::safetensors::SafeTensorsSet;
 use crate::weights::{self, AnswerDelta, HostLayer, HostMixer, TEXT_PREFIX, TensorDigest};
 
 const BACKEND: GemmBackend = GemmBackend::TensorOps;
@@ -92,13 +92,16 @@ pub const DEFAULT_DIGEST_SCRATCH_CAP_BYTES: usize = 256 << 20;
 /// [`PrefixState::nbytes`] of such a state: per GDN layer the conv state `[conv_dim, kernel - 1]`
 /// and the recurrent state, per attention layer K and V `[tokens, kv_heads, head_dim]`, all f32.
 pub fn prefix_state_nbytes(cfg: &ModelConfig, tokens: u32) -> Result<usize> {
-    let gdn = cfg.gdn_layout()?;
-    let conv = gdn.conv_dim() as usize * (cfg.conv_kernel as usize - 1);
-    let recurrent = gdn.dims(1, 1).state_elems_per_row();
+    let fixed = if cfg.n_gdn() > 0 {
+        let gdn = cfg.gdn_layout()?;
+        let conv = gdn.conv_dim() as usize * (cfg.conv_kernel as usize - 1);
+        let recurrent = gdn.dims(1, 1).state_elems_per_row();
+        cfg.n_gdn().checked_mul(conv + recurrent)
+    } else {
+        Some(0)
+    };
     let per_pos = cfg.kv_heads as usize * cfg.head_dim as usize;
-    let elems = cfg
-        .n_gdn()
-        .checked_mul(conv + recurrent)
+    let elems = fixed
         .zip(
             cfg.n_attention()
                 .checked_mul(2 * per_pos)
@@ -286,15 +289,16 @@ pub struct Scores {
 pub struct Model {
     rt: Arc<GpuRuntime>,
     cfg: ModelConfig,
-    gdn: GdnProjLayout,
-    attn: AttnProjLayout,
+    gdn: Option<GdnProjLayout>,
     layers: Vec<Layer>,
     final_norm: GpuBuffer,
-    /// The checkpoint's final-norm weight `w` (the kernel applies `1 + w`), for the span head's
-    /// host-side hidden state.
+    /// The checkpoint's final-norm weight `w` (the kernel applies `w_offset + w`), for the span
+    /// head's host-side hidden state.
     final_norm_host: Vec<f32>,
-    /// `[vocab, hidden]` bf16: the embedding and, tied, the LM head.
+    /// `[vocab, hidden]` bf16: the embedding (and, when tied, the LM head).
     embed: Tensor,
+    /// `[vocab, hidden]` bf16: untied LM head (`lm_head.weight`), or `None` when tied to `embed`.
+    lm_head: Option<Tensor>,
     weight_hash: String,
     embed_digest: [u8; 32],
     /// D17 and the 17 letter ids it is indexed by, when the release carries one.
@@ -479,10 +483,10 @@ struct Acts {
     rows: usize,
     resid: Tensor,
     xb: Tensor,
-    g_proj: Tensor,
-    g_qkv: GpuBuffer,
-    g_o: GpuBuffer,
-    g_y: Tensor,
+    g_proj: Option<Tensor>,
+    g_qkv: Option<GpuBuffer>,
+    g_o: Option<GpuBuffer>,
+    g_y: Option<Tensor>,
     g_ws: Option<GdnWorkspace>,
     a_proj: Tensor,
     a_q: GpuBuffer,
@@ -508,14 +512,8 @@ impl Model {
             ));
         }
         let cfg = ModelConfig::load(snapshot)?;
-        if !cfg.attn_output_gate {
-            return Err(MetalError::Config(
-                "qd-metal's fused attention kernel requires attn_output_gate=true; \
-                 use ojas-model or ojas-infer for ungated dense Qwen 3"
-                    .into(),
-            ));
-        }
-        let st = SafeTensors::open(&weights_file_for_prefix(snapshot, &cfg.tower_prefix)?)?;
+        let st =
+            SafeTensorsSet::open_snapshot(snapshot, |name| weights::is_text_tensor(&cfg, name))?;
         weights::check_text_tensor_set(&st, &cfg)?;
         let (h, v) = (cfg.hidden, cfg.vocab);
 
@@ -529,6 +527,22 @@ impl Model {
             qd_runtime::sha256(&dst[..n])
         };
         let mut digests: Vec<TensorDigest> = vec![(embed_name, embed_digest)];
+
+        let lm_head = if cfg.tie_word_embeddings {
+            None
+        } else {
+            let head_name = qd_export::layout::LM_HEAD_TENSOR.to_string();
+            st.expect(&head_name, &[v, h], &[crate::safetensors::Dtype::Bf16])?;
+            let head = rt.alloc_tensor_bf16_hot(&[v, h]).gpu("lm_head")?;
+            let head_digest = {
+                let mut dst = head.buffer.try_contents_u8().gpu("lm_head")?;
+                let n = v * h * 2;
+                st.read_into(&head_name, &mut dst[..n])?;
+                qd_runtime::sha256(&dst[..n])
+            };
+            digests.push((head_name, head_digest));
+            Some(head)
+        };
 
         let norm_name = format!("{}norm.weight", cfg.tower_prefix);
         let final_norm_host = {
@@ -549,8 +563,12 @@ impl Model {
         };
         let final_norm = upload_f32(rt, &final_norm_host, "final norm")?;
 
-        let gdn = cfg.gdn_layout()?;
-        let attn = cfg.attn_layout()?;
+        let gdn = if cfg.n_gdn() > 0 {
+            Some(cfg.gdn_layout()?)
+        } else {
+            None
+        };
+        let attn_width = cfg.attn_proj_width() as usize;
         let mut layers = Vec::with_capacity(cfg.n_layers());
         let (mut n_gdn, mut n_attn) = (0usize, 0usize);
         let indices: Vec<usize> = (0..cfg.n_layers()).collect();
@@ -587,6 +605,9 @@ impl Model {
                         dt_bias,
                         norm_w,
                     } => {
+                        let gdn = gdn.as_ref().ok_or_else(|| {
+                            MetalError::Config("GDN layer present without GDN layout".into())
+                        })?;
                         let m = Mixer::Gdn {
                             w: GdnWeights {
                                 w_in: upload_bf16(
@@ -621,13 +642,7 @@ impl Model {
                     } => {
                         let m = Mixer::Attn {
                             w: AttnWeights {
-                                w_in: upload_bf16(
-                                    rt,
-                                    h,
-                                    attn.width() as usize,
-                                    w_in,
-                                    &tag("attn w_in"),
-                                )?,
+                                w_in: upload_bf16(rt, h, attn_width, w_in, &tag("attn w_in"))?,
                                 w_out: upload_bf16(
                                     rt,
                                     (cfg.q_heads * cfg.head_dim) as usize,
@@ -662,11 +677,11 @@ impl Model {
             rt: Arc::clone(rt),
             cfg,
             gdn,
-            attn,
             layers,
             final_norm,
             final_norm_host,
             embed,
+            lm_head,
             weight_hash,
             embed_digest,
             readout: None,
@@ -761,9 +776,10 @@ impl Model {
         let mut hidden = Vec::with_capacity(rows.len() * h);
         for &r in rows {
             let at = r as usize * h;
-            hidden.extend(crate::span::final_hidden_row(
+            hidden.extend(crate::span::final_hidden_row_with_offset(
                 &resid[at..at + h],
                 &self.final_norm_host,
+                self.cfg.rms_norm_w_offset(),
                 self.cfg.rms_eps,
             ));
         }
@@ -838,7 +854,6 @@ impl Model {
         let rows = (batch as usize) * (seq as usize);
         let (h, inter) = (self.cfg.hidden, self.cfg.intermediate);
         let qd = (self.cfg.q_heads * self.cfg.head_dim) as usize;
-        let vd = self.gdn.value_dim() as usize;
         // Every position of prefix + continuation must fit the kernels' u32 indexing.
         prefix.checked_add(seq).ok_or_else(|| {
             MetalError::Input("prefix + continuation exceeds u32 positions".into())
@@ -847,14 +862,38 @@ impl Model {
         // allocation or dispatch, rather than in the layer loop after earlier layers are encoded.
         // Saturating: a product past usize is past u32 too, and `to_u32` names it.
         to_u32(rows.saturating_mul(inter), "mlp elements")?;
-        let g_proj = rt
-            .alloc_tensor_f32(&[rows, self.gdn.width() as usize])
-            .gpu("gdn proj")?;
+        let (g_proj, g_qkv, g_o, g_y, g_ws) = if let Some(gdn) = &self.gdn {
+            let vd = gdn.value_dim() as usize;
+            let gp = rt
+                .alloc_tensor_f32(&[rows, gdn.width() as usize])
+                .gpu("gdn proj")?;
+            if gp.byte_offset() != 0 {
+                return Err(MetalError::Gpu(
+                    "the qwen35 kernels and the embedding gather address the projections and the \
+                     residual from their buffer's start"
+                        .into(),
+                ));
+            }
+            let ws = if chunked {
+                Some(GdnWorkspace::new(rt, &gdn.dims(batch, seq)).gpu("gdn workspace")?)
+            } else {
+                None
+            };
+            (
+                Some(gp),
+                Some(scratch_f32(rt, rows * gdn.conv_dim() as usize, "gdn qkv")?),
+                Some(scratch_f32(rt, rows * vd, "gdn out")?),
+                Some(rt.alloc_tensor_bf16(&[rows, vd]).gpu("gdn y")?),
+                ws,
+            )
+        } else {
+            (None, None, None, None, None)
+        };
         let a_proj = rt
-            .alloc_tensor_f32(&[rows, self.attn.width() as usize])
+            .alloc_tensor_f32(&[rows, self.cfg.attn_proj_width() as usize])
             .gpu("attn proj")?;
         let resid = rt.alloc_tensor_f32(&[rows, h]).gpu("resid")?;
-        for t in [&g_proj, &a_proj, &resid] {
+        for t in [&a_proj, &resid] {
             if t.byte_offset() != 0 {
                 return Err(MetalError::Gpu(
                     "the qwen35 kernels and the embedding gather address the projections and the \
@@ -868,14 +907,10 @@ impl Model {
             resid,
             xb: rt.alloc_tensor_bf16(&[rows, h]).gpu("xb")?,
             g_proj,
-            g_qkv: scratch_f32(rt, rows * self.gdn.conv_dim() as usize, "gdn qkv")?,
-            g_o: scratch_f32(rt, rows * vd, "gdn out")?,
-            g_y: rt.alloc_tensor_bf16(&[rows, vd]).gpu("gdn y")?,
-            g_ws: if chunked {
-                Some(GdnWorkspace::new(rt, &self.gdn.dims(batch, seq)).gpu("gdn workspace")?)
-            } else {
-                None
-            },
+            g_qkv,
+            g_o,
+            g_y,
+            g_ws,
             a_proj,
             a_q: scratch_f32(rt, rows * qd, "attn q")?,
             a_o: scratch_f32(rt, rows * qd, "attn out")?,
@@ -958,8 +993,6 @@ impl Model {
         let rows_u = to_u32(rows, "rows")?;
         let hidden_u = to_u32(h, "hidden")?;
         let kw = cfg.conv_kernel;
-        let conv_dim = self.gdn.conv_dim();
-        let vd = self.gdn.value_dim();
         let qd = cfg.q_heads * cfg.head_dim;
         let per_pos = (cfg.kv_heads * cfg.head_dim) as usize;
 
@@ -981,8 +1014,25 @@ impl Model {
             .gpu("input norm")?;
             match &layer.mixer {
                 Mixer::Gdn { w, slot } => {
-                    let proj = &a.g_proj.buffer;
-                    qwen35::fused_projection(&a.xb, &w.w_in, &a.g_proj, BACKEND)
+                    let gdn = self.gdn.as_ref().ok_or_else(|| {
+                        MetalError::State("GDN layer present without GDN layout".into())
+                    })?;
+                    let conv_dim = gdn.conv_dim();
+                    let vd = gdn.value_dim();
+                    let g_proj_t = a.g_proj.as_ref().ok_or_else(|| {
+                        MetalError::State("GDN layer present without GDN projection buffer".into())
+                    })?;
+                    let g_qkv = a.g_qkv.as_ref().ok_or_else(|| {
+                        MetalError::State("GDN layer present without GDN qkv buffer".into())
+                    })?;
+                    let g_o = a.g_o.as_ref().ok_or_else(|| {
+                        MetalError::State("GDN layer present without GDN out buffer".into())
+                    })?;
+                    let g_y = a.g_y.as_ref().ok_or_else(|| {
+                        MetalError::State("GDN layer present without GDN y buffer".into())
+                    })?;
+                    let proj = &g_proj_t.buffer;
+                    qwen35::fused_projection(&a.xb, &w.w_in, g_proj_t, BACKEND)
                         .gpu("gdn in-proj")?;
                     if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch) {
                         for target in [LoraTarget::GdnInQkv, LoraTarget::GdnInZ] {
@@ -1014,18 +1064,18 @@ impl Model {
                     };
                     qwen35::conv1d_silu(
                         rt,
-                        Cols::dense(proj, self.gdn.width()),
+                        Cols::dense(proj, gdn.width()),
                         &w.conv_w,
                         kw,
                         conv_in,
-                        &a.g_qkv,
+                        g_qkv,
                         conv_out.as_ref(),
                         batch,
                         seq,
                         conv_dim,
                     )
                     .gpu("conv1d_silu")?;
-                    let dims = self.gdn.dims(batch, seq);
+                    let dims = gdn.dims(batch, seq);
                     let gdn_in = match start {
                         Some(s) => StateIn::Snapshot(&s.gdn[*slot]),
                         None => StateIn::Zero,
@@ -1047,34 +1097,34 @@ impl Model {
                         Some(ws) => qwen35::gdn_chunk_forward(
                             rt,
                             &dims,
-                            &self.gdn.conv_qkv(&a.g_qkv),
-                            &self.gdn.gates(proj),
+                            &gdn.conv_qkv(g_qkv),
+                            &gdn.gates(proj),
                             &params,
                             gdn_in,
                             ws,
-                            Cols::dense(&a.g_o, vd),
+                            Cols::dense(g_o, vd),
                             gdn_out.as_ref(),
                         )
                         .gpu("gdn_chunk_forward")?,
                         None => qwen35::gdn_recurrent(
                             rt,
                             &dims,
-                            &self.gdn.conv_qkv(&a.g_qkv),
-                            &self.gdn.gates(proj),
+                            &gdn.conv_qkv(g_qkv),
+                            &gdn.gates(proj),
                             &params,
                             gdn_in,
-                            Cols::dense(&a.g_o, vd),
+                            Cols::dense(g_o, vd),
                             gdn_out.as_ref(),
                         )
                         .gpu("gdn_recurrent")?,
                     }
                     qwen35::gated_rms_norm(
                         rt,
-                        Cols::dense(&a.g_o, vd),
-                        self.gdn.z(proj),
+                        Cols::dense(g_o, vd),
+                        gdn.z(proj),
                         &w.norm_w,
                         OutCols {
-                            cols: Cols::dense(&a.g_y.buffer, vd),
+                            cols: Cols::dense(&g_y.buffer, vd),
                             dtype: DType::BF16,
                         },
                         rows_u,
@@ -1083,7 +1133,7 @@ impl Model {
                         eps,
                     )
                     .gpu("gated_rms_norm")?;
-                    qwen35::project_residual(&a.g_y, &w.w_out, &a.resid, BACKEND)
+                    qwen35::project_residual(g_y, &w.w_out, &a.resid, BACKEND)
                         .gpu("gdn out-proj")?;
                     if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
                         && let Some(pair) = lora.layers[li].get(&LoraTarget::GdnOut)
@@ -1104,7 +1154,7 @@ impl Model {
                     }
                 }
                 Mixer::Attn { w, slot } => {
-                    let pc = Cols::dense(&a.a_proj.buffer, self.attn.width());
+                    let pc = Cols::dense(&a.a_proj.buffer, cfg.attn_proj_width());
                     qwen35::fused_projection(&a.xb, &w.w_in, &a.a_proj, BACKEND)
                         .gpu("attn in-proj")?;
                     if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch) {
@@ -1138,132 +1188,259 @@ impl Model {
                         window: 0,
                         scale: 1.0 / (cfg.head_dim as f32).sqrt(),
                     };
-                    // This pass's own K/V, [batch, seq, kv_heads, head_dim]: the whole cache for
-                    // a prefill, each row's suffix cache for a continuation.
-                    let own = batch as usize * seq as usize * per_pos;
-                    let alloc = if keep_state && start.is_none() {
-                        state_f32
-                    } else {
-                        scratch_f32
-                    };
-                    let (kc, vc) = (alloc(rt, own, "k cache")?, alloc(rt, own, "v cache")?);
-                    let targets = AttnTargets {
-                        q_out: &a.a_q,
-                        k_cache: &kc,
-                        v_cache: &vc,
-                    };
-                    match start {
-                        None => {
-                            qwen35::attn_qk_norm_rope(
-                                rt,
-                                &shape,
-                                pc,
-                                &w.q_norm,
-                                &w.k_norm,
-                                &targets,
-                                0,
-                                cfg.rope_theta,
-                                eps,
-                            )
-                            .gpu("attn_qk_norm_rope")?;
-                            nn::flash_attn_rows(
-                                rt,
-                                &a.a_q,
-                                &kc,
-                                &vc,
-                                &a.a_o,
-                                &a.kv_len,
-                                &a.q_pos,
-                                &a.kv_pos,
-                                dims,
-                                cfg.head_dim,
-                                false,
-                            )
-                            .gpu("flash_attn_rows")?;
+                    if cfg.attn_output_gate {
+                        // Qwen3.5 gated attention path (head_dim == 256, zero-copy shared prefix).
+                        let own = batch as usize * seq as usize * per_pos;
+                        let alloc = if keep_state && start.is_none() {
+                            state_f32
+                        } else {
+                            scratch_f32
+                        };
+                        let (kc, vc) = (alloc(rt, own, "k cache")?, alloc(rt, own, "v cache")?);
+                        let targets = AttnTargets {
+                            q_out: &a.a_q,
+                            k_cache: &kc,
+                            v_cache: &vc,
+                        };
+                        match start {
+                            None => {
+                                qwen35::attn_qk_norm_rope(
+                                    rt,
+                                    &shape,
+                                    pc,
+                                    &w.q_norm,
+                                    &w.k_norm,
+                                    &targets,
+                                    0,
+                                    cfg.rope_theta,
+                                    eps,
+                                )
+                                .gpu("attn_qk_norm_rope")?;
+                                nn::flash_attn_rows(
+                                    rt,
+                                    &a.a_q,
+                                    &kc,
+                                    &vc,
+                                    &a.a_o,
+                                    &a.kv_len,
+                                    &a.q_pos,
+                                    &a.kv_pos,
+                                    dims,
+                                    cfg.head_dim,
+                                    false,
+                                )
+                                .gpu("flash_attn_rows")?;
+                            }
+                            Some(s) => {
+                                qwen35::attn_qk_norm_rope_suffix(
+                                    rt,
+                                    &shape,
+                                    pc,
+                                    &w.q_norm,
+                                    &w.k_norm,
+                                    &targets,
+                                    prefix,
+                                    0,
+                                    cfg.rope_theta,
+                                    eps,
+                                )
+                                .gpu("attn_qk_norm_rope_suffix")?;
+                                prefix_attention(
+                                    rt,
+                                    &a.a_q,
+                                    qwen35::SharedPrefix {
+                                        k: &s.k[*slot],
+                                        v: &s.v[*slot],
+                                        len: prefix,
+                                    },
+                                    &kc,
+                                    &vc,
+                                    &a.kv_len,
+                                    &a.q_pos,
+                                    &a.a_o,
+                                    dims,
+                                )?;
+                            }
                         }
-                        Some(s) => {
-                            qwen35::attn_qk_norm_rope_suffix(
-                                rt,
-                                &shape,
-                                pc,
-                                &w.q_norm,
-                                &w.k_norm,
-                                &targets,
-                                prefix,
-                                0,
-                                cfg.rope_theta,
-                                eps,
-                            )
-                            .gpu("attn_qk_norm_rope_suffix")?;
-                            prefix_attention(
-                                rt,
-                                &a.a_q,
-                                qwen35::SharedPrefix {
-                                    k: &s.k[*slot],
-                                    v: &s.v[*slot],
-                                    len: prefix,
-                                },
-                                &kc,
-                                &vc,
-                                &a.kv_len,
-                                &a.q_pos,
-                                &a.a_o,
-                                dims,
+                        qwen35::attn_output_gate(
+                            rt,
+                            &a.a_o,
+                            pc,
+                            OutCols {
+                                cols: Cols::dense(&a.a_y.buffer, qd),
+                                dtype: DType::BF16,
+                            },
+                            rows_u,
+                            cfg.q_heads,
+                            cfg.head_dim,
+                        )
+                        .gpu("attn_output_gate")?;
+                        gemm_epilogue(&a.a_y, &w.w_out, &a.resid, BACKEND, residual_add())
+                            .gpu("attn o-proj")?;
+                        if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
+                            && let Some(pair) = lora.layers[li].get(&LoraTarget::AttnO)
+                        {
+                            apply_lora_pair(
+                                &a.a_y,
+                                pair,
+                                &a.resid,
+                                lora.scale,
+                                tmp_f32,
+                                tmp_bf16,
+                                LoraTarget::AttnO.suffix(),
                             )?;
                         }
-                    }
-                    qwen35::attn_output_gate(
-                        rt,
-                        &a.a_o,
-                        pc,
-                        OutCols {
-                            cols: Cols::dense(&a.a_y.buffer, qd),
-                            dtype: DType::BF16,
-                        },
-                        rows_u,
-                        cfg.q_heads,
-                        cfg.head_dim,
-                    )
-                    .gpu("attn_output_gate")?;
-                    gemm_epilogue(&a.a_y, &w.w_out, &a.resid, BACKEND, residual_add())
-                        .gpu("attn o-proj")?;
-                    if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
-                        && let Some(pair) = lora.layers[li].get(&LoraTarget::AttnO)
-                    {
-                        apply_lora_pair(
-                            &a.a_y,
-                            pair,
-                            &a.resid,
-                            lora.scale,
-                            tmp_f32,
-                            tmp_bf16,
-                            LoraTarget::AttnO.suffix(),
-                        )?;
-                    }
-                    if keep_state {
-                        let (k, v) = match start {
-                            None => (kc, vc),
-                            Some(s) => (
-                                concat_kv(
-                                    rt,
-                                    &s.k[*slot],
-                                    prefix as usize,
-                                    &kc,
-                                    seq as usize,
-                                    per_pos,
-                                )?,
-                                concat_kv(
-                                    rt,
-                                    &s.v[*slot],
-                                    prefix as usize,
-                                    &vc,
-                                    seq as usize,
-                                    per_pos,
-                                )?,
-                            ),
+                        if keep_state {
+                            let (k, v) = match start {
+                                None => (kc, vc),
+                                Some(s) => (
+                                    concat_kv(
+                                        rt,
+                                        &s.k[*slot],
+                                        prefix as usize,
+                                        &kc,
+                                        seq as usize,
+                                        per_pos,
+                                    )?,
+                                    concat_kv(
+                                        rt,
+                                        &s.v[*slot],
+                                        prefix as usize,
+                                        &vc,
+                                        seq as usize,
+                                        per_pos,
+                                    )?,
+                                ),
+                            };
+                            state_k.push(k);
+                            state_v.push(v);
+                        }
+                    } else {
+                        // Qwen3 dense ungated attention path (per-head QK-Norm before RoPE,
+                        // standard RMSNorm weight_bias = 0.0, head_dim 128 or 256).
+                        let kv_dim = cfg.kv_heads * cfg.head_dim;
+                        let cols = QkvColumns {
+                            q_head_stride: cfg.head_dim,
+                            k_col: qd,
+                            v_col: qd + kv_dim,
+                            v_norm: false,
                         };
-                        state_k.push(k);
-                        state_v.push(v);
+                        let total_len = prefix + seq;
+                        let total_elems = batch as usize * total_len as usize * per_pos;
+                        let alloc = if keep_state { state_f32 } else { scratch_f32 };
+                        let (kc, vc) = (
+                            alloc(rt, total_elems, "k cache")?,
+                            alloc(rt, total_elems, "v cache")?,
+                        );
+                        if let Some(s) = start
+                            && prefix > 0
+                        {
+                            let prefix_elems = prefix as usize * per_pos;
+                            let row_stride_bytes = total_len as usize * per_pos * 4;
+                            let src_k = Tensor::from_buffer(
+                                rt,
+                                s.k[*slot].clone(),
+                                &[prefix_elems],
+                                DType::F32,
+                                0,
+                            )
+                            .gpu("prefix k source")?;
+                            let src_v = Tensor::from_buffer(
+                                rt,
+                                s.v[*slot].clone(),
+                                &[prefix_elems],
+                                DType::F32,
+                                0,
+                            )
+                            .gpu("prefix v source")?;
+                            for b in 0..batch as usize {
+                                let dst_k = Tensor::from_buffer(
+                                    rt,
+                                    kc.clone(),
+                                    &[prefix_elems],
+                                    DType::F32,
+                                    b * row_stride_bytes,
+                                )
+                                .gpu("prefix k dest")?;
+                                let dst_v = Tensor::from_buffer(
+                                    rt,
+                                    vc.clone(),
+                                    &[prefix_elems],
+                                    DType::F32,
+                                    b * row_stride_bytes,
+                                )
+                                .gpu("prefix v dest")?;
+                                gpu_copy(&src_k, &dst_k).gpu("prefix k copy")?;
+                                gpu_copy(&src_v, &dst_v).gpu("prefix v copy")?;
+                            }
+                        }
+                        let targets = AttnTargets {
+                            q_out: &a.a_q,
+                            k_cache: &kc,
+                            v_cache: &vc,
+                        };
+                        qwen35::attn_qk_norm_rope_columns(
+                            rt,
+                            &shape,
+                            pc,
+                            cols,
+                            cfg.rms_norm_w_offset(),
+                            &w.q_norm,
+                            &w.k_norm,
+                            &targets,
+                            DType::F32,
+                            prefix,
+                            cfg.rope_theta,
+                            eps,
+                        )
+                        .gpu("attn_qk_norm_rope_columns")?;
+                        let total_kv_len = if prefix == 0 {
+                            a.kv_len.clone()
+                        } else {
+                            upload_u32(rt, &[total_len], "total kv len")?
+                        };
+                        nn::flash_attn_rows(
+                            rt,
+                            &a.a_q,
+                            &kc,
+                            &vc,
+                            &a.a_o,
+                            &total_kv_len,
+                            &a.q_pos,
+                            &a.kv_pos,
+                            dims,
+                            cfg.head_dim,
+                            false,
+                        )
+                        .gpu("flash_attn_rows")?;
+                        let a_o_tensor = Tensor::from_buffer(
+                            rt,
+                            a.a_o.clone(),
+                            &[rows, qd as usize],
+                            DType::F32,
+                            0,
+                        )
+                        .gpu("attn out tensor")?;
+                        cast_f32_to_bf16_into(&a_o_tensor, &a.a_y).gpu("attn out cast")?;
+                        gemm_epilogue(&a.a_y, &w.w_out, &a.resid, BACKEND, residual_add())
+                            .gpu("attn o-proj")?;
+                        if let (Some(lora), Some((tmp_f32, tmp_bf16))) = (&self.lora, &lora_scratch)
+                            && let Some(pair) = lora.layers[li].get(&LoraTarget::AttnO)
+                        {
+                            apply_lora_pair(
+                                &a.a_y,
+                                pair,
+                                &a.resid,
+                                lora.scale,
+                                tmp_f32,
+                                tmp_bf16,
+                                LoraTarget::AttnO.suffix(),
+                            )?;
+                        }
+                        if keep_state {
+                            state_k.push(kc);
+                            state_v.push(vc);
+                        }
                     }
                 }
             }
@@ -1379,11 +1556,12 @@ impl Model {
         let n_slots = to_u32(slot_rows.len(), "slots")?;
         let n_answers = to_u32(answers.len(), "answers")?;
         let slots = upload_u32(rt, slot_rows, "slots")?;
-        // The tied embedding scored by id, or, with a D17, the composed `[n, hidden]` f32 rows
-        // scored by position.
+        // The tied embedding (or untied lm_head) scored by id, or, with a D17, the composed
+        // `[n, hidden]` f32 rows scored by position.
+        let head_tensor = self.lm_head.as_ref().unwrap_or(&self.embed);
         let (head, head_dtype, head_vocab, ans) = match &self.readout {
             None => (
-                self.embed.buffer.clone(),
+                head_tensor.buffer.clone(),
                 DType::BF16,
                 to_u32(self.cfg.vocab, "vocab")?,
                 upload_u32(rt, answers, "answers")?,
@@ -1409,11 +1587,7 @@ impl Model {
             &slots,
             n_slots,
             &self.final_norm,
-            if self.cfg.zero_centered_rmsnorm {
-                1.0
-            } else {
-                0.0
-            },
+            self.cfg.rms_norm_w_offset(),
             self.cfg.rms_eps,
             LmHead {
                 weight: &head,
@@ -1445,9 +1619,10 @@ impl Model {
             return Ok(buffer.clone());
         }
         let h = self.cfg.hidden;
+        let head_tensor = self.lm_head.as_ref().unwrap_or(&self.embed);
         let mut rows = vec![0f32; answers.len() * h];
         {
-            let table = self.embed.buffer.try_contents_u16().gpu("map embedding")?;
+            let table = head_tensor.buffer.try_contents_u16().gpu("map lm head")?;
             for (i, &id) in answers.iter().enumerate() {
                 let letter = readout.letter_ids.iter().position(|&l| l == id).ok_or_else(|| {
                     MetalError::Input(format!(
@@ -1528,7 +1703,7 @@ mod digest_record_tests {
         release_oversized_scratch,
     };
     use crate::config::ModelConfig;
-    use crate::config::tests_support::QWEN35_2B;
+    use crate::config::tests_support::{QWEN3_8B, QWEN35_2B};
 
     /// The v1 record against an independent oracle: Python's `hashlib` over the same layout
     /// (`AUDIT/qdm-digest-2026-10-03/digest_v1_oracle.py`). It pins the record layout the GPU
@@ -1592,5 +1767,16 @@ mod digest_record_tests {
         let mut longer: Vec<u8> = Vec::with_capacity(keep + 1);
         release_oversized_scratch(&mut longer, keep);
         assert_eq!(longer.capacity(), 0);
+    }
+
+    #[test]
+    fn qwen3_8b_prefix_state_bytes_has_zero_gdn_overhead() {
+        let cfg = ModelConfig::from_json(QWEN3_8B).unwrap();
+        // 36 attention layers * 2 (K, V) * (8 * 128) * 100 tokens * 4 bytes/f32
+        assert_eq!(
+            prefix_state_nbytes(&cfg, 100).unwrap(),
+            36 * 2 * (8 * 128) * 100 * 4
+        );
+        assert_eq!(prefix_state_nbytes(&cfg, 0).unwrap(), 0);
     }
 }

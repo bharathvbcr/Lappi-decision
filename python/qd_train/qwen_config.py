@@ -193,6 +193,11 @@ class QwenDecoderConfig:
         return not self.has_gdn and not self.attn_output_gate and not self.zero_centered_rmsnorm
 
     @property
+    def shard_model_architecture(self) -> str:
+        """Canonical shard-header ``model_architecture`` value (``"dense"`` or ``"hybrid_gdn"``)."""
+        return "dense" if self.is_pure_dense else "hybrid_gdn"
+
+    @property
     def recurrent_state_bytes(self) -> int:
         if not self.has_gdn:
             return 0

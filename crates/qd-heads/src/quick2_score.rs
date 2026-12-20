@@ -52,6 +52,12 @@ pub const REGISTRATION_REL: &str = "campaign/job-model-lora-quick2-preregistered
 pub const REGISTRATION_NAME: &str = "job-model-lora-quick2-2026-11-19";
 pub const READINGS_AMENDMENT: &str =
     "amendment_2026_11_19_exception_in_force_and_training_readings";
+/// Versioned v2 LoRA arm registration binding (Path B, Fable ruling 2026-11-28).
+pub const V2_ARM: &str = "lora_v2";
+pub const V2_ARM_LABEL: &str = "2b/lora_v2";
+pub const V2_REGISTRATION_REL: &str = "campaign/job-model-lora-v2-preregistered.json";
+pub const V2_REGISTRATION_NAME: &str = "job-model-lora-v2-2026-12-19";
+pub const V2_SCORING_SECTION: &str = "scoring_readings";
 /// The J1 key that admits this arm to one held-out read per test set.
 pub const J1_KEY: &str = "amendment_2026_11_19_lora_quick2_supplement";
 pub const ROWS_FORMAT: &str = "qd-quick2-eval-rows.v1";
@@ -70,17 +76,30 @@ pub const NOT_RUN_KIND: &str = "job-model-lora-quick2-heldout-not-run";
 /// The ruling behind the held-out departure: Fable's choice B under the owner's "Ask fable".
 pub const HELDOUT_RULING: &str =
     "AUDIT/job-model-2026-11-09/owner-ruling-2026-11-22-quick2-heldout.md";
-/// The per-shard wall-clock cap the door passes: the pinned scorer's maximum
-/// (`tools/job_lora_score.py` MAX_CAP_S = 14,400 s).
+/// The per-shard wall-clock cap the door passes: 14,400 s.
 pub const PER_SHARD_CAP_S: u64 = 14_400;
-/// Alias preserved for compatibility with earlier references.
+/// Alias preserved for compatibility with earlier references (`test_employer` cap = 14,400 s).
 pub const TEST_EMPLOYER_CAP_S: u64 = PER_SHARD_CAP_S;
+/// Extended wall-clock cap for `test_time`: 12 h, the scorer's ceiling
+/// (`tools/job_lora_score.py::MAX_CAP_S`; the scorer refuses any `--wall-clock-cap-s` above it),
+/// so the full ~10k-row `test_time` split completes without hitting the 7,200 s default cap.
+pub const TEST_TIME_CAP_S: u64 = 12 * 3600;
 /// Registered total-wall-time budget for `test_time` (72 h across all three adapters).
 pub const TEST_TIME_BUDGET_S: u64 = 72 * 3600;
 /// Registered total-wall-time budget for `test_employer` (10 h across all three adapters).
 pub const TEST_EMPLOYER_BUDGET_S: u64 = 10 * 3600;
 /// Default contiguous fixed-size ordinal shard size (rows per shard).
 pub const DEFAULT_SHARD_ROWS: usize = 4_000;
+
+/// Hygiene wall-clock cap per held-out set: `test_employer` gets [`TEST_EMPLOYER_CAP_S`] and
+/// `test_time` gets [`TEST_TIME_CAP_S`] (up from the old 7,200 s default cap that timed out).
+pub fn heldout_cap_hygiene(set: &str) -> Option<u64> {
+    match set {
+        "test_employer" => Some(TEST_EMPLOYER_CAP_S),
+        "test_time" => Some(TEST_TIME_CAP_S),
+        _ => None,
+    }
+}
 pub const SEEDS: [u64; 3] = [0, 1, 2];
 pub const EPOCHS: [u64; 3] = [1, 2, 3];
 /// A held-out read whose forward died twice is not made a third time: the arm is val-only.
@@ -94,25 +113,68 @@ fn is_sha(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// Which pre-registered LoRA scoring binding is active.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RegistrationVersion {
+    Quick2,
+    V2,
+}
+
+impl RegistrationVersion {
+    pub fn registration_rel(self) -> &'static str {
+        match self {
+            RegistrationVersion::Quick2 => REGISTRATION_REL,
+            RegistrationVersion::V2 => V2_REGISTRATION_REL,
+        }
+    }
+
+    pub fn arm(self) -> &'static str {
+        match self {
+            RegistrationVersion::Quick2 => ARM,
+            RegistrationVersion::V2 => V2_ARM,
+        }
+    }
+
+    pub fn arm_label(self) -> &'static str {
+        match self {
+            RegistrationVersion::Quick2 => ARM_LABEL,
+            RegistrationVersion::V2 => V2_ARM_LABEL,
+        }
+    }
+}
+
 /// The registration file, held to the readings this arm scores under.
 pub struct Registration {
     pub sha256: String,
     pub label: String,
     pub data: Value,
+    pub version: RegistrationVersion,
 }
 
 pub fn load_registration(path: &Path) -> Result<Registration, String> {
-    let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "the quick2 registration")?;
+    let bytes = files::read_bounded(path, MAX_SMALL_BYTES, "the LoRA registration")?;
     let data: Value =
         serde_json::from_slice(&bytes).map_err(|e| format!("{}: not JSON: {e}", path.display()))?;
-    if data["name"] != REGISTRATION_NAME {
-        return Err(format!("{} is not {REGISTRATION_NAME}", path.display()));
-    }
-    if !data[READINGS_AMENDMENT].is_object() {
+    let version = if data["name"] == REGISTRATION_NAME {
+        if !data[READINGS_AMENDMENT].is_object() {
+            return Err(format!(
+                "{READINGS_AMENDMENT} is not in the registration: its scoring readings are not in force"
+            ));
+        }
+        RegistrationVersion::Quick2
+    } else if data["name"] == V2_REGISTRATION_NAME {
+        if !data[V2_SCORING_SECTION].is_object() {
+            return Err(format!(
+                "{V2_SCORING_SECTION} is not in the v2 registration: its scoring readings are absent"
+            ));
+        }
+        RegistrationVersion::V2
+    } else {
         return Err(format!(
-            "{READINGS_AMENDMENT} is not in the registration: its scoring readings are not in force"
+            "{} is neither {REGISTRATION_NAME} nor {V2_REGISTRATION_NAME}",
+            path.display()
         ));
-    }
+    };
     let label = data["label_on_every_row"]
         .as_str()
         .filter(|l| !l.trim().is_empty())
@@ -122,6 +184,7 @@ pub fn load_registration(path: &Path) -> Result<Registration, String> {
         sha256: sha256_hex(&bytes),
         label,
         data,
+        version,
     })
 }
 
@@ -283,6 +346,90 @@ pub fn render_sharded(
     }
 }
 
+/// Unified render path supporting explicit prompt template and description redaction parity
+/// between job-matching training and evaluation.
+pub fn render_into_unified(
+    inp: &RenderInputs<'_>,
+    dir: &Path,
+    prompt_mode: &crate::zero_shot::PromptMode,
+    redaction: crate::zero_shot::RedactionMode,
+) -> Result<Rendered, String> {
+    let letters = letter_ids(inp.tok)?;
+    let added = added_ids(inp.tok);
+    let mut rows = String::new();
+    let mut index = String::new();
+    let mut by_slot = BTreeMap::new();
+    let mut max_len = 0usize;
+    let mut n = 0usize;
+    for spec in inp.specs {
+        let k = spec.options.len();
+        let (prompts, counts) = crate::zero_shot::slot_prompts_unified(
+            inp.tok,
+            &added,
+            spec,
+            inp.lines,
+            prompt_mode,
+            redaction,
+        )?;
+        for (li, p) in prompts {
+            max_len = max_len.max(p.ids.len());
+            rows.push_str(
+                &json!({"i": n, "slot": spec.task, "ids": p.ids, "k": k, "letters": &letters[..k]})
+                    .to_string(),
+            );
+            rows.push('\n');
+            index.push_str(
+                &json!({"i": n, "source": inp.lines[li].source, "line": inp.lines[li].line,
+                        "slot": spec.slot})
+                .to_string(),
+            );
+            index.push('\n');
+            n += 1;
+        }
+        by_slot.insert(spec.slot.clone(), counts.rows);
+    }
+    if n == 0 {
+        return Err("no eval prompt".into());
+    }
+    let prompt_desc = match prompt_mode {
+        crate::zero_shot::PromptMode::Bare => "bare: empty target summary, as registered",
+        crate::zero_shot::PromptMode::Summary(_) => "summary: verified target summary prepended",
+    };
+    let text_desc = match redaction {
+        crate::zero_shot::RedactionMode::Raw => "raw eval descriptions (train rows were redacted)",
+        crate::zero_shot::RedactionMode::Redact => {
+            "redacted eval descriptions (unified with train redaction)"
+        }
+    };
+    let manifest = format!(
+        "{}\n",
+        json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
+            "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+            "prompt": prompt_desc,
+            "prompt_mode": prompt_mode.label(),
+            "text": text_desc,
+            "redaction": redaction.as_str(),
+            "pins": {"base_safetensors_sha256": inp.base_safetensors_sha256,
+                     "tokenizer_json_sha256": inp.tokenizer_json_sha256},
+            "source_sha256": inp.source_sha256,
+            "counts": {"rows": n, "by_slot": by_slot, "max_len": max_len},
+            "files": [{"name": "rows.jsonl", "sha256": sha256_hex(rows.as_bytes()),
+                       "bytes": rows.len()}]})
+    );
+    let rows_dir = dir.join("rows");
+    std::fs::create_dir_all(&rows_dir).map_err(|e| format!("{}: {e}", rows_dir.display()))?;
+    write_new(&rows_dir.join("rows.jsonl"), rows.as_bytes(), 0o444)?;
+    write_new(&rows_dir.join("manifest.json"), manifest.as_bytes(), 0o444)?;
+    write_new(&dir.join("index.jsonl"), index.as_bytes(), 0o400)?;
+    Ok(Rendered {
+        dir: dir.to_path_buf(),
+        manifest_sha256: sha256_hex(manifest.as_bytes()),
+        rows: n,
+        by_slot,
+        shards: Vec::new(),
+    })
+}
+
 struct PromptRow {
     slot_name: String,
     task: String,
@@ -337,10 +484,11 @@ fn render_into(
     if n == 0 {
         return Err("no eval prompt".into());
     }
+    let reg_rel = inp.registration.version.registration_rel();
     let manifest = format!(
         "{}\n",
         json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
-            "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+            "registration": reg_rel, "registration_sha256": inp.registration.sha256,
             "prompt": "bare: empty target summary, as registered",
             "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
             "text": "eval descriptions screened with vani_pool::TEXT_SCREEN_MODE (matching train)",
@@ -392,9 +540,10 @@ fn render_into(
             let shard_manifest = format!(
                 "{}\n",
                 json!({"format": ROWS_FORMAT, "rows_scope": "eval", "set": inp.set,
-                    "registration": REGISTRATION_REL, "registration_sha256": inp.registration.sha256,
+                    "registration": reg_rel, "registration_sha256": inp.registration.sha256,
                     "prompt": "bare: empty target summary, as registered",
-                    "text": "raw eval descriptions (train rows were redacted)",
+                    "text_mode": qd_prep::vani_pool::TEXT_SCREEN_MODE,
+                    "text": "eval descriptions screened with vani_pool::TEXT_SCREEN_MODE (matching train)",
                     "pins": {"base_safetensors_sha256": inp.base_safetensors_sha256,
                              "tokenizer_json_sha256": inp.tokenizer_json_sha256},
                     "source_sha256": inp.source_sha256,
@@ -1327,6 +1476,18 @@ pub struct ScoreRequest<'a> {
     pub wall_clock_cap_s: Option<u64>,
 }
 
+/// Resolve the held-out wall-clock cap with an explicit override or the extended `test_time` cap.
+pub fn heldout_cap_with_override(set: &str, override_cap_s: Option<u64>) -> Option<u64> {
+    if let Some(cap) = override_cap_s {
+        return Some(cap);
+    }
+    match set {
+        "test_employer" => Some(TEST_EMPLOYER_CAP_S),
+        "test_time" => Some(TEST_TIME_CAP_S),
+        _ => None,
+    }
+}
+
 /// Per-set sharding and wall-clock policy enforced by the held-out door.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldoutPolicy {
@@ -1398,6 +1559,15 @@ fn disclose_policy(row: &mut Value, policy: &HeldoutPolicy) {
 /// The forward, behind a trait so every refusal and the all-or-nothing rule run without a model.
 pub trait Scorer {
     fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String>;
+
+    /// Score with an optional resumable checkpoint directory (`--checkpoint-dir`).
+    fn score_with_checkpoint(
+        &self,
+        req: &ScoreRequest<'_>,
+        _checkpoint_dir: Option<&Path>,
+    ) -> Result<(), String> {
+        self.score(req)
+    }
 }
 
 /// `tools/job_lora_score.py` run as a child process (the Mac lock is held by the caller).
@@ -1408,8 +1578,12 @@ pub struct ProcessScorer {
     pub base: PathBuf,
 }
 
-impl Scorer for ProcessScorer {
-    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+impl ProcessScorer {
+    fn run_child(
+        &self,
+        req: &ScoreRequest<'_>,
+        checkpoint_dir: Option<&Path>,
+    ) -> Result<(), String> {
         let mut cmd = Command::new(&self.python);
         cmd.arg(&self.script)
             .arg("--registration")
@@ -1429,6 +1603,9 @@ impl Scorer for ProcessScorer {
         if let Some(cap) = req.wall_clock_cap_s {
             cmd.arg("--wall-clock-cap-s").arg(cap.to_string());
         }
+        if let Some(ckpt) = checkpoint_dir {
+            cmd.arg("--checkpoint-dir").arg(ckpt);
+        }
         let out = cmd
             .output()
             .map_err(|e| format!("{}: {e}", self.python.display()))?;
@@ -1441,6 +1618,20 @@ impl Scorer for ProcessScorer {
                 String::from_utf8_lossy(&out.stderr).trim()
             ))
         }
+    }
+}
+
+impl Scorer for ProcessScorer {
+    fn score(&self, req: &ScoreRequest<'_>) -> Result<(), String> {
+        self.run_child(req, None)
+    }
+
+    fn score_with_checkpoint(
+        &self,
+        req: &ScoreRequest<'_>,
+        checkpoint_dir: Option<&Path>,
+    ) -> Result<(), String> {
+        self.run_child(req, checkpoint_dir)
     }
 }
 
@@ -1688,15 +1879,21 @@ pub fn heldout_pass_with_options(
                     }
                     read_forward_wall_s(&shard_out, 0.0)?
                 } else {
+                    let shard_ckpt = seed_dir
+                        .join("checkpoints")
+                        .join(format!("shard-{:04}", shard.index));
                     let t0 = Instant::now();
-                    scorer.score(&ScoreRequest {
-                        rows_dir: &shard.dir,
-                        adapter: &pin.path,
-                        adapter_sha256: &pin.sha256,
-                        seed: pin.seed,
-                        out: &shard_out,
-                        wall_clock_cap_s: Some(policy.per_shard_cap_s),
-                    })?;
+                    scorer.score_with_checkpoint(
+                        &ScoreRequest {
+                            rows_dir: &shard.dir,
+                            adapter: &pin.path,
+                            adapter_sha256: &pin.sha256,
+                            seed: pin.seed,
+                            out: &shard_out,
+                            wall_clock_cap_s: Some(policy.per_shard_cap_s),
+                        },
+                        Some(&shard_ckpt),
+                    )?;
                     let measured = t0.elapsed().as_secs_f64();
                     let l = read_logits(
                         &shard_out,

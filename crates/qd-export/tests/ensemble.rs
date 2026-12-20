@@ -39,20 +39,8 @@ const V5_PROMPT_FORMAT: u64 = 3;
 /// The ensemble's table, fitted on the mean decode; not the reference table.
 fn ensemble_table() -> CalibrationTable {
     CalibrationTable::new("ensemble-under-test")
-        .with_letters(
-            SlotKind::Choice,
-            5,
-            CalibrationEntry {
-                temperature: 1.21,
-                conformal_quantile: 0.09,
-                noul_margin: 0.02,
-            },
-        )
-        .with_span(CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.0,
-            noul_margin: 0.0,
-        })
+        .with_letters(SlotKind::Choice, 5, CalibrationEntry::new(1.21, 0.09, 0.02))
+        .with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
 }
 
 /// One seed's release: the standard fixture with one tower tensor regenerated from `seed`, so

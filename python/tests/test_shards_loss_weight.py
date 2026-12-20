@@ -30,6 +30,7 @@ import test_shards as ts
 
 from qd_data.config import DataConfig
 from qd_data.decisions import rewrite_typed_decision
+from qd_data.licences import LicenceConfig
 from qd_data.loaders import MalformedRowRefusal, parse_typed_decision
 from qd_data.rows import LOSS_WEIGHT_KEY
 from qd_train.artifacts import ShardContractViolation, ShardHeader
@@ -42,7 +43,7 @@ def snapshot(tmp_path):
 
 
 GOLDEN = Path(__file__).resolve().parent / "data" / "shards_all_one_golden.json"
-VOLATILE_HEADER_KEYS = ("created_at", "code_fingerprint", "shard_hash")
+VOLATILE_HEADER_KEYS = ("created_at", "code_fingerprint", "shard_hash", "model_architecture")
 
 
 def _digests(directory: Path) -> dict[str, str]:
@@ -52,6 +53,7 @@ def _digests(directory: Path) -> dict[str, str]:
         raw = p.read_bytes()
         if p.name == "header.json":
             header = json.loads(raw)
+            assert header["model_architecture"] == "hybrid_gdn"
             for key in VOLATILE_HEADER_KEYS:
                 header.pop(key, None)
             raw = json.dumps(header, sort_keys=True).encode()
@@ -160,7 +162,11 @@ def _pool_line(**extra):
 
 
 def test_a_pool_rows_weight_reaches_the_data_row_only_when_it_is_not_one():
-    config = DataConfig()
+    # #47: a synthetic-by-rule row is admitted only by an explicit human opt-in; this pool's
+    # one source is opted in, and nothing else is.
+    config = DataConfig(licence=LicenceConfig(
+        admitted_sources_by_human={"lappi/synth-career": "loss-weight fixture opt-in"}
+    ))
 
     def row(**extra):
         raw = parse_typed_decision(_pool_line(**extra), where="t")

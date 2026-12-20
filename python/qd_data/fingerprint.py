@@ -20,7 +20,12 @@ this module exists for.
 
 ## What is hashed
 
-Two rules, named by ``FINGERPRINT_VERSION``.
+Four rules, numbered by the ``code_fingerprint_version`` a header records; a new header
+records ``FINGERPRINT_VERSION`` (4). Every number a reader knows is in
+``KNOWN_FINGERPRINT_VERSIONS``, and :data:`SHARD_CONTENT_MODULES_BY_RULE` maps rules 2-4 to the
+list each verifies over. A list a header was written under is frozen: when the closure test
+finds a module missing, it goes into a new list under a new rule number, never into a frozen
+one.
 
 **Version 1** (every header written before 2026-10-18; ``code_fingerprint(directory)``):
 every ``*.py`` in ``qd_data``, by source bytes. It over-invalidated -- any edit, to a comment
@@ -29,8 +34,9 @@ on the campaign host already drifted
 (GAP-LDATA-ALL-89-SHARD-HEADERS-DRIFT-FROM-QD-DATA-HEAD-2026-10-17).
 A guard that is always red ends with someone bypassing it.
 
-**Version 2** (``shard_code_fingerprint()``): only the modules that determine shard content,
-as the explicit, sorted list :data:`SHARD_CONTENT_MODULES` -- this file is its one owner.
+**Version 2** (``shard_code_fingerprint(rule=2)``): only the modules that determine shard
+content, as an explicit, sorted list -- this file is its one owner. Its 16 modules are frozen
+as :data:`SHARD_CONTENT_MODULES_V2`, what the pinned v2 shard sets were written under.
 "Determine shard content" is not a judgement call kept current by hand:
 ``tests/test_shard_code_fingerprint.py`` computes the import closure (AST, absolute and
 relative, top level and in-function) of the shard-building entry points
@@ -38,15 +44,21 @@ relative, top level and in-function) of the shard-building entry points
 module in it is missing from the list or the list names one outside it. The one named
 exemption is this module, which describes the code and runs in no row pipeline.
 
-**Version 3** (2026-10-23; ``FINGERPRINT_VERSION``): the same rule with the two modules the
-closure test found missing from version 2's list, ``manifest.py`` and ``val_requests.py``
-(ft-2eb31e7d9863d70a25807b3425fa6057). Version 2's list is frozen as
-:data:`SHARD_CONTENT_MODULES_V2`. A reader branches on the rule the header records, never on
-how many modules it lists: a v2 header is verified over its own recorded modules and the
-verdict carries ``not_covered`` (:func:`uncovered_modules`), the modules rule 3 fingerprints
-that the header could not have. Verifying a v2 header over rule 3's list would refuse every
-pinned v2 shard set ("added since"); silently verifying it over its own list would read an
-uncovered set as covered. Neither is done.
+**Version 3** (2026-10-23): the same rule with the two modules the closure test found missing
+from version 2's list, ``manifest.py`` and ``val_requests.py``
+(ft-2eb31e7d9863d70a25807b3425fa6057). Its 18 modules are frozen as
+:data:`SHARD_CONTENT_MODULES_V3`.
+
+**Version 4** (2026-12-18; ``FINGERPRINT_VERSION``, the current rule): the same rule with
+``code_screen.py``, ``policy.py`` and ``target_manifest.py`` added, 21 modules, the list
+:data:`SHARD_CONTENT_MODULES`.
+
+A reader branches on the rule the header records, never on how many modules it lists: a v2 or
+v3 header is verified over its own recorded modules and the verdict carries ``not_covered``
+(:func:`uncovered_modules`), the modules the current rule fingerprints that the header could
+not have (five for a v2 header, three for a v3 one). Verifying an older header over the
+current list would refuse every pinned shard set written under it ("added since"); silently
+verifying it over its own list would read an uncovered set as covered. Neither is done.
 
 Containment attestations (``qd_train.exclusions.containment_corpus``) have the same two rules
 under their own number, ``CONTAINMENT_FINGERPRINT_VERSION``: rule 1 is every module, rule 2 is
@@ -77,6 +89,7 @@ __all__ = [
     "SHARD_CONTENT_MODULES",
     "SHARD_CONTENT_MODULES_BY_RULE",
     "SHARD_CONTENT_MODULES_V2",
+    "SHARD_CONTENT_MODULES_V3",
     "code_fingerprint",
     "containment_code_fingerprint",
     "describe_drift",
@@ -91,14 +104,14 @@ FINGERPRINT_SUFFIX: Final[str] = ".py"
 
 #: The fingerprint rule a new shard header records (``code_fingerprint_version``). A header
 #: that records none was written under rule 1: every module.
-FINGERPRINT_VERSION: Final[int] = 3
+FINGERPRINT_VERSION: Final[int] = 4
 
 #: Every rule a reader knows. A header is read by the rule it records, never by counting its
 #: modules; a number not in here is refused.
-KNOWN_FINGERPRINT_VERSIONS: Final[tuple[int, ...]] = (1, 2, FINGERPRINT_VERSION)
+KNOWN_FINGERPRINT_VERSIONS: Final[tuple[int, ...]] = (1, 2, 3, FINGERPRINT_VERSION)
 
 #: Rule 2's list, frozen as the headers written under it recorded it (16 modules). A v2 header
-#: is verified over these and no others, and the modules rule 3 added are its ``not_covered``.
+#: is verified over these and no others, and the modules later rules added are its ``not_covered``.
 #: Never edited: it is what the pinned v2 shard sets were written under.
 SHARD_CONTENT_MODULES_V2: Final[tuple[str, ...]] = (
     "caller_records.py",
@@ -119,11 +132,8 @@ SHARD_CONTENT_MODULES_V2: Final[tuple[str, ...]] = (
     "split.py",
 )
 
-#: The ``qd_data`` modules that determine shard bytes, sorted: rule 3's list, the current one.
-#: Derived, and checked, as the import closure of the shard-building entry points (see the
-#: module docstring); add a module here, under a new rule number, when
-#: ``test_every_module_the_shard_builders_import_is_in_the_list`` says to.
-SHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (
+#: Rule 3's list, frozen as the headers written under it recorded it (18 modules).
+SHARD_CONTENT_MODULES_V3: Final[tuple[str, ...]] = (
     "caller_records.py",
     "config.py",
     "decisions.py",
@@ -144,10 +154,39 @@ SHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (
     "val_requests.py",
 )
 
+#: The ``qd_data`` modules that determine shard bytes, sorted: rule 4's list, the current one.
+#: Derived, and checked, as the import closure of the shard-building entry points (see the
+#: module docstring); add a module here, under a new rule number, when
+#: ``test_every_module_the_shard_builders_import_is_in_the_list`` says to.
+SHARD_CONTENT_MODULES: Final[tuple[str, ...]] = (
+    "caller_records.py",
+    "code_screen.py",
+    "config.py",
+    "decisions.py",
+    "dedupe.py",
+    "defect_class.py",
+    "errors.py",
+    "general.py",
+    "licences.py",
+    "loaders.py",
+    "manifest.py",
+    "minhash.py",
+    "mixture.py",
+    "policy.py",
+    "render.py",
+    "rows.py",
+    "schema.py",
+    "sources.py",
+    "split.py",
+    "target_manifest.py",
+    "val_requests.py",
+)
+
 #: The module list each shard-content rule verifies a header over.
 SHARD_CONTENT_MODULES_BY_RULE: Final[dict[int, tuple[str, ...]]] = {
     2: SHARD_CONTENT_MODULES_V2,
-    3: SHARD_CONTENT_MODULES,
+    3: SHARD_CONTENT_MODULES_V3,
+    4: SHARD_CONTENT_MODULES,
 }
 
 #: The fingerprint rule a new containment attestation's corpus records
@@ -261,7 +300,7 @@ def uncovered_modules(
     """The current rule's modules a recorded fingerprint cannot vouch for, sorted.
 
     A set difference over what the header RECORDED, not a function of its version number: a
-    module on the current rule-3 list that the header did not record, plus a listed module
+    module on the current rule's list that the header did not record, plus a listed module
     the header recorded whose digest is not the code loaded now (a drifted set read with
     ``allow_stale_code`` is not covered either). A truncated v2 header, a forged version and a
     drifted v3 header all name their modules; only a header that records every listed module
