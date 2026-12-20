@@ -46,15 +46,12 @@ fn fixture() -> Value {
 /// --lower-layers-n 8 --lower-layers-lr-scale 0.1`, default beta2), checked against what the
 /// fixture says it was built with.
 fn f_recipe(o: &Value) -> OptimizerRecipe {
-    let r = OptimizerRecipe {
-        lr: 1e-5,
-        beta2: recipe::DEFAULT_BETA2,
-        lower_layers: Some(LowerLayers {
+    let r = OptimizerRecipe::adamw(1e-5)
+        .with_beta2(recipe::DEFAULT_BETA2)
+        .with_lower_layers(Some(LowerLayers {
             n: 8,
             lr_scale: 0.1,
-        }),
-        matrix_lr: None,
-    };
+        }));
     assert_eq!(common::fhex(&o["recipe"]["lr"]), r.lr);
     assert_eq!(common::fhex(&o["recipe"]["beta2"]), r.beta2);
     assert_eq!(o["recipe"]["lower_layers_n"].as_u64(), Some(8));
@@ -304,21 +301,18 @@ fn the_loop_hands_adamw_step_exactly_the_validated_table() {
     };
     let mut obj: LetterSpanObjective<ToyBatch, ToySpanHead> =
         LetterSpanObjective::new(ToySpanHead::new(4), 1.0).unwrap();
-    let cfg = LappiTrainConfig {
-        schedule: LrSchedule::real_ft(1e-5, 3).unwrap(),
-        cap: WallClockCap::new(3600.0).unwrap(),
-        grad_accum: 1,
-        optimizer: f_recipe(&o),
-        max_grad_norm: recipe::MAX_GRAD_NORM,
-        epoch: 0,
-        epochs: 1,
-        seed: 0,
-        checkpoint: None,
-        eta: None,
-        on_nonfinite: Default::default(),
-        tokenizer_hash: [0; 32],
-        git_sha: [0; 20],
-    };
+    let cfg = LappiTrainConfig::new(
+        LrSchedule::real_ft(1e-5, 3).unwrap(),
+        f_recipe(&o),
+        WallClockCap::new(3600.0).unwrap(),
+    )
+    .with_grad_accum(1)
+    .with_max_grad_norm(recipe::MAX_GRAD_NORM)
+    .with_epoch(0)
+    .with_epochs(1)
+    .with_seed(0)
+    .with_checkpoint(None)
+    .with_eta(None);
     let batches: Vec<Result<ToyBatch, TrainError>> = (0..3).map(|i| Ok(toy_batch(i))).collect();
     let r = train(
         &mut p,

@@ -42,6 +42,7 @@ V5_FINGERPRINT: dict[str, object] = {
 def test_the_default_config_is_v6() -> None:
     config = DataConfig()
     assert config.dedupe_keep_rule == DEDUPE_KEEP_SPLIT_PRIORITY
+    assert config.dedupe_within_repo is True
     assert config.lsh_min_agreement_permille == V6_LSH_MIN_AGREEMENT_PERMILLE
     assert config.benchmark_eval_splits_are_targets is True
     assert config.commitpackft_repo_partition is True
@@ -51,6 +52,7 @@ def test_the_default_config_is_v6() -> None:
 def test_the_default_fingerprint_names_every_v6_rule() -> None:
     fingerprint = DataConfig().fingerprint()
     assert fingerprint["dedupe_keep_rule"] == DEDUPE_KEEP_SPLIT_PRIORITY
+    assert fingerprint["dedupe_within_repo"] is True
     assert fingerprint["lsh_min_agreement_permille"] == V6_LSH_MIN_AGREEMENT_PERMILLE
     assert fingerprint["benchmark_eval_splits_are_targets"] is True
     assert fingerprint["commitpackft_repo_partition"] is True
@@ -59,6 +61,7 @@ def test_the_default_fingerprint_names_every_v6_rule() -> None:
 def test_legacy_v5_is_v5_and_fingerprints_as_every_pinned_v5_manifest_recorded() -> None:
     legacy = DataConfig.legacy_v5()
     assert legacy.dedupe_keep_rule == DEDUPE_KEEP_LEXICAL
+    assert legacy.dedupe_within_repo is False
     assert legacy.lsh_min_agreement_permille == 0
     assert legacy.benchmark_eval_splits_are_targets is False
     assert legacy.commitpackft_repo_partition is False

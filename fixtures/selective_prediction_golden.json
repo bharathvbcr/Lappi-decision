@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "description": "Cross-language golden fixtures for AURC, E-AURC, risk-coverage curve, and hard-PR abstention concentration parity between Rust (qd-runtime / qd-gate-report) and Python (qd_train.eval_harness / real_ft_run).",
+  "tolerance": 1e-6,
+  "cases": [
+    {
+      "name": "synthetic_with_ties",
+      "held_out_set": "synthetic_tie_fixture_v1",
+      "confidences": [0.95, 0.90, 0.80, 0.80, 0.40, 0.30],
+      "correct": [true, true, true, false, false, true],
+      "margins": [0.80, 0.70, 0.50, 0.45, 0.10, 0.05],
+      "abstained": [false, false, false, false, true, true],
+      "is_hard": [false, false, false, true, true, true],
+      "expected": {
+        "aurc": 0.20555555555555555,
+        "oracle_aurc": 0.08888888888888889,
+        "e_aurc": 0.11666666666666667,
+        "curve_len": 5,
+        "hard_pr_abstention_concentration": 2.0,
+        "hard_abstention_share": 1.0,
+        "hard_base_rate": 0.5
+      }
+    },
+    {
+      "name": "held_out_pr_subset",
+      "held_out_set": "lappi_pr_heldout_golden_v1",
+      "confidences": [0.98, 0.94, 0.88, 0.82, 0.76, 0.62, 0.45, 0.32],
+      "correct": [true, true, true, true, false, true, false, false],
+      "margins": [0.92, 0.85, 0.72, 0.60, 0.48, 0.22, 0.08, 0.04],
+      "abstained": [false, false, false, false, false, false, true, true],
+      "is_hard": [false, false, false, true, true, false, true, true],
+      "expected": {
+        "aurc": 0.12842261904761904,
+        "oracle_aurc": 0.10342261904761904,
+        "e_aurc": 0.025,
+        "curve_len": 8,
+        "hard_pr_abstention_concentration": 2.0,
+        "hard_abstention_share": 1.0,
+        "hard_base_rate": 0.5
+      }
+    }
+  ]
+}

@@ -190,7 +190,11 @@ def rewrite_mmlu(
     source = source_by_id("cais/mmlu")
     vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
-        source.declared_licence, visibility=vis, config=config.licence, source=source.source_id
+        source.declared_licence,
+        visibility=vis,
+        config=config.licence,
+        source=source.source_id,
+        source_id=source.source_id,
     )
     if family_id != MMLU_FAMILY:
         raise RowRefused(
@@ -251,7 +255,11 @@ def rewrite_csqa(
     source = source_by_id("tau/commonsense_qa")
     vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
-        source.declared_licence, visibility=vis, config=config.licence, source=source.source_id
+        source.declared_licence,
+        visibility=vis,
+        config=config.licence,
+        source=source.source_id,
+        source_id=source.source_id,
     )
     if family_id != CSQA_FAMILY:
         raise RowRefused(
@@ -433,7 +441,11 @@ def rewrite_clinc_two_stage(
     source = source_by_id("clinc/clinc_oos")
     vis = config.adapter_visibility if visibility is None else visibility
     admit_licence_for(
-        source.declared_licence, visibility=vis, config=config.licence, source=source.source_id
+        source.declared_licence,
+        visibility=vis,
+        config=config.licence,
+        source=source.source_id,
+        source_id=source.source_id,
     )
     refuse_benchmark_target_row(source.source_id, raw.upstream_split, config=config)
     utterance = raw.utterance.strip()

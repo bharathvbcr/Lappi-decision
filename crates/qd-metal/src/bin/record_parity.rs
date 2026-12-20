@@ -7,7 +7,7 @@
 //! ```
 //!
 //! Runs `<parity-bin> <args after --> --ledger <raw-out>`, passes its output through, times it,
-//! and appends one `smoke` row built by [`qd_metal::parity_row`] from the object the gate wrote.
+//! and appends one `smoke` row built by `qd_metal::parity_row` from the object the gate wrote.
 //! `--raw-out` must not exist: the row cites exactly the object this run wrote. **This runs on
 //! the GPU** (through the parity binary).
 //!

@@ -597,3 +597,68 @@ def test_policy_file_change_updates_sha256_and_both_python_and_rust_verdicts(
     assert isinstance(mix_v2.status, Ran) and not mix_v2.status.passed, mix_v2.status
     assert mix_v2.training_policy_sha256 == sha_v2
     assert _check_release().startswith("Fail ")
+
+
+def test_security_corpora_tagged_security_domain_in_policy_contract() -> None:
+    policy = json.loads(DEFAULT_POLICY_PATH.read_text(encoding="utf-8"))
+    for source_id in (
+        "microsoft/llmail-inject-challenge",
+        "deepset/prompt-injections",
+        "Lakera/gandalf_ignore_instructions",
+    ):
+        assert source_id in policy["sources"], f"missing {source_id}"
+        assert policy["sources"][source_id]["domain"] == "security", (
+            f"{source_id} must be tagged 'security', got {policy['sources'][source_id]['domain']!r}"
+        )
+
+
+def test_pr_audit_attribution_admits_cc_by_4_and_security() -> None:
+    assert resolve_policy_check_bin() is not None, "build qd-policy-check first"
+
+    # pr-audit-public still blocks cc-by-4.0 corpora
+    for source_id in ("zenodo/CodeReviewer", "nebius/SWE-rebench"):
+        res = evaluate_rows_with_rust(
+            rows=[_dummy_data_row(source_id, "cc-by-4.0")],
+            licence_histogram={"cc-by-4.0": 1},
+            profile="pr-audit-public",
+            visibility=AdapterVisibility.PUBLIC,
+        )
+        assert isinstance(res.status, Ran) and not res.status.passed, (source_id, res)
+
+    # pr-audit-attribution admits cc-by-4.0 code_audit corpora and permissive security corpora
+    admitted_rows = [
+        _dummy_data_row("zenodo/CodeReviewer", "cc-by-4.0", row_id="cr1"),
+        _dummy_data_row("nebius/SWE-rebench", "cc-by-4.0", row_id="swe1"),
+        _dummy_data_row("bigcode/commitpackft", "mit", row_id="cp1"),
+        _dummy_data_row("microsoft/llmail-inject-challenge", "mit", row_id="llm1"),
+        _dummy_data_row("deepset/prompt-injections", "apache-2.0", row_id="ds1"),
+        _dummy_data_row("Lakera/gandalf_ignore_instructions", "mit", row_id="gan1"),
+    ]
+    ok = evaluate_rows_with_rust(
+        rows=admitted_rows,
+        licence_histogram={"cc-by-4.0": 2, "mit": 3, "apache-2.0": 1},
+        profile="pr-audit-attribution",
+        visibility=AdapterVisibility.PUBLIC,
+    )
+    assert isinstance(ok.status, Ran) and ok.status.passed, ok
+
+    # pr-audit-attribution still blocks share-alike, synthetic-by-rule, and non-audit domains
+    for source_id, licence_id in (
+        ("bigcode/commitpackft", "cc-by-sa-4.0"),
+        ("lappi/synth-career", "synthetic-by-rule"),
+        ("nvidia/HelpSteer2", "cc-by-4.0"),
+        ("cais/mmlu", "mit"),
+        ("Team-ACE/ToolACE", "apache-2.0"),
+    ):
+        denied = evaluate_rows_with_rust(
+            rows=[_dummy_data_row(source_id, licence_id)],
+            licence_histogram={licence_id: 1},
+            profile="pr-audit-attribution",
+            visibility=AdapterVisibility.PUBLIC,
+        )
+        assert isinstance(denied.status, Ran) and not denied.status.passed, (
+            source_id,
+            licence_id,
+            denied,
+        )
+

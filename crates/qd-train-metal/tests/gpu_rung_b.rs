@@ -133,26 +133,20 @@ fn run(lower: Option<LowerLayers>, max_grad_norm: f64) -> Result<Run, TrainError
     .unwrap();
     let mut o: LetterSpanObjective<RealBatch, HostSpanHead> =
         LetterSpanObjective::new(HostSpanHead::new(init_head()).unwrap(), 1.0).unwrap();
-    let cfg = LappiTrainConfig {
-        schedule: LrSchedule::real_ft(1e-5, 20).unwrap(),
-        cap: WallClockCap::new(3600.0).unwrap(),
-        grad_accum: 1,
-        optimizer: OptimizerRecipe {
-            lr: 1e-5,
-            beta2: recipe::DEFAULT_BETA2,
-            lower_layers: lower,
-            matrix_lr: None,
-        },
-        max_grad_norm,
-        epoch: 0,
-        epochs: 1,
-        seed: 0,
-        checkpoint: None,
-        eta: None,
-        on_nonfinite: Default::default(),
-        tokenizer_hash: [0; 32],
-        git_sha: [0; 20],
-    };
+    let cfg = LappiTrainConfig::new(
+        LrSchedule::real_ft(1e-5, 20).unwrap(),
+        OptimizerRecipe::adamw(1e-5)
+            .with_beta2(recipe::DEFAULT_BETA2)
+            .with_lower_layers(lower),
+        WallClockCap::new(3600.0).unwrap(),
+    )
+    .with_grad_accum(1)
+    .with_max_grad_norm(max_grad_norm)
+    .with_epoch(0)
+    .with_epochs(1)
+    .with_seed(0)
+    .with_checkpoint(None)
+    .with_eta(None);
     let source = Sequences::load().batches().into_iter().map(RealBatch::new);
     let result = train(
         &mut p,

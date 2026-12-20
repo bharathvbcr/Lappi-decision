@@ -104,10 +104,21 @@ from typing import TYPE_CHECKING, Any, Final
 import numpy as np
 
 from .artifacts import Batch, RemapTable
-from .fused_ce import fused_linear_cross_entropy
-from .heads import SpanPointerHead, plan_span_batch
+
+try:
+    from .fused_ce import fused_linear_cross_entropy
+    from .heads import SpanPointerHead, plan_span_batch
+except ModuleNotFoundError as exc:  # pragma: no cover - torch-free config/index inspection only
+    # Only a missing torch makes this module torch-free; any other missing module is a broken
+    # install and must not import quietly with the training entry points set to None.
+    if exc.name != "torch":
+        raise
+    fused_linear_cross_entropy = None  # type: ignore[assignment]
+    SpanPointerHead = None  # type: ignore[assignment,misc]
+    plan_span_batch = None  # type: ignore[assignment]
 from .memory import (
     BYTES_PER_ELEMENT,
+    DENSE_TEXT_PREFIX,
     FLAT_TEXT_PREFIX,
     QWEN3_5_2B_TEXT,
     TEXT_PREFIX,
@@ -120,6 +131,7 @@ from .memory import (
     estimate_scoring,
     estimate_step,
     head_is_tied,
+    validate_config_keys,
     validate_dense_model_config,
 )
 from .optim import DEFAULT_BETA2, apply_lr, build_optimizer, layerwise_param_groups
@@ -135,6 +147,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     import torch
 
 __all__ = [
+    "DENSE_TEXT_PREFIX",
+    "FLAT_TEXT_PREFIX",
     "MAX_TEXT_TENSORS",
     "TEXT_PREFIX",
     "BackboneContractViolation",
@@ -150,6 +164,7 @@ __all__ = [
     "revive_tensors",
     "saved_activation_bytes",
     "text_tensor_index",
+    "validate_backbone_config",
 ]
 
 #: A bound on the header scan. The real checkpoint has 320 text tensors; anything an order
@@ -246,7 +261,26 @@ def _layer_types(config: Any) -> list[str]:
     return ["full_attention"] * int(config.num_hidden_layers)
 
 
-def text_tensor_index(snapshot: Path) -> dict[str, tuple[Path, tuple[int, ...]]]:
+def validate_backbone_config(snapshot: Path) -> tuple[str, dict[str, Any]]:
+    """Read and validate ``snapshot / 'config.json'`` fail-closed before loading weights.
+
+    Returns ``(family, raw_config)`` where ``family`` is ``"qwen3"`` or ``"qwen3_5"``.
+    Raises :class:`BackboneContractViolation` on unknown keys, sparse MoE keys
+    (``num_experts``, ``moe_intermediate_size``, ``decoder_sparse_step``), or unsupported
+    architectures.
+    """
+    snapshot = Path(snapshot)
+    try:
+        raw_config = json.loads((snapshot / "config.json").read_text(encoding="utf-8"))
+        family = validate_config_keys(raw_config, where=str(snapshot))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, CheckpointRefused) as exc:
+        raise BackboneContractViolation(str(exc)) from exc
+    return family, raw_config
+
+
+def text_tensor_index(
+    snapshot: Path, *, prefix: str | None = None
+) -> dict[str, tuple[Path, tuple[int, ...]]]:
     """Every text-tower tensor in ``snapshot``, keyed by its name with its text prefix gone.
 
     When ``config.json`` is present in ``snapshot``, it is validated through the shared
@@ -260,16 +294,19 @@ def text_tensor_index(snapshot: Path) -> dict[str, tuple[Path, tuple[int, ...]]]
     Names are returned *without* the prefix because that is the form
     ``Qwen3_5TextModel.state_dict()`` and ``Qwen3Model.state_dict()`` use; keeping the raw
     name would make every comparison downstream restate the prefix, and a restated constant
-    is one that can drift.
+    is one that can drift. When ``prefix`` is omitted, inspects ``config.json`` (if present)
+    to select [`DENSE_TEXT_PREFIX`] (``"model."``) for pure dense ``"qwen3"`` checkpoints and
+    [`TEXT_PREFIX`] (``"model.language_model."``) for Qwen 3.5 hybrid checkpoints.
     """
     snapshot = Path(snapshot)
-    prefix = TEXT_PREFIX
-    cfg_path = snapshot / "config.json"
-    if cfg_path.is_file():
-        try:
-            prefix = parse_qwen_config_file(cfg_path).tower_prefix
-        except ConfigRefused as exc:
-            raise BackboneContractViolation(str(exc)) from exc
+    if prefix is None:
+        prefix = TEXT_PREFIX
+        cfg_path = snapshot / "config.json"
+        if cfg_path.is_file():
+            try:
+                prefix = parse_qwen_config_file(cfg_path).tower_prefix
+            except ConfigRefused as exc:
+                raise BackboneContractViolation(str(exc)) from exc
     return _text_tensors(_checkpoint_index(snapshot), snapshot, prefix=prefix)
 
 
@@ -495,7 +532,9 @@ def _verify_spec_describes(spec: ModelSpec, *, model: Any, config: Any, tied: bo
     layer_types = _layer_types(config)
     n_full = sum(1 for t in layer_types if t == "full_attention")
     n_linear = sum(1 for t in layer_types if t == "linear_attention")
-    q_heads, head_dim = int(config.num_attention_heads), int(config.head_dim)
+    q_heads = int(config.num_attention_heads)
+    raw_head_dim = getattr(config, "head_dim", None)
+    head_dim = int(raw_head_dim) if raw_head_dim is not None else int(config.hidden_size) // q_heads
     observed: dict[str, object] = {
         "hidden_size": int(config.hidden_size),
         "intermediate_size": int(config.intermediate_size),

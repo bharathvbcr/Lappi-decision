@@ -20,13 +20,15 @@
 //! `NOT_RUN`, never a pass.
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use qd_train::shards::ShardHeader;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::model_config::check_dense_model_config;
-use crate::shard_hash::verify_shard_dir;
 use crate::tristate::{TriState, aggregate};
 
 /// Directories whose files a registration cites as decision records.
@@ -109,8 +111,356 @@ fn is_sha256(s: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Check 1: the shard set's recomputed `shard_hash` (from header fields and payload files)
-/// matches both `header.json` and the registration's pinned `data.train_shard.shard_hash`.
+/// Canonical shard payload filenames hashed in sorted order when present.
+pub const SHARD_PAYLOAD_FILES: &[&str] = &[
+    "header.json",
+    "loss_weight.npy",
+    "offsets.npy",
+    "remap.json",
+    "remap.npz",
+    "sequence_index.json",
+    "supervision.npz",
+    "tokens.u32",
+];
+
+/// Verified shard identity re-derived from on-disk shard bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedShard {
+    pub shard_hash: String,
+    pub shard_payload_sha256: String,
+    pub data_snapshot_hash: String,
+}
+
+/// Failure modes for byte-level shard verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShardVerifyError {
+    NotRun(String),
+    Failed(String),
+}
+
+fn sha256_file_stream(path: &Path) -> Result<String, String> {
+    let mut f = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 1 << 16];
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Compute a deterministic SHA-256 digest over the sorted payload files of a shard or rows directory.
+///
+/// Each file contributes `<name>\0<file_sha256_hex>\0` in lexicographic filename order, matching
+/// `python/qd_train/attestation.py::compute_shard_payload_sha256` byte for byte.
+pub fn compute_dir_payload_sha256(dir: &Path) -> Result<String, String> {
+    if !dir.is_dir() {
+        return Err(format!("{} is not a directory", dir.display()));
+    }
+    let mut names: Vec<String> = if dir.join("header.json").is_file() {
+        SHARD_PAYLOAD_FILES
+            .iter()
+            .filter(|name| dir.join(name).is_file())
+            .map(|name| (*name).to_owned())
+            .collect()
+    } else {
+        let mut entries = Vec::new();
+        let rd = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        for entry in rd {
+            let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+            let path = entry.path();
+            if path.is_file()
+                && let Some(name) = entry.file_name().to_str()
+            {
+                entries.push(name.to_owned());
+            }
+        }
+        entries.sort();
+        entries
+    };
+    if names.is_empty() {
+        return Err(format!("{} contains no payload files", dir.display()));
+    }
+    names.sort();
+    let mut hasher = Sha256::new();
+    for name in &names {
+        let digest = sha256_file_stream(&dir.join(name))?;
+        hasher.update(name.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(digest.as_bytes());
+        hasher.update([0u8]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+/// Parse an int64 1-D NPY file (`offsets.npy`) and verify its shape and values.
+fn verify_offsets_npy(path: &Path, header: &ShardHeader) -> Result<(), String> {
+    let bytes = fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() < 10 || &bytes[..6] != b"\x93NUMPY" {
+        return Err(format!("{}: invalid NPY magic", path.display()));
+    }
+    let major = bytes[6];
+    let (hdr_len, hdr_start) = match major {
+        1 => (u16::from_le_bytes([bytes[8], bytes[9]]) as usize, 10usize),
+        2 | 3 => {
+            if bytes.len() < 12 {
+                return Err(format!("{}: truncated NPY v{major} header", path.display()));
+            }
+            (
+                u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize,
+                12usize,
+            )
+        }
+        other => {
+            return Err(format!(
+                "{}: unsupported NPY version {other}",
+                path.display()
+            ));
+        }
+    };
+    let data_start = hdr_start
+        .checked_add(hdr_len)
+        .ok_or_else(|| format!("{}: NPY header overflow", path.display()))?;
+    if bytes.len() < data_start {
+        return Err(format!("{}: truncated NPY header", path.display()));
+    }
+    let hdr_text = std::str::from_utf8(&bytes[hdr_start..data_start])
+        .map_err(|e| format!("{}: non-UTF8 NPY header: {e}", path.display()))?;
+    if !hdr_text.contains("'<i8'") && !hdr_text.contains("\"<i8\"") {
+        return Err(format!(
+            "{}: expected int64 (<i8) dtype in NPY header",
+            path.display()
+        ));
+    }
+    let payload = &bytes[data_start..];
+    let want_elems = usize::try_from(header.n_sequences + 1)
+        .map_err(|_| format!("{}: n_sequences overflow", path.display()))?;
+    let want_bytes = want_elems
+        .checked_mul(8)
+        .ok_or_else(|| format!("{}: offsets byte length overflow", path.display()))?;
+    if payload.len() != want_bytes {
+        return Err(format!(
+            "{}: expected {} bytes for {} int64 offsets, found {}",
+            path.display(),
+            want_bytes,
+            want_elems,
+            payload.len()
+        ));
+    }
+    let mut prev: i64 = 0;
+    let mut max_len: u64 = 0;
+    for (idx, chunk) in payload.as_chunks::<8>().0.iter().enumerate() {
+        let val = i64::from_le_bytes(*chunk);
+        if idx == 0 {
+            if val != 0 {
+                return Err(format!(
+                    "{}: offsets[0] is {val}, expected 0",
+                    path.display()
+                ));
+            }
+        } else {
+            if val < prev {
+                return Err(format!(
+                    "{}: offsets not monotonic at index {idx} ({val} < {prev})",
+                    path.display()
+                ));
+            }
+            let seq_len = (val - prev) as u64;
+            if seq_len == 0 {
+                return Err(format!(
+                    "{}: zero-length sequence at index {}",
+                    path.display(),
+                    idx - 1
+                ));
+            }
+            if seq_len > max_len {
+                max_len = seq_len;
+            }
+        }
+        prev = val;
+    }
+    if prev as u64 != header.total_tokens {
+        return Err(format!(
+            "{}: final offset {} != header.total_tokens {}",
+            path.display(),
+            prev,
+            header.total_tokens
+        ));
+    }
+    if max_len != header.max_seq_len {
+        return Err(format!(
+            "{}: max sequence length {} != header.max_seq_len {}",
+            path.display(),
+            max_len,
+            header.max_seq_len
+        ));
+    }
+    Ok(())
+}
+
+/// Verify `tokens.u32` byte length and token id bounds against `header`.
+fn verify_tokens_u32(path: &Path, header: &ShardHeader) -> Result<(), String> {
+    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let want_bytes = header
+        .total_tokens
+        .checked_mul(4)
+        .ok_or_else(|| format!("{}: total_tokens overflow", path.display()))?;
+    if meta.len() != want_bytes {
+        return Err(format!(
+            "{}: byte length {} != header.total_tokens * 4 ({})",
+            path.display(),
+            meta.len(),
+            want_bytes
+        ));
+    }
+    let mut f = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut buf = [0u8; 1 << 16];
+    let mut rem = Vec::new();
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        rem.extend_from_slice(&buf[..n]);
+        let full = (rem.len() / 4) * 4;
+        for chunk in rem[..full].as_chunks::<4>().0 {
+            let tok = u32::from_le_bytes(*chunk);
+            if u64::from(tok) >= header.vocab_size {
+                return Err(format!(
+                    "{}: token id {tok} >= header.vocab_size {}",
+                    path.display(),
+                    header.vocab_size
+                ));
+            }
+        }
+        rem.drain(..full);
+    }
+    Ok(())
+}
+
+/// Verify `supervision.npz` is a non-empty ZIP archive with valid local header magic.
+fn verify_supervision_npz(path: &Path) -> Result<(), String> {
+    let mut f = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut magic = [0u8; 4];
+    f.read_exact(&mut magic)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    if &magic != b"PK\x03\x04" && &magic != b"PK\x05\x06" {
+        return Err(format!(
+            "{}: invalid NPZ/ZIP magic ({magic:02x?})",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// Re-derive `shard_hash` from `header.json` and verify all shard payload files on disk.
+pub fn verify_shard_dir_bytes(shard_dir: &Path) -> Result<VerifiedShard, ShardVerifyError> {
+    let header_path = shard_dir.join("header.json");
+    let header_val = match read_json(&header_path) {
+        Ok(v) => v,
+        Err(e) => {
+            return Err(ShardVerifyError::NotRun(format!(
+                "the shard set's header could not be read: {e}"
+            )));
+        }
+    };
+    let header = ShardHeader::from_json(&header_val).map_err(|e| {
+        ShardVerifyError::Failed(format!(
+            "header.json failed byte-level shard_hash re-derivation: {e}"
+        ))
+    })?;
+    let derived_hash = header
+        .shard_hash()
+        .map_err(|e| ShardVerifyError::Failed(format!("failed to re-derive shard_hash: {e}")))?;
+
+    if !header.sequence_index_hash.is_empty() {
+        let seq_path = shard_dir.join("sequence_index.json");
+        if !seq_path.is_file() {
+            return Err(ShardVerifyError::Failed(format!(
+                "header.json pins sequence_index_hash {} but {} is missing",
+                header.sequence_index_hash,
+                seq_path.display()
+            )));
+        }
+        let actual_seq = sha256_file_stream(&seq_path).map_err(ShardVerifyError::Failed)?;
+        if actual_seq != header.sequence_index_hash {
+            return Err(ShardVerifyError::Failed(format!(
+                "sequence_index.json sha256 {actual_seq} != header.sequence_index_hash {} \
+                 (shard file tampered after header creation)",
+                header.sequence_index_hash
+            )));
+        }
+    }
+
+    if !header.loss_weight_sha256.is_empty() {
+        let lw_path = shard_dir.join("loss_weight.npy");
+        if !lw_path.is_file() {
+            return Err(ShardVerifyError::Failed(format!(
+                "header.json pins loss_weight_sha256 {} but {} is missing",
+                header.loss_weight_sha256,
+                lw_path.display()
+            )));
+        }
+        let actual_lw = sha256_file_stream(&lw_path).map_err(ShardVerifyError::Failed)?;
+        if actual_lw != header.loss_weight_sha256 {
+            return Err(ShardVerifyError::Failed(format!(
+                "loss_weight.npy sha256 {actual_lw} != header.loss_weight_sha256 {} \
+                 (shard file tampered after header creation)",
+                header.loss_weight_sha256
+            )));
+        }
+    }
+
+    for required in ["tokens.u32", "offsets.npy", "supervision.npz"] {
+        let p = shard_dir.join(required);
+        if !p.is_file() {
+            return Err(ShardVerifyError::Failed(format!(
+                "required shard payload file {} is missing",
+                p.display()
+            )));
+        }
+    }
+    verify_tokens_u32(&shard_dir.join("tokens.u32"), &header).map_err(ShardVerifyError::Failed)?;
+    verify_offsets_npy(&shard_dir.join("offsets.npy"), &header)
+        .map_err(ShardVerifyError::Failed)?;
+    verify_supervision_npz(&shard_dir.join("supervision.npz")).map_err(ShardVerifyError::Failed)?;
+
+    let payload_sha256 = compute_dir_payload_sha256(shard_dir).map_err(ShardVerifyError::Failed)?;
+    if let Some(pinned_payload) = header_val
+        .get("shard_payload_sha256")
+        .or_else(|| header_val.get("payload_sha256"))
+        .and_then(Value::as_str)
+        && pinned_payload != payload_sha256
+    {
+        return Err(ShardVerifyError::Failed(format!(
+            "shard payload sha256 {payload_sha256} != header payload_sha256 {pinned_payload}"
+        )));
+    }
+
+    Ok(VerifiedShard {
+        shard_hash: derived_hash,
+        shard_payload_sha256: payload_sha256,
+        data_snapshot_hash: header.data_snapshot_hash,
+    })
+}
+
+/// Check 1: re-derive `shard_hash` from shard header & payload bytes and verify it matches the
+/// registration's pinned `data.train_shard.shard_hash` (and optional `payload_sha256`).
 pub fn check_shard_hash(prereg: &Value, shard_dir: &Path) -> TriState {
     let Some(pinned) = prereg
         .pointer("/data/train_shard/shard_hash")
@@ -125,33 +475,39 @@ pub fn check_shard_hash(prereg: &Value, shard_dir: &Path) -> TriState {
             "the registration's shard_hash {pinned:?} is not a sha256"
         ));
     }
-    let header = match read_json(&shard_dir.join("header.json")) {
+    let verified = match verify_shard_dir_bytes(shard_dir) {
         Ok(v) => v,
-        Err(e) => {
-            return TriState::not_run(format!("the shard set's header could not be read: {e}"));
-        }
+        Err(ShardVerifyError::NotRun(reason)) => return TriState::not_run(reason),
+        Err(ShardVerifyError::Failed(detail)) => return TriState::fail(detail),
     };
-    if header.get("shard_hash").and_then(Value::as_str).is_none() {
-        return TriState::not_run("the shard set's header.json records no shard_hash");
-    }
-    let recomputed = match verify_shard_dir(&header, shard_dir) {
-        Ok(h) => h,
-        Err(e) => {
-            return TriState::fail(format!(
-                "the shard set at {} failed shard_hash verification: {e}",
-                shard_dir.display()
+    if let Some(pinned_payload) = prereg
+        .pointer("/data/train_shard/payload_sha256")
+        .and_then(Value::as_str)
+    {
+        if !is_sha256(pinned_payload) {
+            return TriState::not_run(format!(
+                "the registration's payload_sha256 {pinned_payload:?} is not a sha256"
             ));
         }
-    };
-    if recomputed == pinned {
+        if verified.shard_payload_sha256 != pinned_payload {
+            return TriState::fail(format!(
+                "the shard set at {} has payload_sha256 {}, but the registration pins {pinned_payload}",
+                shard_dir.display(),
+                verified.shard_payload_sha256
+            ));
+        }
+    }
+    if verified.shard_hash == pinned {
         TriState::pass(format!(
-            "shard_hash {pinned} (recomputed from header fields and payload files)"
+            "shard_hash {} verified from shard bytes (payload_sha256 {})",
+            verified.shard_hash, verified.shard_payload_sha256
         ))
     } else {
         TriState::fail(format!(
-            "the shard set at {} recomputes shard_hash {recomputed}, but the registration pins \
-             {pinned}; a run on it is not a run of this registration",
-            shard_dir.display()
+            "the shard set at {} re-derived shard_hash {}, but the registration pins {pinned}; \
+             a run on it is not a run of this registration",
+            shard_dir.display(),
+            verified.shard_hash
         ))
     }
 }
@@ -377,8 +733,6 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    const HASH: &str = "108082545a66ec3e0b008f8ad7a8425625cd9bc323630f8d0cd186f40e00cdf4";
-
     struct Scratch(PathBuf);
     impl Scratch {
         fn new() -> Self {
@@ -431,54 +785,92 @@ mod tests {
         sh(repo, &["rev-parse", "HEAD"])
     }
 
+    fn write_bytes(dir: &Path, rel: &str, body: &[u8]) {
+        let p = dir.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, body).unwrap();
+    }
+
+    fn npy_int64(values: &[i64]) -> Vec<u8> {
+        let shape = format!("({},)", values.len());
+        let mut dict = format!("{{'descr': '<i8', 'fortran_order': False, 'shape': {shape}, }}");
+        while (10 + dict.len() + 1) % 64 != 0 {
+            dict.push(' ');
+        }
+        dict.push('\n');
+        let mut out = Vec::with_capacity(10 + dict.len() + values.len() * 8);
+        out.extend_from_slice(b"\x93NUMPY\x01\x00");
+        out.extend_from_slice(&(dict.len() as u16).to_le_bytes());
+        out.extend_from_slice(dict.as_bytes());
+        for v in values {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        out
+    }
+
+    fn write_valid_shards(dir: &Path) -> String {
+        let seq_index = br#"{"format":"qd-sequence-index/1","rows_in":1,"role":"gold","sequences":[{"row_id":"r0","slot_name":"s0","slot_kind":1}],"excluded":[]}"#;
+        write_bytes(dir, "sequence_index.json", seq_index);
+        let seq_hash = sha256_file_stream(&dir.join("sequence_index.json")).unwrap();
+        let tokens: Vec<u8> = [1u32, 2, 3, 4]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        write_bytes(dir, "tokens.u32", &tokens);
+        write_bytes(dir, "offsets.npy", &npy_int64(&[0, 4]));
+        // Minimal empty ZIP end-of-central-directory header (22 bytes)
+        let mut zip = vec![0u8; 22];
+        zip[..4].copy_from_slice(b"PK\x05\x06");
+        write_bytes(dir, "supervision.npz", &zip);
+
+        let header = ShardHeader {
+            split: "train".to_owned(),
+            data_snapshot_hash: "a".repeat(64),
+            tokenizer_hash: "b".repeat(64),
+            remap_hash: "c".repeat(64),
+            vocab_size: 16,
+            n_sequences: 1,
+            total_tokens: 4,
+            max_seq_len: 4,
+            buckets: vec![8],
+            code_fingerprint: std::collections::BTreeMap::new(),
+            corpus_rev: String::new(),
+            sequence_index_hash: seq_hash,
+            span_collapse_policy: String::new(),
+            report_only: false,
+            exclusions_sha256: String::new(),
+            contrast_rows: None,
+            prompt_format: 1,
+            code_fingerprint_version: 1,
+            purpose: String::new(),
+            loss_weight_sha256: String::new(),
+            window: None,
+            model_architecture: "hybrid_gdn".to_owned(),
+            packed: false,
+        };
+        let hash = header.shard_hash().unwrap();
+        let json_val = header.to_json("2026-12-18T00:00:00Z").unwrap();
+        write(
+            dir,
+            "header.json",
+            &serde_json::to_string_pretty(&json_val).unwrap(),
+        );
+        hash
+    }
     fn prereg_json_for(hash: &str) -> String {
         format!(
             r#"{{"data": {{"train_shard": {{"shard_hash": "{hash}"}}}}, "design_by": "AUDIT/d/ruling.md and campaign/other.json; ledger/*.jsonl"}}"#
         )
     }
 
-    fn write_valid_shards(dir: &Path, seq_body: &str) -> String {
-        use crate::shard_hash::{SEQUENCE_INDEX_NAME, SHARD_FORMAT, sha256_file};
-        write(dir, SEQUENCE_INDEX_NAME, seq_body);
-        let seq_hash = sha256_file(&dir.join(SEQUENCE_INDEX_NAME)).unwrap();
-        let mut header = serde_json::json!({
-            "format": SHARD_FORMAT,
-            "split": "train",
-            "data_snapshot_hash": "a".repeat(64),
-            "tokenizer_hash": "b".repeat(64),
-            "remap_hash": "c".repeat(64),
-            "vocab_size": 1024,
-            "n_sequences": 2,
-            "total_tokens": 64,
-            "max_seq_len": 32,
-            "buckets": [32],
-            "sequence_index_hash": seq_hash,
-        });
-        let shard_hash = verify_shard_dir(&header, dir).unwrap();
-        header["shard_hash"] = serde_json::json!(shard_hash);
-        write(dir, "header.json", &header.to_string());
-        shard_hash
-    }
-
-    fn prereg_json() -> String {
-        prereg_json_for(HASH)
-    }
-
     /// A repo with the registration and the one decision record it cites, committed, plus a
     /// valid shard set whose recomputed `shard_hash` matches the registration.
-    fn fixture() -> (Scratch, Scratch, String) {
+    fn fixture() -> (Scratch, Scratch, String, String) {
         let shards = Scratch::new();
-        let shard_hash = write_valid_shards(
-            shards.path(),
-            r#"{"format":"qd-sequence-index/1","sequences":[{"row_id":"r1"}]}"#,
-        );
+        let hash = write_valid_shards(shards.path());
         let repo = Scratch::new();
         sh(repo.path(), &["init", "-q"]);
-        write(
-            repo.path(),
-            "campaign/p.json",
-            &prereg_json_for(&shard_hash),
-        );
+        write(repo.path(), "campaign/p.json", &prereg_json_for(&hash));
         write(repo.path(), "AUDIT/d/ruling.md", "ruling");
         write(repo.path(), "campaign/other.json", "{}");
         let c = commit_all(repo.path(), "register");
@@ -487,7 +879,7 @@ mod tests {
             "config.json",
             r#"{"model_type":"qwen3","architectures":["Qwen3ForCausalLM"],"hidden_size":4096,"num_hidden_layers":36,"tie_word_embeddings":false}"#,
         );
-        (repo, shards, c)
+        (repo, shards, c, hash)
     }
 
     fn args(repo: &Scratch, shards: &Scratch, extra: &[&str]) -> Vec<String> {
@@ -526,7 +918,7 @@ mod tests {
 
     #[test]
     fn a_committed_clean_registration_on_the_pinned_shards_passes() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         let (out, code) = run(&args(&repo, &shards, &[]));
         assert_eq!(code, 0, "{out}");
         assert!(out.ends_with("RESULT: PASS\n"), "{out}");
@@ -534,16 +926,16 @@ mod tests {
 
     #[test]
     fn a_shard_set_with_another_hash_fails() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
+        let mut h: Value = read_json(&shards.path().join("header.json")).unwrap();
+        h["shard_hash"] = Value::from("0".repeat(64));
         write(
             shards.path(),
             "header.json",
-            &format!(r#"{{"shard_hash": "{}"}}"#, "0".repeat(64)),
+            &serde_json::to_string_pretty(&h).unwrap(),
         );
         let (out, code) = run(&args(&repo, &shards, &[]));
         assert_eq!(code, 1, "{out}");
-        // The label column is `{label:8} `, so FAILED (6) is followed by two pad spaces and the
-        // separator; NOT_RUN (7) by one and the separator, as the test below spells it.
         assert!(
             out.contains("FAILED   shard_hash") && out.ends_with("RESULT: FAILED\n"),
             "{out}"
@@ -551,8 +943,63 @@ mod tests {
     }
 
     #[test]
+    fn tampering_with_header_field_while_keeping_shard_hash_fails_rederivation() {
+        let (repo, shards, _, _) = fixture();
+        let mut h: Value = read_json(&shards.path().join("header.json")).unwrap();
+        h["vocab_size"] = Value::from(32);
+        write(
+            shards.path(),
+            "header.json",
+            &serde_json::to_string_pretty(&h).unwrap(),
+        );
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("FAILED   shard_hash"), "{out}");
+    }
+
+    #[test]
+    fn tampering_with_sequence_index_after_header_creation_fails_closed() {
+        let (repo, shards, _, _) = fixture();
+        write(shards.path(), "sequence_index.json", r#"{"tampered":true}"#);
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(
+            out.contains("FAILED   shard_hash") && out.contains("sequence_index.json"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn tampering_with_tokens_or_offsets_or_supervision_fails_closed() {
+        let (repo, shards, _, _) = fixture();
+        // Out-of-vocab token in tokens.u32
+        let bad_tokens: Vec<u8> = [1u32, 2, 999, 4]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+            .collect();
+        write_bytes(shards.path(), "tokens.u32", &bad_tokens);
+        let (out, code) = run(&args(&repo, &shards, &[]));
+        assert_eq!(code, 1, "{out}");
+        assert!(out.contains("tokens.u32"), "{out}");
+
+        // Restore tokens, tamper offsets.npy
+        let (repo2, shards2, _, _) = fixture();
+        write_bytes(shards2.path(), "offsets.npy", b"not-an-npy-file");
+        let (out2, code2) = run(&args(&repo2, &shards2, &[]));
+        assert_eq!(code2, 1, "{out2}");
+        assert!(out2.contains("offsets.npy"), "{out2}");
+
+        // Restore, tamper supervision.npz
+        let (repo3, shards3, _, _) = fixture();
+        write_bytes(shards3.path(), "supervision.npz", b"not-a-zip");
+        let (out3, code3) = run(&args(&repo3, &shards3, &[]));
+        assert_eq!(code3, 1, "{out3}");
+        assert!(out3.contains("supervision.npz"), "{out3}");
+    }
+
+    #[test]
     fn a_shard_set_with_no_readable_header_is_not_run_not_a_pass() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         fs::remove_file(shards.path().join("header.json")).unwrap();
         let (out, code) = run(&args(&repo, &shards, &[]));
         assert_eq!(code, 3, "{out}");
@@ -564,11 +1011,11 @@ mod tests {
 
     #[test]
     fn a_modified_registration_fails() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, hash) = fixture();
         write(
             repo.path(),
             "campaign/p.json",
-            &prereg_json().replace("design_by", "design_by2"),
+            &prereg_json_for(&hash).replace("design_by", "design_by2"),
         );
         let (out, code) = run(&args(&repo, &shards, &[]));
         assert_eq!(code, 1, "{out}");
@@ -577,7 +1024,7 @@ mod tests {
 
     #[test]
     fn a_modified_cited_decision_record_fails() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         write(
             repo.path(),
             "AUDIT/d/ruling.md",
@@ -590,8 +1037,8 @@ mod tests {
 
     #[test]
     fn an_uncommitted_registration_fails() {
-        let (repo, shards, _) = fixture();
-        write(repo.path(), "campaign/new.json", &prereg_json());
+        let (repo, shards, _, hash) = fixture();
+        write(repo.path(), "campaign/new.json", &prereg_json_for(&hash));
         let mut a = args(&repo, &shards, &[]);
         a[1] = "campaign/new.json".to_owned();
         let (out, code) = run(&a);
@@ -602,7 +1049,7 @@ mod tests {
 
     #[test]
     fn a_cited_record_missing_from_the_checkout_is_not_run() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         sh(repo.path(), &["rm", "-q", "AUDIT/d/ruling.md"]);
         commit_all(repo.path(), "drop a record");
         let (out, code) = run(&args(&repo, &shards, &[]));
@@ -612,7 +1059,7 @@ mod tests {
 
     #[test]
     fn a_run_head_older_than_the_registration_commit_fails() {
-        let (repo, shards, registered) = fixture();
+        let (repo, shards, registered, _hash) = fixture();
         // The run's head is the registration commit itself: an ancestor of itself, so it binds.
         let (out, code) = run(&args(&repo, &shards, &["--head", &registered]));
         assert_eq!(code, 0, "{out}");
@@ -630,14 +1077,14 @@ mod tests {
 
     #[test]
     fn a_head_that_is_not_a_commit_is_not_run() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         let (out, code) = run(&args(&repo, &shards, &["--head", "no-such-ref"]));
         assert_eq!(code, 3, "{out}");
     }
 
     #[test]
     fn a_modified_byte_in_shard_payload_fails_even_when_header_retains_shard_hash() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         let seq_path = shards.path().join(crate::shard_hash::SEQUENCE_INDEX_NAME);
         let mut bytes = fs::read(&seq_path).unwrap();
         bytes[0] ^= 0x01;
@@ -653,7 +1100,7 @@ mod tests {
 
     #[test]
     fn a_tampered_header_field_with_unchanged_shard_hash_fails() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         let header_path = shards.path().join("header.json");
         let mut header: Value =
             serde_json::from_str(&fs::read_to_string(&header_path).unwrap()).unwrap();
@@ -678,7 +1125,7 @@ mod tests {
 
     #[test]
     fn absent_model_config_is_not_run_not_a_pass() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         let a: Vec<String> = [
             "--prereg",
             "campaign/p.json",
@@ -700,7 +1147,7 @@ mod tests {
 
     #[test]
     fn moe_model_config_fails_prereg_bind() {
-        let (repo, shards, _) = fixture();
+        let (repo, shards, _, _) = fixture();
         write(
             shards.path(),
             "config.json",

@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "Qwen3.5-2B decision inference on Apple silicon through tessl's Metal kernels: the DecisionBackend for qd-runtime."
 
 [lib]
@@ -58,11 +59,11 @@ path = "src/bin/record_parity.rs"
 # Two workspace crates were added 2026-10-02 (L-metal), neither third-party: `qd-train` for the
 # ledger row and its chained append (one owner of the lock and the chain; `ledger.rs`), and
 # `clap` for `qd-metal-serve`'s flags, the same derive `qd serve` parses with.
-[dependencies]
+[target.'cfg(target_os = "macos")'.dependencies]
 clap.workspace = true
 qd-export = { path = "../qd-export" }
 qd-runtime = { path = "../qd-runtime" }
 qd-train = { path = "../qd-train" }
 serde_json.workspace = true
-tessl = { path = "../../../ojas/extensions/tessl" }
+tessl = { path = "../../../tessl" }
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

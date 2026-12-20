@@ -57,6 +57,13 @@ pub struct SlotContractManifest {
     pub contracts: Vec<SlotContract>,
 }
 
+impl SlotContractManifest {
+    /// Whether `slot` belongs to any registered slot contract.
+    pub fn contains_slot(&self, slot: &str) -> bool {
+        self.contracts.iter().any(|c| c.contains_slot(slot))
+    }
+}
+
 impl SlotContract {
     /// Ordered family IDs (e.g. `career.jd_role_fit`, ...).
     pub fn families(&self) -> Vec<&str> {
@@ -202,6 +209,15 @@ pub fn contract_by_fixture_sha256(sha: &str) -> Result<&'static SlotContract, St
         .ok_or_else(|| format!("fixture sha {sha:?} does not match any registered slot contract"))
 }
 
+/// Whether `slot` belongs to any registered `career.jd_triage` slot contract (`v1-4slot` or
+/// `v2-5slot`).
+pub fn is_registered_slot(slot: &str) -> bool {
+    load_manifest()
+        .contracts
+        .iter()
+        .any(|c| c.contains_slot(slot))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -255,6 +271,9 @@ mod tests {
             v2.slot_of_family("career.jd_domain_fit").unwrap(),
             "domain_fit"
         );
+        assert!(m.contains_slot("role_fit"));
+        assert!(m.contains_slot("domain_fit"));
+        assert!(!m.contains_slot("unknown_slot"));
     }
 
     #[test]

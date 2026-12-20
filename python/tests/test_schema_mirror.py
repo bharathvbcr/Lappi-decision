@@ -40,14 +40,16 @@ PYTHON_ROOT = REPO / "python"
 #:
 #: ``ledger`` and ``remap`` are deliberately absent: they use torch, but import it inside the
 #: functions that need it, which is the pattern that keeps the rest of the module usable.
+#: ``backbone`` left this set with #54: its config and index inspection (dense Qwen3 configs)
+#: imports without torch, and only a missing ``torch`` is allowed to leave its training entry
+#: points unset.
 TORCH_GATED: frozenset[str] = frozenset(
     {
-        "qd_train.backbone",
         "qd_train.byte_decider",
         "qd_train.byte_train",
         "qd_train.fused_ce",
         "qd_train.heads",
-        # The LoRA reference arm: nn.Module subclasses, so torch at scope like heads/backbone.
+        # The LoRA reference arm: nn.Module subclasses, so torch at scope like heads.
         "qd_train.lora",
     }
 )
@@ -136,6 +138,32 @@ def test_only_the_declared_modules_need_torch_to_import():
         f"modules needing torch at import: {sorted(result['needed_torch'])}, "
         f"declared: {sorted(TORCH_GATED)}"
     )
+
+
+def test_backbone_imports_without_torch_but_not_without_its_own_modules():
+    """backbone's torch-free import (#54) leaves its training entry points unset only when
+    torch is what is missing. Any other missing module is a broken install, and importing past
+    it would hand a caller a backbone whose fused loss and span head are None."""
+    probe = _PROBE.replace(
+        'if name == "torch" or name.startswith("torch."):',
+        'if name == "qd_train.fused_ce":\n'
+        '            raise ModuleNotFoundError("No module named \'qd_train.fused_ce\'", '
+        'name="qd_train.fused_ce")\n'
+        '        if name == "torch" or name.startswith("torch."):',
+    )
+    assert probe != _PROBE, "the probe was not changed; this check would pass vacuously"
+    proc = subprocess.run(
+        [sys.executable, "-c", probe, "qd_train.backbone"],
+        capture_output=True,
+        text=True,
+        timeout=300,
+        env={"PYTHONPATH": str(PYTHON_ROOT), "PATH": "/usr/bin:/bin"},
+        cwd=REPO,
+    )
+    assert proc.returncode == 0, f"probe failed:\n{proc.stdout}\n{proc.stderr}"
+    result = json.loads(proc.stdout)
+    assert "qd_train.backbone" in result["other_failure"], result
+    assert "qd_train.fused_ce" in result["other_failure"]["qd_train.backbone"], result
 
 
 @pytest.mark.parametrize(

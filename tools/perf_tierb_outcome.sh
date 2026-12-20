@@ -30,6 +30,7 @@ set -o pipefail
 PERF=${TIERB_PERF:-/home/ubuntu/perf}
 SRC=${TIERB_SRC:-/home/ubuntu/qd-lane2}
 PY=/home/ubuntu/qd-venv/bin/python
+LAUNCHER=${QD_TRAIN_LAUNCH:-qd-train-launch}
 BACKBONE=/home/ubuntu/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B-Base/snapshots/b1485b2fa6dfa1287294f269f5fb618e03d52d7c
 REV=be3073300cf4efb664f7065a32a44e4b9c12bd37
 DEFECT=/home/ubuntu/qwen-decision/data/pool/commitpackft-corpus-v2
@@ -114,9 +115,9 @@ link_ignored() {
 case "$ACTION" in
   --print)
     echo "candidate $CAND: code $CODE, patches ${PATCHES[*]}, ledger $LEDGER"
-    echo "train  : flock gpu.lock timeout 2400 $PY -u ${TRAIN[*]}"
+    echo "train  : flock gpu.lock timeout 2400 $LAUNCHER train --trainer real_ft_run --shard-dir /home/ubuntu/phase3/shards/train --manifest /home/ubuntu/phase3/data/pool/train.json -- $PY -u ${TRAIN[*]}"
     echo "control: $PY -u tools/ft_linear_control.py --ledger $LEDGER --verdicts $OUT/verdicts-s0.jsonl ${SPLIT[*]:2}"
-    echo "rescore: flock gpu.lock timeout 5400 $PY -u ${RESCORE[*]} --ft-row-id <the ft row>"
+    echo "rescore: flock gpu.lock timeout 5400 $LAUNCHER train --trainer real_ft_run --shard-dir /home/ubuntu/phase3/shards/train --manifest /home/ubuntu/phase3/data/pool/train.json -- $PY -u ${RESCORE[*]} --ft-row-id <the ft row>"
     exit 0 ;;
   --build)
     set -e
@@ -153,7 +154,11 @@ cd $CODE || exit 3
 if [ -n "$(git status --porcelain)" ]; then echo "$CODE is dirty; refusing"; exit 3; fi
 mkdir -p $OUT
 echo "=== Tier-B $CAND at $(git rev-parse --short HEAD), $(date -u +%H:%M:%S)"
-flock /home/ubuntu/queue/gpu.lock timeout 2400 $PY -u "${TRAIN[@]}"
+flock /home/ubuntu/queue/gpu.lock timeout 2400 "$LAUNCHER" train \
+  --trainer real_ft_run \
+  --shard-dir /home/ubuntu/phase3/shards/train \
+  --manifest /home/ubuntu/phase3/data/pool/train.json \
+  -- "$PY" -u "${TRAIN[@]}"
 echo "=== train+score-val exit $? at $(date -u +%H:%M:%S)"
 
 FT_ROW=$($PY -c "
@@ -167,6 +172,10 @@ $PY -u tools/ft_linear_control.py --ledger $LEDGER --verdicts $OUT/verdicts-s0.j
   "${SPLIT[@]:2}"
 echo "=== linear control exit $? at $(date -u +%H:%M:%S)"
 
-flock /home/ubuntu/queue/gpu.lock timeout 5400 $PY -u "${RESCORE[@]}" --ft-row-id "$FT_ROW"
+flock /home/ubuntu/queue/gpu.lock timeout 5400 "$LAUNCHER" train \
+  --trainer real_ft_run \
+  --shard-dir /home/ubuntu/phase3/shards/train \
+  --manifest /home/ubuntu/phase3/data/pool/train.json \
+  -- "$PY" -u "${RESCORE[@]}" --ft-row-id "$FT_ROW"
 echo "=== all-gates re-score exit $? at $(date -u +%H:%M:%S)"
 touch $PERF/tierb-$CAND.done

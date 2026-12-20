@@ -27,6 +27,8 @@ __all__ = [
     "SPAN_END_TOP1_METRIC",
     "SPAN_NULL_METRIC",
     "SPAN_START_TOP1_METRIC",
+    "assert_no_diff_marker_leakage",
+    "has_diff_marker_leakage",
     "plus_line_null",
     "span_beats_null_state",
 ]
@@ -75,6 +77,33 @@ def plus_line_null(
         gold_is_added += 1
         total += 1.0 / sum(1 for b in first_bytes if b == PLUS)  # at least 1: the gold itself
     return (total / pointing if pointing else 0.0), pointing, gold_is_added
+
+
+def has_diff_marker_leakage(
+    rows: Iterable[tuple[Sequence[int], int | None]],
+) -> bool:
+    """Return True if any pointing row's gold line begins with a unified-diff ``+`` marker.
+
+    When evaluating ``code.defect_class`` spans on an unmarked context
+    (:data:`qd_train.mutate_adapter.CONTEXT_DIFF_UNMARKED` or post-fix-reverted source),
+    no gold line should carry a ``+`` diff marker (``AUDIT/span-in-diff.md``).
+    """
+    _, _, gold_is_added = plus_line_null(rows)
+    return gold_is_added > 0
+
+
+def assert_no_diff_marker_leakage(
+    rows: Iterable[tuple[Sequence[int], int | None]],
+) -> None:
+    """Refuse a span evaluation batch whose gold lines carry ``+`` unified-diff markers."""
+    null_rate, pointing, gold_is_added = plus_line_null(rows)
+    if gold_is_added > 0:
+        raise ValueError(
+            f"diff-marker leakage detected: {gold_is_added}/{pointing} pointing rows have a "
+            f"gold line starting with '+' (random-+-line null = {null_rate:.2%}); render span "
+            "evaluation contexts with CONTEXT_DIFF_UNMARKED or unmarked source "
+            "(AUDIT/span-in-diff.md)"
+        )
 
 
 def span_beats_null_state(

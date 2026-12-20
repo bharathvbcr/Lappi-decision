@@ -124,6 +124,8 @@ def attested_exclusions(directory: Path, keys: list[str], corpus: dict[str, Any]
     a same-family scope, that scope applied."""
     from qd_train.containment_strip import STRIP_RULE, STRIP_VERSION
     from qd_train.exclusions import (
+        AST_GRAMMAR_VERSIONS,
+        AST_NORMALIZATION_MODE,
         ATTESTATION_NAME,
         ATTESTATION_VERSION,
         DEFAULT_N,
@@ -131,6 +133,7 @@ def attested_exclusions(directory: Path, keys: list[str], corpus: dict[str, Any]
         EXACT_SHORT_RULE_NAME,
         EXCLUSIONS_NAME,
         NORMALIZATION_VERSION,
+        REQUIRED_ENFORCED_BENCHMARKS,
         SAME_FAMILY_SCOPE_KEY,
         required_benchmark_target_names,
     )
@@ -157,6 +160,11 @@ def attested_exclusions(directory: Path, keys: list[str], corpus: dict[str, Any]
             "template_strip": {"applied": True, "version": STRIP_VERSION, "rule": STRIP_RULE}
         },
         "exact_short": {"rule": f"{EXACT_SHORT_RULE_NAME}: fixture"},
+        "ast_normalization": {
+            "mode": AST_NORMALIZATION_MODE,
+            "grammar_versions": dict(AST_GRAMMAR_VERSIONS),
+            "enforced_benchmarks": list(REQUIRED_ENFORCED_BENCHMARKS),
+        },
         "normalization": {"version": NORMALIZATION_VERSION, "rule": "fixture"},
     }
     scope = corpus.get(SAME_FAMILY_SCOPE_KEY)

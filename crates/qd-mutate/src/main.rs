@@ -310,8 +310,11 @@ fn compose(args: ComposeArgs) -> Result<()> {
 fn generate(args: GenerateArgs) -> Result<()> {
     let bytes = std::fs::read(&args.pool)
         .with_context(|| format!("reading the pool at {}", args.pool.display()))?;
-    let records = pool::read_jsonl(bytes.as_slice())
+    let (records, screened_refused) = pool::read_jsonl_screened(bytes.as_slice())
         .with_context(|| format!("parsing the pool at {}", args.pool.display()))?;
+    if !screened_refused.is_empty() {
+        eprintln!("code_screen: refused pool records before mutation: {screened_refused:?}");
+    }
 
     let report = PoolReport {
         path: args.pool.display().to_string(),
