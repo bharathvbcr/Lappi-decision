@@ -64,6 +64,7 @@ __all__ = [
     "ADAMW_KAHAN",
     "ADAMW_MASTER",
     "BYTES_PER_ELEMENT",
+    "DENSE_TEXT_PREFIX",
     "DEVICE_USABLE_FRACTION",
     "FLAT_TEXT_PREFIX",
     "MAC_HEAVY_SCRIPT",
@@ -95,6 +96,7 @@ __all__ = [
     "tensor_ranges",
     "usable_device_bytes",
     "usable_fraction_caveat",
+    "validate_config_keys",
     "validate_dense_model_config",
 ]
 
@@ -535,6 +537,8 @@ QWEN3_8B_TEXT: Final[ModelSpec] = ModelSpec(
 #: 632 tensors with nothing left over. ``qd_train.backbone`` loads exactly this prefix.
 TEXT_PREFIX: Final[str] = "model.language_model."
 
+#: The prefix for pure dense / flat causal-LM checkpoints (e.g. Qwen3-8B, no multimodal wrapper).
+DENSE_TEXT_PREFIX: Final[str] = FLAT_TEXT_PREFIX
 #: Where a checkpoint stores an output head of its own -- only when it is untied.
 _HEAD_PREFIX: Final[str] = "lm_head."
 
@@ -950,11 +954,233 @@ def validate_dense_model_config(config: Mapping[str, Any], *, where: str) -> Non
         )
 
 
-def _config_field(text: Mapping[str, Any], key: str, kind: type, *, where: str) -> Any:
+#: Fail-closed key allowlists mirroring `ojas/ojas-qwen35/src/config.rs::refuse_unknown_keys`.
+#: Any key outside these sets (including sparse MoE keys such as `num_experts`,
+#: `moe_intermediate_size`, `decoder_sparse_step`, `num_experts_per_tok`) is refused.
+_QWEN35_ROOT_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "architectures",
+        "dtype",
+        "image_token_id",
+        "model_type",
+        "text_config",
+        "tie_word_embeddings",
+        "torch_dtype",
+        "transformers_version",
+        "video_token_id",
+        "vision_config",
+        "vision_end_token_id",
+        "vision_start_token_id",
+    }
+)
+
+_QWEN35_TEXT_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "architectures",
+        "attention_bias",
+        "attention_dropout",
+        "attn_output_gate",
+        "bos_token_id",
+        "dtype",
+        "eos_token_id",
+        "full_attention_interval",
+        "head_dim",
+        "hidden_act",
+        "hidden_size",
+        "initializer_range",
+        "intermediate_size",
+        "layer_types",
+        "linear_conv_kernel_dim",
+        "linear_key_head_dim",
+        "linear_num_key_heads",
+        "linear_num_value_heads",
+        "linear_value_head_dim",
+        "mamba_ssm_dtype",
+        "max_position_embeddings",
+        "mlp_only_layers",
+        "model_type",
+        "mtp_num_hidden_layers",
+        "mtp_use_dedicated_embeddings",
+        "num_attention_heads",
+        "num_hidden_layers",
+        "num_key_value_heads",
+        "pad_token_id",
+        "partial_rotary_factor",
+        "rms_norm_eps",
+        "rope_parameters",
+        "rope_scaling",
+        "rope_theta",
+        "rope_type",
+        "tie_word_embeddings",
+        "torch_dtype",
+        "transformers_version",
+        "use_cache",
+        "vocab_size",
+    }
+)
+
+_QWEN3_DENSE_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "architectures",
+        "attention_bias",
+        "attention_dropout",
+        "attn_output_gate",
+        "bos_token_id",
+        "dtype",
+        "eos_token_id",
+        "head_dim",
+        "hidden_act",
+        "hidden_size",
+        "id2label",
+        "initializer_range",
+        "intermediate_size",
+        "label2id",
+        "layer_types",
+        "max_position_embeddings",
+        "max_window_layers",
+        "mlp_bias",
+        "mlp_only_layers",
+        "model_max_length",
+        "model_type",
+        "num_attention_heads",
+        "num_hidden_layers",
+        "num_key_value_heads",
+        "num_labels",
+        "output_attentions",
+        "output_hidden_states",
+        "pad_token_id",
+        "pretraining_tp",
+        "return_dict",
+        "rms_norm_eps",
+        "rope_parameters",
+        "rope_scaling",
+        "rope_theta",
+        "sliding_window",
+        "tie_word_embeddings",
+        "torch_dtype",
+        "transformers_version",
+        "use_cache",
+        "use_sliding_window",
+        "vocab_size",
+        "_name_or_path",
+    }
+)
+
+_ROPE_PARAMS_ALLOWED: Final[frozenset[str]] = frozenset(
+    {
+        "mrope_interleaved",
+        "mrope_section",
+        "partial_rotary_factor",
+        "rope_theta",
+        "rope_type",
+    }
+)
+
+
+def _refuse_unknown_keys(
+    obj: Mapping[str, Any], allowed: frozenset[str], *, where: str, scope: str
+) -> None:
+    """Fail-closed key allowlist check matching `ojas-qwen35/src/config.rs::refuse_unknown_keys`."""
+    unknown = sorted(k for k in obj if k not in allowed)
+    if unknown:
+        raise CheckpointRefused(
+            f"{where}: {scope}.{unknown[0]} is an unrecognized or unsupported config key "
+            f"(all unknown: {unknown[:8]}); refusing rather than ignoring it"
+        )
+
+
+def validate_config_keys(config: Mapping[str, Any], *, where: str) -> str:
+    """Validate `config.json` fail-closed and return ``"qwen3"`` or ``"qwen3_5"``.
+
+    Enforces :func:`validate_dense_model_config` and then refuses unknown keys at every
+    object level before any weights are read or allocated.
+    """
+    validate_dense_model_config(config, where=where)
+
+    text_cfg = config.get("text_config")
+    model_type = config.get("model_type")
+
+    if text_cfg is not None:
+        if not isinstance(text_cfg, Mapping):
+            raise CheckpointRefused(f"{where}: config.text_config is not an object")
+        _refuse_unknown_keys(config, _QWEN35_ROOT_ALLOWED, where=where, scope="config")
+        if model_type is not None and model_type != "qwen3_5":
+            raise CheckpointRefused(
+                f"{where}: config.model_type is {model_type!r}; expected 'qwen3_5' with text_config"
+            )
+        _refuse_unknown_keys(text_cfg, _QWEN35_TEXT_ALLOWED, where=where, scope="text_config")
+        text_model_type = text_cfg.get("model_type")
+        if text_model_type is not None and text_model_type != "qwen3_5_text":
+            raise CheckpointRefused(
+                f"{where}: text_config.model_type is {text_model_type!r}; expected 'qwen3_5_text'"
+            )
+        rope_params = text_cfg.get("rope_parameters")
+        if isinstance(rope_params, Mapping):
+            _refuse_unknown_keys(
+                rope_params, _ROPE_PARAMS_ALLOWED, where=where, scope="text_config.rope_parameters"
+            )
+        return "qwen3_5"
+
+    if model_type == "qwen3":
+        _refuse_unknown_keys(config, _QWEN3_DENSE_ALLOWED, where=where, scope="config")
+        archs = config.get("architectures")
+        if archs is not None and (
+            not isinstance(archs, list)
+            or not all(
+                isinstance(a, str) and a in ("Qwen3ForCausalLM", "Qwen3Model") for a in archs
+            )
+        ):
+            raise CheckpointRefused(
+                f"{where}: config.architectures {archs!r} is not supported for qwen3 dense; "
+                "expected ['Qwen3ForCausalLM'] or ['Qwen3Model']"
+            )
+        if config.get("attn_output_gate") is True:
+            raise CheckpointRefused(
+                f"{where}: config.attn_output_gate=true is not supported for qwen3 dense"
+            )
+        if config.get("attention_bias") is True:
+            raise CheckpointRefused(
+                f"{where}: config.attention_bias=true is not supported for qwen3 dense"
+            )
+        if config.get("mlp_bias") is True:
+            raise CheckpointRefused(
+                f"{where}: config.mlp_bias=true is not supported for qwen3 dense"
+            )
+        hidden_act = config.get("hidden_act")
+        if hidden_act is not None and hidden_act != "silu":
+            raise CheckpointRefused(
+                f"{where}: config.hidden_act={hidden_act!r} is not supported; expected 'silu'"
+            )
+        if config.get("use_sliding_window") is True or config.get("sliding_window") is not None:
+            raise CheckpointRefused(
+                f"{where}: sliding window attention is not supported for qwen3 dense"
+            )
+        mlp_only = config.get("mlp_only_layers")
+        if mlp_only:
+            raise CheckpointRefused(
+                f"{where}: non-empty mlp_only_layers is not supported for qwen3 dense"
+            )
+        rope_params = config.get("rope_parameters")
+        if isinstance(rope_params, Mapping):
+            _refuse_unknown_keys(
+                rope_params, _ROPE_PARAMS_ALLOWED, where=where, scope="config.rope_parameters"
+            )
+        return "qwen3"
+
+    raise CheckpointRefused(
+        f"{where}: config.json has no text_config object and model_type is {model_type!r}. "
+        "Expected a Qwen3.5 conditional-generation checkpoint ('qwen3_5' with text_config) "
+        "or a pure dense Qwen 3 checkpoint ('qwen3')."
+    )
+
+
+def _config_field(
+    text: Mapping[str, Any], key: str, kind: type, *, where: str, scope: str = "text_config"
+) -> Any:
     value = text.get(key)
     if not isinstance(value, kind) or (kind is int and isinstance(value, bool)):
         raise CheckpointRefused(
-            f"{where}: text_config.{key} is {value!r}, not a {kind.__name__}. A spec built "
+            f"{where}: {scope}.{key} is {value!r}, not a {kind.__name__}. A spec built "
             "on a default here would describe a model nobody read."
         )
     return value

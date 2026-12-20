@@ -665,6 +665,77 @@ pub fn calibrate(
     })
 }
 
+/// Deterministically assign each row in a train+val pool to a stratified fold in `0..k_folds`
+/// so cross-fitted out-of-fold validation preserves class balance and meets `MIN_POSITIVES = 100`
+/// without touching any held-out split.
+pub fn stratified_oof_folds(
+    refs: &[usize],
+    n_options: usize,
+    k_folds: usize,
+    seed: u64,
+) -> Result<Vec<usize>, String> {
+    if k_folds < 2 {
+        return Err(format!("k_folds must be >= 2, got {k_folds}"));
+    }
+    if n_options < 2 {
+        return Err(format!("n_options must be >= 2, got {n_options}"));
+    }
+    if refs.len() < k_folds {
+        return Err(format!(
+            "need at least {k_folds} rows for {k_folds}-fold OOF, got {}",
+            refs.len()
+        ));
+    }
+    let mut by_class: Vec<Vec<usize>> = vec![Vec::new(); n_options];
+    for (idx, &y) in refs.iter().enumerate() {
+        if y >= n_options {
+            return Err(format!("row {idx}: label {y} outside 0..{n_options}"));
+        }
+        by_class[y].push(idx);
+    }
+    let mut rng = qd_train::np_random::default_rng(&[seed]);
+    let mut folds = vec![0usize; refs.len()];
+    for indices in &mut by_class {
+        // Fisher-Yates shuffle using the deterministic PCG64 stream.
+        for i in (1..indices.len()).rev() {
+            let j = (rng.next_u64() as usize) % (i + 1);
+            indices.swap(i, j);
+        }
+        for (pos, &row_idx) in indices.iter().enumerate() {
+            folds[row_idx] = pos % k_folds;
+        }
+    }
+    Ok(folds)
+}
+
+/// Count positives per option in a validation pool and refuse if any option falls below
+/// `min_positives` (registered `MIN_POSITIVES = 100`).
+pub fn validate_decidability(
+    refs: &[usize],
+    n_options: usize,
+    min_positives: usize,
+) -> Result<Vec<usize>, String> {
+    let mut counts = vec![0usize; n_options];
+    for (idx, &y) in refs.iter().enumerate() {
+        if y >= n_options {
+            return Err(format!("row {idx}: label {y} outside 0..{n_options}"));
+        }
+        counts[y] += 1;
+    }
+    let short: Vec<(usize, usize)> = counts
+        .iter()
+        .enumerate()
+        .filter(|&(_, &c)| c < min_positives)
+        .map(|(o, &c)| (o, c))
+        .collect();
+    if !short.is_empty() {
+        return Err(format!(
+            "validation classes below MIN_POSITIVES={min_positives}: {short:?}"
+        ));
+    }
+    Ok(counts)
+}
+
 /// The quick scipy cross-check's fixed configuration (`amendment_2026_11_14_j4_head_trainer.
 /// oracle.quick_real_crosscheck`): arm c, role_fit, L2 1e-2, no class weights, train plus floor.
 pub const CROSSCHECK_SLOT: &str = "role_fit";

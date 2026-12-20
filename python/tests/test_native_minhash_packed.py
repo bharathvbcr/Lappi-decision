@@ -84,6 +84,20 @@ def _decisions(rows: list[DataRow]) -> tuple[Any, ...]:
     )
 
 
+def _block_decisions(block: pipeline.NativeBlock, rows: list[DataRow]) -> tuple[Any, ...]:
+    """:func:`_decisions` inside a native block, in ``run()``'s shape since #90: ``dedupe`` runs
+    in ``qd-prep dedupe`` and reads nothing from the block, so ``split`` is the block's only work
+    and the block is told so (it then accepts an unread table only when that split itself says
+    it searched nothing)."""
+    report = dedupe(list(rows), config=CONFIG)
+    done = split(report, config=CONFIG)
+    block.split_only(done)
+    return (
+        tuple(r.row_id for r in report.kept), report.clusters, report.n_candidate_pairs,
+        done.assignments, {k: tuple(r.row_id for r in v) for k, v in done.rows_by_split.items()},
+    )
+
+
 @pytest.fixture
 def prep(qd_prep_bin: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(qd_prep_bin))
@@ -129,9 +143,9 @@ def test_a_signature_row_is_the_references_tuple(prep: Path) -> None:
     rows = _unique(_fixture())
     reference = MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
     with pipeline.native_minhash(rows, config=CONFIG, batch_sets=2):
-        hasher = dedupe_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
+        hasher = split_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
         for row in rows:
-            packed = dedupe_module.shingle(row.dedupe_text, k=CONFIG.shingle_size).shingles
+            packed = split_module.shingle(row.dedupe_text, k=CONFIG.shingle_size).shingles
             plain = shingle(row.dedupe_text, k=CONFIG.shingle_size).shingles
             want = reference.signature(plain)
             for got in (hasher.signature(packed), hasher.signature(plain)):
@@ -146,18 +160,18 @@ def test_packed_exact_jaccard_is_the_references_float(prep: Path) -> None:
     rows = _unique(_fixture())
     plain = [shingle(r.dedupe_text, k=CONFIG.shingle_size).shingles for r in rows]
     with pipeline.native_minhash(rows, config=CONFIG, batch_sets=4):
-        packed = [dedupe_module.shingle(r.dedupe_text, k=CONFIG.shingle_size).shingles
+        packed = [split_module.shingle(r.dedupe_text, k=CONFIG.shingle_size).shingles
                   for r in rows]
         for i, (a, pa) in enumerate(zip(plain, packed, strict=True)):
             for b, pb in zip(plain[i:], packed[i:], strict=True):
-                assert dedupe_module.exact_jaccard(pa, pb) == exact_jaccard(a, b)
+                assert split_module.exact_jaccard(pa, pb) == exact_jaccard(a, b)
                 assert split_module.exact_jaccard(pb, pa) == exact_jaccard(b, a)
         with pytest.raises(SystemExit, match="one packed shingle set and one that is not"):
-            dedupe_module.exact_jaccard(packed[0], plain[0])
+            split_module.exact_jaccard(packed[0], plain[0])
         with pytest.raises(TypeError, match="hashes of its shingles"):
             iter(packed[0])
         _decisions(rows)
-    assert dedupe_module.exact_jaccard is exact_jaccard
+    assert split_module.exact_jaccard is exact_jaccard
 
 
 def test_the_block_holds_hashes_not_shingles(prep: Path) -> None:
@@ -171,9 +185,9 @@ def test_the_block_holds_hashes_not_shingles(prep: Path) -> None:
     tracemalloc.start()
     try:
         before = tracemalloc.get_traced_memory()[0]
-        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=8):
+        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=8) as block:
             held = tracemalloc.get_traced_memory()[0] - before
-            dedupe(list(rows), config=CONFIG)
+            _block_decisions(block, rows)
     finally:
         tracemalloc.stop()
     assert held < BOUND_MIB << 20, f"{held / (1 << 20):.1f} MiB held after the table build"
@@ -191,7 +205,7 @@ def test_a_batch_size_outside_its_bounds_is_refused(prep: Path, bad: Any) -> Non
 
 def test_no_rows_signs_nothing_and_a_run_that_reads_nothing_is_not_refused(prep: Path) -> None:
     with pipeline.native_minhash([], config=CONFIG, batch_sets=3):
-        assert dedupe_module.MinHasher is not MinHasher
+        assert split_module.MinHasher is not MinHasher
     assert dedupe_module.MinHasher is MinHasher
 
 
@@ -207,8 +221,8 @@ def test_one_row_and_a_row_at_the_length_limit(prep: Path, monkeypatch: pytest.M
         monkeypatch.delenv(pipeline.PREP_BIN_ENV)
         want = _decisions(rows)
         monkeypatch.setenv(pipeline.PREP_BIN_ENV, str(prep))
-        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=1):
-            assert _decisions(rows) == want
+        with pipeline.native_minhash(rows, config=CONFIG, batch_sets=1) as block:
+            assert _block_decisions(block, rows) == want
 
 
 def test_a_hash_collision_inside_one_set_is_refused_not_counted_as_one_shingle(
@@ -251,7 +265,7 @@ def test_a_signing_call_that_fails_part_way_leaves_nothing_installed(
     assert count.read_text(encoding="utf-8").strip() == "2"
     assert dedupe_module.MinHasher is MinHasher and split_module.MinHasher is MinHasher
     assert dedupe_module.shingle is shingle
-    assert dedupe_module.exact_jaccard is exact_jaccard
+    assert split_module.exact_jaccard is exact_jaccard
 
 
 def test_every_batch_is_checked_against_the_reference_at_both_ends(
@@ -272,9 +286,9 @@ def test_every_batch_is_checked_against_the_reference_at_both_ends(
         return original(self, s)
 
     monkeypatch.setattr(MinHasher, "signature", counting)
-    with pipeline.native_minhash(rows, config=CONFIG, batch_sets=20):
+    with pipeline.native_minhash(rows, config=CONFIG, batch_sets=20) as block:
         assert calls == 2 * 2 * pipeline.NATIVE_MINHASH_CANARIES
-        _decisions(rows)
+        _block_decisions(block, rows)
 
 
 def test_a_plain_set_with_a_signed_sets_hashes_but_other_content_is_refused(
@@ -286,7 +300,7 @@ def test_a_plain_set_with_a_signed_sets_hashes_but_other_content_is_refused(
     new = b"a shingle that is in no signed set"
     other = (plain - {old}) | {new}
     with pipeline.native_minhash(rows, config=CONFIG, batch_sets=3):
-        hasher = dedupe_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
+        hasher = split_module.MinHasher(num_perm=CONFIG.num_perm, seed=CONFIG.seed)
         real = hash
         monkeypatch.setattr(
             pipeline, "hash", lambda b: real(old) if b == new else real(b), raising=False
@@ -348,10 +362,10 @@ def test_a_packed_set_of_another_block_is_refused_by_exact_jaccard_too(prep: Pat
     rows = _unique(_fixture())
     kept: list[Any] = []
     with pipeline.native_minhash(rows, config=CONFIG, batch_sets=3):
-        kept.append(dedupe_module.shingle(rows[0].dedupe_text, k=CONFIG.shingle_size).shingles)
+        kept.append(split_module.shingle(rows[0].dedupe_text, k=CONFIG.shingle_size).shingles)
         _decisions(rows)
     with pipeline.native_minhash(rows, config=CONFIG, batch_sets=3):
-        fresh = dedupe_module.shingle(rows[0].dedupe_text, k=CONFIG.shingle_size).shingles
+        fresh = split_module.shingle(rows[0].dedupe_text, k=CONFIG.shingle_size).shingles
         with pytest.raises(SystemExit, match="another native_minhash block"):
-            dedupe_module.exact_jaccard(kept[0], fresh)
+            split_module.exact_jaccard(kept[0], fresh)
         _decisions(rows)

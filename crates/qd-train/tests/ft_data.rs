@@ -369,26 +369,20 @@ fn the_loop_trains_on_real_fixture_batches_and_its_cursor_counts_exactly_those()
     let taken: Vec<Batch> = all[..=first_span].to_vec();
     let n = taken.len() as u64;
     let lr = 1e-3;
-    let cfg = LappiTrainConfig {
-        schedule: LrSchedule::real_ft(lr, n).unwrap(),
-        cap: WallClockCap::new(3600.0).unwrap(),
-        grad_accum: 1,
-        optimizer: OptimizerRecipe {
-            lr,
-            beta2: recipe::DEFAULT_BETA2,
-            lower_layers: None,
-            matrix_lr: None,
-        },
-        max_grad_norm: recipe::MAX_GRAD_NORM,
-        epoch: 0,
-        epochs: 1,
-        seed: 20260919,
-        checkpoint: None,
-        eta: None,
-        on_nonfinite: Default::default(),
-        tokenizer_hash: [0; 32],
-        git_sha: [0; 20],
-    };
+    let cfg = LappiTrainConfig::new(
+        LrSchedule::real_ft(lr, n).unwrap(),
+        OptimizerRecipe::adamw(lr)
+            .with_beta2(recipe::DEFAULT_BETA2)
+            .with_lower_layers(None),
+        WallClockCap::new(3600.0).unwrap(),
+    )
+    .with_grad_accum(1)
+    .with_max_grad_norm(recipe::MAX_GRAD_NORM)
+    .with_epoch(0)
+    .with_epochs(1)
+    .with_seed(20260919)
+    .with_checkpoint(None)
+    .with_eta(None);
     let vocab = common::open_train().header().vocab_size as usize;
     let mut provider = ToyProvider::new(vocab, h, 2, 3).unwrap();
     let mut objective: LetterSpanObjective<RealBatch, HostSpanHead> =

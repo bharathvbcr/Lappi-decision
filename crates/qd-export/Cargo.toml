@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "The release exporter: an averaged tower.*/span_head.* checkpoint -> the directory qd-metal's loader reads, every file hash-bound."
 
 [lib]
@@ -61,4 +62,10 @@ ojas-train = { path = "../../../ojas/ojas-train" }
 # so the Linux cross-build never sees Metal.
 [dev-dependencies]
 qd-metal = { path = "../qd-metal" }
+
+# tessl only on macOS: the standalone tessl declares `objc2` in its plain [dependencies]
+# (the copy that lived in ojas, `extensions/tessl`, put it under a macOS target table), so an
+# unconditional dev-dependency stops `cargo check --workspace --all-targets` on Linux at
+# `objc2`. Every use in tests/ is already `#[cfg(target_os = "macos")]`.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
 tessl = { path = "../../../tessl" }

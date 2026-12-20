@@ -583,10 +583,20 @@ def check_read_admitted(source_id: str, *, config_name: str, split_name: str) ->
             )
 
 
-def _screen_loaded_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _screen_loaded_rows(
+    rows: list[dict[str, Any]],
+    *,
+    refused: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
     """Batch-screen loaded JSON rows through ``qd-prep screen``, dropping tainted rows."""
     verdicts = screen_batch([json_string_leaves(row) for row in rows])
-    return [row for row, refusal in zip(rows, verdicts, strict=True) if refusal is None]
+    kept: list[dict[str, Any]] = []
+    for row, refusal in zip(rows, verdicts, strict=True):
+        if refusal is None:
+            kept.append(row)
+        elif refused is not None:
+            refused[refusal] = refused.get(refusal, 0) + 1
+    return kept
 
 
 def read_jsonl(
@@ -594,12 +604,17 @@ def read_jsonl(
     *,
     limit: int,
     max_row_bytes: int,
+    refused: dict[str, int] | None = None,
 ) -> tuple[list[dict[str, Any]], bool]:
     """Read at most ``limit`` JSON objects. Returns ``(rows, capped)``.
 
     ``capped`` is returned rather than logged: a caller that ignores it and reports
     the rows as the whole file is the "capped sample presented as complete coverage"
     failure, and the mixture builder turns ``capped`` into a ``NotRun``.
+
+    Every row is batch-screened via ``qd-prep screen``; rows carrying credentials or
+    PII are dropped and counted in ``refused`` (when provided) under their stable
+    reason code (``secret_like``, ``pii_email``, ``pii_phone``).
     """
     if limit < 0:
         raise ValueError(f"limit must be >= 0, got {limit}")
@@ -634,7 +649,7 @@ def read_jsonl(
                     detail=f"{path}:{lineno}",
                 )
             out.append(obj)
-    return _screen_loaded_rows(out), capped
+    return _screen_loaded_rows(out, refused=refused), capped
 
 
 def fetch_rows(
@@ -644,6 +659,7 @@ def fetch_rows(
     split_name: str,
     limit: int = MAX_FETCH_ROWS,
     timeout_s: float = _FETCH_TIMEOUT_S,
+    refused: dict[str, int] | None = None,
 ) -> list[dict[str, Any]]:
     """Fetch up to ``limit`` real rows from the HF datasets-server.
 
@@ -712,7 +728,7 @@ def fetch_rows(
                 )
             rows.append(inner)
         offset += len(page_rows)
-    return _screen_loaded_rows(rows[:limit])
+    return _screen_loaded_rows(rows[:limit], refused=refused)
 
 
 def load_agentpack() -> list[dict[str, Any]]:

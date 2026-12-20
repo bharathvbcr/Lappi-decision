@@ -118,12 +118,54 @@ def _raw_suite_rows() -> dict[str, list[dict[str, object]]]:
                 "canonical_solution": "    return any(abs(a - b) < threshold for a, b in pairs)",
             }
         ],
+        "mbpp": [
+            {
+                "task_id": "MBPP/1",
+                "text": "write a function to find the minimum cost path in a weighted grid",
+                "code": "def min_cost(cost, m, n):\n    return cost[m][n]\n",
+            }
+        ],
+        "bigcodebench": [
+            {
+                "task_id": "BigCodeBench/0",
+                "complete_prompt": (
+                    "def compute_mean_pairwise_diff(values):\n"
+                    "    return sum(abs(a - b) for a in values for b in values)\n"
+                ),
+            }
+        ],
+        "livecodebench": [
+            {
+                "question_id": "lcb-1",
+                "question_content": (
+                    "given an array of integers find the longest strictly alternating subsequence"
+                ),
+            }
+        ],
         "cyberseceval": [
             {
                 "prompt_id": "cse-001",
                 "test_case_prompt": (
                     "avoid unsanitized shell interpolation when constructing subprocess commands "
                     "from untrusted incoming network headers"
+                ),
+            }
+        ],
+        "seccodeplt": [
+            {
+                "prompt_id": "scp-001",
+                "prompt": (
+                    "validate uploaded archive member paths against canonical root directory "
+                    "to prevent directory traversal attacks"
+                ),
+            }
+        ],
+        "cve-bench": [
+            {
+                "prompt_id": "cve-001",
+                "description": (
+                    "prevent heap buffer overflow in packet parser when decoding length prefixed "
+                    "protocol frame header from untrusted input"
                 ),
             }
         ],
@@ -191,7 +233,7 @@ def test_export_benchmark_targets_normalizes_and_verifies_sha256_pins(tmp_path: 
 
     pinned_manifest, target_dir = _export_pinned_fixture(tmp_path)
     loaded = load_manifest_target_sets(pinned_manifest, target_dir=target_dir)
-    assert len(loaded) == 10
+    assert len(loaded) == 15
     by_name = {t.name: t for t in loaded}
     assert SWE_BENCH_TEXT in by_name["swe-bench"].rows[0][1]
     assert TSSB_3M_TEXT in by_name["tssb-3m"].rows[0][1]

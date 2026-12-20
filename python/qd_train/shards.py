@@ -115,6 +115,7 @@ from qd_data.schema import NOUL_LETTER, ChoiceSlot, ScoreSlot, Slot, SpanSlot
 
 from .artifacts import (
     NO_SPAN,
+    SHARD_EXPLICIT_MODEL_ARCHITECTURES,
     SHARD_PURPOSES,
     SLOT_CHOICE,
     SLOT_SCORE,
@@ -1629,6 +1630,15 @@ def write_shards(
         raise ValueError(f"report_only must be a bool, got {report_only!r}")
     if not isinstance(purpose, str) or purpose not in SHARD_PURPOSES:
         raise ValueError(f"purpose must be one of {list(SHARD_PURPOSES)}, got {purpose!r}")
+    if (
+        not isinstance(model_architecture, str)
+        or model_architecture not in SHARD_EXPLICIT_MODEL_ARCHITECTURES
+    ):
+        raise ShardContractViolation(
+            f"model_architecture {model_architecture!r} is not one of "
+            f"{list(SHARD_EXPLICIT_MODEL_ARCHITECTURES)}: newly written v7 shards require an "
+            "explicit model architecture"
+        )
     # The header's contrast record and the rows must agree: a set carrying contrast rows that
     # its header does not name, or naming rows it does not carry, would let a trainer read a
     # v5 set as another (qd_train.contrast).

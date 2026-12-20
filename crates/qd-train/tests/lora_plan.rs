@@ -53,12 +53,9 @@ fn tables(block: &Value) -> (Vec<ParamSpec>, Vec<ParamSpec>) {
 }
 
 fn recipe_lora() -> OptimizerRecipe {
-    OptimizerRecipe {
-        lr: 2e-4,
-        beta2: recipe::DEFAULT_BETA2,
-        lower_layers: None,
-        matrix_lr: None,
-    }
+    OptimizerRecipe::adamw(2e-4)
+        .with_beta2(recipe::DEFAULT_BETA2)
+        .with_lower_layers(None)
 }
 
 #[test]
@@ -195,13 +192,10 @@ fn an_adapter_on_a_module_outside_the_target_table_is_refused() {
 fn a_zero_point_one_split_under_the_lora_recipe_is_refused() {
     let o = oracle();
     let (adapters, host) = tables(&o["seeds"][0]);
-    let split = OptimizerRecipe {
-        lower_layers: Some(LowerLayers {
-            n: 1,
-            lr_scale: 0.1,
-        }),
-        ..recipe_lora()
-    };
+    let split = recipe_lora().with_lower_layers(Some(LowerLayers {
+        n: 1,
+        lr_scale: 0.1,
+    }));
     let err = lora_optimizer_table(&adapters, &host, &split, &HOST_NAMES)
         .unwrap_err()
         .to_string();
@@ -262,15 +256,12 @@ fn the_full_ft_table_is_unchanged() {
         ParamSpec::new("layers.5.w", &[2]),
     ];
     let host = vec![ParamSpec::new("start_proj.weight", &[2, 2])];
-    let r = OptimizerRecipe {
-        lr: 1e-5,
-        beta2: recipe::DEFAULT_BETA2,
-        lower_layers: Some(LowerLayers {
+    let r = OptimizerRecipe::adamw(1e-5)
+        .with_beta2(recipe::DEFAULT_BETA2)
+        .with_lower_layers(Some(LowerLayers {
             n: 2,
             lr_scale: 0.1,
-        }),
-        matrix_lr: None,
-    };
+        }));
     let t = optimizer_table(&entries, &host, &r).unwrap();
     let scales: Vec<f64> = t.iter().map(|e| e.lr_scale).collect();
     assert_eq!(scales, vec![1.0, 0.1, 1.0, 1.0]);

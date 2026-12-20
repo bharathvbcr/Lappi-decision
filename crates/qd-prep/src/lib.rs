@@ -51,9 +51,10 @@
 //!   under the v2 gates -- two teachers agree, no row near a held-out posting, no email, phone
 //!   number or name left. Not a port: the rules are the owner's rulings of 2026-10-20.
 //! - [`convert`] (with [`convert_licence`], [`convert_tools`], [`convert_text`],
-//!   [`convert_code`] and [`convert_inject`]): the downloaded v6 datasets made into decision
-//!   pools through the [`pool`] seam, with licence filters. Not a port: its licence table is a
-//!   mirror of `qd_data.licences`, and `tests/convert_licence_parity.rs` holds it to Python.
+//!   [`convert_code`], [`convert_codereviewer`] and [`convert_inject`]): the downloaded v6
+//!   datasets made into decision pools through the [`pool`] seam, with licence filters. Not a
+//!   port: its licence table is a mirror of `qd_data.licences`, and
+//!   `tests/convert_licence_parity.rs` holds it to Python.
 
 pub mod allocate;
 pub mod blake2b;
@@ -63,6 +64,7 @@ pub mod commit_type;
 pub mod containment;
 pub mod convert;
 pub mod convert_code;
+pub mod convert_codereviewer;
 pub mod convert_inject;
 pub mod convert_licence;
 pub mod convert_text;
@@ -107,6 +109,7 @@ mod synth_form_probe;
 pub mod synth_jarvis;
 pub mod synth_tools;
 pub mod team;
+pub mod tssb3m;
 pub mod vani_pool;
 pub mod window_manifest;
 pub mod window_shards;
