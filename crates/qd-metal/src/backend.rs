@@ -461,6 +461,8 @@ struct Entry {
     prefix: Rc<str>,
     /// `prefix`'s tokens; always `tokens` long.
     prefix_ids: Rc<[u32]>,
+    /// Verified bounded-tail anchor in `prefix` / `prefix_ids` for `O(|suffix|)` continuation checks.
+    boundary: PrefixBoundary,
     /// The span head's per-prefix inputs, computed at the prefill and shared by its snapshots.
     span: Rc<SpanPrefix>,
     /// Final-norm hidden state of the last real token. The four choice heads read this vector.
@@ -839,6 +841,19 @@ impl Worker {
                 self.max_tokens
             ))));
         }
+        let boundary = PrefixBoundary::compute(
+            &self
+                .tower
+                .as_ref()
+                .ok_or_else(|| {
+                    prefill_failed(MetalError::Config("this worker has no model".into()))
+                })?
+                .tok,
+            prefix,
+            &ids,
+            &offsets,
+        )
+        .map_err(prefill_failed)?;
         let n_tokens = ids.len();
         let prefilled = self
             .tower
@@ -876,6 +891,7 @@ impl Worker {
             tokens,
             prefix: Rc::from(prefix),
             prefix_ids: Rc::from(ids),
+            boundary,
             span: Rc::new(span),
             posting: Rc::from(posting),
             is_prefill: true,
@@ -920,6 +936,7 @@ impl Worker {
             tokens,
             prefix: Rc::from(prefix),
             prefix_ids: Rc::from([0u32]),
+            boundary: PrefixBoundary::full(),
             span: Rc::new(SpanPrefix::NotComputed),
             posting,
             is_prefill: true,
@@ -1016,6 +1033,7 @@ impl Worker {
             tokens: src.tokens,
             prefix: Rc::clone(&src.prefix),
             prefix_ids: Rc::clone(&src.prefix_ids),
+            boundary: src.boundary,
             span: Rc::clone(&src.span),
             posting: Rc::clone(&src.posting),
             is_prefill: false,
@@ -1038,7 +1056,7 @@ impl Worker {
     #[allow(clippy::too_many_arguments)]
     fn decode(
         &mut self,
-        mut snapshot: StateSnapshot,
+        snapshot: StateSnapshot,
         suffix: &str,
         slot: &str,
         rows: usize,
@@ -1095,7 +1113,7 @@ impl Worker {
             Vec::new()
         };
         let now = self.tick();
-        let (state, prefix, prefix_ids, span_prefix) = {
+        let (state, prefix, prefix_ids, boundary, span_prefix) = {
             let e = self
                 .entries
                 .get_mut(&id)
@@ -1106,6 +1124,7 @@ impl Worker {
                 e.state.clone(),
                 Rc::clone(&e.prefix),
                 Rc::clone(&e.prefix_ids),
+                e.boundary,
                 Rc::clone(&e.span),
             )
         };
@@ -1138,7 +1157,7 @@ impl Worker {
                 )));
             }
         };
-        let (cont, all, whole) = {
+        let cont = {
             let tower = self
                 .tower
                 .as_ref()
@@ -1149,11 +1168,31 @@ impl Worker {
                 state.tokens(),
                 &prefix,
                 &prefix_ids,
+                boundary,
                 suffix,
                 slot,
                 self.max_tokens,
             )?
         };
+        self.decode_prepared(
+            snapshot, id, &state, &cont, suffix, kind, mode, &answers, candidates,
+        )
+    }
+
+    /// Execute one decode from precomputed continuation ids without retokenizing.
+    #[allow(clippy::too_many_arguments)]
+    fn decode_prepared(
+        &mut self,
+        mut snapshot: StateSnapshot,
+        id: u64,
+        state: &Rc<PrefixState>,
+        cont: &[u32],
+        suffix: &str,
+        kind: QueryKind,
+        mode: DecodeMode,
+        answers: &[u32],
+        candidates: Option<&SpanCandidates>,
+    ) -> std::result::Result<(Logits, StateSnapshot), BackendError> {
         let seq = u32::try_from(cont.len()).map_err(decode_failed)?;
         let keep = mode == DecodeMode::WriteBack;
         let result = (|| -> Result<ContinuationOutput> {
@@ -1162,7 +1201,7 @@ impl Worker {
                 .as_mut()
                 .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
                 .model
-                .run(&cont, 1, seq, Some(&state), keep, None)?;
+                .run(cont, 1, seq, Some(state), keep, None)?;
             // The query is the last token of the suffix: the position the letters and span head
             // both read. Extract the post-final-norm hidden vector (width 2048) alongside logits.
             let query_hidden = self
@@ -1185,7 +1224,7 @@ impl Worker {
                         .as_mut()
                         .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
                         .model
-                        .score(&out, &[seq - 1], &answers)?
+                        .score(&out, &[seq - 1], answers)?
                         .logits
                 }
             };
@@ -1204,24 +1243,55 @@ impl Worker {
                 return Err(decode_failed(e));
             }
         };
-        let e = self
-            .entries
-            .get_mut(&id)
-            .ok_or_else(|| decode_failed("snapshot entry vanished during the decode"))?;
-        if let Some(s) = new_state {
-            // Write-back: the state now covers prefix + suffix, and so does the entry's text.
+        let tokens = if let Some(s) = new_state {
+            // Write-back: allocate the extended prefix text/ids and advance the tail boundary only
+            // on the write-back path so read-only decodes never copy the full prefix.
+            let (whole, all, prev_boundary) = {
+                let e = self
+                    .entries
+                    .get(&id)
+                    .ok_or_else(|| decode_failed("snapshot entry vanished during the decode"))?;
+                let mut whole = String::with_capacity(e.prefix.len() + suffix.len());
+                whole.push_str(&e.prefix);
+                whole.push_str(suffix);
+                let mut all = Vec::with_capacity(e.prefix_ids.len() + cont.len());
+                all.extend_from_slice(&e.prefix_ids);
+                all.extend_from_slice(cont);
+                (whole, all, e.boundary)
+            };
+            let boundary = {
+                let tower = self
+                    .tower
+                    .as_ref()
+                    .ok_or_else(|| decode_failed("this worker has no model"))?;
+                PrefixBoundary::advance(&tower.tok, &whole, &all, prev_boundary)
+                    .map_err(decode_failed)?
+            };
+            let e = self
+                .entries
+                .get_mut(&id)
+                .ok_or_else(|| decode_failed("snapshot entry vanished during the decode"))?;
             e.tokens = s.tokens();
             e.state = Some(Rc::new(s));
             e.prefix = Rc::from(whole.as_str());
             e.prefix_ids = Rc::from(all);
-        }
-        e.digest = digest;
+            e.boundary = boundary;
+            e.digest = digest;
+            e.tokens
+        } else {
+            let e = self
+                .entries
+                .get_mut(&id)
+                .ok_or_else(|| decode_failed("snapshot entry vanished during the decode"))?;
+            e.digest = digest;
+            e.tokens
+        };
         let rec = StateRecord {
             entry: id,
-            tokens: u64::from(e.tokens),
+            tokens: u64::from(tokens),
             digest,
         };
-        snapshot.token_count = e.tokens as usize;
+        snapshot.token_count = tokens as usize;
         snapshot.state = StateBuffer::from_bytes(rec.to_bytes());
         Ok((
             Logits {
@@ -1269,7 +1339,7 @@ impl Worker {
                 .map_err(decode_failed)?
         };
         let now = self.tick();
-        let (state, prefix, prefix_ids) = {
+        let (state, prefix, prefix_ids, boundary) = {
             let e = self
                 .entries
                 .get_mut(&id)
@@ -1280,110 +1350,138 @@ impl Worker {
                 e.state.clone(),
                 Rc::clone(&e.prefix),
                 Rc::clone(&e.prefix_ids),
+                e.boundary,
             )
         };
         let state = state.ok_or_else(|| decode_failed("this snapshot has no device state"))?;
-        // Both suffixes take the same continuation checks as `decode` (boundary merge, empty
-        // suffix, token-count mismatch, max tokens) before any forward.
-        let (c0, c1) = {
-            let tower = self
-                .tower
-                .as_ref()
-                .ok_or_else(|| decode_failed("this worker has no model"))?;
-            let (c0, _, _) = continuation_ids(
-                &tower.tok,
-                id,
-                state.tokens(),
-                &prefix,
-                &prefix_ids,
-                &queries[0].suffix,
-                &queries[0].slot,
-                self.max_tokens,
-            )?;
-            let (c1, _, _) = continuation_ids(
-                &tower.tok,
-                id,
-                state.tokens(),
-                &prefix,
-                &prefix_ids,
-                &queries[1].suffix,
-                &queries[1].slot,
-                self.max_tokens,
-            )?;
-            (c0, c1)
+        struct BatchCtx<'a> {
+            worker: &'a mut Worker,
+            snapshot: Option<StateSnapshot>,
+        }
+        let mut ctx = BatchCtx {
+            worker: self,
+            snapshot: Some(snapshot),
         };
-        // Unequal lengths are two decodes. Nothing is padded: a pad token would attend.
-        // `continuation_ids` has already refused an empty suffix, so this is not that check.
-        let Some((ids, seq)) = equal_length_batch(&c0, &c1) else {
-            return self.decode_each(snapshot, queries, mode);
-        };
-        let Some(score_at) = batch_score_rows(seq) else {
-            return Err(decode_failed(format!(
-                "batched continuation of {seq} tokens has no in-range score row"
-            )));
-        };
-        let result = (|| -> Result<BatchedContinuationOutput> {
-            // Read-only: keep_state is batch 1, and `batchable` has already refused write-back.
-            let model = &mut self
-                .tower
-                .as_mut()
-                .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
-                .model;
-            let out = model.run(&ids, 2, seq, Some(&state), false, None)?;
-            let scores = model.score(&out, &score_at, &answers)?;
-            if scores.logits.len() != answers.len() * 2 {
-                return Err(MetalError::Gpu(format!(
-                    "batched decode returned {} logits, want {}",
-                    scores.logits.len(),
-                    answers.len() * 2
-                )));
-            }
-            let hidden = model.final_hidden(&out, &score_at)?;
-            let hidden_dim = model.config().hidden;
-            if hidden.len() != hidden_dim * 2 {
-                return Err(MetalError::Gpu(format!(
-                    "batched decode returned {} hidden values, want {}",
-                    hidden.len(),
-                    hidden_dim * 2
-                )));
-            }
-            let digest = state.digest()?;
-            Ok((scores.logits, hidden, hidden_dim, digest))
-        })();
-        let (values, hidden, hidden_dim, digest) = match result {
-            Ok(v) => v,
-            Err(e) => {
-                self.note(&e);
-                return Err(decode_failed(e));
-            }
-        };
-        let mut snapshot = snapshot;
-        let e = self
-            .entries
-            .get_mut(&id)
-            .ok_or_else(|| decode_failed("snapshot entry vanished during the decode"))?;
-        e.digest = digest;
-        let rec = StateRecord {
-            entry: id,
-            tokens: u64::from(e.tokens),
-            digest,
-        };
-        snapshot.token_count = e.tokens as usize;
-        snapshot.state = StateBuffer::from_bytes(rec.to_bytes());
-        let n = answers.len();
-        let logits = vec![
-            Logits {
-                kind: queries[0].kind,
-                values: values[..n].to_vec(),
-                final_hidden_row: Some(hidden[..hidden_dim].to_vec()),
+        let [r0, r1] = run_two_query_batch(
+            &mut ctx,
+            |ctx, i| {
+                let tower = ctx
+                    .worker
+                    .tower
+                    .as_ref()
+                    .ok_or_else(|| decode_failed("this worker has no model"))?;
+                continuation_ids(
+                    &tower.tok,
+                    id,
+                    state.tokens(),
+                    &prefix,
+                    &prefix_ids,
+                    boundary,
+                    &queries[i].suffix,
+                    &queries[i].slot,
+                    ctx.worker.max_tokens,
+                )
             },
-            Logits {
-                kind: queries[1].kind,
-                values: values[n..].to_vec(),
-                final_hidden_row: Some(hidden[hidden_dim..].to_vec()),
+            |ctx, ids, seq| {
+                let Some(score_at) = batch_score_rows(seq) else {
+                    return Err(decode_failed(format!(
+                        "batched continuation of {seq} tokens has no in-range score row"
+                    )));
+                };
+                let result = (|| -> Result<BatchedContinuationOutput> {
+                    // Read-only: keep_state is batch 1, and `batchable` has already refused write-back.
+                    let model = &mut ctx
+                        .worker
+                        .tower
+                        .as_mut()
+                        .ok_or_else(|| MetalError::Config("this worker has no model".into()))?
+                        .model;
+                    let out = model.run(&ids, 2, seq, Some(&state), false, None)?;
+                    let scores = model.score(&out, &score_at, &answers)?;
+                    if scores.logits.len() != answers.len() * 2 {
+                        return Err(MetalError::Gpu(format!(
+                            "batched decode returned {} logits, want {}",
+                            scores.logits.len(),
+                            answers.len() * 2
+                        )));
+                    }
+                    let hidden = model.final_hidden(&out, &score_at)?;
+                    let hidden_dim = model.config().hidden;
+                    if hidden.len() != hidden_dim * 2 {
+                        return Err(MetalError::Gpu(format!(
+                            "batched decode returned {} hidden values, want {}",
+                            hidden.len(),
+                            hidden_dim * 2
+                        )));
+                    }
+                    let digest = state.digest()?;
+                    Ok((scores.logits, hidden, hidden_dim, digest))
+                })();
+                let (values, hidden, hidden_dim, digest) = match result {
+                    Ok(v) => v,
+                    Err(e) => {
+                        ctx.worker.note(&e);
+                        return Err(decode_failed(e));
+                    }
+                };
+                let mut snapshot = ctx
+                    .snapshot
+                    .take()
+                    .ok_or_else(|| decode_failed("batch snapshot missing"))?;
+                let e =
+                    ctx.worker.entries.get_mut(&id).ok_or_else(|| {
+                        decode_failed("snapshot entry vanished during the decode")
+                    })?;
+                e.digest = digest;
+                let rec = StateRecord {
+                    entry: id,
+                    tokens: u64::from(e.tokens),
+                    digest,
+                };
+                snapshot.token_count = e.tokens as usize;
+                snapshot.state = StateBuffer::from_bytes(rec.to_bytes());
+                ctx.snapshot = Some(snapshot);
+                let n = answers.len();
+                Ok([
+                    Logits {
+                        kind: queries[0].kind,
+                        values: values[..n].to_vec(),
+                        final_hidden_row: Some(hidden[..hidden_dim].to_vec()),
+                    },
+                    Logits {
+                        kind: queries[1].kind,
+                        values: values[n..].to_vec(),
+                        final_hidden_row: Some(hidden[hidden_dim..].to_vec()),
+                    },
+                ])
             },
-        ];
-        Ok((logits, snapshot))
+            |ctx, i, cont| {
+                // Unequal lengths execute sequentially from the precomputed continuation ids
+                // without calling `decode_each` or retokenizing either query.
+                let snapshot = ctx
+                    .snapshot
+                    .take()
+                    .ok_or_else(|| decode_failed("batch snapshot missing"))?;
+                let (row, next) = ctx.worker.decode_prepared(
+                    snapshot,
+                    id,
+                    &state,
+                    cont,
+                    &queries[i].suffix,
+                    queries[i].kind,
+                    mode,
+                    &answers,
+                    None,
+                )?;
+                ctx.snapshot = Some(next);
+                Ok(row)
+            },
+        )?;
+        let snapshot = ctx
+            .snapshot
+            .take()
+            .ok_or_else(|| decode_failed("batch snapshot missing"))?;
+        Ok((vec![r0, r1], snapshot))
     }
 
     fn decode_each(
@@ -1466,8 +1564,152 @@ pub(crate) fn batch_score_rows(seq: u32) -> Option<[u32; 2]> {
     Some([first, second])
 }
 
-/// The 8 arguments are the call's whole input (the entry's id and state length are only there
-/// to refuse a mismatch); every caller, tests included, passes them by name in this order.
+/// Dispatch a 2-query batch after tokenizing each suffix once: equal lengths run `run_batch`,
+/// unequal lengths pass the precomputed continuations directly to `run_single` without retokenizing.
+fn run_two_query_batch<C, T, FEncode, FBatch, FSingle>(
+    ctx: &mut C,
+    mut encode: FEncode,
+    run_batch: FBatch,
+    mut run_single: FSingle,
+) -> std::result::Result<[T; 2], BackendError>
+where
+    FEncode: FnMut(&mut C, usize) -> std::result::Result<Vec<u32>, BackendError>,
+    FBatch: FnOnce(&mut C, Vec<u32>, u32) -> std::result::Result<[T; 2], BackendError>,
+    FSingle: FnMut(&mut C, usize, &[u32]) -> std::result::Result<T, BackendError>,
+{
+    let c0 = encode(ctx, 0)?;
+    let c1 = encode(ctx, 1)?;
+    if let Some((ids, seq)) = equal_length_batch(&c0, &c1) {
+        run_batch(ctx, ids, seq)
+    } else {
+        let r0 = run_single(ctx, 0, &c0)?;
+        let r1 = run_single(ctx, 1, &c1)?;
+        Ok([r0, r1])
+    }
+}
+
+/// Verified bounded-tail anchor in a cached prefix so `continuation_ids` only encodes the tail
+/// plus suffix on the common read-only path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PrefixBoundary {
+    pub(crate) tail_byte_start: usize,
+    pub(crate) tail_tok_start: usize,
+}
+
+impl PrefixBoundary {
+    const MIN_TAIL_BYTES: usize = 64;
+    const MAX_VERIFICATION_CANDIDATES: usize = 4;
+
+    pub(crate) const fn full() -> Self {
+        Self {
+            tail_byte_start: 0,
+            tail_tok_start: 0,
+        }
+    }
+
+    /// Select a clean token boundary right after a newline separator that keeps at least
+    /// `max(max_added_tag_len, 64)` bytes and at least one token in the tail, verified once
+    /// against `encode_untrusted`. Falls back to `PrefixBoundary::full()` when the prefix is short
+    /// or no clean cut validates.
+    pub(crate) fn compute(
+        tok: &QwenTokenizer,
+        prefix: &str,
+        prefix_ids: &[u32],
+        offsets: &[(usize, usize)],
+    ) -> Result<Self> {
+        let min_tail_bytes = tok.max_added_tag_len().max(Self::MIN_TAIL_BYTES);
+        if prefix.len() <= min_tail_bytes
+            || prefix_ids.len() <= 1
+            || offsets.len() != prefix_ids.len()
+        {
+            return Ok(Self::full());
+        }
+        let max_cut_byte = prefix.len() - min_tail_bytes;
+        let mut checked = 0usize;
+        for tok_idx in (1..prefix_ids.len()).rev() {
+            let (tok_start, _) = offsets[tok_idx];
+            let prev_end = offsets[tok_idx - 1].1;
+            if prev_end > tok_start || tok_start > prefix.len() {
+                continue;
+            }
+            let Some(cut) = Self::newline_cut(prefix, prev_end, tok_start, max_cut_byte) else {
+                continue;
+            };
+            if !prefix.is_char_boundary(cut) {
+                continue;
+            }
+            if tok.encode_untrusted(&prefix[cut..])? == prefix_ids[tok_idx..] {
+                return Ok(Self {
+                    tail_byte_start: cut,
+                    tail_tok_start: tok_idx,
+                });
+            }
+            checked += 1;
+            if checked >= Self::MAX_VERIFICATION_CANDIDATES {
+                break;
+            }
+        }
+        Ok(Self::full())
+    }
+
+    /// Advance an existing boundary after `DecodeMode::WriteBack` appends a suffix, encoding only
+    /// `whole[prev.tail_byte_start..]` instead of the full prefix.
+    pub(crate) fn advance(
+        tok: &QwenTokenizer,
+        whole: &str,
+        all: &[u32],
+        prev: Self,
+    ) -> Result<Self> {
+        let valid_prev = prev.tail_byte_start <= whole.len()
+            && whole.is_char_boundary(prev.tail_byte_start)
+            && prev.tail_tok_start <= all.len();
+        let base = if valid_prev { prev } else { Self::full() };
+        let tail_text = &whole[base.tail_byte_start..];
+        let tail_ids = &all[base.tail_tok_start..];
+        let (encoded_ids, encoded_offsets) = tok.encode_untrusted_with_offsets(tail_text)?;
+        if encoded_ids != tail_ids {
+            return Ok(Self::full());
+        }
+        let local = Self::compute(tok, tail_text, tail_ids, &encoded_offsets)?;
+        if local.tail_byte_start > 0 {
+            Ok(Self {
+                tail_byte_start: base.tail_byte_start + local.tail_byte_start,
+                tail_tok_start: base.tail_tok_start + local.tail_tok_start,
+            })
+        } else {
+            Ok(base)
+        }
+    }
+
+    fn newline_cut(
+        prefix: &str,
+        prev_end: usize,
+        tok_start: usize,
+        max_cut_byte: usize,
+    ) -> Option<usize> {
+        if prev_end > max_cut_byte {
+            return None;
+        }
+        let search_end = tok_start.min(max_cut_byte);
+        if prev_end < search_end
+            && let Some(rel) = prefix[prev_end..search_end].rfind('\n')
+        {
+            let cut = prev_end + rel + 1;
+            if cut > 0 && cut <= max_cut_byte {
+                return Some(cut);
+            }
+        }
+        if prev_end > 0 && prefix.as_bytes()[prev_end - 1] == b'\n' {
+            return Some(prev_end);
+        }
+        None
+    }
+}
+
+/// Validate that `prefix + suffix` continues `prefix_ids` and return the continuation token ids.
+///
+/// Validates against the cached bounded prefix tail first (`O(|suffix|)`), falling back to full
+/// joint `encode_untrusted(prefix + suffix)` if the bounded tail does not match `tail_ids`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn continuation_ids(
     tok: &QwenTokenizer,
@@ -1475,17 +1717,58 @@ pub(crate) fn continuation_ids(
     state_tokens: u32,
     prefix: &str,
     prefix_ids: &[u32],
+    boundary: PrefixBoundary,
     suffix: &str,
     slot: &str,
     max_tokens: usize,
-) -> std::result::Result<(Vec<u32>, Vec<u32>, String), BackendError> {
-    // The continuation's tokens are those of prefix + suffix after the prefix's: the model
-    // must see exactly what one pass over the whole prompt would. A tokenization that merges
-    // across the boundary is refused, not approximated.
-    let mut whole = String::with_capacity(prefix.len() + suffix.len());
-    whole.push_str(prefix);
-    whole.push_str(suffix);
-    let all = tok.encode_untrusted(&whole).map_err(decode_failed)?;
+) -> std::result::Result<Vec<u32>, BackendError> {
+    if state_tokens as usize != prefix_ids.len() {
+        return Err(decode_failed(format!(
+            "entry {id}: state holds {} tokens but its text is {}",
+            state_tokens,
+            prefix_ids.len()
+        )));
+    }
+    let use_tail = boundary.tail_byte_start > 0
+        && boundary.tail_byte_start <= prefix.len()
+        && prefix.is_char_boundary(boundary.tail_byte_start)
+        && boundary.tail_tok_start <= prefix_ids.len();
+    let (tail_byte_start, tail_tok_start) = if use_tail {
+        (boundary.tail_byte_start, boundary.tail_tok_start)
+    } else {
+        (0, 0)
+    };
+
+    // Fast path: encode only prefix[tail_byte_start..] + suffix and verify it begins with
+    // prefix_ids[tail_tok_start..] and adds at least one token.
+    let tail = &prefix[tail_byte_start..];
+    let tail_ids = &prefix_ids[tail_tok_start..];
+    let mut tail_whole = String::with_capacity(tail.len() + suffix.len());
+    tail_whole.push_str(tail);
+    tail_whole.push_str(suffix);
+    let joint_tail = tok.encode_untrusted(&tail_whole).map_err(decode_failed)?;
+    if joint_tail.len() > tail_ids.len() && joint_tail[..tail_ids.len()] == tail_ids[..] {
+        let cont = joint_tail[tail_ids.len()..].to_vec();
+        if state_tokens as usize + cont.len() > max_tokens {
+            return Err(decode_failed(format!(
+                "prefix + suffix is {} tokens; this backend serves at most {}",
+                state_tokens as usize + cont.len(),
+                max_tokens
+            )));
+        }
+        return Ok(cont);
+    }
+
+    // Fallback: when a bounded tail was used and did not match, run full joint validation so rare
+    // boundary anomalies produce the exact same token ids or refusal contract.
+    let all = if tail_byte_start > 0 {
+        let mut whole = String::with_capacity(prefix.len() + suffix.len());
+        whole.push_str(prefix);
+        whole.push_str(suffix);
+        tok.encode_untrusted(&whole).map_err(decode_failed)?
+    } else {
+        joint_tail
+    };
     if all.len() <= prefix_ids.len() || all[..prefix_ids.len()] != prefix_ids[..] {
         return Err(decode_failed(format!(
             "slot `{slot}`: prefix + suffix does not tokenize as the prefix's tokens followed \
@@ -1494,19 +1777,7 @@ pub(crate) fn continuation_ids(
             prefix_ids.len()
         )));
     }
-    if state_tokens as usize != prefix_ids.len() {
-        return Err(decode_failed(format!(
-            "entry {id}: state holds {} tokens but its text is {}",
-            state_tokens,
-            prefix_ids.len()
-        )));
-    }
     let cont = all[prefix_ids.len()..].to_vec();
-    if cont.is_empty() {
-        return Err(decode_failed(format!(
-            "slot `{slot}`: the suffix adds no tokens"
-        )));
-    }
     if state_tokens as usize + cont.len() > max_tokens {
         return Err(decode_failed(format!(
             "prefix + suffix is {} tokens; this backend serves at most {}",
@@ -1514,7 +1785,7 @@ pub(crate) fn continuation_ids(
             max_tokens
         )));
     }
-    Ok((cont, all, whole))
+    Ok(cont)
 }
 
 /// Spawn the real [`Worker::serve`] loop with no GPU tower. Prefill stores `posting` in the field
@@ -1648,13 +1919,16 @@ mod tests {
                 if suffix.is_empty() {
                     continue;
                 }
-                let prefix_ids = tok.encode_untrusted(prefix).unwrap();
+                let (prefix_ids, offsets) = tok.encode_untrusted_with_offsets(prefix).unwrap();
+                let boundary =
+                    PrefixBoundary::compute(&tok, prefix, &prefix_ids, &offsets).unwrap();
                 let result = continuation_ids(
                     &tok,
                     1,
                     u32::try_from(prefix_ids.len()).unwrap(),
                     prefix,
                     &prefix_ids,
+                    boundary,
                     suffix,
                     "probe",
                     10_000,
@@ -1662,10 +1936,11 @@ mod tests {
                 let aligns =
                     joint.len() > prefix_ids.len() && joint[..prefix_ids.len()] == prefix_ids[..];
                 if aligns {
-                    let (cont, all, whole) = result.expect("a real continuation was refused");
+                    let cont = result.expect("a real continuation was refused");
+                    let mut all = prefix_ids.clone();
+                    all.extend_from_slice(&cont);
                     assert_eq!(all, joint, "{prefix:?}|{suffix:?}");
                     assert_eq!(cont, joint[prefix_ids.len()..], "{prefix:?}|{suffix:?}");
-                    assert_eq!(whole, format!("{prefix}{suffix}"));
                     kept += 1;
                     let tight = continuation_ids(
                         &tok,
@@ -1673,6 +1948,7 @@ mod tests {
                         u32::try_from(prefix_ids.len()).unwrap(),
                         prefix,
                         &prefix_ids,
+                        boundary,
                         suffix,
                         "probe",
                         prefix_ids.len() + cont.len(),
@@ -1684,6 +1960,7 @@ mod tests {
                         u32::try_from(prefix_ids.len()).unwrap(),
                         prefix,
                         &prefix_ids,
+                        boundary,
                         suffix,
                         "probe",
                         prefix_ids.len() + cont.len() - 1,
@@ -1707,13 +1984,15 @@ mod tests {
             "no boundary merge in the probes; the refusal path was not exercised"
         );
 
-        let prefix_ids = tok.encode_untrusted("hello").unwrap();
+        let (prefix_ids, offsets) = tok.encode_untrusted_with_offsets("hello").unwrap();
+        let boundary = PrefixBoundary::compute(&tok, "hello", &prefix_ids, &offsets).unwrap();
         let empty = continuation_ids(
             &tok,
             1,
             u32::try_from(prefix_ids.len()).unwrap(),
             "hello",
             &prefix_ids,
+            boundary,
             "",
             "empty",
             10_000,
@@ -1726,6 +2005,7 @@ mod tests {
             u32::try_from(prefix_ids.len()).unwrap() + 3,
             "hello",
             &prefix_ids,
+            boundary,
             " there",
             "mismatch",
             10_000,
@@ -1873,7 +2153,8 @@ mod tests {
             .join("tests/fixtures/mini_letter_tokenizer.json");
         let tok = QwenTokenizer::load(&path).expect("mini letter tokenizer");
         let prefix = "hello";
-        let prefix_ids = tok.encode_untrusted(prefix).expect("prefix");
+        let (prefix_ids, offsets) = tok.encode_untrusted_with_offsets(prefix).expect("prefix");
+        let boundary = PrefixBoundary::compute(&tok, prefix, &prefix_ids, &offsets).expect("bound");
         assert_eq!(
             prefix_ids.len(),
             1,
@@ -1887,6 +2168,7 @@ mod tests {
             state_tokens,
             prefix,
             &prefix_ids,
+            boundary,
             "",
             "empty",
             10_000,
@@ -1899,6 +2181,7 @@ mod tests {
             state_tokens,
             prefix,
             &prefix_ids,
+            boundary,
             "   ",
             "blank",
             10_000,
@@ -1914,6 +2197,7 @@ mod tests {
             state_tokens,
             prefix,
             &prefix_ids,
+            boundary,
             "world",
             "broken",
             10_000,
@@ -1923,19 +2207,20 @@ mod tests {
             "a suffix that does not continue the prefix's tokens must not decode"
         );
 
-        let (cont, all, whole) = continuation_ids(
+        let cont = continuation_ids(
             &tok,
             1,
             state_tokens,
             prefix,
             &prefix_ids,
+            boundary,
             " world",
             "ok",
             10_000,
         )
         .expect("a real continuation");
-        assert_eq!(whole, "hello world");
-        assert_eq!(cont, all[prefix_ids.len()..]);
+        let joint = tok.encode_untrusted("hello world").unwrap();
+        assert_eq!(cont, joint[prefix_ids.len()..]);
         assert!(!cont.is_empty());
         let world = tok.encode_untrusted("world").unwrap();
         assert_eq!(cont, world);
@@ -1948,6 +2233,7 @@ mod tests {
                 state_tokens,
                 prefix,
                 &prefix_ids,
+                boundary,
                 " world",
                 "fit",
                 fit
@@ -1961,6 +2247,7 @@ mod tests {
             state_tokens,
             prefix,
             &prefix_ids,
+            boundary,
             " world",
             "over",
             fit - 1,
@@ -1973,6 +2260,7 @@ mod tests {
             state_tokens + 3,
             prefix,
             &prefix_ids,
+            boundary,
             " world",
             "mismatch",
             10_000,
@@ -1982,12 +2270,13 @@ mod tests {
             "a state whose token count disagrees with its text must be refused"
         );
 
-        let (longer, _, _) = continuation_ids(
+        let longer = continuation_ids(
             &tok,
             1,
             state_tokens,
             prefix,
             &prefix_ids,
+            boundary,
             " world there",
             "long",
             10_000,
@@ -2003,5 +2292,355 @@ mod tests {
         assert_eq!(packed.len(), cont.len() * 2);
         assert_eq!(&packed[..cont.len()], cont.as_slice());
         assert_eq!(&packed[cont.len()..], cont.as_slice());
+    }
+
+    fn load_added_tag_letter_tokenizer() -> QwenTokenizer {
+        let base_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/mini_letter_tokenizer.json");
+        let mut json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&base_path).unwrap()).unwrap();
+        json["added_tokens"] = serde_json::json!([
+            {
+                "id": 100,
+                "content": "<tool_call>",
+                "single_word": false,
+                "lstrip": false,
+                "rstrip": false,
+                "normalized": true,
+                "special": false
+            },
+            {
+                "id": 101,
+                "content": "</tool_call>",
+                "single_word": false,
+                "lstrip": false,
+                "rstrip": false,
+                "normalized": true,
+                "special": false
+            }
+        ]);
+        let vocab = json["model"]["vocab"].as_object_mut().unwrap();
+        vocab.insert("<".into(), serde_json::json!(30));
+        vocab.insert(">".into(), serde_json::json!(31));
+        vocab.insert("/".into(), serde_json::json!(32));
+        vocab.insert("tool_call".into(), serde_json::json!(33));
+        vocab.insert("tool_".into(), serde_json::json!(34));
+        vocab.insert("call".into(), serde_json::json!(35));
+        let path = std::env::temp_dir().join(format!(
+            "qd_metal_added_tag_letter_{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, serde_json::to_string(&json).unwrap()).unwrap();
+        let tok = QwenTokenizer::load(&path).expect("added-tag letter tokenizer");
+        let _ = std::fs::remove_file(&path);
+        tok
+    }
+
+    #[test]
+    fn bounded_tail_matches_joint_encoding_across_boundaries_tags_and_writeback() {
+        let tok = load_added_tag_letter_tokenizer();
+        assert_eq!(tok.max_added_tag_len(), "</tool_call>".len());
+
+        // 1. Long newline-delimited prefix selects a non-zero bounded tail >= 64 bytes.
+        let mut prefix = String::new();
+        for _ in 0..20 {
+            prefix.push_str("hello world there\n");
+        }
+        let (prefix_ids, offsets) = tok.encode_untrusted_with_offsets(&prefix).unwrap();
+        let boundary = PrefixBoundary::compute(&tok, &prefix, &prefix_ids, &offsets).unwrap();
+        assert!(
+            boundary.tail_byte_start > 0 && boundary.tail_tok_start > 0,
+            "expected a bounded tail cut for a multi-line prefix: {boundary:?}"
+        );
+        assert!(
+            prefix.len() - boundary.tail_byte_start >= 64,
+            "tail must keep at least 64 bytes"
+        );
+        let state_tokens = u32::try_from(prefix_ids.len()).unwrap();
+
+        for suffix in [
+            "hello world\n",
+            "there",
+            "",
+            "   \n  ",
+            "hello <tool_call> world",
+        ] {
+            let joint = tok.encode_untrusted(&format!("{prefix}{suffix}")).unwrap();
+            let aligns =
+                joint.len() > prefix_ids.len() && joint[..prefix_ids.len()] == prefix_ids[..];
+            let res = continuation_ids(
+                &tok,
+                1,
+                state_tokens,
+                &prefix,
+                &prefix_ids,
+                boundary,
+                suffix,
+                "slot",
+                10_000,
+            );
+            if aligns {
+                let cont = res.unwrap_or_else(|e| panic!("unexpected refusal for {suffix:?}: {e}"));
+                assert_eq!(cont, joint[prefix_ids.len()..], "suffix={suffix:?}");
+                assert!(
+                    !cont.contains(&100) && !cont.contains(&101),
+                    "added tag id leaked into continuation: {cont:?}"
+                );
+            } else {
+                assert!(res.is_err(), "expected refusal for {suffix:?}");
+            }
+        }
+
+        // 2. Non-newline long prefix falls back to full prefix (tail_byte_start == 0) with exact parity.
+        let no_nl_prefix = "hello world ".repeat(20);
+        let (no_nl_ids, no_nl_offsets) = tok.encode_untrusted_with_offsets(&no_nl_prefix).unwrap();
+        let no_nl_boundary =
+            PrefixBoundary::compute(&tok, &no_nl_prefix, &no_nl_ids, &no_nl_offsets).unwrap();
+        assert_eq!(no_nl_boundary, PrefixBoundary::full());
+        let cont = continuation_ids(
+            &tok,
+            2,
+            u32::try_from(no_nl_ids.len()).unwrap(),
+            &no_nl_prefix,
+            &no_nl_ids,
+            no_nl_boundary,
+            "there",
+            "no_nl",
+            10_000,
+        )
+        .unwrap();
+        let joint = tok
+            .encode_untrusted(&format!("{no_nl_prefix}there"))
+            .unwrap();
+        assert_eq!(cont, joint[no_nl_ids.len()..]);
+
+        // 3. Split added tag across prefix and suffix boundary (`...<tool_` + `call>...`).
+        let split_prefix = format!("{prefix}hello <tool_");
+        let (split_ids, split_offsets) = tok.encode_untrusted_with_offsets(&split_prefix).unwrap();
+        let split_boundary =
+            PrefixBoundary::compute(&tok, &split_prefix, &split_ids, &split_offsets).unwrap();
+        assert!(split_boundary.tail_byte_start > 0);
+        let split_suffix = "call> world";
+        let split_joint = tok
+            .encode_untrusted(&format!("{split_prefix}{split_suffix}"))
+            .unwrap();
+        assert!(
+            !split_joint.contains(&100),
+            "joint untrusted encoding must never emit <tool_call>"
+        );
+        let split_res = continuation_ids(
+            &tok,
+            3,
+            u32::try_from(split_ids.len()).unwrap(),
+            &split_prefix,
+            &split_ids,
+            split_boundary,
+            split_suffix,
+            "split_tag",
+            10_000,
+        );
+        let split_aligns =
+            split_joint.len() > split_ids.len() && split_joint[..split_ids.len()] == split_ids[..];
+        if split_aligns {
+            let cont = split_res.expect("aligned split tag");
+            assert_eq!(cont, split_joint[split_ids.len()..]);
+            assert!(!cont.contains(&100));
+        } else {
+            assert!(
+                split_res.is_err(),
+                "split added tag that alters prefix tokens must be refused"
+            );
+        }
+
+        // 4. WriteBack boundary advancement keeps subsequent continuations exact.
+        let wb_suffix =
+            "hello world there\nhello world there\nhello world there\nhello world there\n";
+        let wb_cont = continuation_ids(
+            &tok,
+            4,
+            state_tokens,
+            &prefix,
+            &prefix_ids,
+            boundary,
+            wb_suffix,
+            "wb",
+            10_000,
+        )
+        .unwrap();
+        let whole = format!("{prefix}{wb_suffix}");
+        let mut all = prefix_ids.clone();
+        all.extend_from_slice(&wb_cont);
+        let advanced = PrefixBoundary::advance(&tok, &whole, &all, boundary).unwrap();
+        assert!(
+            advanced.tail_byte_start > boundary.tail_byte_start,
+            "write-back should advance boundary forward: {boundary:?} -> {advanced:?}"
+        );
+        let next_suffix = "there world\n";
+        let next_cont = continuation_ids(
+            &tok,
+            4,
+            u32::try_from(all.len()).unwrap(),
+            &whole,
+            &all,
+            advanced,
+            next_suffix,
+            "wb_next",
+            10_000,
+        )
+        .unwrap();
+        let next_joint = tok
+            .encode_untrusted(&format!("{whole}{next_suffix}"))
+            .unwrap();
+        assert_eq!(next_cont, next_joint[all.len()..]);
+
+        // 5. max_tokens and state_tokens checks on bounded tail.
+        let fit = all.len() + next_cont.len();
+        assert!(
+            continuation_ids(
+                &tok,
+                4,
+                u32::try_from(all.len()).unwrap(),
+                &whole,
+                &all,
+                advanced,
+                next_suffix,
+                "fit",
+                fit,
+            )
+            .is_ok()
+        );
+        assert!(
+            continuation_ids(
+                &tok,
+                4,
+                u32::try_from(all.len()).unwrap(),
+                &whole,
+                &all,
+                advanced,
+                next_suffix,
+                "over",
+                fit - 1,
+            )
+            .is_err()
+        );
+        assert!(
+            continuation_ids(
+                &tok,
+                4,
+                u32::try_from(all.len()).unwrap() + 1,
+                &whole,
+                &all,
+                advanced,
+                next_suffix,
+                "mismatch",
+                10_000,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unequal_length_batch_fallback_tokenizes_each_query_once() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/mini_letter_tokenizer.json");
+        let tok = QwenTokenizer::load(&path).expect("mini letter tokenizer");
+        let prefix = "hello world there\n".repeat(10);
+        let (prefix_ids, offsets) = tok.encode_untrusted_with_offsets(&prefix).unwrap();
+        let boundary = PrefixBoundary::compute(&tok, &prefix, &prefix_ids, &offsets).unwrap();
+        let state_tokens = u32::try_from(prefix_ids.len()).unwrap();
+
+        // Unequal-length pair: 1 token vs 2 tokens -> sequential fallback with precomputed ids.
+        let unequal = ["world", "world there"];
+        struct Counts {
+            encode_calls: usize,
+            batch_calls: usize,
+            single_inputs: Vec<Vec<u32>>,
+        }
+        let mut counts = Counts {
+            encode_calls: 0,
+            batch_calls: 0,
+            single_inputs: Vec::new(),
+        };
+        let out = run_two_query_batch(
+            &mut counts,
+            |c, i| {
+                c.encode_calls += 1;
+                continuation_ids(
+                    &tok,
+                    1,
+                    state_tokens,
+                    &prefix,
+                    &prefix_ids,
+                    boundary,
+                    unequal[i],
+                    "slot",
+                    10_000,
+                )
+            },
+            |c, _ids, _seq| {
+                c.batch_calls += 1;
+                Ok([0usize, 1usize])
+            },
+            |c, i, cont| {
+                c.single_inputs.push(cont.to_vec());
+                Ok(i)
+            },
+        )
+        .expect("unequal batch fallback");
+        assert_eq!(out, [0, 1]);
+        assert_eq!(
+            counts.encode_calls, 2,
+            "unequal-length fallback must tokenize each query once, not twice"
+        );
+        assert_eq!(counts.batch_calls, 0);
+        assert_eq!(counts.single_inputs.len(), 2);
+        assert_eq!(
+            counts.single_inputs[0],
+            tok.encode_untrusted("world").unwrap()
+        );
+        assert_eq!(
+            counts.single_inputs[1],
+            tok.encode_untrusted("world there").unwrap()
+        );
+
+        // Equal-length pair: 1 token vs 1 token -> single batched call, no sequential fallback.
+        let equal = ["world", "there"];
+        let mut eq_counts = Counts {
+            encode_calls: 0,
+            batch_calls: 0,
+            single_inputs: Vec::new(),
+        };
+        let out = run_two_query_batch(
+            &mut eq_counts,
+            |c, i| {
+                c.encode_calls += 1;
+                continuation_ids(
+                    &tok,
+                    1,
+                    state_tokens,
+                    &prefix,
+                    &prefix_ids,
+                    boundary,
+                    equal[i],
+                    "slot",
+                    10_000,
+                )
+            },
+            |c, ids, seq| {
+                c.batch_calls += 1;
+                assert_eq!(seq, 1);
+                assert_eq!(ids.len(), 2);
+                Ok([10usize, 20usize])
+            },
+            |c, i, cont| {
+                c.single_inputs.push(cont.to_vec());
+                Ok(i)
+            },
+        )
+        .expect("equal batch");
+        assert_eq!(out, [10, 20]);
+        assert_eq!(eq_counts.encode_calls, 2);
+        assert_eq!(eq_counts.batch_calls, 1);
+        assert!(eq_counts.single_inputs.is_empty());
     }
 }
