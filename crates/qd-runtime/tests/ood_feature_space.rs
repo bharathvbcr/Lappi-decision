@@ -103,12 +103,7 @@ fn base_table() -> CalibrationTable {
     CalibrationTable::new("ood-test-v1").with_letters(
         SlotKind::Choice,
         4,
-        CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.1,
-            noul_margin: 0.05,
-            ..Default::default()
-        },
+        CalibrationEntry::new(1.0, 0.1, 0.05),
     )
 }
 

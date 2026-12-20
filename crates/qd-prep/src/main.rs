@@ -160,6 +160,10 @@ enum Command {
     /// Single-statement bug-fix commits from an own-repos manifest's held-out repositories:
     /// a held-out evaluation set, never training data.
     NaturalBugs(NaturalBugsIo),
+    /// Held-out natural-bug builder for Zenodo TSSB-3M implementing steps 1-6 and the fixed
+    /// scoring-protocol rendering (`qd_prep::tssb_heldout`); `--out-dir` must carry a held-out
+    /// path marker.
+    TssbHeldout(TssbHeldoutIo),
     /// Span sequences' line starts and gold projected onto token positions, as
     /// qd_train.shards._span_token_positions does before its decode check.
     Spancheck(Io),
@@ -246,6 +250,32 @@ struct Tssb3mIo {
     /// Maximum surviving projects (default 500).
     #[arg(long, default_value_t = qd_prep::tssb3m::DEFAULT_MAX_PROJECTS)]
     max_projects: usize,
+}
+
+/// `qd-prep tssb-heldout`'s inputs.
+#[derive(clap::Args, Debug)]
+struct TssbHeldoutIo {
+    /// TSSB-3M archive (`.zip` with `*.jsonl.gz` members, `.jsonl.gz`, or `.jsonl`).
+    #[arg(long)]
+    input: PathBuf,
+    /// `csn_licences.py`-format JSONL licence cache.
+    #[arg(long)]
+    licence_cache: PathBuf,
+    /// Optional files listing excluded v6 train repositories (`owner/repo`).
+    #[arg(long = "train-repos")]
+    train_repos: Vec<PathBuf>,
+    /// Optional v6 train pool `.jsonl` files for word 8-gram containment decontamination.
+    #[arg(long = "train-pool")]
+    train_pools: Vec<PathBuf>,
+    /// Deterministic selection seed (default 20261006).
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_SEED)]
+    seed: u64,
+    /// Maximum surviving projects to keep (default 500).
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_MAX_PROJECTS)]
+    max_projects: usize,
+    /// Output directory; refused unless it carries a held-out path marker.
+    #[arg(long)]
+    out_dir: PathBuf,
 }
 
 /// `qd-prep shards-manifest`' inputs. Every one is required; none has a default.
@@ -1009,6 +1039,15 @@ fn main() -> ExitCode {
         Command::OwnRepos(io) => own_repos::run(&io.code_root, &io.out),
         Command::OwnSwift(io) => own_swift::run(&io.manifest, &io.out_dir),
         Command::NaturalBugs(io) => run_natural_bugs(io),
+        Command::TssbHeldout(io) => qd_prep::tssb_heldout::run(&qd_prep::tssb_heldout::Inputs {
+            input: &io.input,
+            licence_cache: &io.licence_cache,
+            train_repos: &io.train_repos,
+            train_pools: &io.train_pools,
+            seed: io.seed,
+            max_projects: io.max_projects,
+            out_dir: &io.out_dir,
+        }),
         Command::Spancheck(io) => run(io, spancheck::MAX_INPUT_BYTES, spancheck::run_spancheck),
         Command::Screen(io) => run(io, code_screen::MAX_INPUT_BYTES, code_screen::run_screen),
         Command::Synth(io) => run_synth(io),

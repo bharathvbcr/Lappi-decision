@@ -312,6 +312,25 @@
         "cc-by-sa-4.0",
         "synthetic-by-rule"
       ]
+    },
+    "security-triage": {
+      "description": "Security triage profile admitting security and code-audit sources (prompt injection, vulnerability triage, and severity triage) with human-verified, mutation-verified, and rule-synthetic provenance.",
+      "visibility": "private",
+      "allowed_domains": [
+        "security",
+        "code_audit"
+      ],
+      "allowed_provenances": [
+        "human_verified",
+        "mutation_verified",
+        "rule_synthetic"
+      ],
+      "visibility_restricted_licences": [
+        "cc-by-4.0",
+        "cc-by-sa-3.0",
+        "cc-by-sa-4.0",
+        "synthetic-by-rule"
+      ]
     }
   }
 }

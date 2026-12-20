@@ -23,10 +23,75 @@
 
 use std::collections::BTreeMap;
 
+use ojas_calibrate::{
+    Calibrator as OjasCalibrator, DecisionOutcome, DualThresholdPolicy, IsotonicCalibrator,
+    PlattScaler, TemperatureScaler, adjust_prior_prob,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::refusal::{BackendError, Refusal};
 use crate::schema::{MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind};
+
+/// Post-hoc calibrator configuration persisted inside [`CalibrationEntry`].
+///
+/// Delegates parameter validation and probability mapping directly to `ojas-calibrate`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CalibratorSpec {
+    /// Temperature scaling (`logits / temperature`), backed by `ojas_calibrate::TemperatureScaler`.
+    Temperature { temperature: f64 },
+    /// Binary Platt logistic scaling (`sigmoid(slope * z + intercept)`), backed by
+    /// `ojas_calibrate::PlattScaler`.
+    Platt { slope: f64, intercept: f64 },
+    /// Non-parametric monotonic isotonic calibration, backed by
+    /// `ojas_calibrate::IsotonicCalibrator`.
+    Isotonic {
+        x_knots: Vec<f64>,
+        y_knots: Vec<f64>,
+    },
+}
+
+impl CalibratorSpec {
+    /// Wrap a fitted [`TemperatureScaler`].
+    pub fn from_temperature(scaler: &TemperatureScaler) -> Self {
+        Self::Temperature {
+            temperature: scaler.temperature(),
+        }
+    }
+
+    /// Wrap a fitted [`PlattScaler`].
+    pub fn from_platt(scaler: &PlattScaler) -> Self {
+        Self::Platt {
+            slope: scaler.slope(),
+            intercept: scaler.intercept(),
+        }
+    }
+
+    /// Wrap a fitted [`IsotonicCalibrator`].
+    pub fn from_isotonic(cal: &IsotonicCalibrator) -> Self {
+        Self::Isotonic {
+            x_knots: cal.x_knots().to_vec(),
+            y_knots: cal.y_knots().to_vec(),
+        }
+    }
+
+    /// Validate and convert into `ojas_calibrate::Calibrator` without duplicating math or checks.
+    pub fn to_ojas(&self) -> Result<OjasCalibrator, String> {
+        match self {
+            CalibratorSpec::Temperature { temperature } => TemperatureScaler::new(*temperature)
+                .map(OjasCalibrator::Temperature)
+                .map_err(|e| format!("invalid temperature calibrator: {e}")),
+            CalibratorSpec::Platt { slope, intercept } => PlattScaler::new(*slope, *intercept)
+                .map(OjasCalibrator::Platt)
+                .map_err(|e| format!("invalid platt calibrator: {e}")),
+            CalibratorSpec::Isotonic { x_knots, y_knots } => {
+                IsotonicCalibrator::new(x_knots.clone(), y_knots.clone())
+                    .map(OjasCalibrator::Isotonic)
+                    .map_err(|e| format!("invalid isotonic calibrator: {e}"))
+            }
+        }
+    }
+}
 
 /// Post-hoc probability calibrator applied to logits / probabilities.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
@@ -103,6 +168,118 @@ impl Calibrator {
                 Ok(())
             }
         }
+    }
+}
+
+/// Dual-threshold selective classification bounds persisted inside [`CalibrationEntry`].
+///
+/// Delegates validation and decision logic directly to `ojas_calibrate::DualThresholdPolicy`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DualThresholdSpec {
+    pub t_low: f64,
+    pub t_high: f64,
+}
+
+impl DualThresholdSpec {
+    /// Wrap a validated [`DualThresholdPolicy`].
+    pub fn from_ojas(policy: &DualThresholdPolicy) -> Self {
+        Self {
+            t_low: policy.t_low(),
+            t_high: policy.t_high(),
+        }
+    }
+
+    /// Validate and convert into `ojas_calibrate::DualThresholdPolicy`.
+    pub fn to_ojas(&self) -> Result<DualThresholdPolicy, String> {
+        DualThresholdPolicy::new(self.t_low, self.t_high)
+            .map_err(|e| format!("invalid dual_threshold policy: {e}"))
+    }
+}
+
+/// Class-prior shift metadata for Bayes prior-odds reweighting via
+/// `ojas_calibrate::adjust_prior_prob`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PriorShiftSpec {
+    /// Positive base rate in the source (calibration/validation) distribution, strictly in `(0, 1)`.
+    pub source_prior: f64,
+    /// Positive base rate in the target (serving/deployment) distribution, strictly in `(0, 1)`.
+    pub target_prior: f64,
+}
+
+impl PriorShiftSpec {
+    /// Validate through `ojas_calibrate::adjust_prior_prob` so prior bounds match `ojas-calibrate`.
+    pub fn validate(&self) -> Result<(), String> {
+        adjust_prior_prob(0.5, self.source_prior, self.target_prior)
+            .map(|_| ())
+            .map_err(|e| format!("invalid prior_shift metadata: {e}"))
+    }
+}
+
+/// Likelihood-ratio covariate-shift-weighted conformal quantile metadata persisted in
+/// [`CalibrationTable`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WeightedConformalMetadata {
+    /// Miscoverage level `alpha` in `(0, 1)`.
+    pub alpha: f64,
+    /// Weighted nonconformity quantile `q_hat` in `[0, 1]`.
+    pub nonconformity_quantile: f64,
+    /// Probability cutoff `1 - q_hat` in `[0, 1]`.
+    pub probability_cutoff: f64,
+    /// Kish effective sample size `(sum w)^2 / sum(w^2)` over calibration weights.
+    pub effective_sample_size: f64,
+    /// Number of calibration points used to fit the weighted quantile.
+    pub calibration_n: usize,
+    /// Minimum calibration likelihood-ratio weight.
+    pub min_weight: f64,
+    /// Maximum calibration likelihood-ratio weight.
+    pub max_weight: f64,
+    /// Mean calibration likelihood-ratio weight.
+    pub mean_weight: f64,
+    /// Test-point likelihood-ratio weight included in the Tibshirani et al. (2019) denominator.
+    pub test_weight: f64,
+}
+
+impl WeightedConformalMetadata {
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.alpha.is_finite() && self.alpha > 0.0 && self.alpha < 1.0) {
+            return Err("weighted_conformal: alpha must be finite and in (0, 1)".to_string());
+        }
+        if !(self.nonconformity_quantile.is_finite()
+            && (0.0..=1.0).contains(&self.nonconformity_quantile))
+        {
+            return Err(
+                "weighted_conformal: nonconformity_quantile must be finite and in [0, 1]"
+                    .to_string(),
+            );
+        }
+        if !(self.probability_cutoff.is_finite() && (0.0..=1.0).contains(&self.probability_cutoff))
+        {
+            return Err(
+                "weighted_conformal: probability_cutoff must be finite and in [0, 1]".to_string(),
+            );
+        }
+        if self.calibration_n == 0 {
+            return Err("weighted_conformal: calibration_n must be >= 1".to_string());
+        }
+        if !(self.effective_sample_size.is_finite() && self.effective_sample_size > 0.0) {
+            return Err(
+                "weighted_conformal: effective_sample_size must be finite and > 0".to_string(),
+            );
+        }
+        for (name, val) in [
+            ("min_weight", self.min_weight),
+            ("max_weight", self.max_weight),
+            ("mean_weight", self.mean_weight),
+            ("test_weight", self.test_weight),
+        ] {
+            if !(val.is_finite() && val > 0.0) {
+                return Err(format!("weighted_conformal: {name} must be finite and > 0"));
+            }
+        }
+        if self.min_weight > self.max_weight {
+            return Err("weighted_conformal: min_weight must be <= max_weight".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -204,6 +381,18 @@ pub struct CalibrationEntry {
     /// Shift-aware conformal mode (`split`, `weighted`, or `adaptive`).
     #[serde(default, skip_serializing_if = "ConformalMode::is_split")]
     pub conformal_mode: ConformalMode,
+    /// Optional post-hoc calibrator (`Temperature`, `Platt`, or `Isotonic`) backed by
+    /// `ojas-calibrate`. Omitted when absent so legacy `CalibrationTable` hashes are byte-identical.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ojas_calibrator: Option<CalibratorSpec>,
+    /// Optional dual-threshold abstention policy `(t_low, t_high)` backed by
+    /// `ojas_calibrate::DualThresholdPolicy`. Omitted when absent for legacy hash compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dual_threshold: Option<DualThresholdSpec>,
+    /// Optional source/target class-prior shift metadata backed by
+    /// `ojas_calibrate::adjust_prior_prob`. Omitted when absent for legacy hash compatibility.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prior_shift: Option<PriorShiftSpec>,
 }
 
 impl Default for CalibrationEntry {
@@ -217,6 +406,9 @@ impl Default for CalibrationEntry {
             t_high: None,
             class_thresholds: BTreeMap::new(),
             conformal_mode: ConformalMode::Split,
+            ojas_calibrator: None,
+            dual_threshold: None,
+            prior_shift: None,
         }
     }
 }
@@ -232,6 +424,31 @@ impl CalibrationEntry {
         }
     }
 
+    /// Attach a post-hoc calibrator specification backed by `ojas-calibrate`.
+    pub fn with_calibrator(mut self, calibrator: CalibratorSpec) -> Self {
+        self.ojas_calibrator = Some(calibrator);
+        self
+    }
+
+    /// Attach a dual-threshold selective classification policy.
+    pub fn with_dual_threshold(mut self, dual_threshold: DualThresholdSpec) -> Self {
+        self.dual_threshold = Some(dual_threshold);
+        self
+    }
+
+    /// Attach source/target class-prior shift metadata.
+    pub fn with_prior_shift(mut self, prior_shift: PriorShiftSpec) -> Self {
+        self.prior_shift = Some(prior_shift);
+        self
+    }
+
+    /// True if this entry uses any non-legacy post-hoc calibration, prior shift, or dual-threshold
+    /// policy that depends on canonical option ordering.
+    pub fn has_shift_or_posthoc(&self) -> bool {
+        self.ojas_calibrator.is_some()
+            || self.dual_threshold.is_some()
+            || self.prior_shift.is_some()
+    }
     fn validate(&self, key: &str) -> Result<(), String> {
         if !(self.temperature.is_finite() && self.temperature > 0.0) {
             return Err(format!("{key}: temperature must be finite and > 0"));
@@ -271,6 +488,15 @@ impl CalibrationEntry {
             }
         }
         self.conformal_mode.validate(key)?;
+        if let Some(cal) = &self.ojas_calibrator {
+            cal.to_ojas().map_err(|e| format!("{key}: {e}"))?;
+        }
+        if let Some(dt) = &self.dual_threshold {
+            dt.to_ojas().map_err(|e| format!("{key}: {e}"))?;
+        }
+        if let Some(ps) = &self.prior_shift {
+            ps.validate().map_err(|e| format!("{key}: {e}"))?;
+        }
         Ok(())
     }
 }
@@ -613,6 +839,10 @@ pub struct CalibrationTable {
     /// empty.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     by_family: BTreeMap<String, CalibrationEntry>,
+    /// Optional likelihood-ratio covariate-shift-weighted conformal metadata. Omitted from
+    /// serialization and hash when absent so existing tables retain byte-identical hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    weighted_conformal: Option<WeightedConformalMetadata>,
 }
 
 fn letters_key(kind: SlotKind, rows: usize) -> String {
@@ -633,7 +863,19 @@ impl CalibrationTable {
             by_slot: BTreeMap::new(),
             feature_ood: None,
             by_family: BTreeMap::new(),
+            weighted_conformal: None,
         }
+    }
+
+    /// Attach fitted likelihood-ratio covariate-shift-weighted conformal metadata.
+    pub fn with_weighted_conformal(mut self, metadata: WeightedConformalMetadata) -> Self {
+        self.weighted_conformal = Some(metadata);
+        self
+    }
+
+    /// The fitted weighted conformal metadata, if this table carries it.
+    pub fn weighted_conformal(&self) -> Option<&WeightedConformalMetadata> {
+        self.weighted_conformal.as_ref()
     }
 
     /// Attach a fitted feature-space OOD detector and split-conformal threshold.
@@ -692,6 +934,9 @@ impl CalibrationTable {
         }
         for (key, entry) in &self.by_family {
             entry.validate(key)?;
+        }
+        if let Some(wc) = &self.weighted_conformal {
+            wc.validate()?;
         }
         Ok(())
     }
@@ -805,11 +1050,131 @@ pub struct Calibrated {
     /// Row indices in the conformal set, ascending. For `ConformalMode::Split`, can be empty when
     /// no row clears `conformal_quantile`.
     pub set: Vec<usize>,
+    /// Optional selective classification outcome from `ojas_calibrate::DualThresholdPolicy` when
+    /// `CalibrationEntry::dual_threshold` is configured.
+    pub decision: Option<DecisionOutcome>,
     /// Dual-threshold selective-classification band (`Accept`, `Reject`, or `Abstain`).
     pub band: DecisionBand,
     /// Whether the runtime must abstain under `noul_margin`, dual thresholds `(t_low, t_high)`,
     /// or per-class operating thresholds.
     pub should_abstain: bool,
+}
+
+fn require_finite_probs(slot: &str, probs: &[f64]) -> Result<(), BackendError> {
+    for (i, &p) in probs.iter().enumerate() {
+        if !(p.is_finite() && (0.0..=1.0).contains(&p)) {
+            return Err(BackendError::DecodeFailed {
+                detail: format!("slot `{slot}`: calibrated probability[{i}] is invalid ({p})"),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn apply_prior_shift(
+    slot: &str,
+    probs: &mut [f64],
+    prior_shift: &PriorShiftSpec,
+) -> Result<(), BackendError> {
+    if probs.len() < 2 {
+        return Ok(());
+    }
+    let has_noul = probs.len() >= 3;
+    let noul_row = probs.len() - RESERVED_NOUL_ROWS;
+    if has_noul {
+        let mut raw_top = 0usize;
+        for (i, p) in probs.iter().enumerate() {
+            if *p > probs[raw_top] {
+                raw_top = i;
+            }
+        }
+        if raw_top == noul_row {
+            return Ok(());
+        }
+    }
+    let active_len = if has_noul { noul_row } else { probs.len() };
+    let active_sum: f64 = probs[..active_len].iter().sum();
+    if !(active_sum.is_finite() && active_sum > 0.0) {
+        return Err(BackendError::DecodeFailed {
+            detail: format!("slot `{slot}`: non-noul probability sum is {active_sum}"),
+        });
+    }
+    let p0_cond = (probs[0] / active_sum).clamp(0.0, 1.0);
+    let p0_shifted = adjust_prior_prob(p0_cond, prior_shift.source_prior, prior_shift.target_prior)
+        .map_err(|e| BackendError::DecodeFailed {
+            detail: format!("slot `{slot}`: adjust_prior_prob failed: {e}"),
+        })?;
+    if active_len == 2 {
+        probs[0] = p0_shifted;
+        probs[1] = (1.0 - p0_shifted).clamp(0.0, 1.0);
+        if has_noul {
+            probs[noul_row] = 0.0;
+        }
+    } else {
+        let rest_sum: f64 = probs[1..active_len].iter().sum();
+        let target_rest = (1.0 - p0_shifted).clamp(0.0, 1.0);
+        probs[0] = p0_shifted;
+        if rest_sum > 0.0 {
+            for p in &mut probs[1..active_len] {
+                *p = (*p / rest_sum) * target_rest;
+            }
+        } else {
+            let uniform = target_rest / (active_len - 1) as f64;
+            for p in &mut probs[1..active_len] {
+                *p = uniform;
+            }
+        }
+        if has_noul {
+            probs[noul_row] = 0.0;
+        }
+    }
+    Ok(())
+}
+
+fn evaluate_dual_threshold(
+    slot: &str,
+    probs: &[f64],
+    top: &mut usize,
+    dual_threshold: &DualThresholdSpec,
+) -> Result<DecisionOutcome, BackendError> {
+    let policy = dual_threshold
+        .to_ojas()
+        .map_err(|detail| BackendError::DecodeFailed {
+            detail: format!("slot `{slot}`: {detail}"),
+        })?;
+    let has_noul = probs.len() >= 3;
+    let noul_row = probs.len() - RESERVED_NOUL_ROWS;
+    if has_noul && *top == noul_row {
+        return Ok(DecisionOutcome::Abstain);
+    }
+    let active_len = if has_noul { noul_row } else { probs.len() };
+    if active_len == 2 {
+        let denom = probs[0] + probs[1];
+        let p_pos = if denom > 0.0 {
+            (probs[0] / denom).clamp(0.0, 1.0)
+        } else {
+            return Err(BackendError::DecodeFailed {
+                detail: format!("slot `{slot}`: binary probability denominator is {denom}"),
+            });
+        };
+        let outcome = policy
+            .decide(p_pos)
+            .map_err(|e| BackendError::DecodeFailed {
+                detail: format!("slot `{slot}`: DualThresholdPolicy::decide failed: {e}"),
+            })?;
+        match outcome {
+            DecisionOutcome::Positive => *top = 0,
+            DecisionOutcome::Negative => *top = 1,
+            DecisionOutcome::Abstain => {}
+        }
+        Ok(outcome)
+    } else {
+        policy
+            .decide(probs[*top])
+            .map_err(|e| BackendError::DecodeFailed {
+                detail: format!("slot `{slot}`: DualThresholdPolicy::decide failed: {e}"),
+            })
+    }
 }
 
 fn sigmoid(x: f64) -> f64 {
@@ -862,9 +1227,10 @@ fn rescale_with_top_prob(probs: &[f64], top: usize, q_top: f64) -> Vec<f64> {
     out
 }
 
-/// Apply the configured post-hoc calibrator (`Temperature`, `Platt`, or `IsotonicPava`),
-/// compute margin, build the conformal set (`Split`, `Weighted`, or `Adaptive`), and evaluate
-/// dual thresholds (`t_low`, `t_high`), per-class thresholds, and `noul_margin`.
+/// Apply the configured post-hoc calibrator (`Temperature`, `Platt`, `IsotonicPava`, or
+/// `ojas-calibrate` Platt/isotonic), optional Bayes prior-odds reweighting, compute margin,
+/// build the conformal set (`Split`, `Weighted`, or `Adaptive`), and evaluate dual thresholds
+/// (`t_low`, `t_high` or `DualThresholdPolicy`), per-class thresholds, and `noul_margin`.
 pub fn calibrate(
     slot: &str,
     logits: &[f32],
@@ -877,10 +1243,18 @@ pub fn calibrate(
             actual: 0,
         });
     }
-    let scaled: Vec<f64> = logits
-        .iter()
-        .map(|v| *v as f64 / entry.temperature)
-        .collect();
+    let eff_temperature = match &entry.ojas_calibrator {
+        Some(CalibratorSpec::Temperature { temperature }) => {
+            if !(temperature.is_finite() && *temperature > 0.0) {
+                return Err(BackendError::DecodeFailed {
+                    detail: format!("slot `{slot}`: invalid calibrator temperature {temperature}"),
+                });
+            }
+            *temperature
+        }
+        _ => entry.temperature,
+    };
+    let scaled: Vec<f64> = logits.iter().map(|v| *v as f64 / eff_temperature).collect();
     // Stabilised softmax. `scaled` is non-empty and every element is finite (the backend's logits
     // were checked and the temperature is > 0), so the fold has a maximum.
     let max = scaled.iter().copied().fold(f64::NEG_INFINITY, f64::max);
@@ -895,39 +1269,174 @@ pub fn calibrate(
     }
     let base_probs: Vec<f64> = exps.iter().map(|e| e / sum).collect();
 
-    let mut base_top = 0usize;
-    for (i, p) in base_probs.iter().enumerate() {
-        if *p > base_probs[base_top] {
-            base_top = i;
+    let mut probs: Vec<f64> = if let Some(cal_spec) = &entry.ojas_calibrator {
+        let mut probs = base_probs;
+        let cal = cal_spec
+            .to_ojas()
+            .map_err(|detail| BackendError::DecodeFailed {
+                detail: format!("slot `{slot}`: {detail}"),
+            })?;
+        match cal {
+            OjasCalibrator::Temperature(_) => {}
+            OjasCalibrator::Platt(platt) => {
+                let has_noul = logits.len() >= 3;
+                let noul_row = logits.len() - RESERVED_NOUL_ROWS;
+                let noul_wins = has_noul && {
+                    let mut raw_top = 0usize;
+                    for (i, p) in probs.iter().enumerate() {
+                        if *p > probs[raw_top] {
+                            raw_top = i;
+                        }
+                    }
+                    raw_top == noul_row
+                };
+                if !noul_wins {
+                    let active_len = if has_noul { noul_row } else { logits.len() };
+                    if active_len == 2 {
+                        let z = logits[0] as f64 - logits[1] as f64;
+                        let p0 =
+                            platt
+                                .calibrate_logit(z)
+                                .map_err(|e| BackendError::DecodeFailed {
+                                    detail: format!("slot `{slot}`: PlattScaler failed: {e}"),
+                                })?;
+                        probs[0] = p0;
+                        probs[1] = (1.0 - p0).clamp(0.0, 1.0);
+                        if has_noul {
+                            probs[noul_row] = 0.0;
+                        }
+                    } else if active_len > 2 {
+                        let mut raw = Vec::with_capacity(active_len);
+                        for &z in &logits[..active_len] {
+                            let p = platt.calibrate_logit(z as f64).map_err(|e| {
+                                BackendError::DecodeFailed {
+                                    detail: format!("slot `{slot}`: PlattScaler failed: {e}"),
+                                }
+                            })?;
+                            raw.push(p);
+                        }
+                        let raw_sum: f64 = raw.iter().sum();
+                        if !(raw_sum.is_finite() && raw_sum > 0.0) {
+                            return Err(BackendError::DecodeFailed {
+                                detail: format!("slot `{slot}`: Platt multiclass sum is {raw_sum}"),
+                            });
+                        }
+                        for i in 0..active_len {
+                            probs[i] = raw[i] / raw_sum;
+                        }
+                        if has_noul {
+                            probs[noul_row] = 0.0;
+                        }
+                    }
+                }
+            }
+            OjasCalibrator::Isotonic(iso) => {
+                let has_noul = logits.len() >= 3;
+                let noul_row = logits.len() - RESERVED_NOUL_ROWS;
+                let noul_wins = has_noul && {
+                    let mut raw_top = 0usize;
+                    for (i, p) in probs.iter().enumerate() {
+                        if *p > probs[raw_top] {
+                            raw_top = i;
+                        }
+                    }
+                    raw_top == noul_row
+                };
+                if !noul_wins {
+                    let active_len = if has_noul { noul_row } else { logits.len() };
+                    if active_len == 2 {
+                        let denom = probs[0] + probs[1];
+                        if !(denom.is_finite() && denom > 0.0) {
+                            return Err(BackendError::DecodeFailed {
+                                detail: format!(
+                                    "slot `{slot}`: isotonic binary denominator is {denom}"
+                                ),
+                            });
+                        }
+                        let p_raw = (probs[0] / denom).clamp(0.0, 1.0);
+                        let p0 =
+                            iso.calibrate_score(p_raw)
+                                .map_err(|e| BackendError::DecodeFailed {
+                                    detail: format!(
+                                        "slot `{slot}`: IsotonicCalibrator failed: {e}"
+                                    ),
+                                })?;
+                        probs[0] = p0;
+                        probs[1] = (1.0 - p0).clamp(0.0, 1.0);
+                        if has_noul {
+                            probs[noul_row] = 0.0;
+                        }
+                    } else if active_len > 2 {
+                        let mut raw = Vec::with_capacity(active_len);
+                        for &p_in in &probs[..active_len] {
+                            let p = iso.calibrate_score(p_in).map_err(|e| {
+                                BackendError::DecodeFailed {
+                                    detail: format!(
+                                        "slot `{slot}`: IsotonicCalibrator failed: {e}"
+                                    ),
+                                }
+                            })?;
+                            raw.push(p);
+                        }
+                        let raw_sum: f64 = raw.iter().sum();
+                        if !(raw_sum.is_finite() && raw_sum > 0.0) {
+                            return Err(BackendError::DecodeFailed {
+                                detail: format!(
+                                    "slot `{slot}`: isotonic multiclass sum is {raw_sum}"
+                                ),
+                            });
+                        }
+                        for i in 0..active_len {
+                            probs[i] = raw[i] / raw_sum;
+                        }
+                        if has_noul {
+                            probs[noul_row] = 0.0;
+                        }
+                    }
+                }
+            }
         }
-    }
-
-    let probs = match &entry.calibrator {
-        Calibrator::Temperature => base_probs,
-        Calibrator::Platt { slope, intercept } => {
-            if logits.len() == 2 {
-                let diff = scaled[0] - scaled[1];
-                let p0 = sigmoid(slope * diff + intercept);
-                vec![p0, 1.0 - p0]
-            } else {
-                let q_top = sigmoid(slope * log_odds(base_probs[base_top]) + intercept);
+        probs
+    } else {
+        let mut base_top = 0usize;
+        for (i, p) in base_probs.iter().enumerate() {
+            if *p > base_probs[base_top] {
+                base_top = i;
+            }
+        }
+        match &entry.calibrator {
+            Calibrator::Temperature => base_probs,
+            Calibrator::Platt { slope, intercept } => {
+                if logits.len() == 2 {
+                    let diff = scaled[0] - scaled[1];
+                    let p0 = sigmoid(slope * diff + intercept);
+                    vec![p0, 1.0 - p0]
+                } else {
+                    let q_top = sigmoid(slope * log_odds(base_probs[base_top]) + intercept);
+                    rescale_with_top_prob(&base_probs, base_top, q_top)
+                }
+            }
+            Calibrator::IsotonicPava { knots } => {
+                if knots.is_empty() {
+                    return Err(BackendError::DecodeFailed {
+                        detail: format!("slot `{slot}`: isotonic_pava calibrator has no knots"),
+                    });
+                }
+                let p_raw = base_probs[base_top];
+                let idx = knots
+                    .partition_point(|(x, _)| *x < p_raw)
+                    .min(knots.len() - 1);
+                let q_top = knots[idx].1;
                 rescale_with_top_prob(&base_probs, base_top, q_top)
             }
         }
-        Calibrator::IsotonicPava { knots } => {
-            if knots.is_empty() {
-                return Err(BackendError::DecodeFailed {
-                    detail: format!("slot `{slot}`: isotonic_pava calibrator has no knots"),
-                });
-            }
-            let p_raw = base_probs[base_top];
-            let idx = knots
-                .partition_point(|(x, _)| *x < p_raw)
-                .min(knots.len() - 1);
-            let q_top = knots[idx].1;
-            rescale_with_top_prob(&base_probs, base_top, q_top)
-        }
     };
+
+    if let Some(ps) = &entry.prior_shift {
+        apply_prior_shift(slot, &mut probs, ps)?;
+    }
+
+    require_finite_probs(slot, &probs)?;
 
     let mut top = 0usize;
     for (i, p) in probs.iter().enumerate() {
@@ -935,13 +1444,18 @@ pub fn calibrate(
             top = i;
         }
     }
+    let decision = match &entry.dual_threshold {
+        Some(dt) => Some(evaluate_dual_threshold(slot, &probs, &mut top, dt)?),
+        None => None,
+    };
+
     let second = probs
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != top)
         .map(|(_, p)| *p)
         .fold(0.0f64, f64::max);
-    let margin = probs[top] - second;
+    let margin = (probs[top] - second).max(0.0);
 
     let set: Vec<usize> = match &entry.conformal_mode {
         ConformalMode::Split => probs
@@ -990,6 +1504,7 @@ pub fn calibrate(
         top,
         margin,
         set,
+        decision,
         band,
         should_abstain,
     })
@@ -1082,7 +1597,11 @@ pub fn calibrate_coral(
             ),
         });
     }
-    let probs: Vec<f64> = p_raw.iter().map(|p| p / sum).collect();
+    let mut probs: Vec<f64> = p_raw.iter().map(|p| p / sum).collect();
+    if let Some(ps) = &entry.prior_shift {
+        apply_prior_shift(slot, &mut probs, ps)?;
+    }
+    require_finite_probs(slot, &probs)?;
 
     let mut top = 0usize;
     for (i, p) in probs.iter().enumerate() {
@@ -1090,13 +1609,17 @@ pub fn calibrate_coral(
             top = i;
         }
     }
+    let decision = match &entry.dual_threshold {
+        Some(dt) => Some(evaluate_dual_threshold(slot, &probs, &mut top, dt)?),
+        None => None,
+    };
     let second = probs
         .iter()
         .enumerate()
         .filter(|(i, _)| *i != top)
         .map(|(_, p)| *p)
         .fold(0.0f64, f64::max);
-    let margin = probs[top] - second;
+    let margin = (probs[top] - second).max(0.0);
 
     // No row clearing the quantile is an empty set, which the answer procedure abstains on.
     // Forcing `top` in here would make that abstention unreachable.
@@ -1114,6 +1637,7 @@ pub fn calibrate_coral(
         top,
         margin,
         set,
+        decision,
         band,
         should_abstain,
     })
@@ -1198,12 +1722,7 @@ mod tests {
 
     #[test]
     fn noul_margin_accepts_abstain_all_sentinel_and_rejects_invalid_values() {
-        let ok = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.5,
-            noul_margin: 2.0,
-            ..Default::default()
-        };
+        let ok = CalibrationEntry::new(1.0, 0.5, 2.0);
         let table =
             CalibrationTable::new("abstain-all").with_letters(SlotKind::Choice, 5, ok.clone());
         assert!(table.validate().is_ok());
@@ -1243,12 +1762,7 @@ mod tests {
 
     #[test]
     fn calibrate_coral_decodes_cumulative_ordinal_probabilities() {
-        let e = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.25,
-            noul_margin: 0.05,
-            ..Default::default()
-        };
+        let e = CalibrationEntry::new(1.0, 0.25, 0.05);
         // 5 bins + noul: strongly predicts bin 3 (index 2: y >= 0, 1, 2 true; y >= 3, 4 false; noul false).
         let cal = calibrate_coral("severity", &[6.0, 5.0, 4.0, -5.0, -6.0, -6.0], &e).unwrap();
         assert_eq!(cal.top, 2);
@@ -1273,12 +1787,7 @@ mod tests {
 
     #[test]
     fn conformal_set_is_empty_when_no_row_clears_quantile() {
-        let entry = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.9,
-            noul_margin: 0.05,
-            ..Default::default()
-        };
+        let entry = CalibrationEntry::new(1.0, 0.9, 0.05);
         let cal = calibrate("verdict", &[0.5, 0.2, 0.0], &entry).unwrap();
         assert_eq!(cal.top, 0);
         assert!(cal.probs[cal.top] < entry.conformal_quantile);
@@ -1291,12 +1800,7 @@ mod tests {
 
     #[test]
     fn conformal_set_contains_rows_clearing_quantile_in_ascending_order() {
-        let entry = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.3,
-            noul_margin: 0.05,
-            ..Default::default()
-        };
+        let entry = CalibrationEntry::new(1.0, 0.3, 0.05);
         let cal = calibrate("verdict", &[0.0, 1.0, 1.2], &entry).unwrap();
         assert_eq!(cal.top, 2);
         assert_eq!(cal.set, vec![1, 2]);
@@ -1341,6 +1845,7 @@ mod tests {
                 ess: 412.5,
                 max_weight: 2.75,
             },
+            ..CalibrationEntry::default()
         };
         let pava = CalibrationEntry {
             temperature: 1.0,
@@ -1353,6 +1858,7 @@ mod tests {
             t_high: Some(0.8),
             class_thresholds,
             conformal_mode: ConformalMode::Adaptive { aps_quantile: 0.92 },
+            ..CalibrationEntry::default()
         };
         let table = CalibrationTable::new("unified-v2")
             .with_letters(SlotKind::Choice, 3, entry(1.2))
@@ -1377,6 +1883,7 @@ mod tests {
             t_high: Some(0.80),
             class_thresholds: BTreeMap::new(),
             conformal_mode: ConformalMode::Split,
+            ..CalibrationEntry::default()
         };
         // High confidence -> Accept
         let hi = calibrate("s", &[4.0, 0.0, 0.0], &temp_entry).unwrap();

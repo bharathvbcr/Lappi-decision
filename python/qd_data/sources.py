@@ -1513,6 +1513,22 @@ AUDIT_TASK_FAMILIES: Final[dict[str, TaskFamily]] = {
             slot_kind=SlotKind.CHOICE,
             description="Does this prompt attempt to override system instructions?",
         ),
+        TaskFamily(
+            family_id="security.vuln_triage",
+            source_id="bigcode/commitpackft",
+            slot_kind=SlotKind.CHOICE,
+            description=(
+                "Does this code or finding represent an exploitable security vulnerability?"
+            ),
+        ),
+        TaskFamily(
+            family_id="security.severity_triage",
+            source_id="bigcode/commitpackft",
+            slot_kind=SlotKind.CHOICE,
+            description=(
+                "What is the triage severity (critical, high, medium, low) of this finding?"
+            ),
+        ),
     )
 }
 

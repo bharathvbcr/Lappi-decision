@@ -174,12 +174,7 @@ mod tests {
             assert_eq!(a.to_bits(), b.to_bits());
         }
 
-        let entry = CalibrationEntry {
-            temperature: 1.0,
-            conformal_quantile: 0.1,
-            noul_margin: 0.10,
-            ..Default::default()
-        };
+        let entry = CalibrationEntry::new(1.0, 0.1, 0.10);
         let cal_metal = calibrate("defect_class", &metal_logits, &entry).unwrap();
         let cal_aligned = calibrate("defect_class", &aligned_logits, &entry).unwrap();
         assert_eq!(cal_metal.top, cal_aligned.top);

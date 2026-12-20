@@ -505,6 +505,88 @@ fn qd_policy_check_returns_not_run_on_malformed_policy_file() {
 }
 
 #[test]
+fn security_domain_remaps_prompt_injection_sources_and_security_triage_profile_enforces_domain() {
+    let contract = PolicyContract::load(&default_policy_path()).unwrap();
+    for source in [
+        "microsoft/llmail-inject-challenge",
+        "deepset/prompt-injections",
+        "Lakera/gandalf_ignore_instructions",
+    ] {
+        let cls = contract
+            .sources
+            .get(source)
+            .unwrap_or_else(|| panic!("missing source {source}"));
+        assert_eq!(
+            cls.domain, "security",
+            "{source} must be classified in the security domain, not intent_routing"
+        );
+    }
+
+    assert!(
+        contract.profiles.contains_key("security-triage"),
+        "docs/training-policy.json must define the security-triage profile"
+    );
+
+    let ok_manifest: Value = serde_json::from_str(&make_manifest(
+        Some("private"),
+        Some("security-triage"),
+        Some(&contract.sha256),
+        vec![
+            entry("r1", "deepset/prompt-injections", "apache-2.0"),
+            entry("r2", "microsoft/llmail-inject-challenge", "mit"),
+            entry("r3", "Lakera/gandalf_ignore_instructions", "mit"),
+            entry("r4", "bigcode/commitpackft", "mit"),
+        ],
+    ))
+    .unwrap();
+    let ok_findings = qd_preflight::pool_policy::evaluate_manifest_profile(
+        &contract,
+        "security-triage",
+        &ok_manifest,
+        None,
+    )
+    .unwrap();
+    assert!(ok_findings.is_clean(), "{}", ok_findings.describe());
+
+    let bad_manifest: Value = serde_json::from_str(&make_manifest(
+        Some("private"),
+        Some("security-triage"),
+        Some(&contract.sha256),
+        vec![entry("r1", "lappi/synth-career", "synthetic-by-rule")],
+    ))
+    .unwrap();
+    let bad_findings = qd_preflight::pool_policy::evaluate_manifest_profile(
+        &contract,
+        "security-triage",
+        &bad_manifest,
+        None,
+    )
+    .unwrap();
+    assert!(!bad_findings.is_clean());
+    assert_eq!(bad_findings.disallowed_domains.count, 1);
+
+    let pr_manifest: Value = serde_json::from_str(&make_manifest(
+        Some("public"),
+        Some("pr-audit-public"),
+        Some(&contract.sha256),
+        vec![entry("r1", "deepset/prompt-injections", "apache-2.0")],
+    ))
+    .unwrap();
+    let pr_findings = qd_preflight::pool_policy::evaluate_manifest_profile(
+        &contract,
+        "pr-audit-public",
+        &pr_manifest,
+        None,
+    )
+    .unwrap();
+    assert!(
+        pr_findings.is_clean(),
+        "pr-audit-public admits permissive security corpora: {}",
+        pr_findings.describe()
+    );
+}
+
+#[test]
 fn security_domain_and_pr_audit_attribution_profile_rules() {
     let policy = default_policy_path();
     let contract = PolicyContract::load(&policy).expect("policy loads");
