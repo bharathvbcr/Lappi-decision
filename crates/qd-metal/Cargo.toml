@@ -38,6 +38,10 @@ path = "src/bin/window_rows.rs"
 name = "qd-metal-record-parity"
 path = "src/bin/record_parity.rs"
 
+[[bin]]
+name = "qd-metal-score"
+path = "src/bin/score.rs"
+
 # Two dependencies are new to this workspace, both approved:
 #
 # * `tessl` — the user's own Metal crate, canonical copy (CLAUDE.md rule 6). A path dependency,
