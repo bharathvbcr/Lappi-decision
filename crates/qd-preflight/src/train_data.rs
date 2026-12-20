@@ -325,9 +325,9 @@ pub fn load_target_manifest(path: &Path) -> Result<TargetManifest, String> {
                 entry.name
             ));
         }
-        if !is_sha256_hex(&entry.sha256) {
+        if !is_sha256_hex(&entry.sha256) || entry.sha256.bytes().all(|b| b == b'0') {
             return Err(format!(
-                "{}: target {:?} has invalid sha256 {:?}",
+                "{}: target {:?} has invalid or all-zero placeholder sha256 {:?}",
                 path.display(),
                 entry.name,
                 entry.sha256

@@ -217,9 +217,44 @@ enum Command {
     /// The door-format training manifest for a registration-1 pre-pass
     /// (`qd_prep::window_manifest`), which `shards` binds by row id and content.
     ShardsManifest(ShardsManifestIo),
+    /// Deterministic TSSB-3M natural-bug held-out builder with fixed scoring protocol
+    /// (`tssb-scoring/v1`) and deterministic SHA-256 verification (`qd_prep::tssb_heldout`).
+    TssbHeldout(TssbHeldoutIo),
     /// Pre-registered Zenodo TSSB-3M natural-bug held-out builder (`qd_prep::tssb3m`).
     #[command(name = "tssb-3m")]
     Tssb3m(Tssb3mIo),
+}
+
+/// `qd-prep tssb-heldout`'s inputs.
+#[derive(clap::Args, Debug)]
+struct TssbHeldoutIo {
+    /// Input TSSB-3M archive (`.zip`, `.jsonl.gz`, or `.jsonl`).
+    #[arg(long)]
+    input: PathBuf,
+    /// Required 64-char SHA-256 hex digest of `--input` (all-zero placeholders are refused).
+    #[arg(long)]
+    input_sha256: String,
+    /// GitHub repository licence cache JSONL (`csn_licences.py` format).
+    #[arg(long)]
+    licence_cache: PathBuf,
+    /// Required 64-char SHA-256 hex digest of `--licence-cache`.
+    #[arg(long)]
+    licence_cache_sha256: String,
+    /// Optional newline-delimited list of training repositories to exclude in step 4.
+    #[arg(long)]
+    train_repos: Option<PathBuf>,
+    /// Optional JSONL of `{"id", "text"}` training rows for step 4 word 8-gram decontamination.
+    #[arg(long)]
+    train_texts: Option<PathBuf>,
+    /// Deterministic selection seed (default 20261006).
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_SEED)]
+    seed: u64,
+    /// Maximum surviving projects to emit (default 500; filters are never relaxed).
+    #[arg(long, default_value_t = qd_prep::tssb_heldout::DEFAULT_MAX_ROWS)]
+    max_rows: usize,
+    /// Output directory; must carry a held-out path marker (`heldout`, `held_out`, `held-out`).
+    #[arg(long)]
+    out_dir: PathBuf,
 }
 
 /// `qd-prep tssb-3m`'s inputs.
@@ -1089,6 +1124,17 @@ fn main() -> ExitCode {
         }),
         Command::Shards(io) => run_shards(io),
         Command::ShardsManifest(io) => run_shards_manifest(io),
+        Command::TssbHeldout(io) => qd_prep::tssb_heldout::run(&qd_prep::tssb_heldout::Inputs {
+            input: &io.input,
+            input_sha256: &io.input_sha256,
+            licence_cache: &io.licence_cache,
+            licence_cache_sha256: &io.licence_cache_sha256,
+            train_repos: io.train_repos.as_deref(),
+            train_texts: io.train_texts.as_deref(),
+            seed: io.seed,
+            max_rows: io.max_rows,
+            out_dir: &io.out_dir,
+        }),
         Command::Tssb3m(io) => qd_prep::tssb3m::run(&qd_prep::tssb3m::Inputs {
             input: &io.input,
             licence_cache: &io.licence_cache,

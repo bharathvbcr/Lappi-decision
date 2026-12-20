@@ -1556,6 +1556,10 @@ def verify_archive_sha256_pins(
             raise ValueError(
                 f"{source_id}: archive {filename!r} pin {expected!r} is not a 64-char sha256 hex"
             )
+        if expected == "0" * 64:
+            raise ValueError(
+                f"{source_id}: archive {filename!r} all-zero sha256 placeholder is refused"
+            )
         if isinstance(actual_hashes_or_dir, Path):
             path = actual_hashes_or_dir / filename
             if not path.is_file():

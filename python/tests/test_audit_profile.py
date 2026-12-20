@@ -210,6 +210,7 @@ def test_zenodo_codereviewer_and_swe_rebench_metadata_and_pins(
     assert {name for name, _ in cr.archive_sha256_pins} == expected_archives
     for filename, pin in cr.archive_sha256_pins:
         assert pin != PENDING_SHA256_PIN, f"{filename} still carries PENDING_SHA256_PIN"
+        assert pin != "0" * 64, f"{filename} still carries all-zero sha256 placeholder"
         assert len(pin) == 64 and all(c in "0123456789abcdef" for c in pin), (
             f"{filename} pin {pin!r} is not a 64-char lowercase hex sha256"
         )
@@ -223,6 +224,14 @@ def test_zenodo_codereviewer_and_swe_rebench_metadata_and_pins(
     monkeypatch.setitem(SOURCES, "zenodo/CodeReviewer", pending_cr)
     with pytest.raises(ValueError, match="awaiting explicit human fetch approval"):
         verify_archive_sha256_pins("zenodo/CodeReviewer", {})
+
+    zero_src = replace(
+        cr,
+        archive_sha256_pins=(("Diff_Quality_Estimation.zip", "0" * 64),),
+    )
+    monkeypatch.setitem(SOURCES, "zenodo/CodeReviewer", zero_src)
+    with pytest.raises(ValueError, match="all-zero sha256 placeholder"):
+        verify_archive_sha256_pins("zenodo/CodeReviewer", {"Diff_Quality_Estimation.zip": "0" * 64})
 
     swe = source_by_id("nebius/SWE-rebench")
     assert swe.host == "huggingface"

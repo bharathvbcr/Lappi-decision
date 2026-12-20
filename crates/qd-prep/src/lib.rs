@@ -110,6 +110,7 @@ pub mod synth_jarvis;
 pub mod synth_tools;
 pub mod team;
 pub mod tssb3m;
+pub mod tssb_heldout;
 pub mod vani_pool;
 pub mod window_manifest;
 pub mod window_shards;
