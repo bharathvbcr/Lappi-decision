@@ -57,6 +57,7 @@ fn recipe_lora() -> OptimizerRecipe {
         lr: 2e-4,
         beta2: recipe::DEFAULT_BETA2,
         lower_layers: None,
+        matrix_lr: None,
     }
 }
 
@@ -268,6 +269,7 @@ fn the_full_ft_table_is_unchanged() {
             n: 2,
             lr_scale: 0.1,
         }),
+        matrix_lr: None,
     };
     let t = optimizer_table(&entries, &host, &r).unwrap();
     let scales: Vec<f64> = t.iter().map(|e| e.lr_scale).collect();
