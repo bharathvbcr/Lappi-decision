@@ -658,7 +658,6 @@ version = "0.1.0"
 dependencies = [
  "ojas-autograd",
  "ojas-core",
- "ojas-cpu",
  "ojas-data",
  "ojas-device",
  "ojas-io",
@@ -672,7 +671,6 @@ dependencies = [
  "ojas-core",
  "ojas-io",
  "ojas-model",
- "tessl",
 ]
 
 [[package]]
@@ -1182,7 +1180,7 @@ dependencies = [
 
 [[package]]
 name = "tessl"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "block2",
  "dispatch2",
@@ -1417,3 +1415,11 @@ name = "zmij"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
+
+[[patch.unused]]
+name = "ojas-cluster"
+version = "0.1.0"
+
+[[patch.unused]]
+name = "ojas-oracle"
+version = "0.1.0"

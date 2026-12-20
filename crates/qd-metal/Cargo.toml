@@ -65,5 +65,5 @@ qd-export = { path = "../qd-export" }
 qd-runtime = { path = "../qd-runtime" }
 qd-train = { path = "../qd-train" }
 serde_json.workspace = true
-tessl = { path = "../../../ojas/extensions/tessl" }
+tessl = { path = "../../../tessl" }
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

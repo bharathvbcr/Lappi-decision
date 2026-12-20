@@ -75,3 +75,38 @@ opt-level = 3
 [patch.crates-io]
 ojas-core = { path = "../ojas/ojas-core" }
 ojas-io = { path = "../ojas/ojas-io" }
+
+# tessl (the `../tessl` sibling; qd-metal, qd-export) and its ojas-metal (qd-span-extract,
+# qd-train-metal) take their ojas crates from git, pinned in tessl's
+# `[workspace.dependencies]` to one ojas rev. This repository takes the same crates by path from
+# `../ojas`, at the rev upstream.lock.json pins. Cargo counts a git source and a path source as
+# two packages, so without this patch every ojas crate both sides reach is built twice, and an
+# ojas-core type from one copy is not the same type as the other's. Each git crate maps to its
+# path copy so the build resolves one ojas, the one upstream.lock.json pins.
+#
+# The list is every ojas crate tessl's manifests take from git, not only the ones this graph
+# reaches today: a crate left out comes back as a second copy the day tessl starts using it.
+# Cargo records an entry nothing reaches as an unused patch in Cargo.lock.
+[patch."https://github.com/bharathvbcr/ojas.git"]
+# tessl's own [dependencies]; ojas-metal, ojas-cluster-metal and ojas-qwen35-metal [dependencies].
+ojas-core = { path = "../ojas/ojas-core" }
+# tessl's own [dependencies]; ojas-qwen35-metal [dependencies]; ojas-metal [dev-dependencies].
+ojas-io = { path = "../ojas/ojas-io" }
+# ojas-metal [dependencies].
+ojas-device = { path = "../ojas/ojas-device" }
+# ojas-metal and ojas-qwen35-metal [dev-dependencies].
+ojas-cpu = { path = "../ojas/ojas-cpu" }
+# ojas-metal and ojas-qwen35-metal [dev-dependencies].
+ojas-autograd = { path = "../ojas/ojas-autograd" }
+# ojas-metal [dev-dependencies].
+ojas-data = { path = "../ojas/ojas-data" }
+# ojas-metal and ojas-qwen35-metal [dev-dependencies].
+ojas-train = { path = "../ojas/ojas-train" }
+# ojas-qwen35-metal [dependencies]; ojas-metal [dev-dependencies].
+ojas-model = { path = "../ojas/ojas-model" }
+# ojas-metal [dev-dependencies].
+ojas-oracle = { path = "../ojas/ojas-oracle" }
+# ojas-cluster-metal [dependencies].
+ojas-cluster = { path = "../ojas/ojas-cluster" }
+# ojas-qwen35-metal [dependencies].
+ojas-qwen35 = { path = "../ojas/ojas-qwen35" }

@@ -45,4 +45,4 @@ ojas-qwen35 = { path = "../../../ojas/ojas-qwen35" }
 ojas-core = { path = "../../../ojas/ojas-core" }
 # The Tape step provider (ojas-model) and the Metal backend it runs on.
 ojas-model = { path = "../../../ojas/ojas-model" }
-ojas-metal = { path = "../../../ojas/ojas-metal" }
+ojas-metal = { path = "../../../tessl/ojas-metal" }
