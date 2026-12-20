@@ -207,6 +207,17 @@ pub fn round_bf16(v: f32) -> f32 {
 /// `Qwen3_5RMSNorm` is zero-centred: `x * rsqrt(mean(x^2) + eps) * (1 + w)`, computed in f32 and
 /// cast back to the tower's dtype. `norm_w` is the checkpoint's `w`, not `1 + w`.
 pub fn final_hidden_row(resid: &[f32], norm_w: &[f32], eps: f32) -> Vec<f32> {
+    final_hidden_row_with_offset(resid, norm_w, 1.0, eps)
+}
+
+/// Same as [`final_hidden_row`], with an explicit `w_offset` (`1.0` for zero-centred Qwen3.5
+/// norms, `0.0` for standard Qwen3 norms).
+pub fn final_hidden_row_with_offset(
+    resid: &[f32],
+    norm_w: &[f32],
+    w_offset: f32,
+    eps: f32,
+) -> Vec<f32> {
     let mean_sq = resid
         .iter()
         .map(|x| f64::from(*x) * f64::from(*x))
@@ -216,7 +227,7 @@ pub fn final_hidden_row(resid: &[f32], norm_w: &[f32], eps: f32) -> Vec<f32> {
     resid
         .iter()
         .zip(norm_w)
-        .map(|(x, w)| round_bf16(x * inv * (1.0 + w)))
+        .map(|(x, w)| round_bf16(x * inv * (w_offset + w)))
         .collect()
 }
 

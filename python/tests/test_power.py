@@ -163,15 +163,13 @@ def test_an_underpowered_sweep_fails_and_says_a_null_proves_nothing() -> None:
 
 
 def test_an_adequate_sweep_still_says_the_bound_is_optimistic() -> None:
-    """The bound assumes sd is KNOWN. At 3, 5 or 8 seeds it is estimated from those same
-    runs, where the honest quantile is Student's t and about 14% wider at n=5. A sweep that
-    clears the bound by less than that has not been shown to clear the real one, and the
-    detail has to say so or the pass reads as stronger than it is."""
+    """The gate judges adequacy against the Student's t estimated-sd bound and still states
+    the unadjusted normal bound in detail for traceability."""
     state = resolution_state(
         sd=0.0110, n_per_arm=8, target=0.05, against_known_reference=True
     )
     assert isinstance(state, Ran) and state.passed
-    assert "KNOWN-sd" in state.detail
+    assert "unadjusted normal bound" in state.detail
     assert "Student's t" in state.detail
 
 
@@ -418,11 +416,62 @@ def test_the_corrected_bound_is_stated_as_a_number_not_only_a_percentage() -> No
     """A reader comparing a measured margin against a floor needs the floor, not a
     percentage to apply to it themselves -- which is one more step at which the case can
     be got wrong."""
+    normal = resolvable_difference(
+        sd=0.0289, n_per_arm=8, against_known_reference=True
+    )
+    honest = normal * estimated_sd_penalty(
+        n_per_arm=8, against_known_reference=True
+    )
     state = resolution_state(
         sd=0.0289, n_per_arm=8, target=0.05, against_known_reference=True
     )
     assert isinstance(state, Ran) and state.value is not None
-    honest = state.value * estimated_sd_penalty(
-        n_per_arm=8, against_known_reference=True
+    assert math.isclose(state.value, honest, rel_tol=1e-12)
+    assert f"{honest:.4f}, not {normal:.4f}" in state.detail
+
+
+@pytest.mark.parametrize("n_per_arm", [3, 5, 8])
+@pytest.mark.parametrize("against_known_reference", [True, False])
+def test_resolution_state_rejects_underpowered_sweep_between_normal_and_honest_bounds(
+    n_per_arm: int, against_known_reference: bool
+) -> None:
+    """Whenever ``difference <= target < honest``, the sweep is underpowered under Student's t
+    and must return ``Ran(passed=False, value=honest)`` (non-blocking) while retaining the
+    unadjusted normal bound in detail text."""
+    sd = 0.02
+    normal = resolvable_difference(
+        sd=sd, n_per_arm=n_per_arm, against_known_reference=against_known_reference
     )
-    assert f"{honest:.4f}, not {state.value:.4f}" in state.detail
+    penalty = estimated_sd_penalty(
+        n_per_arm=n_per_arm, against_known_reference=against_known_reference
+    )
+    honest = normal * penalty
+    assert normal < honest
+
+    # Midpoint target strictly between normal and honest: normal <= target < honest
+    target_mid = 0.5 * (normal + honest)
+    state_fail = resolution_state(
+        sd=sd,
+        n_per_arm=n_per_arm,
+        target=target_mid,
+        against_known_reference=against_known_reference,
+    )
+    assert isinstance(state_fail, Ran)
+    assert not state_fail.passed
+    assert state_fail.value is not None
+    assert math.isclose(state_fail.value, honest, rel_tol=1e-12)
+    assert f"{normal:.4f}" in state_fail.detail
+    assert f"{honest:.4f}" in state_fail.detail
+    assert "UNDERPOWERED" in state_fail.detail
+
+    # Target at or above honest: passes
+    state_pass = resolution_state(
+        sd=sd,
+        n_per_arm=n_per_arm,
+        target=honest,
+        against_known_reference=against_known_reference,
+    )
+    assert isinstance(state_pass, Ran)
+    assert state_pass.passed
+    assert state_pass.value is not None
+    assert math.isclose(state_pass.value, honest, rel_tol=1e-12)

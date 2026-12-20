@@ -13,7 +13,7 @@
 //!    refused. The row carries `source: vani-agreed`, both teacher ids and both readings.
 //! 2. **The posting is not near a held-out posting** ([`PostingDoor`]), judged on the text as
 //!    Vani exported it, before redaction.
-//! 3. **The text is redacted** ([`redact`]) and nothing is left: [`residual`] finds no email,
+//! 3. **The text is redacted** ([`fn@redact`]) and nothing is left: [`residual`] finds no email,
 //!    phone number or signature-block name in the text, the key, the teacher ids, the slot or the
 //!    labels (the key is an identifier: a digits-only run in it is a job id, not a phone number,
 //!    [`residual_identifier`]); the repository's one secret screen (`secret_like_prefix`) finds no credential; and
@@ -236,7 +236,7 @@ fn screen_kinds(field: &'static str, value: &str, kinds: Vec<&'static str>) -> R
     }
 }
 
-/// Deterministic text screening for evaluation inputs: applies the exact same [`redact`]
+/// Deterministic text screening for evaluation inputs: applies the exact same [`fn@redact`]
 /// transformation that [`text_screen`] applies to training inputs, so train and eval share one
 /// text-screening contract ([`TEXT_SCREEN_MODE`]) without dropping evaluation rows.
 pub fn screen_eval_text(text: &str) -> redact::Redacted {
@@ -316,6 +316,7 @@ pub fn row(
         "context": redacted.text,
         "redaction": {
             "emails": redacted.emails, "phones": redacted.phones, "names": redacted.names,
+            "urls": redacted.urls,
         },
     })
 }

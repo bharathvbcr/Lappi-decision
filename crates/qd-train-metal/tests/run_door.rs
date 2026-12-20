@@ -57,24 +57,28 @@ fn the_v64_fixture_passes_the_door_and_is_the_identity_over_the_snapshots_64_ids
     );
 }
 
-/// A current-rule shard set (`code_fingerprint_version` 3, fingerprint over the live `python/qd_data`'s
+/// A current-rule shard set (`code_fingerprint_version` 4, fingerprint over the live `python/qd_data`'s
 /// `SHARD_CONTENT_MODULES`) opens through the same door `run()` uses, which is `qd-train`'s
 /// reader: no `allow_stale_code`, and the live package carries unlisted modules the v64
 /// fixture's frozen copy never had. Before `qd-train` read the version it hashed every `*.py` and
-/// refused this set as "added since", so no v6 set could reach a LoRA lane.
+/// refused this set as "added since", so no v6 set could reach a LoRA lane. A rule 3 set still
+/// opens: an older rule is report-only, not refused.
 #[test]
 fn a_current_rule_shard_set_opens_through_the_door_run_uses() {
-    let reader = door_reader_under_rule("v3-door", 3);
+    let reader = door_reader_under_rule("v4-door", 4);
     assert!(reader.check("shard_code_current").unwrap().is_pass());
-    assert_eq!(reader.header().code_fingerprint_version, 3);
+    assert_eq!(reader.header().code_fingerprint_version, 4);
+    let older = door_reader_under_rule("v3-door", 3);
+    assert!(older.check("shard_code_current").unwrap().is_pass());
 }
 
 /// The fingerprint metric a Rust ft row carries (`run::shard_coverage_metrics`, the one place
-/// `run()` takes it from): a v3 set records nothing uncovered, a v2 set records the two modules
-/// rule 3 added, so `Ledger.promotion_verdict` can refuse its row. Without this a row written on
-/// a v2 set carried no metric and read as covered.
+/// `run()` takes it from): a current-rule (v4) set records nothing uncovered, and a v2 or v3 set
+/// records the modules later rules added, so `Ledger.promotion_verdict` can refuse its row.
+/// Without this a row written on an older-rule set carried no metric and read as covered.
 #[test]
-fn a_rust_ft_row_on_a_v2_set_is_marked_not_covered_and_a_v3_set_is_not() {
+fn a_rust_ft_row_on_a_set_under_an_older_rule_is_marked_not_covered_and_a_current_rule_set_is_not()
+{
     use qd_train::tristate::TriState;
     use qd_train_metal::run::{SHARD_NOT_COVERED_METRIC, shard_coverage_metrics};
     let value_of = |reader: &ShardReader| match shard_coverage_metrics(reader).as_slice() {
@@ -96,10 +100,16 @@ fn a_rust_ft_row_on_a_v2_set_is_marked_not_covered_and_a_v3_set_is_not() {
     };
     assert_eq!(
         value_of(&door_reader_under_rule("v2-row", 2)),
-        serde_json::json!("manifest.py,val_requests.py")
+        serde_json::json!(
+            "code_screen.py,manifest.py,policy.py,target_manifest.py,val_requests.py"
+        )
     );
     assert_eq!(
         value_of(&door_reader_under_rule("v3-row", 3)),
+        serde_json::json!("code_screen.py,policy.py,target_manifest.py")
+    );
+    assert_eq!(
+        value_of(&door_reader_under_rule("v4-row", 4)),
         serde_json::json!("")
     );
 }

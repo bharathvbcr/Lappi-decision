@@ -132,6 +132,7 @@ __all__ = [
     "DefectRow",
     "NoulLoad",
     "OwnProseStrike",
+    "added_line_heuristic_hit_rate",
     "check_examples_manifest",
     "composite_digest",
     "diff_line_span",
@@ -145,6 +146,7 @@ __all__ = [
     "prose_defect_row",
     "second_pass_permutation",
     "sha256_file",
+    "strip_diff_markers_for_span",
     "with_permuted_options",
 ]
 
@@ -2383,3 +2385,68 @@ def with_permuted_options(
         )
         return replace(request, slots=tuple(slots))
     raise ValueError(f"request has no slot named {slot_name!r}")
+
+
+def strip_diff_markers_for_span(
+    diff_text: str, span: tuple[int, int] | None = None
+) -> tuple[str, tuple[int, int] | None]:
+    """Strip unified-diff ``+``/``-``/``@@`` markers so span localization cannot leak via ``+``.
+
+    AUDIT/span-in-diff.md showed that a trivial ``+``-line heuristic scores near-100% span
+    exact-match on raw unified diffs because mutated lines carry a leading ``+`` prefix.
+    This helper converts a unified diff body into marker-free post-image lines:
+    - drops ``diff --git``, ``--- ``, ``+++ ``, ``@@ ... @@``, and ``\\ No newline`` lines;
+    - drops deleted (``-``) lines;
+    - removes the leading ``+`` or `` `` prefix from added/context lines;
+    - remaps 0-indexed inclusive ``span = (start, end)`` coordinates into the stripped lines.
+    """
+    lines = diff_text.splitlines()
+    out_lines: list[str] = []
+    old_to_new: dict[int, int] = {}
+    for idx, line in enumerate(lines):
+        if (
+            line.startswith("diff --git ")
+            or line.startswith("--- ")
+            or line.startswith("+++ ")
+            or line.startswith("@@ ")
+            or line.startswith("\\ No newline")
+        ):
+            continue
+        if line.startswith("-"):
+            continue
+        stripped = line[1:] if line.startswith(("+", " ")) else line
+        old_to_new[idx] = len(out_lines)
+        out_lines.append(stripped)
+
+    if span is None:
+        return "\n".join(out_lines), None
+    start, end = span
+    mapped = [old_to_new[i] for i in range(start, end + 1) if i in old_to_new]
+    if not mapped:
+        raise ValueError(
+            f"span {span} has no surviving post-image lines after stripping diff markers"
+        )
+    return "\n".join(out_lines), (mapped[0], mapped[-1])
+
+
+def added_line_heuristic_hit_rate(
+    contexts: list[str] | tuple[str, ...],
+    spans: list[tuple[int, int] | None] | tuple[tuple[int, int] | None, ...],
+) -> float:
+    """Exact-match hit rate of the trivial ``+``-prefix heuristic (AUDIT/span-in-diff.md)."""
+    if len(contexts) != len(spans):
+        raise ValueError("contexts and spans must have the same length")
+    total = 0
+    hits = 0
+    for ctx, gold in zip(contexts, spans, strict=True):
+        if gold is None:
+            continue
+        total += 1
+        added = [
+            i
+            for i, line in enumerate(ctx.splitlines())
+            if line.startswith("+") and not line.startswith("+++ ")
+        ]
+        if added and (added[0], added[-1]) == gold:
+            hits += 1
+    return 0.0 if total == 0 else hits / total

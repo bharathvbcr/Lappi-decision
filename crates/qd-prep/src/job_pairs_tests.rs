@@ -2352,3 +2352,202 @@ fn end_to_end_append_only_owner_update_and_cleared_retriage_excludes_cleared_row
     );
     fx.remove();
 }
+
+#[test]
+fn job_pairs_redacts_and_screens_all_splits_and_tasks_with_counts_only_reports() {
+    let fx = Fixture::new("split-wide-pii");
+    // Read the existing fixture files and enrich postings with PII/secrets across splits.
+    let mut snap_lines: Vec<Value> = std::fs::read_to_string(&fx.snapshot)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let mut teacher_lines: Vec<Value> = std::fs::read_to_string(&fx.teacher)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+
+    let tr_pii = format!(
+        "{} Contact jobs@acme.example or +1 (415) 555-1234 or https://www.linkedin.com/in/jane-doe \
+         or calendly.com/jane-doe/30min.\nRecruiter: \u{0130}smail Y\u{0131}lmaz, Senior Recruiter (he/him)",
+        words("tr", 30)
+    );
+    let va_pii = format!(
+        "{}\nReach out to Jane Doe, Talent Partner (she/her) at hr@val.example.",
+        words("va", 20)
+    );
+    let te_pii = format!(
+        "{} Schedule at https://calendly.com/test-recruiter/intro\nBest regards,\nJane Doe | Lead",
+        words("te", 20)
+    );
+    // A posting with an unredactable secret in its description (must be refused).
+    let secret_text = format!(
+        "{} token sk-ant-api03-1234567890abcdef1234567890abcdef1234567890",
+        words("own3", 20)
+    );
+    // Replace snapshot descriptions for tr, va, te, own3 and update matching teacher text_sha256.
+    let mut old_to_new_sha: HashMap<String, String> = HashMap::new();
+    for ev in &mut snap_lines {
+        let Some(key) = ev["posting"]["key"].as_str().map(str::to_owned) else {
+            continue;
+        };
+        let replacement = match key.as_str() {
+            "tr" => Some(&tr_pii),
+            "va" => Some(&va_pii),
+            "te" => Some(&te_pii),
+            "owner3" => Some(&secret_text),
+            _ => None,
+        };
+        if let Some(new_desc) = replacement {
+            let old_desc = ev["posting"]["description"].as_str().unwrap().to_owned();
+            old_to_new_sha.insert(
+                sha256_hex(old_desc.as_bytes()),
+                sha256_hex(new_desc.as_bytes()),
+            );
+            ev["posting"]["description"] = json!(new_desc);
+        }
+    }
+    for row in &mut teacher_lines {
+        if let Some(old_sha) = row["text_sha256"].as_str()
+            && let Some(new_sha) = old_to_new_sha.get(old_sha)
+        {
+            row["text_sha256"] = json!(new_sha);
+        }
+    }
+    let write_jsonl = |path: &Path, vals: &[Value]| {
+        let body: String = vals.iter().map(|v| v.to_string() + "\n").collect();
+        std::fs::write(path, body).unwrap();
+    };
+    write_jsonl(&fx.snapshot, &snap_lines);
+    write_jsonl(&fx.teacher, &teacher_lines);
+
+    // Update owner labels sha256 for own3 so job-split validates against the updated snapshot.
+    let mut label_lines: Vec<Value> = std::fs::read_to_string(&fx.labels)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    for row in &mut label_lines {
+        if let Some(old_sha) = row["text_sha256"].as_str()
+            && let Some(new_sha) = old_to_new_sha.get(old_sha)
+        {
+            row["text_sha256"] = json!(new_sha);
+        }
+    }
+    write_jsonl(&fx.labels, &label_lines);
+
+    // Recompute freeze snapshot sha256.
+    let mut freeze_v: Value = serde_json::from_slice(&std::fs::read(&fx.freeze).unwrap()).unwrap();
+    freeze_v["snapshot"]["sha256"] = json!(sha256_hex(&std::fs::read(&fx.snapshot).unwrap()));
+    std::fs::write(&fx.freeze, freeze_v.to_string()).unwrap();
+
+    let split_dir = fx.dir.join("heldout/split");
+    run_split(&fx.split_inputs(&split_dir)).unwrap();
+    let out = fx.dir.join("out");
+    let held = fx.dir.join("heldout/out");
+    run(&fx.inputs(&split_dir, &out, &held)).unwrap();
+
+    // Check format v3 and text_mode on both main and held-out reports.
+    let main_rep_raw = std::fs::read_to_string(out.join("report.json")).unwrap();
+    let held_rep_raw = std::fs::read_to_string(held.join("report.json")).unwrap();
+    let main_rep: Value = serde_json::from_str(&main_rep_raw).unwrap();
+    let held_rep: Value = serde_json::from_str(&held_rep_raw).unwrap();
+    assert_eq!(main_rep["format"], PAIRS_FORMAT);
+    assert_eq!(held_rep["format"], PAIRS_FORMAT);
+    assert_eq!(main_rep["text_mode"], TEXT_SCREEN_MODE);
+    assert_eq!(held_rep["text_mode"], TEXT_SCREEN_MODE);
+
+    // Every emitted JSONL file across main, held-out, and kb_match must carry zero residual PII
+    // or secrets.
+    for path in [
+        out.join("train.jsonl"),
+        out.join("val.jsonl"),
+        out.join("kb_match/train.jsonl"),
+        out.join("kb_match/val.jsonl"),
+        held.join("test_time.jsonl"),
+        held.join("test_employer.jsonl"),
+        held.join("heldout_owner.jsonl"),
+        held.join("kb_match/test_time.jsonl"),
+        held.join("kb_match/test_employer.jsonl"),
+        held.join("kb_match/heldout_owner.jsonl"),
+    ] {
+        let content = std::fs::read_to_string(&path).unwrap();
+        for (idx, raw) in content.lines().enumerate() {
+            let v: Value = serde_json::from_str(raw).unwrap();
+            let desc = v["description"].as_str().unwrap();
+            let title = v["title"].as_str().unwrap();
+            let loc = v["location"].as_str().unwrap();
+            let key = v["posting_key"].as_str().unwrap();
+            assert!(
+                redact::residual(desc).is_empty(),
+                "{} line {}: residual PII in description: {desc:?}",
+                path.display(),
+                idx + 1
+            );
+            assert!(
+                code_screen::screen_code(desc).is_none(),
+                "{} line {}: code_screen hit in description",
+                path.display(),
+                idx + 1
+            );
+            assert!(redact::residual(title).is_empty());
+            assert!(redact::residual(loc).is_empty());
+            assert!(redact::residual_identifier(key).is_empty());
+        }
+    }
+
+    // Verify tr, va, te were redacted cleanly, while own3 (with secret) was refused.
+    let train_body = std::fs::read_to_string(out.join("train.jsonl")).unwrap();
+    assert!(train_body.contains("[EMAIL]"));
+    assert!(train_body.contains("[PHONE]"));
+    assert!(train_body.contains("[URL]"));
+    assert!(train_body.contains("[NAME]"));
+    assert!(!train_body.contains("jobs@acme.example"));
+    assert!(!train_body.contains("\u{0130}smail"));
+
+    let val_kb_body = std::fs::read_to_string(out.join("kb_match/val.jsonl")).unwrap();
+    assert!(val_kb_body.contains("[EMAIL]"));
+    assert!(val_kb_body.contains("[NAME]"));
+    assert!(!val_kb_body.contains("hr@val.example"));
+
+    let test_time_body = std::fs::read_to_string(held.join("test_time.jsonl")).unwrap();
+    assert!(test_time_body.contains("[URL]"));
+    assert!(test_time_body.contains("[NAME]"));
+    assert!(!test_time_body.contains("calendly.com"));
+
+    let heldout_owner_body = std::fs::read_to_string(held.join("heldout_owner.jsonl")).unwrap();
+    assert!(
+        !heldout_owner_body.contains("owner3"),
+        "row with secret must be refused"
+    );
+
+    // Counts-only reports record redaction and refusal summaries without leaking raw text/keys.
+    assert_eq!(
+        main_rep["redaction"][JD_TASK]["train"]["redaction_changed"],
+        1
+    );
+    assert_eq!(
+        main_rep["redaction"][JD_TASK]["train"]["spans_removed"]["urls"],
+        2
+    );
+    assert_eq!(
+        held_rep["redaction"][JD_TASK]["heldout_owner"]["refused_lines"],
+        1
+    );
+    assert_eq!(
+        held_rep["redaction"][JD_TASK]["heldout_owner"]["refused_by_field_kind"]["description:secret"],
+        1
+    );
+    for forbidden in ["jobs@acme.example", "sk-ant-", "owner3", "calendly.com"] {
+        assert!(
+            !main_rep_raw.contains(forbidden),
+            "main report leaked {forbidden}"
+        );
+        assert!(
+            !held_rep_raw.contains(forbidden),
+            "held report leaked {forbidden}"
+        );
+    }
+    fx.remove();
+}

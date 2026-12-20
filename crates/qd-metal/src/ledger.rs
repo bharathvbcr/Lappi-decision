@@ -73,14 +73,12 @@ pub fn build_repo() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-/// The tessl checkout qd-metal's path dependency resolves to (`crates/qd-metal/../../../ojas/extensions/tessl`).
+/// The tessl checkout qd-metal's path dependency resolves to (`crates/qd-metal/../../../tessl`).
 pub fn tessl_dir() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("..")
         .join("..")
         .join("..")
-        .join("ojas")
-        .join("extensions")
         .join("tessl");
     std::fs::canonicalize(&p).unwrap_or(p)
 }
@@ -205,7 +203,26 @@ fn hash_tree(root: &Path) -> Result<(String, u64)> {
 
 impl TreeState {
     /// Read-only: `git rev-parse HEAD` and `git status --porcelain`, then the listed files' bytes.
+    ///
+    /// `dir` must be the top of its own work tree. git answers from the nearest enclosing
+    /// repository, so a directory that is not a checkout of its own (a copy with no `.git`, say,
+    /// sitting inside another repository) would otherwise be recorded under that other
+    /// repository's `HEAD` and dirty files: a provenance row that names the wrong tree.
     pub fn read(dir: &Path) -> Result<Self> {
+        let top = git(dir, &["rev-parse", "--show-toplevel"]).map_err(MetalError::Ledger)?;
+        let top = PathBuf::from(top.trim());
+        let canonical = |p: &Path| {
+            std::fs::canonicalize(p)
+                .map_err(|e| MetalError::Ledger(format!("{}: {e}", p.display())))
+        };
+        if canonical(&top)? != canonical(dir)? {
+            return Err(MetalError::Ledger(format!(
+                "{} is not the top of its own git checkout: git answers for the enclosing \
+                 work tree {}, whose HEAD and dirty files are not this directory's",
+                dir.display(),
+                top.display()
+            )));
+        }
         let head = git(dir, &["rev-parse", "HEAD"])
             .map_err(MetalError::Ledger)?
             .trim()
@@ -506,6 +523,42 @@ mod tests {
             backbone_commit(Path::new("/x/snapshots/b1485b2f"), 248_320).unwrap(),
             "b1485b2f:vocab248320"
         );
+    }
+
+    /// A directory inside another checkout is refused, not recorded under the enclosing tree's
+    /// HEAD (a tessl copy with no `.git` beside this repo read as this repo's commit).
+    #[test]
+    fn a_directory_that_is_not_its_own_checkout_is_refused() {
+        let root = std::env::temp_dir().join(format!("qdm-nested-{}", std::process::id()));
+        let _fresh = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("inner")).unwrap();
+        std::fs::write(root.join("inner/x.rs"), b"one").unwrap();
+        let run = |args: &[&str]| {
+            let out = Command::new("git")
+                .args(args)
+                .current_dir(&root)
+                .env("GIT_AUTHOR_NAME", "t")
+                .env("GIT_AUTHOR_EMAIL", "t@example.com")
+                .env("GIT_COMMITTER_NAME", "t")
+                .env("GIT_COMMITTER_EMAIL", "t@example.com")
+                .output()
+                .expect("git runs");
+            assert!(
+                out.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&["init", "-q"]);
+        run(&["add", "inner/x.rs"]);
+        run(&["commit", "-q", "-m", "c"]);
+        let whole = TreeState::read(&root).expect("the checkout's own top reads");
+        assert_eq!(whole.head.len(), 40);
+        let err = TreeState::read(&root.join("inner"))
+            .expect_err("a directory inside another checkout must not read as one")
+            .to_string();
+        assert!(err.contains("not the top of its own git checkout"), "{err}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

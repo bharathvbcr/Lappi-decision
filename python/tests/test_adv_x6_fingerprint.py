@@ -50,13 +50,13 @@ def _check(header: ShardHeader):
 # ---------------------------------------------------------------- target 1 / 2: rule branching
 
 
-@pytest.mark.parametrize("version", [4, 0, -1, 99])
+@pytest.mark.parametrize("version", [5, 0, -1, 99])
 def test_HELD_unknown_numeric_version_is_refused(version: int) -> None:
     with pytest.raises(ShardContractViolation):
         _header(code_fingerprint=fp.shard_code_fingerprint(), code_fingerprint_version=version)
 
 
-@pytest.mark.parametrize("bad", [4, 0, -1, "3", "2", 3.0, 2.0, True, None, [3]])
+@pytest.mark.parametrize("bad", [5, 0, -1, "3", "2", 3.0, 2.0, True, None, [3]])
 def test_HELD_from_json_refuses_a_mistyped_or_unknown_version(bad: object) -> None:
     raw = _header(
         code_fingerprint=fp.shard_code_fingerprint(), code_fingerprint_version=3
