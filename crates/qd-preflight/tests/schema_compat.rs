@@ -355,3 +355,138 @@ fn a_missing_interpreter_fails_rather_than_skipping() {
         "an unavailable interpreter must fail the suite, never skip it into a green run"
     );
 }
+
+#[test]
+fn pool_policy_visibility_and_synthetic_rules_match_python_for_every_licence() {
+    let py = require_python();
+    let root = repo_root();
+    let code = format!(
+        "import sys, json; sys.path.insert(0, {:?});\n\
+         from qd_data.licences import LICENCE_POLICY, private_only_reason\n\
+         print(json.dumps({{k: {{'tier': p.tier.value, 'private_only': private_only_reason(k) is not None}} \
+             for k, p in LICENCE_POLICY.items()}}))",
+        root.join("python").to_string_lossy()
+    );
+    let mut cmd = Command::new(&py);
+    cmd.arg("-c").arg(code);
+    let out = output_bounded(&mut cmd, PYTHON_TIMEOUT)
+        .unwrap_or_else(|e| panic!("could not run {}: {e}", py.display()));
+    assert!(
+        out.status.success(),
+        "python licences parity snippet failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let table: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+    let map = table.as_object().expect("licence map");
+    assert!(!map.is_empty());
+    for (lic, info) in map {
+        let py_private = info["private_only"].as_bool().expect("bool");
+        let rs_private = qd_preflight::pool_policy::is_private_only_licence(lic);
+        assert_eq!(
+            rs_private, py_private,
+            "private_only mismatch for licence {lic:?}: rust={rs_private}, python={py_private}"
+        );
+        if qd_preflight::pool_policy::is_synthetic_by_rule_licence(lic) {
+            assert_eq!(
+                info["tier"].as_str(),
+                Some("needs_human_call"),
+                "synthetic-by-rule must be needs_human_call in Python"
+            );
+        }
+    }
+}
+
+#[test]
+fn pool_policy_domains_and_provenances_match_python_for_every_source() {
+    let py = require_python();
+    let root = repo_root();
+    let code = format!(
+        "import sys, json; sys.path.insert(0, {:?});\n\
+         from qd_data.sources import (\n\
+             SOURCES, SourceDomain, SourceProvenance,\n\
+             AUDIT_ALLOWED_DOMAINS, AUDIT_ALLOWED_PROVENANCES,\n\
+         )\n\
+         print(json.dumps({{\n\
+             'domains': sorted(d.value for d in SourceDomain),\n\
+             'provenances': sorted(p.value for p in SourceProvenance),\n\
+             'audit_domains': sorted(d.value for d in AUDIT_ALLOWED_DOMAINS),\n\
+             'audit_provenances': sorted(p.value for p in AUDIT_ALLOWED_PROVENANCES),\n\
+             'sources': {{sid: {{'domain': s.domain.value, 'provenance': s.provenance.value}} \
+                 for sid, s in SOURCES.items()}},\n\
+         }}))",
+        root.join("python").to_string_lossy()
+    );
+    let mut cmd = Command::new(&py);
+    cmd.arg("-c").arg(code);
+    let out = output_bounded(&mut cmd, PYTHON_TIMEOUT)
+        .unwrap_or_else(|e| panic!("could not run {}: {e}", py.display()));
+    assert!(
+        out.status.success(),
+        "python sources parity snippet failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let data: serde_json::Value = serde_json::from_slice(&out.stdout).expect("valid JSON");
+
+    let mut rs_domains: Vec<&str> = qd_preflight::pool_policy::KNOWN_DOMAINS.to_vec();
+    rs_domains.sort_unstable();
+    let py_domains: Vec<&str> = data["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rs_domains, py_domains,
+        "KNOWN_DOMAINS drifted from Python SourceDomain"
+    );
+
+    let mut rs_provs: Vec<&str> = qd_preflight::pool_policy::KNOWN_PROVENANCES.to_vec();
+    rs_provs.sort_unstable();
+    let py_provs: Vec<&str> = data["provenances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        rs_provs, py_provs,
+        "KNOWN_PROVENANCES drifted from Python SourceProvenance"
+    );
+
+    let mut rs_audit_domains: Vec<&str> =
+        qd_preflight::pool_policy::DEFAULT_ALLOWED_DOMAINS.to_vec();
+    rs_audit_domains.sort_unstable();
+    let py_audit_domains: Vec<&str> = data["audit_domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(rs_audit_domains, py_audit_domains);
+
+    let mut rs_audit_provs: Vec<&str> =
+        qd_preflight::pool_policy::DEFAULT_ALLOWED_PROVENANCES.to_vec();
+    rs_audit_provs.sort_unstable();
+    let py_audit_provs: Vec<&str> = data["audit_provenances"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(rs_audit_provs, py_audit_provs);
+
+    let sources = data["sources"].as_object().unwrap();
+    assert!(!sources.is_empty());
+    for (sid, meta) in sources {
+        let d = meta["domain"].as_str().unwrap();
+        let p = meta["provenance"].as_str().unwrap();
+        assert!(
+            qd_preflight::pool_policy::is_known_domain(d),
+            "source {sid} domain {d:?} not in Rust KNOWN_DOMAINS"
+        );
+        assert!(
+            qd_preflight::pool_policy::is_known_provenance(p),
+            "source {sid} provenance {p:?} not in Rust KNOWN_PROVENANCES"
+        );
+    }
+}

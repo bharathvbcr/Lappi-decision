@@ -441,7 +441,7 @@ def corpus(tmp_path_factory: pytest.TempPathFactory) -> Corpus:
         write_shards(
             paths[name], rows, out_dir=out / "shards" / name, remap=_remap(),
             tokenize=_tokenize, token_offsets=_offsets, config=config, repo_root=out,
-            corpus_rev=REV,
+            corpus_rev=REV, model_architecture="hybrid_gdn",
         )
     corpus = Corpus(out=out, train=train, val=val, ledger=out / "target.jsonl")
     with pytest.MonkeyPatch.context() as mp:

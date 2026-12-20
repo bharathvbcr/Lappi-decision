@@ -147,7 +147,14 @@ def test_default_v6_status_fails_closed_on_identity_cluster_or_digest_overlap() 
 
     # 1. Shared identity_key
     leak_identity = replace(trained, identity_key=held.identity_key)
-    rep_id = split(dedupe([*others, held, leak_identity], config=config), config=config)
+    # Since the train's within-repo dedupe (#53/#71/#90), a row sharing the held-out row's
+    # identity_key is one unit with it and dedupe keeps only the held-out row, so the leak never
+    # reaches split. That is pinned here; split's own check is then fed the leak past dedupe,
+    # as case 3 does.
+    deduped_id = dedupe([*others, held, leak_identity], config=config)
+    assert held.row_id in {r.row_id for r in deduped_id.kept}
+    assert leak_identity.row_id in deduped_id.dropped_row_ids
+    rep_id = split(replace(base_dedupe, kept=(*others, held, leak_identity)), config=config)
     assert isinstance(rep_id.status, Ran) and not rep_id.status.passed
     assert "task_holdout_content_disjoint" in rep_id.status.detail
 

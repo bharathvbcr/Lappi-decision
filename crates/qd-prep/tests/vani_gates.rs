@@ -510,7 +510,7 @@ fn a_planted_email_phone_and_name_do_not_reach_a_row() {
     }
     assert_eq!(
         rows[0]["redaction"],
-        json!({"emails": 1, "phones": 1, "names": 1})
+        json!({"emails": 1, "phones": 1, "names": 1, "urls": 0})
     );
     // The whole row, not just the text: nothing the redactor removed is anywhere in it.
     let whole = rows[0].to_string();
@@ -617,7 +617,7 @@ fn a_posting_with_no_personal_data_passes_through_unchanged() {
     assert_eq!(rows[0]["context"], text);
     assert_eq!(
         rows[0]["redaction"],
-        json!({"emails": 0, "phones": 0, "names": 0})
+        json!({"emails": 0, "phones": 0, "names": 0, "urls": 0})
     );
 }
 

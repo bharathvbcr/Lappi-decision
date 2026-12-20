@@ -1,0 +1,33 @@
+{
+  "name": "security-triage-heldout-shift",
+  "recorded": "2026-12-18",
+  "family_id": "security.triage",
+  "source_id": "lappi/synth-tools",
+  "status": "pre-registered held-out domain-shift evaluation set for security triage calibration.",
+  "separation_from_code_screen": {
+    "oracle_file": "fixtures/caller/code-screen-cases.json",
+    "oracle_verdicts": ["clean", "secret_like", "pii_email", "pii_phone"],
+    "security_triage_options": [
+      "critical_exploit",
+      "high_auth_bypass",
+      "medium_input_validation",
+      "low_hardening",
+      "benign_expected"
+    ],
+    "rule": "security.triage is a semantic choice family for actionable vulnerability triage and never reuses the regex secret/PII screen verdicts or fixtures."
+  },
+  "shift_design": {
+    "calibration_domain": "web_api",
+    "heldout_shift_domain": "cli_infra_cloud",
+    "path_enforcement": "qd_data.security_triage.check_heldout_path requires a `heldout`, `held_out`, or `held-out` path segment (rule 3)."
+  },
+  "scoring_protocol": {
+    "calibrators": ["temperature", "platt", "isotonic_pava"],
+    "conformal_modes": ["split", "weighted", "adaptive"],
+    "alpha": 0.10,
+    "ece_threshold": 0.05,
+    "dual_thresholds": "t_low / t_high fitted on calibration_domain and evaluated for selective_accuracy and abstain_rate on heldout_shift_domain",
+    "class_thresholds": "per-class precision targets for critical_exploit and high_auth_bypass",
+    "seeds": [20261218, 20261219, 20261220]
+  }
+}

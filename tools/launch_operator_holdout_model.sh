@@ -68,6 +68,7 @@ set -uo pipefail
 
 PY=/home/ubuntu/qd-venv/bin/python
 TOOL=/home/ubuntu/qwen-decision/tools/rung0_real_run.py
+LAUNCHER=${QD_TRAIN_LAUNCH:-qd-train-launch}
 CORPUS=/home/ubuntu/commitpackft-corpus-v2
 CACHE=/home/ubuntu/control-cache
 # Overridable so a re-run does not append to the ledger of the run it repeats; see the
@@ -102,7 +103,8 @@ run_arm() {
   local log=/home/ubuntu/ophold-"$label".log
   echo "######## $label started $(date -u +%FT%TZ) ########" > "$log"
   timeout --signal=TERM --kill-after=120 "$ARM_CAP" \
-    "$PY" -u "$TOOL" \
+    "$LAUNCHER" train --trainer rung0_real_run --shard-dir "$CORPUS" --manifest "$CORPUS"/manifest.json -- \
+      "$PY" -u "$TOOL" \
       --examples "$CORPUS"/examples.jsonl \
       --manifest-in "$CORPUS"/manifest.json \
       --rev "$REV" \

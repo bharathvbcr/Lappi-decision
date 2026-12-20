@@ -1,0 +1,48 @@
+# cargo-deny policy for the Lappi-decision workspace: licenses, advisories, bans,
+# and sources modeled on the canonical baseline in bharathvbcr/ojas ci/deny-baseline.toml.
+# Invoke: cargo deny check
+# CI runs it in .github/workflows/quality-gates.yml.
+
+[graph]
+all-features = true
+
+[advisories]
+# RustSec advisories and yanked crates fail the check.
+yanked = "deny"
+ignore = [
+    # Transitive dependency of tokenizers 0.22 (qd-metal); archived upstream with no safe upgrade.
+    "RUSTSEC-2024-0436",
+]
+
+[licenses]
+# Shared bharathvbcr license allowlist; any new dependency license fails
+# until reviewed and added here.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+    "Zlib",
+]
+confidence-threshold = 0.8
+# Not every workspace uses every license in the organization allowlist.
+unused-allowed-license = "allow"
+
+[licenses.private]
+ignore = true
+
+[bans]
+# Report duplicate major versions without failing.
+multiple-versions = "warn"
+# Require explicit version constraints for registry dependencies; allow local
+# path dependencies between workspace and sibling crates.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

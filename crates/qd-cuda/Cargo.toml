@@ -1,0 +1,29 @@
+[package]
+name = "qd-cuda"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "CUDA DecisionBackend for qd-runtime over ojas-cuda supporting Qwen3.5-2B-Base and Qwen 3 8B dense checkpoints."
+
+[features]
+default = []
+cuda = ["ojas-cuda/cuda"]
+
+[lib]
+name = "qd_cuda"
+path = "src/lib.rs"
+
+[dependencies]
+ojas-core = { path = "../../../ojas/ojas-core" }
+ojas-cuda = { path = "../../../ojas-cuda/ojas-cuda" }
+ojas-io = { path = "../../../ojas/ojas-io" }
+ojas-nn = { path = "../../../ojas/ojas-nn" }
+qd-runtime = { path = "../qd-runtime" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+
+[dev-dependencies]
+ojas-cpu = { path = "../../../ojas/ojas-cpu" }

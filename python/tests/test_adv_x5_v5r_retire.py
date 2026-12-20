@@ -71,8 +71,11 @@ def test_held_a_header_with_no_shard_hash_field_is_still_checked(
     header = _header()
     monkeypatch.setitem(artifacts.RETIRED_SHARD_SETS, header.shard_hash(), "retired: x")
     raw = header.to_json()
-    del raw["shard_hash"]  # Python skips the comparison; the retired check uses the computed hash
-    with pytest.raises(ShardContractViolation, match="retired"):
+    # Before #78 the reader skipped the hash comparison when the field was absent, and only the
+    # retired check (on the computed hash) stopped this header. #78 refuses a header with no
+    # shard_hash outright, ahead of that check, so the header is still refused, now earlier.
+    del raw["shard_hash"]
+    with pytest.raises(ShardContractViolation, match="carries no shard_hash"):
         ShardHeader.from_json(raw)
 
 
