@@ -43,7 +43,9 @@ use crate::backend::{
     DecisionBackend, DecodeMode, Logits, QueryKind, SlotIsolationCheck, SlotQuery, StateSnapshot,
     validate_logits,
 };
-use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
+use crate::calibration::{
+    CalibrationEntry, CalibrationTable, FeatureOodDetector, calibrate, calibrate_coral,
+};
 use crate::choice_head::{SLOTS, SlotScore};
 use crate::context::Context;
 use crate::refusal::{BackendError, QdError, Refusal};
@@ -283,13 +285,17 @@ pub fn answer(
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
-        if let Some(answer) = job_choice_answer(plan, job_scores.as_deref())? {
+        if let Some(answer) =
+            job_choice_answer(plan, job_scores.as_deref(), ctx.calibration.feature_ood())?
+        {
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
         }
         let (answer, isolation) = match (head, pooled.as_deref()) {
             (Some(head), Some(features)) => {
-                let registered = answer_registered(plan, head, features)?;
+                let hidden = (!features.is_empty()).then_some(features);
+                let registered =
+                    answer_registered(plan, head, features, hidden, ctx.calibration.feature_ood())?;
                 (registered, None)
             }
             _ => {
@@ -322,6 +328,29 @@ pub fn answer(
     })
 }
 
+/// Fail-closed feature-space OOD gate shared across all five serving routes.
+///
+/// Returns `Ok(false)` when `detector` is `None` (no feature-space OOD gate configured).
+/// When `detector` is `Some(det)`, checks every required hidden-state vector in `hidden_rows`:
+/// abstains (`Ok(true)`) if any required hidden vector is `None` or flagged by `det.is_ood`.
+fn is_feature_ood_fail_closed(
+    detector: Option<&FeatureOodDetector>,
+    hidden_rows: &[Option<&[f32]>],
+) -> Result<bool, BackendError> {
+    let Some(detector) = detector else {
+        return Ok(false);
+    };
+    for hidden in hidden_rows {
+        let Some(hidden) = hidden else {
+            return Ok(true);
+        };
+        if detector.is_ood(hidden)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// One job-choice slot from the posting-vector heads.
 ///
 /// The question is baked into the head, so there is no permuted letter pass. The logits
@@ -331,6 +360,7 @@ pub fn answer(
 fn job_choice_answer(
     plan: &SlotPlan<'_>,
     scores: Option<&[SlotScore]>,
+    feature_ood: Option<&FeatureOodDetector>,
 ) -> Result<Option<SlotAnswer>, QdError> {
     let Some(scores) = scores else {
         return Ok(None);
@@ -374,6 +404,9 @@ fn job_choice_answer(
     let cal = calibrate(name, &score.logits, &plan.entry)?;
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
     if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    }
+    if is_feature_ood_fail_closed(feature_ood, &[score.final_hidden_row.as_deref()])? {
         return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
     }
     let value = options
@@ -442,11 +475,14 @@ fn answer_generic(
             {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
-            if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = first.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
-            {
-                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+            if is_feature_ood_fail_closed(
+                ctx.calibration.feature_ood(),
+                &[
+                    first.final_hidden_row.as_deref(),
+                    second.final_hidden_row.as_deref(),
+                ],
+            )? {
+                return Ok((SlotAnswer::abstained(score, false), checks));
             }
             // Map both winners back to the option they name. The second pass rendered option
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which
@@ -495,10 +531,10 @@ fn answer_generic(
             if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
-            if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = logits.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
-            {
+            if is_feature_ood_fail_closed(
+                ctx.calibration.feature_ood(),
+                &[logits.final_hidden_row.as_deref()],
+            )? {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {
@@ -559,6 +595,15 @@ fn answer_generic(
             if score < plan.entry.noul_margin {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
+            if is_feature_ood_fail_closed(
+                ctx.calibration.feature_ood(),
+                &[
+                    start_logits.final_hidden_row.as_deref(),
+                    end_logits.final_hidden_row.as_deref(),
+                ],
+            )? {
+                return Ok((SlotAnswer::abstained(score, false), checks));
+            }
             Ok((
                 SlotAnswer::answered(
                     SlotValue::Span(SpanValue {
@@ -581,6 +626,8 @@ fn answer_registered(
     plan: &SlotPlan<'_>,
     head: &RegisteredHead,
     features: &[f32],
+    final_hidden_row: Option<&[f32]>,
+    feature_ood: Option<&FeatureOodDetector>,
 ) -> Result<SlotAnswer, QdError> {
     let name = plan.spec.name();
     let matrix = head
@@ -603,7 +650,7 @@ fn answer_registered(
     let logits = Logits {
         kind: QueryKind::Letters,
         values,
-        final_hidden_row: None,
+        final_hidden_row: final_hidden_row.map(|h| h.to_vec()),
     };
     let query = SlotQuery {
         slot_name: name,
@@ -620,6 +667,9 @@ fn answer_registered(
     };
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
     if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+        return Ok(SlotAnswer::abstained(cal.margin, false));
+    }
+    if is_feature_ood_fail_closed(feature_ood, &[logits.final_hidden_row.as_deref()])? {
         return Ok(SlotAnswer::abstained(cal.margin, false));
     }
     match plan.spec {
@@ -815,5 +865,102 @@ fn check_deadline(deadline: Option<Deadline>) -> Result<(), BackendError> {
             limit_ms: d.limit_ms,
         }),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::calibration::PrecisionMatrix;
+    use crate::registry::{HeadMatrix, RegisteredHead};
+    use crate::render::{RenderCaps, render};
+    use crate::schema::{DecisionRequest, HashExpectation, Route};
+
+    #[test]
+    fn answer_registered_enforces_fail_closed_feature_ood() {
+        let req = DecisionRequest {
+            schema_version: 1,
+            task: "openjev.nli".to_string(),
+            route: Route::Registered,
+            context: Context::from_bytes(b"Premise: ice melts at 0C.".to_vec()),
+            question: "Verdict?".to_string(),
+            slots: vec![SlotSpec::Choice {
+                name: "verdict".to_string(),
+                options: vec!["yes".to_string(), "no".to_string()],
+            }],
+            expect: HashExpectation::default(),
+        };
+        let rendered = render(&req, &RenderCaps::default()).unwrap();
+        let entry = CalibrationEntry {
+            temperature: 1.0,
+            conformal_quantile: 0.1,
+            noul_margin: 0.05,
+        };
+        let plan = SlotPlan {
+            spec: &req.slots[0],
+            render: &rendered.slots[0],
+            entry,
+            rows: 3,
+        };
+        let mut head_slots = BTreeMap::new();
+        head_slots.insert(
+            "verdict".to_string(),
+            HeadMatrix {
+                rows: vec![
+                    vec![10.0, 0.0, 0.0, 0.0],
+                    vec![-10.0, 0.0, 0.0, 0.0],
+                    vec![-10.0, 0.0, 0.0, 0.0],
+                ],
+            },
+        );
+        let head = RegisteredHead {
+            task: "openjev.nli".to_string(),
+            head_hash: "headdeadbeef".to_string(),
+            backbone_hash: "deadbeef".to_string(),
+            feature_dim: 4,
+            slots: head_slots,
+        };
+        let detector = FeatureOodDetector::RelativeMahalanobis {
+            dim: 4,
+            mean: vec![1.0, 0.0, 0.0, 0.0],
+            precision: PrecisionMatrix::Diagonal { diag: vec![1.0; 4] },
+            background_mean: None,
+            background_precision: None,
+            conformal_threshold: 2.0,
+            conformal_alpha: 0.05,
+            calibration_n: 100,
+        };
+        let id_features = [1.0f32, 0.0, 0.0, 0.0];
+        let ood_features = [1.0f32, 5.0, 0.0, 0.0];
+
+        // In-distribution hidden vector answers "yes".
+        let answered = answer_registered(
+            &plan,
+            &head,
+            &id_features,
+            Some(&id_features),
+            Some(&detector),
+        )
+        .unwrap();
+        assert!(!answered.noul);
+        assert_eq!(answered.value, Some(SlotValue::Choice("yes".to_string())));
+
+        // OOD hidden vector abstains.
+        let ood_abstained = answer_registered(
+            &plan,
+            &head,
+            &ood_features,
+            Some(&ood_features),
+            Some(&detector),
+        )
+        .unwrap();
+        assert!(ood_abstained.noul);
+        assert!(ood_abstained.value.is_none());
+
+        // Missing hidden vector fails closed and abstains.
+        let none_abstained =
+            answer_registered(&plan, &head, &id_features, None, Some(&detector)).unwrap();
+        assert!(none_abstained.noul);
+        assert!(none_abstained.value.is_none());
     }
 }

@@ -408,3 +408,246 @@ fn a_member_claiming_visible_state_but_handing_none_is_refused() {
         other => panic!("expected the backend error, got {other:?}"),
     }
 }
+
+struct HiddenMember {
+    inner: ReferenceBackend,
+    identity: BackendIdentity,
+    hidden: Option<Vec<f32>>,
+}
+
+impl HiddenMember {
+    fn new(weight: &str, cal_hash: &str, hidden: Option<Vec<f32>>) -> Self {
+        let inner = ReferenceBackend::new(true).declaring_calibration(cal_hash.to_string());
+        let mut id = inner.identity().clone();
+        id.is_model = true;
+        id.state_host_visible = true;
+        id.weight_hash = qd_runtime::hex(&qd_runtime::sha256(weight.as_bytes()));
+        Self {
+            inner,
+            identity: id,
+            hidden,
+        }
+    }
+}
+
+impl DecisionBackend for HiddenMember {
+    fn identity(&self) -> &BackendIdentity {
+        &self.identity
+    }
+
+    fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+        self.inner.prefill(prefix)
+    }
+
+    fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+        self.inner.snapshot(handle)
+    }
+
+    fn decode_slot(
+        &self,
+        snapshot: &mut StateSnapshot,
+        query: &SlotQuery<'_>,
+        mode: DecodeMode,
+    ) -> Result<Logits, BackendError> {
+        let mut values = vec![-8.0f32; query.rows];
+        let winner_row = query
+            .suffix
+            .lines()
+            .filter_map(|line| line.split_once(". "))
+            .enumerate()
+            .find_map(|(idx, (_letter, text))| (text == "clean").then_some(idx))
+            .unwrap_or(0);
+        if winner_row < query.rows {
+            values[winner_row] = 8.0;
+        }
+        if mode == DecodeMode::WriteBack {
+            let _ = self.inner.decode_slot(snapshot, query, mode)?;
+        }
+        Ok(Logits {
+            kind: query.kind,
+            values,
+            final_hidden_row: self.hidden.clone(),
+        })
+    }
+
+    fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+        self.inner.pooled_features(snapshot)
+    }
+}
+
+#[test]
+fn ensemble_aggregates_member_hidden_rows_and_enforces_fail_closed_feature_ood() {
+    use qd_runtime::calibration::{CalibrationEntry, FeatureOodDetector, PrecisionMatrix};
+    use qd_runtime::schema::{SlotKind, SlotValue};
+
+    let detector = FeatureOodDetector::RelativeMahalanobis {
+        dim: 4,
+        mean: vec![1.0, 0.0, 0.0, 0.0],
+        precision: PrecisionMatrix::Diagonal {
+            diag: vec![2.0, 2.0, 2.0, 2.0],
+        },
+        background_mean: None,
+        background_precision: None,
+        conformal_threshold: 2.0,
+        conformal_alpha: 0.05,
+        calibration_n: 100,
+    };
+    let table = CalibrationTable::new("ensemble-ood")
+        .with_letters(
+            SlotKind::Choice,
+            5,
+            CalibrationEntry {
+                temperature: 1.0,
+                conformal_quantile: 0.1,
+                noul_margin: 0.05,
+            },
+        )
+        .with_feature_ood(detector);
+    table.validate().unwrap();
+    let cal_hash = table.hash();
+
+    // 1. Matching member hidden rows -> element-wise mean is returned and ID query answers.
+    let id_members: Vec<Arc<dyn DecisionBackend>> = vec![
+        Arc::new(HiddenMember::new(
+            "ens-id-0",
+            &cal_hash,
+            Some(vec![0.9, 0.1, -0.1, 0.0]),
+        )),
+        Arc::new(HiddenMember::new(
+            "ens-id-1",
+            &cal_hash,
+            Some(vec![1.1, -0.1, 0.1, 0.0]),
+        )),
+    ];
+    let id_ensemble = EnsembleBackend::new(id_members.clone()).unwrap();
+    let decoded = decode(&id_ensemble, 5).unwrap();
+    let mean = decoded
+        .final_hidden_row
+        .expect("matching member hidden rows must produce an aggregated mean");
+    assert_eq!(mean.len(), 4);
+    assert!((mean[0] - 1.0).abs() < 1e-6);
+    assert!(mean[1].abs() < 1e-6);
+    assert!(mean[2].abs() < 1e-6);
+    assert!(mean[3].abs() < 1e-6);
+
+    let id_rt = Runtime::with_backend(
+        Arc::new(id_ensemble),
+        table.clone(),
+        HeadRegistry::new(),
+        RenderCaps::default(),
+    )
+    .unwrap();
+    match id_rt.answer(&request(), None) {
+        Response::Ok(env) => {
+            let slot = &env.slots["verdict"];
+            assert!(
+                !slot.noul,
+                "in-distribution ensemble query must not abstain"
+            );
+            assert_eq!(slot.value, Some(SlotValue::Choice("clean".to_string())));
+        }
+        other => panic!("expected Ok response, got {other:?}"),
+    }
+
+    // 2. OOD member hidden rows -> aggregated mean is OOD -> abstains.
+    let ood_members: Vec<Arc<dyn DecisionBackend>> = vec![
+        Arc::new(HiddenMember::new(
+            "ens-ood-0",
+            &cal_hash,
+            Some(vec![1.0, 4.0, 0.0, 0.0]),
+        )),
+        Arc::new(HiddenMember::new(
+            "ens-ood-1",
+            &cal_hash,
+            Some(vec![1.0, 6.0, 0.0, 0.0]),
+        )),
+    ];
+    let ood_rt = Runtime::with_backend(
+        Arc::new(EnsembleBackend::new(ood_members).unwrap()),
+        table.clone(),
+        HeadRegistry::new(),
+        RenderCaps::default(),
+    )
+    .unwrap();
+    match ood_rt.answer(&request(), None) {
+        Response::Ok(env) => {
+            assert!(
+                env.slots["verdict"].noul,
+                "OOD ensemble hidden vector must abstain"
+            );
+        }
+        other => panic!("expected Ok response with abstention, got {other:?}"),
+    }
+
+    // 3. Any member omitting final_hidden_row -> decode_slot returns None -> fail-closed abstention.
+    let missing_members: Vec<Arc<dyn DecisionBackend>> = vec![
+        Arc::new(HiddenMember::new(
+            "ens-miss-0",
+            &cal_hash,
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+        )),
+        Arc::new(HiddenMember::new("ens-miss-1", &cal_hash, None)),
+    ];
+    let missing_ensemble = EnsembleBackend::new(missing_members).unwrap();
+    assert!(
+        decode(&missing_ensemble, 5)
+            .unwrap()
+            .final_hidden_row
+            .is_none(),
+        "missing member hidden row must aggregate to None"
+    );
+    let missing_rt = Runtime::with_backend(
+        Arc::new(missing_ensemble),
+        table.clone(),
+        HeadRegistry::new(),
+        RenderCaps::default(),
+    )
+    .unwrap();
+    match missing_rt.answer(&request(), None) {
+        Response::Ok(env) => {
+            assert!(
+                env.slots["verdict"].noul,
+                "missing member hidden row must fail closed and abstain"
+            );
+        }
+        other => panic!("expected Ok response with abstention, got {other:?}"),
+    }
+
+    // 4. Mismatched member hidden dimensions -> decode_slot returns None -> fail-closed abstention.
+    let mismatch_members: Vec<Arc<dyn DecisionBackend>> = vec![
+        Arc::new(HiddenMember::new(
+            "ens-dim-0",
+            &cal_hash,
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+        )),
+        Arc::new(HiddenMember::new(
+            "ens-dim-1",
+            &cal_hash,
+            Some(vec![1.0, 0.0]),
+        )),
+    ];
+    let mismatch_ensemble = EnsembleBackend::new(mismatch_members).unwrap();
+    assert!(
+        decode(&mismatch_ensemble, 5)
+            .unwrap()
+            .final_hidden_row
+            .is_none(),
+        "mismatched member hidden dims must aggregate to None"
+    );
+    let mismatch_rt = Runtime::with_backend(
+        Arc::new(mismatch_ensemble),
+        table,
+        HeadRegistry::new(),
+        RenderCaps::default(),
+    )
+    .unwrap();
+    match mismatch_rt.answer(&request(), None) {
+        Response::Ok(env) => {
+            assert!(
+                env.slots["verdict"].noul,
+                "mismatched member hidden dims must fail closed and abstain"
+            );
+        }
+        other => panic!("expected Ok response with abstention, got {other:?}"),
+    }
+}

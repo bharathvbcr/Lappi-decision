@@ -40,6 +40,9 @@ pub struct SlotScore {
     pub slot: String,
     pub logits: Vec<f32>,
     pub temperature: f64,
+    /// Optional post-final-norm posting vector used to score this slot, forwarded to
+    /// `feature_ood` abstention in `answer.rs`.
+    pub final_hidden_row: Option<Vec<f32>>,
 }
 
 impl ChoiceHead {
@@ -191,6 +194,7 @@ pub fn score_posting_with_contract(
             slot: slot.to_owned(),
             logits,
             temperature: entry.temperature,
+            final_hidden_row: Some(vector.to_vec()),
         });
     }
     Ok(out)

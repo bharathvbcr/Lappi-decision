@@ -310,3 +310,174 @@ def test_offline_fitter_cli_writes_valid_calibration_json(tmp_path):
     id_score = score_feature_ood([1.0, 0.0, 0.0, 0.0], saved["feature_ood"])
     ood_score = score_feature_ood([-5.0, 5.0, 5.0, 5.0], saved["feature_ood"])
     assert ood_score > saved["feature_ood"]["conformal_threshold"] > id_score
+
+
+def test_ood_gate_applies_calibrated_noul_margin_and_fail_closed_feature_ood_across_both_passes():
+    from qd_train.ood import choice_abstentions, feature_ood_abstentions
+
+    perm = (1, 2, 3, 0)
+    id_vec = [1.0, 0.0, 0.0, 0.0]
+    ood_vec = [1.0, 4.0, 0.0, 0.0]
+    high_logits_p1 = [0.0, 8.0, 0.0, 0.0, 0.0]  # top=1, high margin
+    high_logits_p2 = [8.0, 0.0, 0.0, 0.0, 0.0]  # top=0 -> perm[0]=1, high margin
+    low_logits_p2 = [0.3, 0.0, 0.0, 0.0, 0.0]   # top=0 -> perm[0]=1, low margin (< 0.4)
+
+    cal = {
+        "name": "test-cal",
+        "letters": {
+            "choice:5": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.4}
+        },
+        "feature_ood": {
+            "kind": "relative_mahalanobis",
+            "dim": 4,
+            "mean": [1.0, 0.0, 0.0, 0.0],
+            "precision": {"storage": "diagonal", "diag": [2.0, 2.0, 2.0, 2.0]},
+            "conformal_threshold": 2.0,
+            "conformal_alpha": 0.05,
+            "calibration_n": 100,
+        },
+    }
+
+    def verdict(row_id: str, top: int, logits: list[float], hidden: list[float] | None) -> dict:
+        rec: dict = {
+            "kind": "choice",
+            "row_id": row_id,
+            "slot_name": "defect_class",
+            "top": top,
+            "noul_row": 4,
+            "rows": 5,
+            "expected_abstain": False,
+            "row_logits": logits,
+        }
+        if hidden is not None:
+            rec["final_hidden_row"] = hidden
+        return rec
+
+    first = {
+        "verdicts": [
+            verdict("ok", 1, high_logits_p1, id_vec),
+            verdict("low_p2_margin", 1, high_logits_p1, id_vec),
+            verdict("ood_p2_hidden", 1, high_logits_p1, id_vec),
+            verdict("missing_p2_hidden", 1, high_logits_p1, id_vec),
+            verdict("missing_p1_hidden", 1, high_logits_p1, None),
+        ]
+    }
+    second = {
+        "verdicts": [
+            verdict("ok", 0, high_logits_p2, id_vec),
+            verdict("low_p2_margin", 0, low_logits_p2, id_vec),
+            verdict("ood_p2_hidden", 0, high_logits_p2, ood_vec),
+            verdict("missing_p2_hidden", 0, high_logits_p2, None),
+            verdict("missing_p1_hidden", 0, high_logits_p2, id_vec),
+        ]
+    }
+    perms = {
+        (rid, "defect_class"): perm
+        for rid in (
+            "ok",
+            "low_p2_margin",
+            "ood_p2_hidden",
+            "missing_p2_hidden",
+            "missing_p1_hidden",
+        )
+    }
+
+    # Rule-only (no calibration): all 5 agree on option 1 -> none abstain.
+    assert choice_abstentions(first, second, perms, calibration=None) == {
+        "ok": False,
+        "low_p2_margin": False,
+        "ood_p2_hidden": False,
+        "missing_p2_hidden": False,
+        "missing_p1_hidden": False,
+    }
+
+    # With calibration (noul_margin + fail-closed feature_ood across both passes):
+    assert choice_abstentions(first, second, perms, calibration=cal) == {
+        "ok": False,
+        "low_p2_margin": True,
+        "ood_p2_hidden": True,
+        "missing_p2_hidden": True,
+        "missing_p1_hidden": True,
+    }
+
+    # Pure feature-space fail-closed check across both passes:
+    assert feature_ood_abstentions(first, second, perms, cal["feature_ood"]) == {
+        "ok": False,
+        "low_p2_margin": False,
+        "ood_p2_hidden": True,
+        "missing_p2_hidden": True,
+        "missing_p1_hidden": True,
+    }
+
+    # ood_gate scoring verdicts directly with calibration reflects both noul_margin and feature_ood:
+    ood_first = {
+        "verdicts": [
+            verdict(f"ood-{i}", 1, high_logits_p1, ood_vec if i < 150 else id_vec)
+            for i in range(180)
+        ]
+    }
+    ood_second = {
+        "verdicts": [
+            verdict(
+                f"ood-{i}",
+                0,
+                high_logits_p2 if i < 150 else low_logits_p2,
+                id_vec,
+            )
+            for i in range(180)
+        ]
+    }
+    ood_perms = {(f"ood-{i}", "defect_class"): perm for i in range(180)}
+    in_first = {
+        "verdicts": [verdict(f"in-{i}", 1, high_logits_p1, id_vec) for i in range(200)]
+    }
+    in_second = {
+        "verdicts": [verdict(f"in-{i}", 0, high_logits_p2, id_vec) for i in range(200)]
+    }
+    in_perms = {(f"in-{i}", "defect_class"): perm for i in range(200)}
+
+    gate_rule_only = ood_gate(
+        ood_first=ood_first,
+        ood_second=ood_second,
+        ood_perms=ood_perms,
+        in_first=in_first,
+        in_second=in_second,
+        in_perms=in_perms,
+        calibration=None,
+    )
+    assert isinstance(gate_rule_only, Ran)
+    assert gate_rule_only.n == 0 and not gate_rule_only.passed
+
+    gate_calibrated = ood_gate(
+        ood_first=ood_first,
+        ood_second=ood_second,
+        ood_perms=ood_perms,
+        in_first=in_first,
+        in_second=in_second,
+        in_perms=in_perms,
+        calibration=cal,
+    )
+    assert isinstance(gate_calibrated, Ran)
+    assert gate_calibrated.n == 180 and gate_calibrated.passed
+    assert "calibrated min(margin1, margin2) < noul_margin" in gate_calibrated.detail
+    assert "fail-closed feature_ood across both passes" in gate_calibrated.detail
+
+
+def test_committed_v5_and_multifamily_feature_ood_ledger_is_verified_and_passing():
+    from qd_train.ledger import Ledger, classify_ledger
+
+    ledger_path = REPO / "ledger" / "feature-ood-v5-multifamily-2026-12-19.jsonl"
+    assert ledger_path.is_file(), f"missing committed ledger: {ledger_path}"
+    state = classify_ledger(ledger_path)
+    assert state.kind == "verified", f"expected verified ledger, got {state}"
+
+    completed = [row for row in Ledger(ledger_path).rows() if row.status == "completed"]
+    by_suite = {row.recipe["suite"]: row for row in completed}
+    assert set(by_suite) == {"v5", "multi-family"}
+    for suite_name, row in by_suite.items():
+        gate = row.gates["ood_abstain"]
+        feat = row.metrics["ood_abstain.feature_space"]
+        assert isinstance(gate, Ran) and gate.passed, f"{suite_name} ood_abstain failed: {gate}"
+        assert isinstance(feat, Ran) and feat.passed, (
+            f"{suite_name} ood_abstain.feature_space failed: {feat}"
+        )

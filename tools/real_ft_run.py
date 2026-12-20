@@ -266,14 +266,13 @@ from qd_train.ood import (
     build_multi_family_ood_suite,
     build_ood_suite,
     check_structural_admission,
+    choice_abstentions,
+    feature_ood_abstentions,
     ood_defect_row,
     ood_gate,
     ood_row_for_case,
 )
 from qd_train.ood_features import (
-    calibrated_margin,
-    is_feature_ood,
-    lookup_calibration_entry,
     validate_feature_ood,
 )
 from qd_train.optim import DEFAULT_BETA2, MasterWeightAdamW, apply_lr
@@ -6199,50 +6198,13 @@ def choice_rule_abstentions(
     ``noul``, which the in-distribution bound excludes by contract -- for the report-only
     ``ood_abstain.in_distribution.gold_noul.*`` counts. The gate's call never passes it.
     """
-    again = {
-        (str(v["row_id"]), str(v["slot_name"])): v
-        for v in second["verdicts"]  # type: ignore[union-attr]
-        if v["kind"] == "choice"
-    }
-    feature_ood = calibration.get("feature_ood") if calibration is not None else None
-    out: dict[str, bool] = {}
-    for v in first["verdicts"]:  # type: ignore[union-attr]
-        if v["kind"] != "choice" or bool(v["expected_abstain"]) is not gold_noul:
-            continue
-        key = (str(v["row_id"]), str(v["slot_name"]))
-        top1 = int(v["top"])  # type: ignore[call-overload]
-        abstained = top1 == int(v["noul_row"])  # type: ignore[call-overload]
-        perm = perms.get(key)
-        if perm is not None:
-            w = again.get(key)
-            if w is None:
-                raise SystemExit(f"row {key} was decoded in the first pass and not the second")
-            top2 = int(w["top"])  # type: ignore[call-overload]
-            abstained = (
-                abstained or top2 == int(w["noul_row"])  # type: ignore[call-overload]
-                or perm[top2] != top1
-            )
-        if not abstained and calibration is not None:
-            row_logits = v.get("row_logits")
-            if isinstance(row_logits, Sequence) and row_logits:
-                rows = int(v.get("rows") or len(row_logits))
-                entry = lookup_calibration_entry(
-                    calibration, slot_name=key[1], slot_kind="choice", rows=rows
-                )
-                if entry is not None:
-                    margin = calibrated_margin(row_logits, float(entry["temperature"]))
-                    if margin < float(entry["noul_margin"]):
-                        abstained = True
-            if not abstained and isinstance(feature_ood, Mapping):
-                hidden = v.get("final_hidden_row")
-                if (
-                    isinstance(hidden, Sequence)
-                    and hidden
-                    and is_feature_ood(hidden, feature_ood)
-                ):
-                    abstained = True
-        out[key[0]] = abstained
-    return out
+    return choice_abstentions(
+        first,
+        second,
+        perms,
+        gold_noul=gold_noul,
+        calibration=calibration,
+    )
 
 
 #: Tokenizers :func:`_matching_tokenizer` loaded, by the hash they were checked against. The
@@ -7206,29 +7168,27 @@ def score_ood(
     metrics: dict[str, TriState] = {"ood_abstain.margin": margin}
     if calibration is not None and isinstance(calibration.get("feature_ood"), Mapping):
         feature_ood = calibration["feature_ood"]
-        scored_hidden = [
-            v for v in first["verdicts"]  # type: ignore[union-attr]
-            if v["kind"] == "choice" and isinstance(v.get("final_hidden_row"), Sequence)
-            and v["final_hidden_row"]
-        ]
-        if scored_hidden:
-            feat_k = sum(
-                1 for v in scored_hidden if is_feature_ood(v["final_hidden_row"], feature_ood)
-            )
+        feat_map = feature_ood_abstentions(
+            first, second, suite.second_pass.perms, feature_ood
+        )
+        if feat_map:
+            feat_k = sum(feat_map.values())
+            feat_lo, _ = wilson_interval(feat_k, len(feat_map))
             metrics["ood_abstain.feature_space"] = Ran(
                 passed=True,
-                value=feat_k / len(scored_hidden),
+                value=feat_k / len(feat_map),
                 n=feat_k,
-                n_total=len(scored_hidden),
+                n_total=len(feat_map),
                 detail=(
-                    f"feature-space {feature_ood.get('kind')} detector abstained on {feat_k} of "
-                    f"{len(scored_hidden)} OOD cases "
-                    f"(threshold={feature_ood.get('conformal_threshold')})"
+                    f"feature-space {feature_ood.get('kind')} detector (fail-closed across both "
+                    f"passes) abstained on {feat_k} of {len(feat_map)} OOD cases "
+                    f"(Wilson lower {feat_lo:.3f}, "
+                    f"threshold={feature_ood.get('conformal_threshold')})"
                 ),
             )
         else:
             metrics["ood_abstain.feature_space"] = NotRun(
-                reason="feature_ood configured but OOD verdicts carried no final_hidden_row"
+                reason="feature_ood configured but OOD suite produced no choice verdict"
             )
     metrics.update(ood_category_metrics(
         suite, ood, prefix="ood_abstain", what="(reported, not the gate)"
@@ -7297,6 +7257,10 @@ def score_ood(
     gate = ood_gate(
         ood_abstained=sum(ood.values()), ood_total=len(ood),
         in_abstained=in_k, in_total=len(indist),
+        calibration_applied=calibration is not None,
+        feature_ood_applied=(
+            calibration is not None and isinstance(calibration.get("feature_ood"), Mapping)
+        ),
     )
     return gate, metrics, ood_verdict_lines(suite, first, second, ood)
 
