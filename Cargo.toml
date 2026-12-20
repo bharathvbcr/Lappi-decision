@@ -69,4 +69,5 @@ opt-level = 3
 # tessl that path-depends on them simply leaves this patch unused).
 [patch.crates-io]
 ojas-core = { path = "../ojas/ojas-core" }
+ojas-device = { path = "../ojas/ojas-device" }
 ojas-io = { path = "../ojas/ojas-io" }

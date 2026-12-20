@@ -61,4 +61,4 @@ ojas-train = { path = "../../../ojas/ojas-train" }
 # so the Linux cross-build never sees Metal.
 [dev-dependencies]
 qd-metal = { path = "../qd-metal" }
-tessl = { path = "../../../ojas/extensions/tessl" }
+tessl = { path = "../../../tessl" }

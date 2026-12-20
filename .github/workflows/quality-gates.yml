@@ -18,22 +18,38 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Checkout pinned sibling ojas monorepo
-        # Workspace crates (including portable qd-runtime via ojas-calibrate/ojas-core and
-        # monorepo extension paths under ../ojas/extensions/tessl) resolve path dependencies
-        # against a sibling ../ojas checkout. Fetch the exact commit pinned in upstream.lock.json
-        # before Swatinem/rust-cache@v2 runs `cargo metadata`.
+      - name: Checkout pinned sibling ojas and tessl repositories
+        # Workspace crates resolve path dependencies against sibling ../ojas and ../tessl
+        # checkouts. Fetch the exact commits pinned in upstream.lock.json before
+        # Swatinem/rust-cache@v2 runs `cargo metadata`, and verify that tessl/OJAS_PIN
+        # matches the pinned ojas revision.
         run: |
           set -euo pipefail
           parent="$(dirname "$GITHUB_WORKSPACE")"
           ojas_dir="$parent/ojas"
+          tessl_dir="$parent/tessl"
           ojas_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["url"])')"
           ojas_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["ojas"]["revision"])')"
-          rm -rf "$ojas_dir"
+          tessl_url="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["tessl"]["url"])')"
+          tessl_rev="$(python3 -c 'import json; print(json.load(open("upstream.lock.json"))["tessl"]["revision"])')"
+
+          rm -rf "$ojas_dir" "$tessl_dir"
           git init "$ojas_dir"
           git -C "$ojas_dir" remote add origin "$ojas_url"
           git -C "$ojas_dir" fetch --depth 1 origin "$ojas_rev"
           git -C "$ojas_dir" checkout --detach FETCH_HEAD
+
+          git init "$tessl_dir"
+          git -C "$tessl_dir" remote add origin "$tessl_url"
+          git -C "$tessl_dir" fetch --depth 1 origin "$tessl_rev"
+          git -C "$tessl_dir" checkout --detach FETCH_HEAD
+
+          tessl_ojas_pin="$(tr -d '[:space:]' < "$tessl_dir/OJAS_PIN")"
+          if [ "$tessl_ojas_pin" != "$ojas_rev" ]; then
+            echo "ERROR: cross-repo pin mismatch: tessl/OJAS_PIN ($tessl_ojas_pin) != upstream.lock.json ojas.revision ($ojas_rev)" >&2
+            exit 1
+          fi
+          echo "Verified validated (ojas=$ojas_rev, tessl=$tessl_rev) pair"
 
       - name: Install Rust toolchain (rustfmt + clippy)
         uses: dtolnay/rust-toolchain@stable

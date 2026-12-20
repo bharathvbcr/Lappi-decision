@@ -639,7 +639,7 @@ dependencies = [
 
 [[package]]
 name = "ojas-metal"
-version = "0.1.0"
+version = "0.4.0"
 dependencies = [
  "ojas-core",
  "ojas-device",
@@ -652,7 +652,6 @@ version = "0.1.0"
 dependencies = [
  "ojas-autograd",
  "ojas-core",
- "ojas-cpu",
  "ojas-data",
  "ojas-device",
  "ojas-io",
@@ -666,7 +665,6 @@ dependencies = [
  "ojas-core",
  "ojas-io",
  "ojas-model",
- "tessl",
 ]
 
 [[package]]
@@ -1158,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "tessl"
-version = "0.2.0"
+version = "0.4.0"
 dependencies = [
  "block2",
  "dispatch2",

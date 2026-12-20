@@ -2,6 +2,10 @@
   "schema_version": 1,
   "ojas": {
     "url": "https://github.com/bharathvbcr/ojas.git",
-    "revision": "a3a78e724bbe7e54a3456549b735c52feeded303"
+    "revision": "e0808c5f83cc523a79c9539a986d737e2eba95a8"
+  },
+  "tessl": {
+    "url": "https://github.com/bharathvbcr/tessl.git",
+    "revision": "e7922428fca09e44e24277f42197d23e831df9d1"
   }
 }

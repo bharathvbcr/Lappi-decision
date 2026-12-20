@@ -33,7 +33,7 @@ serde_json.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 ojas-core = { path = "../../../ojas/ojas-core" }
 ojas-io = { path = "../../../ojas/ojas-io" }
-ojas-metal = { path = "../../../ojas/ojas-metal" }
+ojas-metal = { path = "../../../tessl/ojas-metal" }
 ojas-model = { path = "../../../ojas/ojas-model" }
 ojas-qwen35 = { path = "../../../ojas/ojas-qwen35" }
 # The same pin qd-metal uses. Posting text is encoded with add_special_tokens false,

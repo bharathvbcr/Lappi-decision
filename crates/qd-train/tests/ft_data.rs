@@ -377,6 +377,7 @@ fn the_loop_trains_on_real_fixture_batches_and_its_cursor_counts_exactly_those()
             lr,
             beta2: recipe::DEFAULT_BETA2,
             lower_layers: None,
+            matrix_lr: None,
         },
         max_grad_norm: recipe::MAX_GRAD_NORM,
         epoch: 0,
@@ -384,6 +385,9 @@ fn the_loop_trains_on_real_fixture_batches_and_its_cursor_counts_exactly_those()
         seed: 20260919,
         checkpoint: None,
         eta: None,
+        on_nonfinite: Default::default(),
+        tokenizer_hash: [0; 32],
+        git_sha: [0; 20],
     };
     let vocab = common::open_train().header().vocab_size as usize;
     let mut provider = ToyProvider::new(vocab, h, 2, 3).unwrap();

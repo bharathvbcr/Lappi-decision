@@ -42,11 +42,8 @@ use qd_train::step::StepError;
 use crate::args::{Operands, Preflight};
 
 /// The canonical tessl this crate builds against: the path qd-metal and qd-export name
-/// (`../../../ojas/extensions/tessl` from their manifests), inside the consolidated ojas monorepo.
-pub const TESSL_DIR: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../../../ojas/extensions/tessl"
-);
+/// (`../../../tessl` from their manifests), inside the consolidated ojas monorepo.
+pub const TESSL_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tessl");
 /// The ojas workspace the provider is built from.
 pub use crate::pin::OJAS_DIR;
 
