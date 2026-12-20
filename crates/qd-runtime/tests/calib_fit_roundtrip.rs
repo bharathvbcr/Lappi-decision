@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use qd_runtime::calibration::{CalibrationEntry, CalibrationTable, calibrate};
+use qd_runtime::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
 use qd_runtime::reference::ReferenceBackend;
 use qd_runtime::registry::HeadRegistry;
 use qd_runtime::render::RenderCaps;
@@ -229,7 +229,14 @@ fn the_fitted_file_is_the_table_the_runtime_answers_with() {
             1.0 - fit["nonconformity_quantile"].as_f64().unwrap()
         );
         assert!(entry.temperature != 1.0, "{key} was not fitted");
-        calibrate("slot", &vec![0.5f32; rows], entry).expect("calibrates");
+        match kind {
+            SlotKind::Score => {
+                calibrate_coral("slot", &vec![0.5f32; rows], entry).expect("calibrates coral")
+            }
+            SlotKind::Choice | SlotKind::Span => {
+                calibrate("slot", &vec![0.5f32; rows], entry).expect("calibrates")
+            }
+        };
     }
     // A shape never fitted, and span, refuse rather than default.
     assert!(table.lookup(None, "slot", SlotKind::Choice, 3).is_err());
@@ -534,29 +541,29 @@ fn per_family_entries_resolve_independently_and_abstain_all_abstains_100pct() {
     let dir = scratch("by-family");
     let verdicts = dir.join("verdicts.jsonl");
     let mut out = String::new();
-    // Both families share (score, 5) decode rows, but fam.strong is ~98% accurate (low
-    // noul_margin) while fam.weak is 0% accurate (forcing noul_margin > 1.0 abstain-all).
+    // Both families share (score, 5) decode rows, but fam.strong is ~98% accurate under CORAL
+    // (low noul_margin) while fam.weak is 0% accurate (forcing noul_margin > 1.0 abstain-all).
     for i in 0..600 {
         let strong = if i % 50 == 0 {
             json!({
                 "eval_row_id": "E-fam", "seed": 0, "row_id": format!("s{i}"),
                 "kind": "score", "slot_name": "sev", "family_id": "fam.strong",
                 "correct": false, "top": 0, "gold_row": 1, "rows": 5, "noul_row": 4,
-                "row_logits": [0.1, 0.0, 0.0, 0.0, 0.0],
+                "row_logits": [4.0, -0.3, -4.0, -4.0, -4.0],
             })
         } else {
             json!({
                 "eval_row_id": "E-fam", "seed": 0, "row_id": format!("s{i}"),
                 "kind": "score", "slot_name": "sev", "family_id": "fam.strong",
                 "correct": true, "top": 0, "gold_row": 0, "rows": 5, "noul_row": 4,
-                "row_logits": [2.0, 1.9, 0.0, 0.0, 0.0],
+                "row_logits": [4.0, -2.0, -4.0, -4.0, -4.0],
             })
         };
         let weak = json!({
             "eval_row_id": "E-fam", "seed": 0, "row_id": format!("w{i}"),
             "kind": "score", "slot_name": "sev", "family_id": "fam.weak",
             "correct": false, "top": 0, "gold_row": 1, "rows": 5, "noul_row": 4,
-            "row_logits": [8.0, 0.0, 0.0, 0.0, 0.0],
+            "row_logits": [8.0, -8.0, -8.0, -8.0, -8.0],
         });
         out.push_str(&strong.to_string());
         out.push('\n');
@@ -641,6 +648,79 @@ fn per_family_entries_resolve_independently_and_abstain_all_abstains_100pct() {
         weak_ans.slots["sev"].noul,
         "fam.weak with noul_margin > 1.0 must abstain on 100% of rows"
     );
+}
+
+#[test]
+fn coral_score_verdicts_roundtrip_with_high_accuracy_and_non_abstain_margin() {
+    let dir = scratch("coral-score");
+    let verdicts = dir.join("verdicts.jsonl");
+    let mut mix = Mix(77);
+    let mut out = String::new();
+    for i in 0..300 {
+        let gold = (mix.next() % 5) as usize;
+        let pred = if i % 150 == 0 { (gold + 1) % 5 } else { gold };
+        let mut logits = [0.0f32; 6];
+        for (j, slot) in logits.iter_mut().enumerate().take(5) {
+            let noise = (mix.unit() - 0.5) as f32 * 0.2;
+            *slot = if j <= pred { 4.5 + noise } else { -4.5 + noise };
+        }
+        logits[5] = -5.5;
+        let line = json!({
+            "eval_row_id": "E-coral", "seed": 0, "row_id": format!("c{i}"),
+            "kind": "score", "slot_name": "severity",
+            "correct": pred == gold, "top": pred, "gold_row": gold,
+            "rows": 6, "noul_row": 5, "language": "rust",
+            "row_logits": logits.iter().map(|v| f64::from(*v)).collect::<Vec<_>>(),
+        });
+        out.push_str(&line.to_string());
+        out.push('\n');
+    }
+    std::fs::write(&verdicts, out).expect("write verdicts");
+
+    let fit_dir = dir.join("fit");
+    let done = Command::new(BIN)
+        .args(["--verdicts"])
+        .arg(&verdicts)
+        .args(["--population", "all", "--name", "coral-v1", "--out-dir"])
+        .arg(&fit_dir)
+        .output()
+        .expect("run qd-calib-fit");
+    assert!(
+        done.status.success(),
+        "qd-calib-fit failed: {}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+
+    let report: Value =
+        serde_json::from_slice(&std::fs::read(fit_dir.join("report.json")).expect("report"))
+            .expect("parse report");
+    let entry_report = &report["entries"]["score:6"];
+    assert_eq!(entry_report["verdict_top_disagreements"], json!(0));
+    let noul_margin = entry_report["fit"]["noul_margin"].as_f64().unwrap();
+    assert!(
+        noul_margin <= 1.0,
+        "CORAL score fit must not hit abstain-all sentinel 2.0, got {noul_margin}"
+    );
+    let retained_precision = entry_report["scored"]["retained_precision"]
+        .as_f64()
+        .unwrap();
+    assert!(retained_precision >= 0.98, "precision {retained_precision}");
+    let cov = entry_report["scored"]["conformal_coverage"]
+        .as_f64()
+        .unwrap();
+    assert!(cov >= 0.90, "coverage {cov}");
+
+    let table: CalibrationTable =
+        serde_json::from_slice(&std::fs::read(fit_dir.join("table.json")).expect("table"))
+            .expect("parse table");
+    table.validate().expect("validate table");
+    let e = table
+        .lookup(None, "severity", SlotKind::Score, 6)
+        .expect("score:6 entry");
+    assert_eq!(e.noul_margin, noul_margin);
+    let cal = calibrate_coral("severity", &[4.5, 4.5, -4.5, -4.5, -4.5, -5.5], e).unwrap();
+    assert_eq!(cal.top, 1);
+    assert!(cal.set.contains(&1));
 }
 
 #[test]

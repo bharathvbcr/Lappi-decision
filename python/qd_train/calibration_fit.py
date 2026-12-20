@@ -68,6 +68,7 @@ from __future__ import annotations
 import functools
 import math
 import operator
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 
@@ -108,6 +109,7 @@ __all__ = [
     "fit_span_temperature",
     "fit_table",
     "fit_temperature",
+    "fit_temperature_coral",
     "letters_key",
     "mce_state",
     "probability_cutoff_from_nonconformity",
@@ -455,6 +457,57 @@ def fit_temperature(
     return float(math.exp((a + b) / 2.0))
 
 
+def fit_temperature_coral(
+    logits: np.ndarray,
+    labels: np.ndarray,
+    *,
+    lo: float = 0.05,
+    hi: float = 20.0,
+    iters: int = 200,
+) -> float:
+    """Temperature that minimises held-out CORAL NLL, by ternary search on ``log T``.
+
+    Bit-exact parity oracle for Rust's ``calibration_fit::fit_temperature_coral``. Uses
+    :func:`calibrate_coral` probabilities and clamps gold probabilities with
+    ``sys.float_info.min`` (matching Rust ``f64::MIN_POSITIVE``) so zero-mass bins from
+    monotone projection never produce ``-inf`` or ``NaN``.
+    """
+    z = np.asarray(logits, dtype=np.float64)
+    y = np.asarray(labels, dtype=int)
+    if z.ndim != 2 or z.shape[0] == 0:
+        raise ValueError(f"logits must be 2-D and non-empty, got shape {z.shape}")
+    if z.shape[1] < 3:
+        raise ValueError(
+            f"CORAL score slot needs at least 3 rows (2 bins + noul), got {z.shape[1]}"
+        )
+    if z.shape[0] != y.shape[0]:
+        raise ValueError(f"logits/labels length mismatch: {z.shape[0]} vs {y.shape[0]}")
+    if not np.isfinite(z).all():
+        raise ValueError("logits contain a non-finite value")
+    if int(y.min()) < 0 or int(y.max()) >= z.shape[1]:
+        raise ValueError(f"labels out of range for {z.shape[1]} columns")
+    if not 0.0 < lo < hi:
+        raise ValueError(f"need 0 < lo < hi, got lo={lo} hi={hi}")
+
+    min_positive = sys.float_info.min
+
+    def nll(t: float) -> float:
+        per_row = np.empty(len(y), dtype=np.float64)
+        for i in range(len(y)):
+            probs, _, _, _ = calibrate_coral(z[i], t)
+            per_row[i] = math.log(max(probs[int(y[i])], min_positive))
+        return float(-per_row.mean())
+
+    a, b = math.log(lo), math.log(hi)
+    for _ in range(iters):
+        m1, m2 = a + (b - a) / 3.0, b - (b - a) / 3.0
+        if nll(math.exp(m1)) < nll(math.exp(m2)):
+            b = m2
+        else:
+            a = m1
+    return float(math.exp((a + b) / 2.0))
+
+
 def fit_span_temperature(
     start: list[np.ndarray],
     end: list[np.ndarray],
@@ -612,6 +665,7 @@ def fit_table(
     letters: dict[tuple[str, int], CalibrationEntryFit],
     span: CalibrationEntryFit | None = None,
     by_family: dict[tuple[str, str, int], CalibrationEntryFit] | None = None,
+    by_slot: dict[str, CalibrationEntryFit] | None = None,
 ) -> dict[str, object]:
     """Assemble the JSON ``CalibrationTable`` deserialises from.
 
@@ -635,4 +689,6 @@ def fit_table(
         for (family, kind, rows), entry in by_family.items():
             fam_out[family_letters_key(family, kind, rows)] = entry.to_json()
         table["by_family"] = dict(sorted(fam_out.items()))
+    if by_slot:
+        table["by_slot"] = dict(sorted((slot, entry.to_json()) for slot, entry in by_slot.items()))
     return table

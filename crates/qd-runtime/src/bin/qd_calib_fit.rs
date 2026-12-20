@@ -39,16 +39,42 @@ use clap::{Parser, ValueEnum};
 use qd_runtime::calibration::{CalibrationEntry, CalibrationTable, family_letters_key};
 use qd_runtime::calibration_fit::{
     CalibratorKind, ConformalKind, DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION, ECE_BINS,
-    ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit, FitOptions, LetterRows, RowScore, SpanRows,
-    SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO, ece_state,
-    fit_entry_with_options, fit_span_entry, score_rows, score_span_rows, summarise_spans,
-    temperature_only,
+    ECE_MIN_SAMPLES, ECE_THRESHOLD, EntryFit, ExtendedEntryFit, FitOptions, LetterRows, RowScore,
+    SpanRows, SpanScore, TEMPERATURE_HI, TEMPERATURE_ITERS, TEMPERATURE_LO, ece_state,
+    fit_entry_coral_with_options, fit_entry_with_options, fit_span_entry, score_rows,
+    score_rows_coral, score_span_rows, summarise_spans, temperature_only,
 };
 use qd_runtime::schema::{
     MAX_BINS, MAX_OPTIONS, MIN_BINS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SlotKind,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+
+fn score_rows_for_kind(
+    kind: SlotKind,
+    rows: &LetterRows,
+    entry: &CalibrationEntry,
+) -> Result<Vec<RowScore>> {
+    match kind {
+        SlotKind::Score => score_rows_coral(rows, entry),
+        SlotKind::Choice | SlotKind::Span => score_rows(rows, entry),
+    }
+}
+
+fn fit_entry_for_kind(
+    kind: SlotKind,
+    rows: &LetterRows,
+    alpha: f64,
+    target_precision: f64,
+    opts: &FitOptions,
+) -> Result<ExtendedEntryFit> {
+    match kind {
+        SlotKind::Score => fit_entry_coral_with_options(rows, alpha, target_precision, opts),
+        SlotKind::Choice | SlotKind::Span => {
+            fit_entry_with_options(rows, alpha, target_precision, opts)
+        }
+    }
+}
 
 /// Every failure is a message: this binary links no error crate (qd-runtime adds none).
 type Result<T> = std::result::Result<T, String>;
@@ -999,7 +1025,7 @@ fn run(args: &Args) -> Result<Outputs> {
         let key = g.key();
         let width = g.rows.width();
         let noul_row = width - RESERVED_NOUL_ROWS;
-        let before = score_rows(&g.rows, &temperature_only(1.0))?;
+        let before = score_rows_for_kind(g.kind, &g.rows, &temperature_only(1.0))?;
         let ece_before = ece_state(
             &before.iter().map(|s| s.confidence).collect::<Vec<_>>(),
             &before.iter().map(|s| s.correct).collect::<Vec<_>>(),
@@ -1027,16 +1053,24 @@ fn run(args: &Args) -> Result<Outputs> {
         let mut scored: Vec<Option<(RowScore, CalibrationEntry)>> = vec![None; g.rows.len()];
         match split_key {
             None => {
-                let ext =
-                    fit_entry_with_options(&g.rows, args.alpha, args.target_precision, &fit_opts)
-                        .map_err(|e| format!("{key}: {e}"))?;
+                let ext = fit_entry_for_kind(
+                    g.kind,
+                    &g.rows,
+                    args.alpha,
+                    args.target_precision,
+                    &fit_opts,
+                )
+                .map_err(|e| format!("{key}: {e}"))?;
                 let e = ext.entry.clone();
                 table_all = match &g.family_id {
                     Some(fam) => table_all.with_family_letters(fam, g.kind, width, e.clone()),
                     None => table_all.with_letters(g.kind, width, e.clone()),
                 };
                 fitted_keys.entry("all").or_default().push(key.clone());
-                for (i, s) in score_rows(&g.rows, &e)?.into_iter().enumerate() {
+                for (i, s) in score_rows_for_kind(g.kind, &g.rows, &e)?
+                    .into_iter()
+                    .enumerate()
+                {
                     scored[i] = Some((s, e.clone()));
                 }
                 entry["fit"] = fit_json(&ext.base);
@@ -1065,7 +1099,8 @@ fn run(args: &Args) -> Result<Outputs> {
                         );
                         None
                     } else {
-                        let ext = fit_entry_with_options(
+                        let ext = fit_entry_for_kind(
+                            g.kind,
                             &g.rows.subset(&idx)?,
                             args.alpha,
                             args.target_precision,
@@ -1097,7 +1132,7 @@ fn run(args: &Args) -> Result<Outputs> {
                         continue;
                     };
                     let idx: Vec<usize> = (0..folds.len()).filter(|i| folds[*i] == fold).collect();
-                    for (k, s) in score_rows(&g.rows.subset(&idx)?, e)?
+                    for (k, s) in score_rows_for_kind(g.kind, &g.rows.subset(&idx)?, e)?
                         .into_iter()
                         .enumerate()
                     {
@@ -1142,7 +1177,8 @@ fn run(args: &Args) -> Result<Outputs> {
                         sg.rows.len()
                     ));
                 } else {
-                    let ext = fit_entry_with_options(
+                    let ext = fit_entry_for_kind(
+                        sg.kind,
                         &sg.rows,
                         args.alpha,
                         args.target_precision,
@@ -1178,7 +1214,8 @@ fn run(args: &Args) -> Result<Outputs> {
                             }),
                         );
                     } else {
-                        let ext = fit_entry_with_options(
+                        let ext = fit_entry_for_kind(
+                            sg.kind,
                             &sg.rows.subset(&idx)?,
                             args.alpha,
                             args.target_precision,

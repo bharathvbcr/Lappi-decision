@@ -58,9 +58,9 @@ pub use ojas_calibrate::{
 use ojas_core::Budget;
 
 use crate::calibration::{
-    CalibrationEntry, Calibrator as EntryCalibrator, ConformalMode, calibrate,
+    CalibrationEntry, Calibrator as EntryCalibrator, ConformalMode, calibrate, calibrate_coral,
 };
-use crate::schema::RESERVED_NOUL_ROWS;
+use crate::schema::{MIN_BINS, RESERVED_NOUL_ROWS};
 use serde_json::{Value, json};
 
 /// `fit_temperature`'s lower search bound (`calibration_fit.py`, `lo`).
@@ -369,6 +369,59 @@ pub fn fit_temperature(rows: &LetterRows) -> Result<TemperatureFit> {
     })
 }
 
+/// Mean negative log-likelihood of CORAL probabilities [`calibrate_coral`] at temperature `t`.
+///
+/// Gold probabilities are clamped to [`f64::MIN_POSITIVE`] before taking `ln` so zero-mass bins
+/// produced by monotone projection never yield `-inf` or `NaN` during the search.
+fn coral_nll(rows: &LetterRows, t: f64, per_row: &mut [f64]) -> Result<f64> {
+    let t_only = temperature_only(t);
+    for (i, slot) in per_row.iter_mut().enumerate() {
+        let cal =
+            calibrate_coral("calibration-fit", rows.row(i), &t_only).map_err(|e| e.to_string())?;
+        let p_gold = cal.probs[rows.gold(i)].max(f64::MIN_POSITIVE);
+        *slot = p_gold.ln();
+    }
+    Ok(-(pairwise_sum(per_row) / per_row.len() as f64))
+}
+
+/// The temperature minimising held-out CORAL NLL for ordinal `score` slots: ternary search on
+/// `log T` over `[TEMPERATURE_LO, TEMPERATURE_HI]`, [`TEMPERATURE_ITERS`] iterations.
+pub fn fit_temperature_coral(rows: &LetterRows) -> Result<TemperatureFit> {
+    ensure!(
+        !rows.is_empty(),
+        "logits must be 2-D and non-empty, got 0 rows"
+    );
+    let min_rows = MIN_BINS as usize + RESERVED_NOUL_ROWS;
+    ensure!(
+        rows.width() >= min_rows,
+        "CORAL score slot needs at least {min_rows} rows (2 bins + noul), got {}",
+        rows.width()
+    );
+    let mut per_row = vec![0.0; rows.len()];
+    let (lo, hi) = (TEMPERATURE_LO.ln(), TEMPERATURE_HI.ln());
+    let (mut a, mut b) = (lo, hi);
+    for _ in 0..TEMPERATURE_ITERS {
+        let m1 = a + (b - a) / 3.0;
+        let m2 = b - (b - a) / 3.0;
+        if coral_nll(rows, m1.exp(), &mut per_row)? < coral_nll(rows, m2.exp(), &mut per_row)? {
+            b = m2;
+        } else {
+            a = m1;
+        }
+    }
+    let temperature = ((a + b) / 2.0).exp();
+    ensure!(
+        temperature.is_finite() && temperature > 0.0,
+        "the temperature search produced {temperature}"
+    );
+    let at_fit = coral_nll(rows, temperature, &mut per_row)?;
+    Ok(TemperatureFit {
+        temperature,
+        at_lower_bound: coral_nll(rows, TEMPERATURE_LO, &mut per_row)? <= at_fit,
+        at_upper_bound: coral_nll(rows, TEMPERATURE_HI, &mut per_row)? <= at_fit,
+    })
+}
+
 /// One row read through [`calibrate`] at one entry: the runtime's own view of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RowScore {
@@ -392,6 +445,26 @@ pub fn score_rows(rows: &LetterRows, entry: &CalibrationEntry) -> Result<Vec<Row
     for i in 0..rows.len() {
         let gold = rows.gold(i);
         let cal = calibrate("calibration-fit", rows.row(i), entry).map_err(|e| e.to_string())?;
+        out.push(RowScore {
+            top: cal.top,
+            margin: cal.margin,
+            confidence: cal.probs[cal.top],
+            p_gold: cal.probs[gold],
+            correct: cal.top == gold,
+            set_size: cal.set.len(),
+            gold_in_set: cal.set.contains(&gold),
+        });
+    }
+    Ok(out)
+}
+
+/// Every ordinal `score` row through [`calibrate_coral`] at `entry`.
+pub fn score_rows_coral(rows: &LetterRows, entry: &CalibrationEntry) -> Result<Vec<RowScore>> {
+    let mut out = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let gold = rows.gold(i);
+        let cal =
+            calibrate_coral("calibration-fit", rows.row(i), entry).map_err(|e| e.to_string())?;
         out.push(RowScore {
             top: cal.top,
             margin: cal.margin,
@@ -647,6 +720,54 @@ pub fn fit_entry(rows: &LetterRows, alpha: f64, target_precision: f64) -> Result
     };
 
     let scored_conf = score_rows(&conf_rows, &t_only)?;
+    let p_gold: Vec<f64> = scored_conf.iter().map(|s| s.p_gold).collect();
+    let nonconformity_quantile = split_conformal_nonconformity(&p_gold, alpha)?;
+    let conformal_quantile = probability_cutoff_from_nonconformity(nonconformity_quantile)?;
+    entry_fit(
+        rows.len(),
+        temp_idx.len(),
+        margin_idx.len(),
+        conf_idx.len(),
+        temperature,
+        nonconformity_quantile,
+        conformal_quantile,
+        noul_margin,
+    )
+}
+
+/// Fit one ordinal `score` entry on three disjoint splits ([`disjoint_three_way_split`]) under
+/// CORAL probabilities ([`calibrate_coral`]):
+/// * `temp_idx` fits the temperature by CORAL NLL ([`fit_temperature_coral`]),
+/// * `margin_idx` (scored via [`score_rows_coral`] at that temperature, excluding
+///   `top == noul_row`) fits `noul_margin` via the Wilson lower bound at `target_precision`, and
+/// * `conf_idx` (scored via [`score_rows_coral`] at that temperature) fits the split-conformal
+///   cutoff `1 - q̂` at `alpha`.
+pub fn fit_entry_coral(rows: &LetterRows, alpha: f64, target_precision: f64) -> Result<EntryFit> {
+    let (temp_idx, margin_idx, conf_idx) = disjoint_three_way_split(rows.len())?;
+    let temp_rows = rows.subset(&temp_idx)?;
+    let margin_rows = rows.subset(&margin_idx)?;
+    let conf_rows = rows.subset(&conf_idx)?;
+
+    let temperature = fit_temperature_coral(&temp_rows)?;
+    let t_only = temperature_only(temperature.temperature);
+
+    let noul_row = rows.width() - RESERVED_NOUL_ROWS;
+    let scored_margin = score_rows_coral(&margin_rows, &t_only)?;
+    let mut margins = Vec::with_capacity(scored_margin.len());
+    let mut correct = Vec::with_capacity(scored_margin.len());
+    for s in &scored_margin {
+        if s.top != noul_row {
+            margins.push(s.margin);
+            correct.push(s.correct);
+        }
+    }
+    let noul_margin = if margins.is_empty() {
+        ABSTAIN_ALL_NOUL_MARGIN
+    } else {
+        fit_noul_margin(&margins, &correct, target_precision)?
+    };
+
+    let scored_conf = score_rows_coral(&conf_rows, &t_only)?;
     let p_gold: Vec<f64> = scored_conf.iter().map(|s| s.p_gold).collect();
     let nonconformity_quantile = split_conformal_nonconformity(&p_gold, alpha)?;
     let conformal_quantile = probability_cutoff_from_nonconformity(nonconformity_quantile)?;
@@ -1909,6 +2030,140 @@ pub fn fit_entry_with_options(
     Ok(ExtendedEntryFit { base, entry })
 }
 
+/// Extended CORAL score entry fit supporting [`FitOptions`].
+///
+/// When `opts` matches [`FitOptions::default()`], delegates directly to [`fit_entry_coral`] so
+/// default runs stay bit-exact with the Python CORAL calibration oracle.
+pub fn fit_entry_coral_with_options(
+    rows: &LetterRows,
+    alpha: f64,
+    target_precision: f64,
+    opts: &FitOptions,
+) -> Result<ExtendedEntryFit> {
+    if opts.calibrator == CalibratorKind::Temperature
+        && opts.conformal == ConformalKind::Split
+        && !opts.fit_dual_thresholds
+        && opts.class_precision_target.is_none()
+    {
+        let base = fit_entry_coral(rows, alpha, target_precision)?;
+        let entry = base.entry();
+        return Ok(ExtendedEntryFit { base, entry });
+    }
+    ensure!(
+        opts.calibrator == CalibratorKind::Temperature,
+        "CORAL score calibration only supports temperature calibrator"
+    );
+    let temperature = fit_temperature_coral(rows)?;
+    let base_temp = temperature.temperature;
+    let cal_only = CalibrationEntry {
+        temperature: base_temp,
+        conformal_quantile: 1.0,
+        noul_margin: 0.0,
+        calibrator: EntryCalibrator::Temperature,
+        ..CalibrationEntry::default()
+    };
+
+    let mut probs_rows = Vec::with_capacity(rows.len());
+    let mut gold_rows = Vec::with_capacity(rows.len());
+    let mut margins = Vec::with_capacity(rows.len());
+    let mut confidences = Vec::with_capacity(rows.len());
+    let mut correct = Vec::with_capacity(rows.len());
+    let mut p_gold = Vec::with_capacity(rows.len());
+    for i in 0..rows.len() {
+        let g = rows.gold(i);
+        let c = calibrate_coral("calibration-fit", rows.row(i), &cal_only)
+            .map_err(|e| e.to_string())?;
+        margins.push(c.margin);
+        confidences.push(c.probs[c.top]);
+        correct.push(c.top == g);
+        p_gold.push(c.probs[g]);
+        probs_rows.push(c.probs);
+        gold_rows.push(g);
+    }
+
+    let noul_margin = fit_noul_margin(&margins, &correct, target_precision)?;
+    let (nonconformity_quantile, conformal_quantile, conformal_mode) = match opts.conformal {
+        ConformalKind::Split => {
+            let q = split_conformal_nonconformity(&p_gold, alpha)?;
+            let cut = probability_cutoff_from_nonconformity(q)?;
+            (q, cut, ConformalMode::Split)
+        }
+        ConformalKind::Weighted => {
+            let default_w;
+            let weights = match &opts.weights {
+                Some(w) => w.as_slice(),
+                None => {
+                    default_w = vec![1.0; p_gold.len()];
+                    &default_w
+                }
+            };
+            let (q, ess, max_weight) =
+                weighted_split_conformal_nonconformity(&p_gold, weights, alpha)?;
+            let cut = probability_cutoff_from_nonconformity(q)?;
+            (q, cut, ConformalMode::Weighted { ess, max_weight })
+        }
+        ConformalKind::Adaptive => {
+            let aps_q = adaptive_conformal_nonconformity(&probs_rows, &gold_rows, alpha)?;
+            let cut = probability_cutoff_from_nonconformity(aps_q)?;
+            (
+                aps_q,
+                cut,
+                ConformalMode::Adaptive {
+                    aps_quantile: aps_q,
+                },
+            )
+        }
+    };
+
+    let (t_low, t_high) = if opts.fit_dual_thresholds {
+        let (lo, hi) = fit_dual_thresholds(
+            &confidences,
+            &correct,
+            target_precision,
+            opts.dual_reject_error_cap,
+        )?;
+        (Some(lo), Some(hi))
+    } else {
+        (None, None)
+    };
+
+    let class_thresholds = match opts.class_precision_target {
+        Some(target) => fit_class_thresholds(
+            &probs_rows,
+            &gold_rows,
+            rows.width(),
+            target,
+            opts.class_min_positives,
+        )?,
+        None => BTreeMap::new(),
+    };
+
+    let base = entry_fit(
+        rows.len(),
+        rows.len(),
+        rows.len(),
+        rows.len(),
+        TemperatureFit {
+            temperature: base_temp,
+            ..temperature
+        },
+        nonconformity_quantile,
+        conformal_quantile,
+        noul_margin,
+    )?;
+    let entry = CalibrationEntry {
+        temperature: base_temp,
+        conformal_quantile,
+        noul_margin,
+        calibrator: EntryCalibrator::Temperature,
+        t_low,
+        t_high,
+        class_thresholds,
+        conformal_mode,
+    };
+    Ok(ExtendedEntryFit { base, entry })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2469,5 +2724,86 @@ mod tests {
         let pt = sol.policy.evaluate(&scores, &labels).unwrap();
         assert!(pt.accepted_count + pt.abstained_count <= scores.len());
         assert!((0.0..=1.0).contains(&pt.coverage));
+    }
+
+    #[test]
+    fn fit_temperature_coral_recovers_scale_and_handles_zero_mass_bins() {
+        // Synthetic 5-bin CORAL rows (+ noul = 6 columns) with known temperature distortion.
+        let mut mix = Mix(42);
+        let mut base = LetterRows::new(6).unwrap();
+        let mut scaled = LetterRows::new(6).unwrap();
+        for _ in 0..300 {
+            let gold = (mix.next() % 5) as usize;
+            let pred = if mix.unit() < 0.85 {
+                gold
+            } else {
+                (gold + 1) % 5
+            };
+            let mut z = vec![0.0f32; 6];
+            for (j, slot) in z.iter_mut().enumerate().take(5) {
+                let noise = (mix.unit() - 0.5) as f32 * 0.4;
+                *slot = if j <= pred { 2.5 + noise } else { -2.5 + noise };
+            }
+            z[5] = -3.0 + (mix.unit() - 0.5) as f32 * 0.2;
+            base.push(&z, gold).unwrap();
+            let z3: Vec<f32> = z.iter().map(|v| v * 3.0).collect();
+            scaled.push(&z3, gold).unwrap();
+        }
+        let t1 = fit_temperature_coral(&base).unwrap();
+        let t3 = fit_temperature_coral(&scaled).unwrap();
+        assert!(!t1.at_lower_bound && !t1.at_upper_bound, "{t1:?}");
+        assert!(
+            (t3.temperature / t1.temperature - 3.0).abs() < 0.05,
+            "t1={} t3={}",
+            t1.temperature,
+            t3.temperature
+        );
+
+        // Non-monotone logits where monotone projection yields 0.0 mass on gold bin 1 must not
+        // produce NaN or infinite loss during ternary search.
+        let mut zero_mass = LetterRows::new(4).unwrap();
+        zero_mass.push(&[0.0, 2.0, 2.0, -4.0], 1).unwrap();
+        zero_mass.push(&[4.0, -4.0, -4.0, -4.0], 0).unwrap();
+        zero_mass.push(&[4.0, 4.0, -4.0, -4.0], 1).unwrap();
+        let fit = fit_temperature_coral(&zero_mass).unwrap();
+        assert!(fit.temperature.is_finite() && fit.temperature > 0.0);
+
+        // Reject fewer than 3 rows (2 bins + noul).
+        let mut too_narrow = LetterRows::new(2).unwrap();
+        too_narrow.push(&[1.0, -1.0], 0).unwrap();
+        assert!(fit_temperature_coral(&too_narrow).is_err());
+    }
+
+    #[test]
+    fn fit_entry_coral_fits_ordinal_score_rows_and_preserves_coverage() {
+        let mut mix = Mix(99);
+        let mut rows = LetterRows::new(6).unwrap();
+        for _ in 0..300 {
+            let gold = (mix.next() % 5) as usize;
+            let pred = if mix.unit() < 0.99 {
+                gold
+            } else {
+                (gold + 1) % 5
+            };
+            let mut z = vec![0.0f32; 6];
+            for (j, slot) in z.iter_mut().enumerate().take(5) {
+                *slot = if j <= pred { 4.0 } else { -4.0 };
+            }
+            z[5] = -5.0;
+            rows.push(&z, gold).unwrap();
+        }
+        let fit = fit_entry_coral(&rows, DEFAULT_ALPHA, DEFAULT_TARGET_PRECISION).unwrap();
+        assert_eq!(fit.n_temp + fit.n_margin + fit.n_conformal, 300);
+        assert!(
+            fit.noul_margin <= 1.0,
+            "high-accuracy CORAL rows must not hit abstain-all sentinel, got {}",
+            fit.noul_margin
+        );
+        let (_, _, conf_idx) = disjoint_three_way_split(rows.len()).unwrap();
+        let scored = score_rows_coral(&rows.subset(&conf_idx).unwrap(), &fit.entry()).unwrap();
+        let acc = scored.iter().filter(|s| s.correct).count() as f64 / scored.len() as f64;
+        assert!(acc >= 0.95, "CORAL accuracy {acc}");
+        let cov = scored.iter().filter(|s| s.gold_in_set).count() as f64 / scored.len() as f64;
+        assert!(cov >= 1.0 - DEFAULT_ALPHA, "CORAL coverage {cov}");
     }
 }

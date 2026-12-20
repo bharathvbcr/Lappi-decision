@@ -527,3 +527,45 @@ def test_unattainable_precision_abstains_all_and_excludes_noul_row_from_retained
     assert scored["retained"] == 200
     assert scored["abstained_noul_row_or_margin"] == 100
     assert scored["retained_precision"] == 1.0
+
+
+@pytest.mark.parametrize(("population", "split_key"), [("all", None), ("two-fold", "j7")])
+def test_coral_score_verdicts_fit_bit_exactly(calib_fit_bin, tmp_path, population, split_key):
+    """5-bin CORAL score verdicts fit and score bit-exactly between Rust and Python oracle."""
+    rng = np.random.default_rng(77)
+    lines = []
+    for i in range(600):
+        gold = int(rng.integers(0, 5))
+        pred = int((gold + 1) % 5) if i % 300 == 0 else gold
+        logits = [
+            _bf16(float(np.float32((4.5 if j <= pred else -4.5) + rng.normal(0.0, 0.15))))
+            for j in range(5)
+        ]
+        logits.append(_bf16(float(np.float32(-5.5))))
+        lines.append({
+            "eval_row_id": "E",
+            "seed": 0,
+            "row_id": f"r{i}",
+            "kind": "score",
+            "slot_name": "severity",
+            "correct": pred == gold,
+            "top": pred,
+            "gold_row": gold,
+            "rows": 6,
+            "noul_row": 5,
+            "row_logits": logits,
+        })
+    path = _write(tmp_path / "coral.jsonl", lines)
+    out = tmp_path / "fit"
+    fit_bin(calib_fit_bin, [path], out, population=population, split_key=split_key)
+    ref = run([path], population=population, split_key=split_key, name="parity-v1")
+    report = assert_parity(out, ref)
+    entry = report["entries"]["score:6"]
+    assert entry["verdict_top_disagreements"] == 0
+    if population == "all":
+        assert entry["fit"]["noul_margin"] <= 1.0
+    else:
+        assert entry["folds"]["a"]["noul_margin"] <= 1.0
+        assert entry["folds"]["b"]["noul_margin"] <= 1.0
+    assert entry["scored"]["retained_precision"] >= 0.98
+    assert entry["scored"]["conformal_coverage"] >= 0.90
