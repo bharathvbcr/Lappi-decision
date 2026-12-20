@@ -245,9 +245,15 @@ def test_unified_runner_end_to_end_and_refuses_random_tokens_or_bad_preflight(tm
     )
     prompts = load_prompt_suite(prompts_file)
 
-    def _write_leg(name: str, delta: float, base_ms: float) -> Path:
+    def _write_leg(
+        name: str,
+        delta: float,
+        base_ms: float,
+        *,
+        include_cuda_preflight: bool = True,
+    ) -> Path:
         p = tmp_path / f"{name}.json"
-        leg = {
+        leg: dict[str, object] = {
             "backend": name,
             "weight_digest": f"sha256-{name}-fixed",
             "items": [
@@ -271,6 +277,19 @@ def test_unified_runner_end_to_end_and_refuses_random_tokens_or_bad_preflight(tm
                 "digest_ms": [base_ms * 0.05 + 0.01 * i for i in range(15)],
             },
         }
+        if include_cuda_preflight and name in ("ojas-cuda", "pytorch-cuda"):
+            leg["preflight"] = {
+                "preflight.torch_pin": Ran(
+                    passed=True,
+                    value=PINNED_CUDA_TORCH_VERSION,
+                    detail="pinned torch verified",
+                ).to_json(),
+                "preflight.gdn_fast_path": Ran(
+                    passed=True,
+                    value=24,
+                    detail="GDN fast-path verified",
+                ).to_json(),
+            }
         p.write_text(json.dumps(leg), encoding="utf-8")
         return p
 
@@ -342,3 +361,515 @@ def test_unified_runner_end_to_end_and_refuses_random_tokens_or_bad_preflight(tm
     hist_rows = Ledger(hist).rows()
     assert len(hist_rows) == 1
     assert hist_rows[0].row_id == "6248e98d-0a27-4dcf-9208-51f477478a77"
+
+
+def _make_prompt_suite(tmp_path: Path) -> list[dict[str, object]]:
+    perm = [1, 0, 2]
+    prompts_file = tmp_path / "suite.jsonl"
+    prompts_data = [
+        {
+            "row_id": "p1",
+            "prompt_ids": [10, 20, 30],
+            "pass1_prompt_ids": [10, 20, 31],
+            "letter_ids": [100, 101, 102, 103],
+            "permutation": perm,
+        },
+        {
+            "row_id": "p2",
+            "prompt_ids": [11, 21, 31],
+            "pass1_prompt_ids": [11, 21, 32],
+            "letter_ids": [100, 101, 102, 103],
+            "permutation": perm,
+        },
+    ]
+    prompts_file.write_text(
+        "\n".join(json.dumps(x) for x in prompts_data) + "\n", encoding="utf-8"
+    )
+    return load_prompt_suite(prompts_file)
+
+
+def test_cuda_leg_preflight_provenance_enforced(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+    prompts = _make_prompt_suite(tmp_path)
+    perm = [1, 0, 2]
+    base_items = [
+        {
+            "row_id": "p1",
+            "letter_logits": [3.0, 0.2, 0.1, -2.0],
+            "pass1_letter_logits": [0.2, 3.0, 0.1, -2.0],
+            "permutation": perm,
+        },
+        {
+            "row_id": "p2",
+            "letter_logits": [0.1, 2.8, 0.0, -1.8],
+            "pass1_letter_logits": [2.8, 0.1, 0.0, -1.8],
+            "permutation": perm,
+        },
+    ]
+    base_stages = {
+        "total_ms": [10.0, 10.2, 10.1],
+        "prefill_ms": [6.0, 6.1, 6.0],
+        "decode_ms": [4.0, 4.1, 4.1],
+        "digest_ms": [0.0, 0.0, 0.0],
+    }
+
+    bad_cases: list[tuple[str, object]] = [
+        ("missing_preflight", None),
+        (
+            "gdn_not_run",
+            {
+                "torch_pin": Ran(passed=True, value=PINNED_CUDA_TORCH_VERSION).to_json(),
+                "gdn_fast_path": NotRun(reason="missing fla").to_json(),
+            },
+        ),
+        (
+            "wrong_torch_version",
+            {
+                "torch_pin": Ran(passed=True, value="2.14.1+cu130").to_json(),
+                "gdn_fast_path": Ran(passed=True, value=24).to_json(),
+            },
+        ),
+        (
+            "failed_torch_pin",
+            {
+                "torch_pin": Ran(
+                    passed=False, value=PINNED_CUDA_TORCH_VERSION, detail="bad"
+                ).to_json(),
+                "gdn_fast_path": Ran(passed=True, value=24).to_json(),
+            },
+        ),
+    ]
+
+    for label, pf in bad_cases:
+        leg_path = tmp_path / f"ojas-cuda-{label}.json"
+        payload: dict[str, object] = {
+            "backend": "ojas-cuda",
+            "weight_digest": "w-cuda",
+            "items": base_items,
+            "stage_samples_ms": base_stages,
+        }
+        if pf is not None:
+            payload["preflight"] = pf
+        leg_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        ledger_path = tmp_path / f"ledger-{label}.jsonl"
+        rc, rep = runner.run_benchmark(
+            prompts=prompts,
+            backends=["ojas-cuda"],
+            leg_files={"ojas-cuda": leg_path},
+            reference_name="ojas-cuda",
+            reference_file=None,
+            ledger_path=ledger_path,
+            report_out=None,
+            header_path=None,
+            model_path=None,
+            weight_digest="w0",
+            tokenizer_hash="t0",
+            backbone_commit="c0",
+            noise_floor_samples=5,
+        )
+        assert rc == 2, label
+        assert rep["status"] == "preflight_refused", label
+        assert rep["ledger_written"] is False, label
+        assert not ledger_path.exists(), label
+
+    # JSONL CUDA leg (inherently lacks preflight) must also be refused with exit code 2.
+    jsonl_cuda = tmp_path / "pytorch-cuda.jsonl"
+    jsonl_cuda.write_text("\n".join(json.dumps(x) for x in base_items) + "\n", encoding="utf-8")
+    jsonl_ledger = tmp_path / "ledger-jsonl-cuda.jsonl"
+    rc_jsonl, rep_jsonl = runner.run_benchmark(
+        prompts=prompts,
+        backends=["pytorch-cuda"],
+        leg_files={"pytorch-cuda": jsonl_cuda},
+        reference_name="pytorch-cuda",
+        reference_file=None,
+        ledger_path=jsonl_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=None,
+        weight_digest="w0",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        noise_floor_samples=5,
+    )
+    assert rc_jsonl == 2
+    assert rep_jsonl["ledger_written"] is False
+    assert not jsonl_ledger.exists()
+
+
+def test_missing_stage_samples_refuses_throughput_and_supports_parity_only(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+    prompts = _make_prompt_suite(tmp_path)
+    perm = [1, 0, 2]
+    items = [
+        {
+            "row_id": "p1",
+            "letter_logits": [3.0, 0.2, 0.1, -2.0],
+            "pass1_letter_logits": [0.2, 3.0, 0.1, -2.0],
+            "permutation": perm,
+        },
+        {
+            "row_id": "p2",
+            "letter_logits": [0.1, 2.8, 0.0, -1.8],
+            "pass1_letter_logits": [2.8, 0.1, 0.0, -1.8],
+            "permutation": perm,
+        },
+    ]
+
+    # Case 1: JSON leg with stage_samples_ms omitted/None.
+    json_leg = tmp_path / "qd-metal-notiming.json"
+    json_leg.write_text(
+        json.dumps(
+            {
+                "backend": "qd-metal",
+                "weight_digest": "w-metal",
+                "items": items,
+                "stage_samples_ms": None,
+            }
+        ),
+        encoding="utf-8",
+    )
+    # Case 2: JSONL leg (no stage_samples_ms).
+    jsonl_leg = tmp_path / "mlx-notiming.jsonl"
+    jsonl_leg.write_text("\n".join(json.dumps(x) for x in items) + "\n", encoding="utf-8")
+
+    # Default mode (not parity_only) must refuse throughput ledger emission with exit code 2.
+    refused_ledger = tmp_path / "refused-throughput.jsonl"
+    rc, rep = runner.run_benchmark(
+        prompts=prompts,
+        backends=["qd-metal", "mlx"],
+        leg_files={"qd-metal": json_leg, "mlx": jsonl_leg},
+        reference_name="mlx",
+        reference_file=None,
+        ledger_path=refused_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=None,
+        weight_digest="w0",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        noise_floor_samples=5,
+    )
+    assert rc == 2
+    assert rep["status"] == "timing_absent_refused"
+    assert rep["ledger_written"] is False
+    assert not refused_ledger.exists()
+    for b in ("qd-metal", "mlx"):
+        assert rep["backends"][b]["timing_source"] == "absent"
+        assert rep["backends"][b]["latency_ms"]["total_ms"]["state"] == "not_run"
+        assert rep["backends"][b]["latency_ms"]["prefill_ms"]["state"] == "not_run"
+
+    # parity_only=True writes an `eval` ledger row (never `throughput`) with NotRun latency.
+    parity_ledger = tmp_path / "parity-only.jsonl"
+    rc_po, rep_po = runner.run_benchmark(
+        prompts=prompts,
+        backends=["qd-metal", "mlx"],
+        leg_files={"qd-metal": json_leg, "mlx": jsonl_leg},
+        reference_name="mlx",
+        reference_file=None,
+        ledger_path=parity_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=None,
+        weight_digest="w0",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        parity_only=True,
+        noise_floor_samples=5,
+    )
+    assert rc_po == 0
+    assert rep_po["ledger_written"] is True
+    assert rep_po["run_kind"] == "eval"
+    Ledger(parity_ledger).verify_chain()
+    rows = Ledger(parity_ledger).rows()
+    assert len(rows) == 1
+    assert rows[0].run_kind == "eval"
+    assert isinstance(rows[0].metrics["backend.qd-metal.total_ms"], NotRun)
+    assert isinstance(rows[0].metrics["backend.mlx.total_ms"], NotRun)
+    assert rows[0].metrics["backend.qd-metal.timing_source"].value == "absent"
+
+
+def test_live_qd_metal_and_ojas_cuda_cli_adapters_and_missing_cli_refusal(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+    prompts = _make_prompt_suite(tmp_path)
+    perm = [1, 0, 2]
+
+    # 1. Missing ojas-cuda CLI returns exit 2 with NotRun preflight check (no crash).
+    missing_ledger = tmp_path / "missing-cli.jsonl"
+    rc_miss, rep_miss = runner.run_benchmark(
+        prompts=prompts,
+        backends=["ojas-cuda"],
+        leg_files={},
+        reference_name=None,
+        reference_file=None,
+        ledger_path=missing_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=None,
+        weight_digest="w0",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        ojas_cuda_bin=tmp_path / "nonexistent-ojas-cuda-score",
+        torch_version_fn=lambda: PINNED_CUDA_TORCH_VERSION,
+        verify_fast_path_fn=lambda **_: Ran(passed=True, value=24, detail="ok"),
+        noise_floor_samples=5,
+    )
+    assert rc_miss == 2
+    assert rep_miss["status"] == "preflight_refused"
+    assert rep_miss["ledger_written"] is False
+    assert rep_miss["preflight"]["preflight.ojas_cuda_cli"]["state"] == "not_run"
+    assert not missing_ledger.exists()
+
+    # 2. Live qd-metal + live ojas-cuda with mocked subprocess CLI boundary.
+    seen_cmds: list[list[str]] = []
+
+    class _FakeProc:
+        def __init__(self, stdout: str) -> None:
+            self.returncode = 0
+            self.stdout = stdout
+            self.stderr = ""
+
+    def _fake_subprocess_run(cmd: list[str], **_kwargs: object) -> _FakeProc:
+        seen_cmds.append(list(cmd))
+        bin_name = Path(cmd[0]).name
+        is_metal = "metal" in bin_name
+        delta = 0.002 if is_metal else 0.0
+        base_ms = 14.0 if is_metal else 9.0
+        out = {
+            "backend": "qd-metal" if is_metal else "ojas-cuda",
+            "weight_digest": f"sha256-live-{bin_name}",
+            "items": [
+                {
+                    "row_id": "p1",
+                    "letter_logits": [3.0 + delta, 0.2, 0.1, -2.0],
+                    "pass1_letter_logits": [0.2, 3.0 + delta, 0.1, -2.0],
+                    "permutation": perm,
+                },
+                {
+                    "row_id": "p2",
+                    "letter_logits": [0.1, 2.8 + delta, 0.0, -1.8],
+                    "pass1_letter_logits": [2.8 + delta, 0.1, 0.0, -1.8],
+                    "permutation": perm,
+                },
+            ],
+            "stage_samples_ms": {
+                "total_ms": [base_ms, base_ms + 0.1, base_ms + 0.2],
+                "prefill_ms": [base_ms * 0.6, base_ms * 0.6 + 0.05, base_ms * 0.6 + 0.1],
+                "decode_ms": [base_ms * 0.4, base_ms * 0.4 + 0.05, base_ms * 0.4 + 0.1],
+                "digest_ms": [0.0, 0.0, 0.0],
+            },
+        }
+        return _FakeProc(json.dumps(out))
+
+    live_ledger = tmp_path / "live-cli.jsonl"
+    rc_live, rep_live = runner.run_benchmark(
+        prompts=prompts,
+        backends=["qd-metal", "ojas-cuda"],
+        leg_files={},
+        reference_name="ojas-cuda",
+        reference_file=None,
+        ledger_path=live_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=tmp_path / "snapshot",
+        weight_digest="w0",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        warmup=1,
+        reps=3,
+        qd_metal_bin=tmp_path / "qd-metal-score",
+        ojas_cuda_bin=tmp_path / "ojas-cuda-score",
+        torch_version_fn=lambda: PINNED_CUDA_TORCH_VERSION,
+        verify_fast_path_fn=lambda **_: Ran(passed=True, value=24, detail="ok"),
+        subprocess_run=_fake_subprocess_run,
+        noise_floor_samples=5,
+    )
+    assert rc_live == 0
+    assert rep_live["ledger_written"] is True
+    assert rep_live["run_kind"] == "throughput"
+    assert len(seen_cmds) == 2
+    for cmd in seen_cmds:
+        assert "--prompts" in cmd
+        assert "--warmup" in cmd
+        assert "--reps" in cmd
+        assert "--snapshot" in cmd
+    for b in ("qd-metal", "ojas-cuda"):
+        assert rep_live["backends"][b]["timing_source"] == "live"
+        assert rep_live["backends"][b]["latency_ms"]["total_ms"]["n"] == 3
+    Ledger(live_ledger).verify_chain()
+
+
+def test_live_pytorch_cuda_adapter_enforces_preflight_logits_to_keep_and_sync(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+    prompts = _make_prompt_suite(tmp_path)
+
+    class _FakeTensor:
+        def __init__(self, data: list[float]) -> None:
+            self._data = data
+
+        def float(self) -> _FakeTensor:
+            return self
+
+        def tolist(self) -> list[float]:
+            return list(self._data)
+
+    class _FakeLogits:
+        def __init__(self, row_map: dict[int, float]) -> None:
+            self._row_map = row_map
+
+        def __getitem__(self, idx: tuple[object, object, _FakeTensor]) -> _FakeTensor:
+            _, _, lids = idx
+            return _FakeTensor([self._row_map[int(i)] for i in lids.tolist()])
+
+    class _FakeOut:
+        def __init__(self, row_map: dict[int, float]) -> None:
+            self.logits = _FakeLogits(row_map)
+
+    forward_calls: list[dict[str, object]] = []
+    from_pretrained_calls: list[dict[str, object]] = []
+    sync_count = 0
+
+    class _FakeModel:
+        def eval(self) -> _FakeModel:
+            return self
+
+        def __call__(self, *, input_ids: _FakeTensor, logits_to_keep: int) -> _FakeOut:
+            forward_calls.append(
+                {"input_ids": input_ids.tolist(), "logits_to_keep": logits_to_keep}
+            )
+            seq = input_ids.tolist()[0]
+            # Deterministic logits keyed by last token id so pass0 and pass1 agree under perm.
+            last_tok = seq[-1]
+            if last_tok == 30:
+                return _FakeOut({100: 3.0, 101: 0.2, 102: 0.1, 103: -2.0})
+            if last_tok == 31 and seq[0] == 10:
+                return _FakeOut({100: 0.2, 101: 3.0, 102: 0.1, 103: -2.0})
+            if last_tok == 31 and seq[0] == 11:
+                return _FakeOut({100: 0.1, 101: 2.8, 102: 0.0, 103: -1.8})
+            return _FakeOut({100: 2.8, 101: 0.1, 102: 0.0, 103: -1.8})
+
+    class _NoGrad:
+        def __enter__(self) -> None:
+            return None
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+    class _FakeCuda:
+        @staticmethod
+        def is_available() -> bool:
+            return True
+
+        @staticmethod
+        def synchronize() -> None:
+            nonlocal sync_count
+            sync_count += 1
+
+    class _FakeTorch:
+        bfloat16 = "bf16"
+        float32 = "fp32"
+        float16 = "fp16"
+        cuda = _FakeCuda()
+
+        @staticmethod
+        def no_grad() -> _NoGrad:
+            return _NoGrad()
+
+        @staticmethod
+        def as_tensor(data: object, device: str = "cpu") -> _FakeTensor:
+            assert device == "cuda"
+            return _FakeTensor(data)  # type: ignore[arg-type]
+
+    class _FakeAutoModel:
+        @staticmethod
+        def from_pretrained(source: object, *, dtype: object, device_map: str) -> _FakeModel:
+            from_pretrained_calls.append(
+                {"source": source, "dtype": dtype, "device_map": device_map}
+            )
+            return _FakeModel()
+
+    class _FakeTransformers:
+        AutoModelForImageTextToText = _FakeAutoModel
+
+    # 1. Failing preflight must prevent any model load or GPU call.
+    refused_ledger = tmp_path / "pt-refused.jsonl"
+    rc_bad, rep_bad = runner.run_benchmark(
+        prompts=prompts,
+        backends=["pytorch-cuda"],
+        leg_files={},
+        reference_name="pytorch-cuda",
+        reference_file=None,
+        ledger_path=refused_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=tmp_path / "hf-ckpt",
+        weight_digest="w-pt",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        warmup=1,
+        reps=2,
+        torch_version_fn=lambda: "2.14.1+cu130",
+        verify_fast_path_fn=lambda **_: Ran(passed=True, value=24, detail="ok"),
+        torch_module=_FakeTorch,
+        transformers_module=_FakeTransformers,
+        noise_floor_samples=5,
+    )
+    assert rc_bad == 2
+    assert rep_bad["ledger_written"] is False
+    assert len(from_pretrained_calls) == 0
+
+    # 2. Passing preflight executes live pytorch-cuda with logits_to_keep=1 and synchronize().
+    ok_ledger = tmp_path / "pt-live.jsonl"
+    rc_ok, rep_ok = runner.run_benchmark(
+        prompts=prompts,
+        backends=["pytorch-cuda"],
+        leg_files={},
+        reference_name="pytorch-cuda",
+        reference_file=None,
+        ledger_path=ok_ledger,
+        report_out=None,
+        header_path=None,
+        model_path=tmp_path / "hf-ckpt",
+        weight_digest="w-pt",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        warmup=1,
+        reps=2,
+        torch_version_fn=lambda: PINNED_CUDA_TORCH_VERSION,
+        verify_fast_path_fn=lambda **_: Ran(passed=True, value=24, detail="ok"),
+        torch_module=_FakeTorch,
+        transformers_module=_FakeTransformers,
+        noise_floor_samples=5,
+    )
+    assert rc_ok == 0
+    assert rep_ok["ledger_written"] is True
+    assert rep_ok["run_kind"] == "throughput"
+    assert len(from_pretrained_calls) == 1
+    assert from_pretrained_calls[0]["device_map"] == "cuda"
+    assert all(c["logits_to_keep"] == 1 for c in forward_calls)
+    # 1 warmup * 2 passes + 2 reps * 2 prompts * 2 passes = 10 forward calls, 2 syncs each = 20.
+    assert len(forward_calls) == 10
+    assert sync_count == 20
+    assert rep_ok["backends"]["pytorch-cuda"]["timing_source"] == "live"
+    assert rep_ok["backends"]["pytorch-cuda"]["latency_ms"]["total_ms"]["n"] == 2
+    Ledger(ok_ledger).verify_chain()
+
+
+def test_committed_cross_backend_parity_ledger_verifies_chain_and_has_no_synthetic_timing():
+    committed = REPO / "ledger" / "cross-backend-parity-2026-12-19.jsonl"
+    assert committed.exists()
+    ledger = Ledger(committed)
+    ledger.verify_chain()
+    rows = ledger.rows()
+    assert len(rows) >= 1
+    row = rows[-1]
+    assert row.recipe["tool"] == "tools/cross_backend_bench.py"
+    assert row.recipe["mode"] == "cross-backend-parity"
+    assert row.run_kind == "eval"
+    assert isinstance(row.metrics["host.noise_floor_ms"], Ran)
+    assert row.metrics["host.noise_floor_ms"].passed is True
+    for b in row.recipe["backends"]:
+        assert row.recipe["timing_sources"][b] == "absent"
+        assert isinstance(row.metrics[f"backend.{b}.total_ms"], NotRun)
+
+
