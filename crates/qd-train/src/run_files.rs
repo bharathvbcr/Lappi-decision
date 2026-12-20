@@ -322,6 +322,15 @@ pub struct PreflightGate {
     pub shard_dir: Option<PathBuf>,
     pub require_prereg: bool,
     pub require_all_preflight: bool,
+    /// `qd-preflight --hardware-target` (`cuda`, `mac` or `cpu`). `None` passes no flag, which
+    /// is `qd-preflight`'s CUDA gate; `qd-preflight` itself refuses a value it does not know.
+    pub hardware_target: Option<String>,
+    /// `qd-preflight --artifacts`, resolved against `repo_root` (`--root`). Under
+    /// `--require-all` an absent manifest is NOT_RUN on every hardware target.
+    pub artifacts: Option<PathBuf>,
+    /// `qd-preflight --model-config`: the checkpoint `config.json` or snapshot directory the
+    /// dense-only check reads. Absent is NOT_RUN under `--require-all`.
+    pub model_config: Option<PathBuf>,
     pub train_data_bin: Option<PathBuf>,
     pub preflight_bin: Option<PathBuf>,
     pub prereg_bind_bin: Option<PathBuf>,
@@ -499,6 +508,19 @@ pub fn run_training_preflight(gate: &PreflightGate) -> Result<(), RunError> {
     if gate.require_all_preflight {
         pf_cmd.arg("--require-all");
     }
+    if let Some(target) = &gate.hardware_target {
+        pf_cmd.arg("--hardware-target").arg(target);
+    }
+    if let Some(artifacts) = &gate.artifacts {
+        pf_cmd
+            .arg("--artifacts")
+            .arg(artifacts)
+            .arg("--root")
+            .arg(&gate.repo_root);
+    }
+    if let Some(model_config) = &gate.model_config {
+        pf_cmd.arg("--model-config").arg(model_config);
+    }
     run_preflight_cmd("qd-preflight", &mut pf_cmd, false, &[2, 3])?;
 
     if gate.require_prereg && gate.prereg.is_none() {
@@ -556,6 +578,9 @@ mod preflight_tests {
             shard_dir: None,
             require_prereg: false,
             require_all_preflight: true,
+            hardware_target: None,
+            artifacts: None,
+            model_config: None,
             train_data_bin: Some(td),
             preflight_bin: Some(pf),
             prereg_bind_bin: Some(pb),
@@ -641,6 +666,56 @@ mod preflight_tests {
         gate4.prereg = None;
         let err = run_training_preflight(&gate4).unwrap_err();
         assert!(matches!(err, RunError::Refused(m) if m.contains("NOT_RUN")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A `qd-preflight` that writes the argv it was handed, one argument per line, and passes.
+    fn recording_preflight(dir: &Path) -> (PathBuf, PathBuf) {
+        let argv = dir.join("qd-preflight.argv");
+        let bin = write_script(
+            dir,
+            "pf-record",
+            &format!(
+                "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\nexit 0",
+                argv.display()
+            ),
+        );
+        (bin, argv)
+    }
+
+    #[test]
+    fn preflight_hands_qd_preflight_only_require_all_when_no_target_is_named() {
+        let dir = env::temp_dir().join(format!("qd-pf-argv-none-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut gate = base_gate(&dir);
+        let (bin, argv) = recording_preflight(&dir);
+        gate.preflight_bin = Some(bin);
+        run_training_preflight(&gate).unwrap();
+        assert_eq!(fs::read_to_string(&argv).unwrap(), "--require-all\n");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preflight_hands_qd_preflight_the_hardware_target_artifacts_and_model_config() {
+        let dir = env::temp_dir().join(format!("qd-pf-argv-mac-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut gate = base_gate(&dir);
+        let (bin, argv) = recording_preflight(&dir);
+        gate.preflight_bin = Some(bin);
+        gate.hardware_target = Some("mac".to_owned());
+        gate.artifacts = Some(dir.join("artifacts.json"));
+        gate.model_config = Some(dir.join("snapshot"));
+        run_training_preflight(&gate).unwrap();
+        let expected = format!(
+            "--require-all\n--hardware-target\nmac\n--artifacts\n{}\n--root\n{}\n\
+             --model-config\n{}\n",
+            dir.join("artifacts.json").display(),
+            dir.display(),
+            dir.join("snapshot").display()
+        );
+        assert_eq!(fs::read_to_string(&argv).unwrap(), expected);
         let _ = fs::remove_dir_all(&dir);
     }
 }

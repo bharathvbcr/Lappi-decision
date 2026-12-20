@@ -163,6 +163,10 @@ pub struct TrainArgs {
     pub promotable: bool,
     /// Repeatable `--preflight-target NAME=FILE` passed to `qd-train-data`.
     pub preflight_targets: Vec<String>,
+    /// `--preflight-artifacts FILE`: the pinned-artifact manifest `qd-preflight --artifacts`
+    /// verifies, relative paths resolved against `--repo`. It binds on Metal as on CUDA, so a
+    /// run without it is refused NOT_RUN at the shared preflight gate.
+    pub preflight_artifacts: Option<PathBuf>,
     /// Optional `--prereg PATH` bound via `qd-prereg-bind` before training.
     pub prereg: Option<PathBuf>,
     /// Optional binary overrides for the shared preflight gate.
@@ -298,7 +302,7 @@ pub const USAGE: &str = "qd-train-metal \
 [--answer-ids ID,...x17 | --answer-ids-from-tokenizer FILE] \
 [--preflight-label S --preflight-resident-bytes N --preflight-points T:BYTES,T:BYTES --device-budget-bytes N] \
 [--unpinned-ojas] [--promotable] [--purpose parity] \
-[--preflight-target NAME=FILE ...] [--prereg FILE] \
+[--preflight-target NAME=FILE ...] [--preflight-artifacts FILE] [--prereg FILE] \
 [--train-data-bin PATH] [--preflight-bin PATH] [--prereg-bind-bin PATH]";
 
 /// Flags that take no value.
@@ -307,8 +311,9 @@ pub const PROMOTABLE: &str = "--promotable";
 /// Repeatable flag for `qd-train-data --target NAME=FILE`.
 pub const PREFLIGHT_TARGET: &str = "--preflight-target";
 
-const TAKES_VALUE: [&str; 40] = [
+const TAKES_VALUE: [&str; 41] = [
     "--preflight-attestation",
+    "--preflight-artifacts",
     "--prereg",
     "--train-data-bin",
     "--preflight-bin",
@@ -709,6 +714,7 @@ pub fn parse(args: &[String]) -> Result<TrainArgs, ArgsError> {
         unpinned_ojas,
         promotable,
         preflight_targets,
+        preflight_artifacts: get("--preflight-artifacts").map(PathBuf::from),
         prereg: get("--prereg").map(PathBuf::from),
         train_data_bin: get("--train-data-bin").map(PathBuf::from),
         preflight_bin: get("--preflight-bin").map(PathBuf::from),

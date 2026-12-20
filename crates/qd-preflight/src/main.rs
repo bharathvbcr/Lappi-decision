@@ -44,6 +44,7 @@ use std::path::PathBuf;
 use clap::Parser;
 use serde::Serialize;
 
+use qd_preflight::launcher::{HardwareTarget, select_hardware_checks};
 use qd_preflight::model_config;
 use qd_preflight::tristate::{TriState, aggregate};
 
@@ -114,6 +115,16 @@ struct Args {
     #[arg(long)]
     require_all: bool,
 
+    /// The hardware this job trains on: `cuda`, `mac` or `cpu`.
+    ///
+    /// Omitted, the gate is the CUDA training gate it has always been. On `mac` and `cpu`
+    /// the CUDA device checks do not apply and are not run; the report lists them as not
+    /// applicable, by name, and never counts them toward a pass. Which checks bind for which
+    /// target is `launcher::select_hardware_checks`, the same choice `qd-train-launch` makes.
+    /// The artifact manifest and the model config bind on every target.
+    #[arg(long, value_parser = HardwareTarget::parse)]
+    hardware_target: Option<HardwareTarget>,
+
     #[arg(long)]
     json: bool,
 }
@@ -121,7 +132,13 @@ struct Args {
 #[derive(Serialize)]
 struct Report {
     schema_version: u32,
+    /// Only when `--hardware-target` was given, so the report without it is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hardware_target: Option<&'static str>,
     checks: Vec<(String, TriState)>,
+    /// Checks that do not apply on `hardware_target`, with why. Empty, and absent, on `cuda`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    not_applicable: Vec<(String, String)>,
     overall: TriState,
 }
 
@@ -226,20 +243,34 @@ fn check_cuda_serving(require_cuda_serving: bool) -> Option<TriState> {
 fn main() -> std::process::ExitCode {
     let args = Args::parse();
 
-    let (cuda_state, probe) = cuda::check_cuda();
-    let device_state = check_device_count(probe.as_ref(), args.min_devices);
-    let memory_state = check_device_memory(probe.as_ref(), args.min_memory_gib);
+    // Omitted is the CUDA gate this binary has always been.
+    let target = args.hardware_target.unwrap_or(HardwareTarget::Cuda);
+    if target != HardwareTarget::Cuda && args.min_memory_gib.is_some() {
+        // A budget stated for devices this target does not have would otherwise be dropped
+        // without a word, and an operator would read the run as having checked it.
+        eprintln!(
+            "qd-preflight: --min-memory-gib applies only to --hardware-target cuda; \
+             there is no CUDA device to compare it against on {}",
+            target.as_str()
+        );
+        return std::process::ExitCode::from(2);
+    }
+
+    let hardware = select_hardware_checks(target, || {
+        let (cuda_state, probe) = cuda::check_cuda();
+        [
+            cuda_state,
+            check_device_count(probe.as_ref(), args.min_devices),
+            check_device_memory(probe.as_ref(), args.min_memory_gib),
+        ]
+    });
     let artifact_state = artifacts::check_artifacts(args.artifacts.as_deref(), &args.root);
     let model_config_state = model_config::check_dense_model_config(args.model_config.as_deref());
     let cuda_serving_state = check_cuda_serving(args.require_cuda_serving);
 
-    let mut parts = vec![
-        ("cuda_driver", cuda_state.clone()),
-        ("device_count", device_state.clone()),
-        ("device_memory", memory_state.clone()),
-        ("artifacts", artifact_state.clone()),
-        ("model_config", model_config_state.clone()),
-    ];
+    let mut parts = hardware.applicable;
+    parts.push(("artifacts", artifact_state));
+    parts.push(("model_config", model_config_state));
     if let Some(ref serving) = cuda_serving_state {
         parts.push(("cuda_serving", serving.clone()));
     }
@@ -247,9 +278,15 @@ fn main() -> std::process::ExitCode {
 
     let report = Report {
         schema_version: 1,
+        hardware_target: args.hardware_target.map(HardwareTarget::as_str),
         checks: parts
             .iter()
             .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect(),
+        not_applicable: hardware
+            .not_applicable
+            .iter()
+            .map(|(k, why)| ((*k).to_string(), why.clone()))
             .collect(),
         overall: overall.clone(),
     };
@@ -260,6 +297,9 @@ fn main() -> std::process::ExitCode {
             serde_json::to_string_pretty(&report).unwrap_or_default()
         );
     } else {
+        for (name, why) in &report.not_applicable {
+            println!("N/A      {name:<14} {why}");
+        }
         for (name, state) in &report.checks {
             let tag = match state {
                 TriState::Ran { passed: true, .. } => "PASS   ",

@@ -122,6 +122,7 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
         unpinned_ojas: false,
         promotable: false,
         preflight_targets: Vec::new(),
+        preflight_artifacts: None,
         prereg: None,
         train_data_bin: None,
         preflight_bin: None,
