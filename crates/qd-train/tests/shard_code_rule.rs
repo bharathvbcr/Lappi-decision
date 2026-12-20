@@ -200,9 +200,10 @@ fn the_reader_branches_on_the_recorded_rule_never_on_the_module_count() {
 }
 
 /// The repository's own lists. Rule 2's is frozen at the 16 modules the pinned v2 sets recorded,
-/// and rule 3 adds exactly the two modules the closure test found missing.
+/// rule 3's at 18, and rule 4, the current rule, lists 21: a v2 set is not covered for the five
+/// modules rules 3 and 4 added.
 #[test]
-fn the_real_lists_are_rule_2_frozen_plus_the_two_modules_rule_3_added() {
+fn the_real_lists_are_rule_2_and_3_frozen_and_a_v2_set_misses_the_five_modules_rule_4_adds() {
     let dir = qd_data_dir();
     assert_eq!(shard_content_modules(&dir, 2).unwrap().len(), 16);
     assert_eq!(

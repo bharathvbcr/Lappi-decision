@@ -993,7 +993,8 @@ pub fn code_fingerprint(directory: &Path) -> Result<BTreeMap<String, String>, Sh
 }
 
 /// The Python tuple that is rule `rule`'s module list: `SHARD_CONTENT_MODULES` for the current
-/// rule, `SHARD_CONTENT_MODULES_V2` for rule 2. Any other rule has no list (rule 1 hashes every
+/// rule (4), `SHARD_CONTENT_MODULES_V3` for rule 3, `SHARD_CONTENT_MODULES_V2` for rule 2. Any
+/// other rule has no list (rule 1 hashes every
 /// module; an unknown one is refused by the header).
 fn shard_list_name(directory: &Path, rule: u64) -> Result<&'static str, ShardError> {
     match rule {
