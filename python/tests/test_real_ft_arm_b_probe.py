@@ -143,7 +143,7 @@ def _candidate_world(tmp_path, monkeypatch, *, policy="refuse-gold", remap=None,
         out / "data" / "pool" / "train.json", train_rows, out_dir=set_out / "shards" / "train",
         remap=remap if remap is not None else _remap(), tokenize=_tokenize,
         token_offsets=_offsets, config=config, repo_root=out, corpus_rev=REV,
-        span_collapse_policy=policy,
+        span_collapse_policy=policy, model_architecture="hybrid_gdn",
     )
     corpus = set_out / "corpus" / "c"
     corpus.mkdir(parents=True)

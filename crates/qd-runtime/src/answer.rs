@@ -43,9 +43,12 @@ use crate::backend::{
     DecisionBackend, DecodeMode, Logits, QueryKind, SlotIsolationCheck, SlotQuery, StateSnapshot,
     validate_logits,
 };
-use crate::calibration::{CalibrationEntry, CalibrationTable, calibrate, calibrate_coral};
-use crate::choice_head::{SLOTS, SlotScore};
+use crate::calibration::{
+    CalibrationEntry, CalibrationTable, FeatureOodDetector, calibrate, calibrate_coral,
+};
+use crate::choice_head::SlotScore;
 use crate::context::Context;
+use crate::kb_match::{KB_MATCH_SLOT, KB_MATCH_TASK, admit_kb_match_request};
 use crate::refusal::{BackendError, QdError, Refusal};
 use crate::registry::{HeadRegistry, RegisteredHead, gemv};
 use crate::render::{
@@ -55,6 +58,7 @@ use crate::schema::{
     AnswerEnvelope, ConformalSet, DecisionRequest, RESERVED_NOUL_ROWS, Route, SlotAnswer, SlotKind,
     SlotSpec, SlotValue, SpanValue,
 };
+use crate::slot_contract;
 
 /// How many rows a `span` slot's pointer head ranges over: one per line start in *this* context,
 /// plus the reserved `noul` row.
@@ -198,6 +202,12 @@ pub fn answer(
     let identity = ctx.backend.identity();
 
     // -- resolve every refusal before the first backend call --------------------------------
+    let kb_binding = if request.task == KB_MATCH_TASK {
+        Some(admit_kb_match_request(request)?)
+    } else {
+        None
+    };
+
     let head: Option<&RegisteredHead> = match request.route {
         Route::Generic => None,
         Route::Registered => Some(ctx.registry.resolve(&request.task, identity)?),
@@ -240,9 +250,10 @@ pub fn answer(
             }
             .into());
         }
-        let entry = *ctx
+        let entry = ctx
             .calibration
-            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?;
+            .lookup(Some(&request.task), spec.name(), spec.kind(), rows)?
+            .clone();
         plans.push(SlotPlan {
             spec,
             render: slot_render,
@@ -257,9 +268,14 @@ pub fn answer(
     check_deadline(ctx.deadline)?;
     let mut snapshot = ctx.backend.snapshot(&handle)?;
 
-    // The four job slots are the heads on the posting vector, not letter rows. A backend that
-    // has not loaded those heads returns `Unavailable` and the letter path below is unchanged.
-    let job_scores = if head.is_none() && plans.iter().any(|p| SLOTS.contains(&p.spec.name())) {
+    // Career job-choice slots are scored by the heads on the posting vector, not letter rows.
+    // A backend that has not loaded those heads returns `Unavailable` and the letter path below
+    // is unchanged.
+    let job_scores = if head.is_none()
+        && plans
+            .iter()
+            .any(|p| slot_contract::manifest().contains_slot(p.spec.name()))
+    {
         match ctx.backend.score_job_slots(&snapshot) {
             Ok(scores) => Some(scores),
             Err(BackendError::Unavailable { .. }) => None,
@@ -269,12 +285,35 @@ pub fn answer(
         None
     };
 
-    let pooled = match head {
+    let kb_score = if head.is_none()
+        && let Some(binding) = &kb_binding
+    {
+        match ctx
+            .backend
+            .score_kb_match(&snapshot, &binding.digest_sha256)
+        {
+            Ok(score) => Some(score),
+            Err(BackendError::Unavailable { .. }) => None,
+            Err(e) => return Err(e.into()),
+        }
+    } else {
+        None
+    };
+
+    let (pooled, registered_hidden) = match head {
         Some(_) => {
             check_deadline(ctx.deadline)?;
-            Some(ctx.backend.pooled_features(&snapshot)?)
+            let features = ctx.backend.pooled_features(&snapshot)?;
+            // Only needed for `feature_ood`; a backend that cannot supply it then fails closed in
+            // `check_feature_ood` rather than skipping the detector.
+            let hidden = if ctx.calibration.feature_ood().is_some() {
+                ctx.backend.final_hidden_row(&snapshot)?
+            } else {
+                None
+            };
+            (Some(features), hidden)
         }
-        None => None,
+        None => (None, None),
     };
 
     // -- 3-5. one slot at a time, always from the snapshot ----------------------------------
@@ -283,13 +322,21 @@ pub fn answer(
 
     for (slot_index, plan) in plans.iter().enumerate() {
         check_deadline(ctx.deadline)?;
-        if let Some(answer) = job_choice_answer(plan, job_scores.as_deref())? {
+        if plan.spec.name() == KB_MATCH_SLOT
+            && let Some(score) = kb_score.as_ref()
+            && let Some(answer) = choice_head_answer(ctx, plan, score)?
+        {
+            slots.insert(plan.spec.name().to_string(), answer);
+            continue;
+        }
+        if let Some(answer) = job_choice_answer(ctx, plan, job_scores.as_deref())? {
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
         }
         let (answer, isolation) = match (head, pooled.as_deref()) {
             (Some(head), Some(features)) => {
-                let registered = answer_registered(plan, head, features)?;
+                let registered =
+                    answer_registered(ctx, plan, head, features, registered_hidden.as_deref())?;
                 (registered, None)
             }
             _ => {
@@ -322,13 +369,30 @@ pub fn answer(
     })
 }
 
+/// Fail-closed feature-space OOD check: when a detector is configured in the calibration table,
+/// a missing `final_hidden_row` is a backend decode error rather than a silent skip.
+fn check_feature_ood(
+    detector: &FeatureOodDetector,
+    slot: &str,
+    hidden: Option<&[f32]>,
+) -> Result<bool, BackendError> {
+    let hidden = hidden.ok_or_else(|| BackendError::DecodeFailed {
+        detail: format!(
+            "slot `{slot}`: feature_ood is configured but backend omitted final_hidden_row"
+        ),
+    })?;
+    detector.is_ood(hidden)
+}
+
 /// One job-choice slot from the posting-vector heads.
 ///
 /// The question is baked into the head, so there is no permuted letter pass. The logits
 /// [`DecisionBackend::score_job_slots`] returns are raw unscaled logits; [`calibrate`] scales them
 /// once by the slot's calibration entry temperature and computes the margin and conformal set.
-/// `Ok(None)` means this slot is not one of those four, or the backend has no such heads.
+/// `Ok(None)` means this slot is not a registered job-choice contract slot, or the backend has no
+/// such heads.
 fn job_choice_answer(
+    ctx: &AnswerContext<'_>,
     plan: &SlotPlan<'_>,
     scores: Option<&[SlotScore]>,
 ) -> Result<Option<SlotAnswer>, QdError> {
@@ -336,24 +400,32 @@ fn job_choice_answer(
         return Ok(None);
     };
     let name = plan.spec.name();
-    if !SLOTS.contains(&name) {
+    if !slot_contract::manifest().contains_slot(name) {
         return Ok(None);
     }
-    let SlotSpec::Choice { options, .. } = plan.spec else {
-        return Err(BackendError::DecodeFailed {
-            detail: format!(
-                "slot `{name}` is served by a job-choice head and is not a choice slot"
-            ),
-        }
-        .into());
-    };
     let score =
         scores
             .iter()
             .find(|s| s.slot == name)
             .ok_or_else(|| BackendError::DecodeFailed {
-                detail: format!("the four job-choice heads returned no score for {name}"),
+                detail: format!("the job-choice heads returned no score for {name}"),
             })?;
+    choice_head_answer(ctx, plan, score)
+}
+
+/// Calibrate one raw posting-vector [`SlotScore`] into a [`SlotAnswer`].
+fn choice_head_answer(
+    ctx: &AnswerContext<'_>,
+    plan: &SlotPlan<'_>,
+    score: &SlotScore,
+) -> Result<Option<SlotAnswer>, QdError> {
+    let name = plan.spec.name();
+    let SlotSpec::Choice { options, .. } = plan.spec else {
+        return Err(BackendError::DecodeFailed {
+            detail: format!("slot `{name}` is served by a choice head and is not a choice slot"),
+        }
+        .into());
+    };
     if score.temperature != plan.entry.temperature {
         return Err(BackendError::DecodeFailed {
             detail: format!(
@@ -373,7 +445,12 @@ fn job_choice_answer(
     }
     let cal = calibrate(name, &score.logits, &plan.entry)?;
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row || cal.set.is_empty() || cal.should_abstain {
+        return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
+    }
+    if let Some(detector) = ctx.calibration.feature_ood()
+        && check_feature_ood(detector, name, score.final_hidden_row.as_deref())?
+    {
         return Ok(Some(SlotAnswer::abstained(cal.margin, false)));
     }
     let value = options
@@ -443,10 +520,9 @@ fn answer_generic(
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = first.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
+                && check_feature_ood(detector, name, first.final_hidden_row.as_deref())?
             {
-                return Ok((SlotAnswer::abstained(cal.margin, false), checks));
+                return Ok((SlotAnswer::abstained(score, false), checks));
             }
             // Map both winners back to the option they name. The second pass rendered option
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which
@@ -461,7 +537,7 @@ fn answer_generic(
                 }
                 .into());
             };
-            if first_value != second_value || score < plan.entry.noul_margin {
+            if first_value != second_value || score < plan.entry.noul_margin || cal.should_abstain {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
 
@@ -492,12 +568,11 @@ fn answer_generic(
             let cal = calibrate_coral(name, &logits.values, &plan.entry)?;
             let checks = vec![check];
             let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-            if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+            if cal.top == noul_row || cal.set.is_empty() || cal.should_abstain {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
             if let Some(detector) = ctx.calibration.feature_ood()
-                && let Some(hidden) = logits.final_hidden_row.as_deref()
-                && detector.is_ood(hidden)?
+                && check_feature_ood(detector, name, logits.final_hidden_row.as_deref())?
             {
                 return Ok((SlotAnswer::abstained(cal.margin, false), checks));
             }
@@ -556,7 +631,16 @@ fn answer_generic(
                 // abstains rather than being silently reordered into a plausible-looking answer.
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
-            if score < plan.entry.noul_margin {
+            if let Some(detector) = ctx.calibration.feature_ood() {
+                let start_ood =
+                    check_feature_ood(detector, name, start_logits.final_hidden_row.as_deref())?;
+                let end_ood =
+                    check_feature_ood(detector, name, end_logits.final_hidden_row.as_deref())?;
+                if start_ood || end_ood {
+                    return Ok((SlotAnswer::abstained(score, false), checks));
+                }
+            }
+            if score < plan.entry.noul_margin || start.should_abstain || end.should_abstain {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
             Ok((
@@ -578,9 +662,11 @@ fn answer_generic(
 /// A slot on the registered route: one GEMV on the pooled features. Same snapshot, same calibration
 /// table, same margin-based abstain rule.
 fn answer_registered(
+    ctx: &AnswerContext<'_>,
     plan: &SlotPlan<'_>,
     head: &RegisteredHead,
     features: &[f32],
+    final_hidden_row: Option<&[f32]>,
 ) -> Result<SlotAnswer, QdError> {
     let name = plan.spec.name();
     let matrix = head
@@ -603,7 +689,7 @@ fn answer_registered(
     let logits = Logits {
         kind: QueryKind::Letters,
         values,
-        final_hidden_row: None,
+        final_hidden_row: final_hidden_row.map(<[f32]>::to_vec),
     };
     let query = SlotQuery {
         slot_name: name,
@@ -619,7 +705,12 @@ fn answer_registered(
         calibrate(name, &logits.values, &plan.entry)?
     };
     let noul_row = plan.rows - RESERVED_NOUL_ROWS;
-    if cal.top == noul_row || cal.set.is_empty() || cal.margin < plan.entry.noul_margin {
+    if cal.top == noul_row || cal.set.is_empty() || cal.should_abstain {
+        return Ok(SlotAnswer::abstained(cal.margin, false));
+    }
+    if let Some(detector) = ctx.calibration.feature_ood()
+        && check_feature_ood(detector, name, logits.final_hidden_row.as_deref())?
+    {
         return Ok(SlotAnswer::abstained(cal.margin, false));
     }
     match plan.spec {
@@ -815,5 +906,269 @@ fn check_deadline(deadline: Option<Deadline>) -> Result<(), BackendError> {
             limit_ms: d.limit_ms,
         }),
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{BackendIdentity, PrefillHandle, StateBuffer};
+    use crate::choice_head::{ChoiceHead, DTYPE_F32, score_posting_with_contract};
+    use crate::context::Context;
+    use crate::schema::{HashExpectation, SUPPORTED_SCHEMA_VERSIONS};
+    use crate::slot_contract::{SlotContract, default_v1, v2_five_slot};
+
+    struct JobChoiceBackend {
+        identity: BackendIdentity,
+        contract: &'static SlotContract,
+        heads: Vec<ChoiceHead>,
+        table: CalibrationTable,
+        prompt_hash: Option<String>,
+        posting: Vec<f32>,
+    }
+
+    impl DecisionBackend for JobChoiceBackend {
+        fn identity(&self) -> &BackendIdentity {
+            &self.identity
+        }
+
+        fn prefill(&self, prompt: &str) -> Result<PrefillHandle, BackendError> {
+            Ok(PrefillHandle {
+                backend: self.identity.name.clone(),
+                prompt_digest: crate::sha256(prompt.as_bytes()),
+                token_count: 4,
+                state: StateBuffer::from_bytes(b"job-choice-state".to_vec()),
+            })
+        }
+
+        fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+            Ok(StateSnapshot {
+                backend: handle.backend.clone(),
+                prompt_digest: handle.prompt_digest,
+                token_count: handle.token_count,
+                state: handle.state.clone(),
+            })
+        }
+
+        fn decode_slot(
+            &self,
+            _snapshot: &mut StateSnapshot,
+            query: &SlotQuery<'_>,
+            _mode: DecodeMode,
+        ) -> Result<Logits, BackendError> {
+            Err(BackendError::DecodeFailed {
+                detail: format!(
+                    "unexpected letter decode for contract slot {}",
+                    query.slot_name
+                ),
+            })
+        }
+
+        fn pooled_features(&self, _snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+            Ok(self.posting.clone())
+        }
+
+        fn score_job_slots(
+            &self,
+            _snapshot: &StateSnapshot,
+        ) -> Result<Vec<SlotScore>, BackendError> {
+            score_posting_with_contract(
+                self.contract,
+                &self.heads,
+                &self.posting,
+                &self.table,
+                self.prompt_hash.as_deref(),
+            )
+            .map_err(|detail| BackendError::DecodeFailed { detail })
+        }
+    }
+
+    fn test_identity(name: String) -> BackendIdentity {
+        BackendIdentity {
+            name,
+            tokenizer_hash: "tok".into(),
+            weight_hash: "w".into(),
+            head_hash: "h".into(),
+            label_set_hash: "l".into(),
+            calibration_hash: "c".into(),
+            is_model: true,
+            state_host_visible: true,
+        }
+    }
+
+    fn make_head(
+        contract: &SlotContract,
+        slot: &str,
+        rows: usize,
+        winner: usize,
+        prompt_hash: Option<&str>,
+    ) -> ChoiceHead {
+        let mut bias = vec![-4.0f32; rows];
+        bias[winner] = 6.0;
+        ChoiceHead {
+            slot: slot.to_owned(),
+            rows,
+            hidden: 2,
+            weight: vec![0.0; rows * 2],
+            bias,
+            dtype: DTYPE_F32.to_owned(),
+            fixture_sha256: contract.fixture_sha256.clone(),
+            prompt_hash: if contract.requires_prompt_hash(slot) {
+                prompt_hash.map(str::to_owned)
+            } else {
+                None
+            },
+        }
+    }
+
+    fn build_calibration(contract: &SlotContract) -> CalibrationTable {
+        let mut table = CalibrationTable::new(&contract.contract_id);
+        for (idx, entry) in contract.slots.iter().enumerate() {
+            table = table.with_slot(
+                &entry.slot,
+                CalibrationEntry {
+                    temperature: 1.0 + (idx as f64) * 0.1,
+                    conformal_quantile: 0.2,
+                    noul_margin: 0.1,
+                    ..Default::default()
+                },
+            );
+        }
+        table
+    }
+
+    fn slot_spec(slot: &str) -> SlotSpec {
+        let options: Vec<String> = match slot {
+            "role_fit" => vec![
+                "strong_fit",
+                "good_fit",
+                "partial_fit",
+                "weak_fit",
+                "mismatch",
+            ],
+            "sponsorship" => vec![
+                "explicit_yes",
+                "no_mention",
+                "no_sponsorship",
+                "citizenship_or_clearance_required",
+            ],
+            "work_mode" => vec!["remote", "hybrid", "onsite", "unspecified"],
+            "seniority" => vec!["junior", "mid", "senior", "staff_plus", "unspecified"],
+            "domain_fit" => vec!["strong_fit", "partial_fit", "adjacent", "mismatch_domain"],
+            other => panic!("unexpected test slot {other}"),
+        }
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        SlotSpec::Choice {
+            name: slot.to_owned(),
+            options,
+        }
+    }
+
+    fn career_request(slots: &[&str]) -> DecisionRequest {
+        DecisionRequest {
+            schema_version: SUPPORTED_SCHEMA_VERSIONS[0],
+            task: "career.jd_triage".to_owned(),
+            route: Route::Generic,
+            context: Context::from_bytes(b"Title: Systems Engineer\nLocation: Remote\n".to_vec()),
+            question: "Triage this job posting.".to_owned(),
+            slots: slots.iter().map(|s| slot_spec(s)).collect(),
+            expect: HashExpectation::default(),
+        }
+    }
+
+    #[test]
+    fn answer_scores_v1_four_slot_and_v2_five_slot_contracts_via_job_heads() {
+        for (contract, expected_len) in [(default_v1(), 4usize), (v2_five_slot(), 5usize)] {
+            let table = build_calibration(contract);
+            let prompt_hash = "prompt-hash-test";
+            let heads: Vec<ChoiceHead> = contract
+                .slots
+                .iter()
+                .map(|entry| {
+                    make_head(
+                        contract,
+                        &entry.slot,
+                        entry.probe_rows,
+                        0,
+                        Some(prompt_hash),
+                    )
+                })
+                .collect();
+            let backend = JobChoiceBackend {
+                identity: test_identity(format!("test-{}", contract.contract_id)),
+                contract,
+                heads,
+                table: table.clone(),
+                prompt_hash: Some(prompt_hash.to_owned()),
+                posting: vec![0.25, -0.5],
+            };
+            let req = career_request(&contract.slot_names());
+            let registry = HeadRegistry::new();
+            let caps = RenderCaps::default();
+            let ctx = AnswerContext {
+                backend: &backend,
+                calibration: &table,
+                registry: &registry,
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            };
+            let env = answer(&ctx, &req).expect("contract slots should score via job heads");
+            assert_eq!(env.slots.len(), expected_len);
+            assert!(!env.degraded);
+            for slot in contract.slot_names() {
+                let ans = env.slots.get(slot).expect("slot present in envelope");
+                assert!(!ans.noul, "slot {slot} should answer confidently");
+                assert!(ans.value.is_some(), "slot {slot} should have a value");
+            }
+            if contract.contains_slot("domain_fit") {
+                assert_eq!(
+                    env.slots["domain_fit"].value,
+                    Some(SlotValue::Choice("strong_fit".to_owned()))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn answer_fails_closed_when_domain_fit_is_requested_against_v1_four_slot_heads() {
+        let v1 = default_v1();
+        let v2 = v2_five_slot();
+        let table = build_calibration(v2);
+        let prompt_hash = "prompt-hash-v1";
+        let heads: Vec<ChoiceHead> = v1
+            .slots
+            .iter()
+            .map(|entry| make_head(v1, &entry.slot, entry.probe_rows, 0, Some(prompt_hash)))
+            .collect();
+        let backend = JobChoiceBackend {
+            identity: test_identity("test-v1-4slot".into()),
+            contract: v1,
+            heads,
+            table: table.clone(),
+            prompt_hash: Some(prompt_hash.to_owned()),
+            posting: vec![0.25, -0.5],
+        };
+        let req = career_request(&v2.slot_names());
+        let registry = HeadRegistry::new();
+        let caps = RenderCaps::default();
+        let ctx = AnswerContext {
+            backend: &backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        };
+        let err = answer(&ctx, &req).unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("domain_fit") && msg.contains("returned no score"),
+            "unexpected error: {msg}"
+        );
     }
 }

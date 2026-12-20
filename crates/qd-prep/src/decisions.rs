@@ -55,6 +55,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 
+use crate::code_screen::{self, CodeRefusal};
 use crate::containment;
 use crate::sha256::{Sha256, sha256_hex};
 
@@ -812,6 +813,13 @@ struct Ctx<'a> {
     pair_lengths: PairLengths,
 }
 
+/// Screen a decision candidate's context, question, and options for secrets or PII.
+pub fn screen_candidate(c: &Candidate) -> Option<CodeRefusal> {
+    code_screen::screen_code(&c.context)
+        .or_else(|| code_screen::screen_code(&c.question))
+        .or_else(|| c.options.iter().find_map(|o| code_screen::screen_code(o)))
+}
+
 impl Ctx<'_> {
     /// Count one question and keep it, or count its refusal.
     fn offer(
@@ -834,6 +842,10 @@ impl Ctx<'_> {
         };
         if let Some(reason) = structural_refusal(&c) {
             t.refuse(reason);
+            return Ok(());
+        }
+        if let Some(refusal) = screen_candidate(&c) {
+            t.refuse(refusal.reason());
             return Ok(());
         }
         t.candidates += 1;
@@ -4042,5 +4054,93 @@ mod tests {
             t.refused.get("conflicting_gold_duplicate").copied(),
             Some(2)
         );
+    }
+
+    #[test]
+    fn decision_candidates_with_secrets_or_pii_are_refused_and_counted() {
+        let cfg = Config {
+            seed: 42,
+            val_fraction: 0.1,
+            mode_threshold: 0.8,
+            pairwise_length_band: None,
+            ngram_n: 8,
+            containment_threshold: 0.5,
+            fetch_record_sha256: String::new(),
+            decider_sha256: BTreeMap::new(),
+            target_sha256: BTreeMap::new(),
+            val_cap_per_family: 100,
+            val_floor_per_family: 1,
+            val_cap_total: 1000,
+            train_caps: BTreeMap::new(),
+        };
+        let mut ctx = Ctx {
+            cfg: &cfg,
+            questions: 0,
+            out: Vec::new(),
+            tallies: BTreeMap::new(),
+            pair_lengths: PairLengths::new(),
+        };
+
+        let secret = format!("Use key {}{} to sign in", "ghp_", "0123456789abcdef");
+        let mk = |id: &str, context: &str, question: &str, options: [&str; 2]| Candidate {
+            id: id.to_owned(),
+            source_id: BOOLQ,
+            family_id: "boolq.reading".to_owned(),
+            stratum: "boolq.reading/yesno".to_owned(),
+            group_key: id.to_owned(),
+            licence: "cc-by-sa-3.0".to_owned(),
+            context: context.to_owned(),
+            question: question.to_owned(),
+            slot_name: "answer".to_owned(),
+            options: options.into_iter().map(str::to_owned).collect(),
+            gold: Gold::Option(0),
+            label_basis: "hard",
+            split: "train",
+        };
+
+        ctx.offer(
+            BOOLQ,
+            Ok(mk("c-secret", &secret, "Is this valid?", ["yes", "no"])),
+        )
+        .unwrap();
+        ctx.offer(
+            BOOLQ,
+            Ok(mk(
+                "c-email",
+                "Normal passage text.",
+                "Should we email alice@example.com?",
+                ["yes", "no"],
+            )),
+        )
+        .unwrap();
+        ctx.offer(
+            BOOLQ,
+            Ok(mk(
+                "c-phone",
+                "Normal passage text.",
+                "Which contact is listed?",
+                ["Call +1 (415) 555-1234", "No contact listed"],
+            )),
+        )
+        .unwrap();
+        ctx.offer(
+            BOOLQ,
+            Ok(mk(
+                "c-clean",
+                "Water freezes at zero degrees Celsius.",
+                "Does water freeze at 0 C?",
+                ["yes", "no"],
+            )),
+        )
+        .unwrap();
+
+        assert_eq!(ctx.out.len(), 1);
+        assert_eq!(ctx.out[0].id, "c-clean");
+        let t = &ctx.tallies[BOOLQ];
+        assert_eq!(t.questions, 4);
+        assert_eq!(t.candidates, 1);
+        assert_eq!(t.refused.get("secret_like").copied(), Some(1));
+        assert_eq!(t.refused.get("pii_email").copied(), Some(1));
+        assert_eq!(t.refused.get("pii_phone").copied(), Some(1));
     }
 }

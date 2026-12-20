@@ -44,7 +44,7 @@ from typing import get_args
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "python"))
 
-from qd_train.ledger import Status  # noqa: E402
+from qd_train.ledger import LEGACY_UNCHAINED_LEDGERS, Status  # noqa: E402
 
 #: The ledger's own terminal statuses: every status but the ``started`` marker.
 TERMINAL_STATUSES = frozenset(get_args(Status)) - {"started"}
@@ -101,6 +101,8 @@ KNOWN_WITHOUT_DIGEST = {
 def _rows() -> list[dict]:
     out: list[dict] = []
     for path in sorted(LEDGER.glob("*.jsonl")):
+        if path.name in LEGACY_UNCHAINED_LEDGERS:
+            continue
         for line in path.read_text(encoding="utf-8").splitlines():
             if line.strip():
                 row = json.loads(line)

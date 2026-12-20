@@ -1,5 +1,5 @@
 {
- "about": "One oracle for the code-safe secret and PII screen. Rust (crates/qd-prep/src/code_screen.rs) and Python (python/qd_data/code_screen.py) each run every case here and must agree on the verdict: clean, secret_like, pii_email, or pii_phone. Cases carry either `text` (plain UTF-8 string) or `parts` (array of strings joined at runtime, so fake credential literals do not trigger push-protection scanners).",
+ "about": "One oracle for the code-safe secret and PII screen. Rust (crates/qd-prep/src/code_screen.rs) and Python (python/qd_data/code_screen.py via `qd-prep screen`) each run every case here and must agree on the verdict: clean, secret_like, pii_email, or pii_phone. Cases carry either `text` (plain UTF-8 string) or `parts` (array of strings joined at runtime, so fake credential literals do not trigger push-protection scanners).",
  "cases": [
   {
    "name": "empty string",
@@ -277,9 +277,25 @@
    "expect": "secret_like"
   },
   {
+   "name": "expanded prefixes word-internal or short are clean",
+   "parts": [
+    "let a = \"MYAS", "IAIOSFODNN7EXAMPLE\";\n",
+    "let b = \"myh", "f_AbCdEfGhIjKlMnOpQrSt\";\n",
+    "let c = \"prefixnp", "m_0123456789abcdef0123\";\n",
+    "let d = \"S", "G.short.12\";\n",
+    "let e = \"h", "f_short12345\";\n"
+   ],
+   "expect": "clean"
+  },
+  {
    "name": "structured jwt token",
    "parts": ["token = \"eyJ", "hbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.", "eyJzdWIiOiIxMjM0NTY3ODkwIn0.", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c\"\n"],
    "expect": "secret_like"
+  },
+  {
+   "name": "structured jwt incomplete is clean",
+   "text": "let incomplete = \"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.\"\n",
+   "expect": "clean"
   },
   {
    "name": "structured authorization bearer header",
@@ -339,6 +355,11 @@
   {
    "name": "entropy clean git sha and sha256 hex digests",
    "text": "const COMMIT: &str = \"87eaef86caa590189f76b659b7c31d4a43ebc1d6\";\nconst SHA256: &str = \"b947b579d3b8e74b06f93b01083d8efaff2888b43a3e362533bd88a6e1211b3a\";\n",
+   "expect": "clean"
+  },
+  {
+   "name": "entropy clean base64 data uri",
+   "text": "const ICON = \"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\";\n",
    "expect": "clean"
   },
   {

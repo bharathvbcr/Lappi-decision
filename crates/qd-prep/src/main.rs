@@ -147,8 +147,9 @@ enum Command {
     /// The decision pool's cap refresh between two surveys: every all-admitted stratum's cap
     /// becomes its new train availability, the rest are kept (`decisions::refresh_train_caps`).
     DecisionCaps(DecisionCapsIo),
-    /// Near-duplicate clusters and survivors, as qd_data.dedupe.dedupe's MinHash path finds them.
-    Dedupe(Io),
+    /// Near-duplicate clusters and survivors (MinHash + exact-content) with optional external
+    /// conflict quarantine JSONL output (`qd_prep::dedupe`).
+    Dedupe(DedupeIo),
     /// The human's own repositories under a code root, admitted and split by the v6 holdout
     /// rule; the manifest every own-repo family reads before it reads a commit.
     OwnRepos(OwnReposIo),
@@ -216,6 +217,35 @@ enum Command {
     /// The door-format training manifest for a registration-1 pre-pass
     /// (`qd_prep::window_manifest`), which `shards` binds by row id and content.
     ShardsManifest(ShardsManifestIo),
+    /// Pre-registered Zenodo TSSB-3M natural-bug held-out builder (`qd_prep::tssb3m`).
+    #[command(name = "tssb-3m")]
+    Tssb3m(Tssb3mIo),
+}
+
+/// `qd-prep tssb-3m`'s inputs.
+#[derive(clap::Args, Debug)]
+struct Tssb3mIo {
+    /// Path to `tssb_data_3M.zip`, a directory of `.jsonl`/`.jsonl.gz` files, or a single file.
+    #[arg(long)]
+    input: PathBuf,
+    /// `csn_licences.py`-style licence cache JSON.
+    #[arg(long)]
+    licence_cache: PathBuf,
+    /// Train repository list file(s) for step-4 repo decontamination; repeatable.
+    #[arg(long = "train-repos")]
+    train_repos: Vec<PathBuf>,
+    /// Train text JSONL file(s) for step-4 word 8-gram decontamination; repeatable.
+    #[arg(long = "train-texts")]
+    train_texts: Vec<PathBuf>,
+    /// Output directory; MUST carry a held-out path marker (`heldout`, `held_out`, or `held-out`).
+    #[arg(long)]
+    out_dir: PathBuf,
+    /// Selection hash seed (default 20261006).
+    #[arg(long, default_value_t = qd_prep::tssb3m::DEFAULT_SEED)]
+    seed: u64,
+    /// Maximum surviving projects (default 500).
+    #[arg(long, default_value_t = qd_prep::tssb3m::DEFAULT_MAX_PROJECTS)]
+    max_projects: usize,
 }
 
 /// `qd-prep shards-manifest`' inputs. Every one is required; none has a default.
@@ -287,6 +317,9 @@ struct ShardsIo {
     /// sha256 of the exclusion list the rows passed through. Required, as above.
     #[arg(long)]
     exclusions_sha256: String,
+    /// Model architecture family contract (`hybrid_gdn` or `dense`). Required on v7 shards.
+    #[arg(long)]
+    model_architecture: String,
     /// Admit a manifest whose snapshot status is not_run, deliberately.
     #[arg(long)]
     allow_not_run_snapshot: bool,
@@ -515,6 +548,25 @@ struct SynthIo {
     emit_heldout: bool,
 }
 
+/// `qd-prep dedupe`'s inputs.
+#[derive(clap::Args, Debug)]
+struct DedupeIo {
+    /// The request file (`QDPDDIN2`, `QDPDDIN3`, or `QDPDDIN4`).
+    #[arg(long)]
+    input: PathBuf,
+    /// Where to write the reply (`QDPDDOK2` or `QDPDDOK4`); refused if it exists.
+    #[arg(long)]
+    output: PathBuf,
+    /// Worker threads; default every core the host reports, at most 256. The result does not
+    /// depend on it.
+    #[arg(long)]
+    threads: Option<usize>,
+    /// Optional path to write structured JSONL records for every dropped gold-label conflict
+    /// group; must lie strictly outside training and evaluation split directories.
+    #[arg(long)]
+    quarantine: Option<PathBuf>,
+}
+
 /// `qd-prep convert`'s inputs.
 #[derive(clap::Args, Debug)]
 struct ConvertIo {
@@ -530,6 +582,10 @@ struct ConvertIo {
     /// CodeSearchNet's repository licence cache (`csn_licences.py`); `--pool csn` only.
     #[arg(long)]
     licence_cache: Option<PathBuf>,
+    /// Optional explicit quarantine JSONL path for `--pool injections` (strictly outside
+    /// `--out-dir` and training/evaluation split directories).
+    #[arg(long)]
+    quarantine_out: Option<PathBuf>,
     /// The directory to create; refused if it, or DIR.partial, exists.
     #[arg(long)]
     out_dir: PathBuf,
@@ -574,6 +630,7 @@ fn run_convert(io: &ConvertIo) -> Result<String, String> {
         view_record: io.view_record.clone(),
         pool: io.pool.clone(),
         licence_cache: io.licence_cache.clone(),
+        quarantine_out: io.quarantine_out.clone(),
     };
     qd_prep::convert::run(&inputs, &io.out_dir, threads)
 }
@@ -904,6 +961,7 @@ fn run_shards(io: &ShardsIo) -> Result<String, String> {
         corpus_rev: io.corpus_rev.clone(),
         exclusions_sha256: io.exclusions_sha256.clone(),
         created_at: ws::utc_now_isoformat()?,
+        model_architecture: io.model_architecture.clone(),
         out: &io.out,
     })?;
     Ok(ws::describe(&header))
@@ -938,7 +996,16 @@ fn main() -> ExitCode {
         Command::Containment(io) => run_containment(io),
         Command::Decisions(io) => run_decisions(io),
         Command::DecisionCaps(io) => run_decision_caps(io),
-        Command::Dedupe(io) => run(io, dedupe::MAX_INPUT_BYTES, dedupe::run_dedupe),
+        Command::Dedupe(io) => {
+            let io_base = Io {
+                input: io.input.clone(),
+                output: io.output.clone(),
+                threads: io.threads,
+            };
+            run(&io_base, dedupe::MAX_INPUT_BYTES, |buf, threads| {
+                dedupe::run_dedupe_with_quarantine(buf, threads, io.quarantine.as_deref())
+            })
+        }
         Command::OwnRepos(io) => own_repos::run(&io.code_root, &io.out),
         Command::OwnSwift(io) => own_swift::run(&io.manifest, &io.out_dir),
         Command::NaturalBugs(io) => run_natural_bugs(io),
@@ -1022,6 +1089,15 @@ fn main() -> ExitCode {
         }),
         Command::Shards(io) => run_shards(io),
         Command::ShardsManifest(io) => run_shards_manifest(io),
+        Command::Tssb3m(io) => qd_prep::tssb3m::run(&qd_prep::tssb3m::Inputs {
+            input: &io.input,
+            licence_cache: &io.licence_cache,
+            train_repos: &io.train_repos,
+            train_texts: &io.train_texts,
+            out_dir: &io.out_dir,
+            seed: io.seed,
+            max_projects: io.max_projects,
+        }),
     };
     match result {
         Ok(line) => {

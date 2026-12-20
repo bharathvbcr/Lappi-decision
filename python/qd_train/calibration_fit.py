@@ -74,6 +74,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .eval_metrics import (
+    DEFAULT_ECE_BINS,
+    brier_score,
+    classwise_ece,
+    ece_em,
+    ece_ew,
+    maximum_calibration_error,
+)
 from .schema_mirror import CHOICE, MAX_OPTIONS, MIN_OPTIONS, RESERVED_NOUL_ROWS, SCORE, SPAN
 from .tristate import NotRun, Ran, TriState
 
@@ -87,9 +95,12 @@ __all__ = [
     "SPAN",
     "WILSON_Z",
     "CalibrationEntryFit",
+    "brier_state",
     "calibrate_coral",
+    "classwise_ece_state",
     "coral_ordinal_loss_numpy",
     "disjoint_three_way_split",
+    "ece_em_state",
     "ece_gate",
     "expected_calibration_error",
     "family_letters_key",
@@ -100,6 +111,7 @@ __all__ = [
     "fit_temperature",
     "fit_temperature_coral",
     "letters_key",
+    "mce_state",
     "probability_cutoff_from_nonconformity",
     "wilson_lower_bound",
 ]
@@ -252,37 +264,13 @@ def _check_probs(probs: np.ndarray, labels: np.ndarray) -> tuple[np.ndarray, np.
 
 
 def expected_calibration_error(
-    probs: np.ndarray, labels: np.ndarray, *, n_bins: int = 15
+    probs: np.ndarray, labels: np.ndarray, *, n_bins: int = DEFAULT_ECE_BINS
 ) -> tuple[float, int]:
-    """Equal-width binned ECE over the top-class confidence, and the bins that had mass.
+    """Equal-width binned ECE (``ece_ew15``) over top-class confidence, and populated bins.
 
-    Returns ``(ece, n_populated_bins)``. The second value is not decoration: ECE over a
-    distribution concentrated in one bin is a statement about one bin, and reporting the
-    scalar alone would hide that. An empty bin contributes nothing and is not counted as
-    agreement.
+    Canonical gated ECE metric. Delegates to :func:`qd_train.eval_metrics.ece_ew`.
     """
-    p, y = _check_probs(probs, labels)
-    if n_bins < 1:
-        raise ValueError(f"n_bins must be >= 1, got {n_bins}")
-
-    conf = p.max(axis=1)
-    correct = p.argmax(axis=1) == y
-    # Right-closed bins so that confidence exactly 1.0 lands in the last bin rather than
-    # falling outside it.
-    edges = np.linspace(0.0, 1.0, n_bins + 1)
-    idx = np.clip(np.digitize(conf, edges[1:-1], right=True), 0, n_bins - 1)
-
-    total = len(conf)
-    ece = 0.0
-    populated = 0
-    for b in range(n_bins):
-        mask = idx == b
-        count = int(mask.sum())
-        if count == 0:
-            continue
-        populated += 1
-        ece += (count / total) * abs(float(correct[mask].mean()) - float(conf[mask].mean()))
-    return ece, populated
+    return ece_ew(probs, labels, n_bins=n_bins)
 
 
 def ece_gate(
@@ -290,10 +278,10 @@ def ece_gate(
     labels: np.ndarray,
     *,
     threshold: float = 0.05,
-    n_bins: int = 15,
+    n_bins: int = DEFAULT_ECE_BINS,
     min_samples: int = 100,
 ) -> TriState:
-    """The ``ece`` gate ``qd_train.ledger`` has always listed and nothing ever computed.
+    """The canonical gated ``ece`` (``ece_ew15``, 15 equal-width bins).
 
     Refuses rather than reports below ``min_samples``: an ECE over a handful of examples is
     dominated by binning noise, and a small-sample number that clears the bar is exactly
@@ -316,7 +304,111 @@ def ece_gate(
         n_total=n,
         detail=(
             f"ECE {ece:.4f} against a {threshold:.4f} bar, {n_bins} bins of which "
-            f"{populated} carried mass"
+            f"{populated} carried mass (ece_ew{n_bins}, equal-width canonical gated ECE)"
+        ),
+    )
+
+
+def ece_em_state(
+    probs: np.ndarray,
+    labels: np.ndarray,
+    *,
+    n_bins: int = DEFAULT_ECE_BINS,
+    min_samples: int = 100,
+) -> TriState:
+    """Report-only equal-mass (quantile) binned ECE (``ece_em15``)."""
+    p, y = _check_probs(probs, labels)
+    n = len(y)
+    if n < min_samples:
+        return NotRun(
+            reason=(
+                f"ece_em{n_bins} needs at least {min_samples} examples to be meaningful; got {n}. "
+                "A binned calibration error over a small sample measures the binning."
+            )
+        )
+    value, populated = ece_em(p, y, n_bins=n_bins)
+    return Ran(
+        passed=True,
+        value=value,
+        n=n,
+        n_total=n,
+        detail=(
+            f"ece_em{n_bins} {value:.4f}, {n_bins} equal-mass bins of which "
+            f"{populated} carried mass (report-only; canonical gate uses ece_ew{n_bins})"
+        ),
+    )
+
+
+def mce_state(
+    probs: np.ndarray,
+    labels: np.ndarray,
+    *,
+    n_bins: int = DEFAULT_ECE_BINS,
+    min_samples: int = 100,
+) -> TriState:
+    """Report-only Maximum Calibration Error (MCE) over equal-width bins."""
+    p, y = _check_probs(probs, labels)
+    n = len(y)
+    if n < min_samples:
+        return NotRun(
+            reason=(
+                f"MCE needs at least {min_samples} examples to be meaningful; got {n}. "
+                "A binned calibration error over a small sample measures the binning."
+            )
+        )
+    value, populated = maximum_calibration_error(p, y, n_bins=n_bins)
+    return Ran(
+        passed=True,
+        value=value,
+        n=n,
+        n_total=n,
+        detail=(
+            f"MCE {value:.4f} over {n_bins} equal-width bins of which "
+            f"{populated} carried mass (report-only)"
+        ),
+    )
+
+
+def brier_state(probs: np.ndarray, labels: np.ndarray) -> TriState:
+    """Report-only multiclass Brier score (proper scoring rule; no binning floor needed)."""
+    p, y = _check_probs(probs, labels)
+    n = len(y)
+    value = brier_score(p, y)
+    return Ran(
+        passed=True,
+        value=value,
+        n=n,
+        n_total=n,
+        detail=f"multiclass Brier score {value:.4f} over {n} examples (report-only)",
+    )
+
+
+def classwise_ece_state(
+    probs: np.ndarray,
+    labels: np.ndarray,
+    *,
+    n_bins: int = DEFAULT_ECE_BINS,
+    min_samples: int = 100,
+) -> TriState:
+    """Report-only classwise ECE over equal-width bins."""
+    p, y = _check_probs(probs, labels)
+    n = len(y)
+    if n < min_samples:
+        return NotRun(
+            reason=(
+                f"classwise ECE needs at least {min_samples} examples to be meaningful; got {n}. "
+                "A binned calibration error over a small sample measures the binning."
+            )
+        )
+    value = classwise_ece(p, y, n_bins=n_bins)
+    return Ran(
+        passed=True,
+        value=value,
+        n=n,
+        n_total=n,
+        detail=(
+            f"classwise ECE {value:.4f} across {p.shape[1]} classes, "
+            f"{n_bins} equal-width bins (report-only)"
         ),
     )
 
@@ -573,6 +665,7 @@ def fit_table(
     letters: dict[tuple[str, int], CalibrationEntryFit],
     span: CalibrationEntryFit | None = None,
     by_family: dict[tuple[str, str, int], CalibrationEntryFit] | None = None,
+    by_slot: dict[str, CalibrationEntryFit] | None = None,
 ) -> dict[str, object]:
     """Assemble the JSON ``CalibrationTable`` deserialises from.
 
@@ -596,4 +689,6 @@ def fit_table(
         for (family, kind, rows), entry in by_family.items():
             fam_out[family_letters_key(family, kind, rows)] = entry.to_json()
         table["by_family"] = dict(sorted(fam_out.items()))
+    if by_slot:
+        table["by_slot"] = dict(sorted((slot, entry.to_json()) for slot, entry in by_slot.items()))
     return table

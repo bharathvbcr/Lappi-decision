@@ -503,6 +503,48 @@ mod tests {
     }
 
     #[test]
+    fn mnli_and_scirepeval_refuse_and_count_secrets_and_pii_via_acc_offer() {
+        let cfg = crate::convert::tests::cfg();
+        let mut acc = Acc::new(&cfg);
+
+        let secret_mnli = json!({
+            "genre": "government",
+            "pairID": "p-sec",
+            "promptID": 1,
+            "premise": concat!("Bearer token: Authorization: Bea", "rer a1b2c3d4e5f6g7h8i9j0"),
+            "hypothesis": "A token was provided.",
+            "label": 0
+        });
+        acc.offer(MNLI, MNLI_FAMILY, mnli_row(&secret_mnli))
+            .unwrap();
+
+        let email_mnli = json!({
+            "genre": "government",
+            "pairID": "p-email",
+            "promptID": 2,
+            "premise": "Write to alice@example.com for access.",
+            "hypothesis": "Access is granted.",
+            "label": 1
+        });
+        acc.offer(MNLI, MNLI_FAMILY, mnli_row(&email_mnli)).unwrap();
+
+        let clean_mnli = json!({
+            "genre": "government",
+            "pairID": "p-clean",
+            "promptID": 3,
+            "premise": "The bridge opened in 1998.",
+            "hypothesis": "A bridge exists.",
+            "label": 0
+        });
+        acc.offer(MNLI, MNLI_FAMILY, mnli_row(&clean_mnli)).unwrap();
+
+        let t = &acc.tallies[MNLI];
+        assert_eq!(t.kept, 1);
+        assert_eq!(t.refused["secret_like"], 1);
+        assert_eq!(t.refused["pii_email"], 1);
+    }
+
+    #[test]
     fn mnli_tainted_rows_are_refused_and_counted_by_acc_offer() {
         let cfg = crate::convert::tests::cfg();
         let mut acc = Acc::new(&cfg);

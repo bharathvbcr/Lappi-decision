@@ -583,6 +583,9 @@ def run(
     tables_family: dict[str, dict[tuple[str, str, int], object]] = {
         "all": {}, "fold-a": {}, "fold-b": {}
     }
+    tables_slot: dict[str, dict[str, object]] = {
+        "all": {}, "fold-a": {}, "fold-b": {}
+    }
     for key, rows in groups.items():
         family_id, kind, width = rows[0].family_id, rows[0].kind, rows[0].rows
         noul_row = width - RESERVED_NOUL_ROWS
@@ -648,6 +651,36 @@ def run(
                                  "eval_row_id": r.eval_row_id, "fold": f, "params": params,
                                  **body})
         entries[key] = entry
+
+    families_by_slot: dict[str, set[str | None]] = {}
+    for r in letters:
+        families_by_slot.setdefault(r.slot_name, set()).add(r.family_id)
+    slot_groups: dict[str, list[Letter]] = {}
+    for r in letters:
+        if len(families_by_slot[r.slot_name]) > 1:
+            continue
+        existing = slot_groups.get(r.slot_name)
+        if existing is not None and existing[0].rows != r.rows:
+            raise OracleRefusal(
+                f"slot {r.slot_name}: mixed decode row counts ({existing[0].rows} vs {r.rows})"
+            )
+        slot_groups.setdefault(r.slot_name, []).append(r)
+    for slot_name, slot_rows in sorted(slot_groups.items()):
+        if population == "all":
+            if len(slot_rows) >= 3:
+                tables_slot["all"][slot_name] = fit_rows(
+                    slot_rows, alpha=alpha, target=target
+                )["_entry"]
+        else:
+            assert split_key is not None
+            folds = [fold_of(split_key, r.row_id) for r in slot_rows]
+            for f in ("a", "b"):
+                members = [r for r, g in zip(slot_rows, folds, strict=True) if g == f]
+                if len(members) >= 3:
+                    tables_slot[f"fold-{f}"][slot_name] = fit_rows(
+                        members, alpha=alpha, target=target
+                    )["_entry"]
+
     names = ({"all": name} if population == "all"
              else {"fold-a": f"{name}.fold-a", "fold-b": f"{name}.fold-b"})
     span_report: dict[str, object] | None = None
@@ -664,6 +697,7 @@ def run(
                 tables_letters[which],
                 span_entries.get(which),
                 by_family=tables_family[which] or None,
+                by_slot=tables_slot[which] or None,
             )
             for which, table_name in names.items()
         },

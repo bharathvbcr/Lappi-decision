@@ -650,6 +650,43 @@ mod tests {
     }
 
     #[test]
+    fn toolace_and_when2call_refuse_and_count_secrets_and_pii_via_acc_offer() {
+        let cfg = crate::convert::tests::cfg();
+        let mut acc = Acc::new(&cfg);
+
+        let tainted = json!({
+            "system": format!("You are an expert.\n{TOOLACE_MARKER}\n[{{\"name\": \"Weather API\", \
+                \"description\": \"w\"}}, {{\"name\": \"Time API\", \"description\": \"t\"}}]."),
+            "conversations": [
+                {"from": "user", "value": concat!("Use hf_", "AbCdEfGhIjKlMnOpQrSt for auth")},
+                {"from": "assistant", "value": "[Weather API(city=\"Rome\")]"}
+            ]
+        });
+        for row in toolace_rows(&cfg, 0.0, 0, &tainted).unwrap() {
+            acc.offer(TOOLACE, TOOLACE_FAMILY, Ok(row)).unwrap();
+        }
+        let pii = json!({
+            "system": format!("You are an expert.\n{TOOLACE_MARKER}\n[{{\"name\": \"Weather API\", \
+                \"description\": \"w\"}}, {{\"name\": \"Time API\", \"description\": \"t\"}}]."),
+            "conversations": [
+                {"from": "user", "value": "Call +1 (415) 555-1234 for weather"},
+                {"from": "assistant", "value": "[Weather API(city=\"Rome\")]"}
+            ]
+        });
+        for row in toolace_rows(&cfg, 0.0, 1, &pii).unwrap() {
+            acc.offer(TOOLACE, TOOLACE_FAMILY, Ok(row)).unwrap();
+        }
+        for row in toolace_rows(&cfg, 0.0, 2, &toolace_row("[Time API()]")).unwrap() {
+            acc.offer(TOOLACE, TOOLACE_FAMILY, Ok(row)).unwrap();
+        }
+
+        let t = &acc.tallies[TOOLACE];
+        assert_eq!(t.kept, 1);
+        assert_eq!(t.refused["secret_like"], 1);
+        assert_eq!(t.refused["pii_phone"], 1);
+    }
+
+    #[test]
     fn toolace_tainted_rows_are_refused_and_counted_by_acc_offer() {
         let cfg = crate::convert::tests::cfg();
         let mut acc = Acc::new(&cfg);

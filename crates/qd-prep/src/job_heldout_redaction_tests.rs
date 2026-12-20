@@ -343,3 +343,20 @@ fn the_count_uses_the_same_text_screen_as_the_pool_gate() {
         Err("emptied_by_redaction")
     );
 }
+
+#[test]
+fn url_spans_are_counted_alongside_emails_phones_and_names() {
+    let with_url = format!("{PROSE}. Book at https://calendly.com/jane-doe/30min");
+    let f = Fixture::new(
+        "urls",
+        &[line("val", "gh:acme:1", &with_url, "Engineer", "", true)],
+        &[],
+        &[],
+        &[],
+    );
+    let (got, out) = f.run("heldout/urls", &f.pairs_pin, &f.held_pin);
+    got.unwrap();
+    let r = report(&out);
+    assert_eq!(r["cells"]["val"]["redaction_changed"], 1);
+    assert_eq!(r["cells"]["val"]["spans_removed"]["urls"], 1);
+}

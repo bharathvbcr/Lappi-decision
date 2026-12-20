@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+publish.workspace = true
 description = "Lappi's fine-tune on Apple silicon: ojas-train's loop driving ojas-model's TapeStepProvider (LoRA or full) over canonical tessl, through the shard door, into a mac-ojas ledger row."
 
 # The device half of the Rust trainer (L-trainer). `qd-train` stays portable (no tessl); this
@@ -44,4 +45,4 @@ ojas-qwen35 = { path = "../../../ojas/ojas-qwen35" }
 ojas-core = { path = "../../../ojas/ojas-core" }
 # The Tape step provider (ojas-model) and the Metal backend it runs on.
 ojas-model = { path = "../../../ojas/ojas-model" }
-ojas-metal = { path = "../../../ojas/ojas-metal" }
+ojas-metal = { path = "../../../tessl/ojas-metal" }

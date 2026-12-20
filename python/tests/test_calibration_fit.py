@@ -435,3 +435,15 @@ def test_fit_temperature_coral_recovers_scale_and_handles_zero_mass_bins():
 
     with pytest.raises(ValueError, match="at least 3"):
         fit_temperature_coral(np.array([[1.0, -1.0]]), np.array([0]))
+
+
+def test_calibrate_coral_emits_empty_set_when_no_row_clears_quantile():
+    # Predicted bin is 1 (index 1) with probability < 0.95, so a high conformal_quantile
+    # must produce an empty conformal set instead of forcing `top` into `members`.
+    probs, top, margin, members = calibrate_coral(
+        [4.0, 1.5, -1.0, -4.0, -4.0], temperature=1.0, conformal_quantile=0.95
+    )
+    assert top != 4
+    assert probs[top] < 0.95
+    assert margin > 0.05
+    assert members == []
