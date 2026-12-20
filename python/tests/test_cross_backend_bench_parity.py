@@ -854,3 +854,22 @@ def test_live_pytorch_cuda_adapter_enforces_preflight_logits_to_keep_and_sync(tm
     assert rep_ok["backends"]["pytorch-cuda"]["latency_ms"]["total_ms"]["n"] == 2
     Ledger(ok_ledger).verify_chain()
 
+
+def test_committed_cross_backend_parity_ledger_verifies_chain_and_has_no_synthetic_timing():
+    committed = REPO / "ledger" / "cross-backend-parity-2026-12-19.jsonl"
+    assert committed.exists()
+    ledger = Ledger(committed)
+    ledger.verify_chain()
+    rows = ledger.rows()
+    assert len(rows) >= 1
+    row = rows[-1]
+    assert row.recipe["tool"] == "tools/cross_backend_bench.py"
+    assert row.recipe["mode"] == "cross-backend-parity"
+    assert row.run_kind == "eval"
+    assert isinstance(row.metrics["host.noise_floor_ms"], Ran)
+    assert row.metrics["host.noise_floor_ms"].passed is True
+    for b in row.recipe["backends"]:
+        assert row.recipe["timing_sources"][b] == "absent"
+        assert isinstance(row.metrics[f"backend.{b}.total_ms"], NotRun)
+
+
