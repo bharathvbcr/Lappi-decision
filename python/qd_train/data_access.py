@@ -68,6 +68,7 @@ __all__ = [
     "PREFLIGHT_BIN_ENV",
     "PREREG_BIND_BIN_ENV",
     "TRAIN_DATA_BIN_ENV",
+    "VALID_HARDWARE_TARGETS",
     "HeldOutLinkScan",
     "MemberLinks",
     "PreflightRefusal",
@@ -88,6 +89,9 @@ TRAIN_DATA_BIN_ENV: Final[str] = "QD_TRAIN_DATA_BIN"
 PREFLIGHT_BIN_ENV: Final[str] = "QD_PREFLIGHT_BIN"
 PREREG_BIND_BIN_ENV: Final[str] = "QD_PREREG_BIND_BIN"
 DEFAULT_PREFLIGHT_TIMEOUT_S: Final[float] = 300.0
+#: Hardware targets accepted by ``qd-preflight --hardware-target`` (parity with Rust
+#: ``qd_train::run_files::PreflightGate``).
+VALID_HARDWARE_TARGETS: Final[frozenset[str]] = frozenset({"cuda", "mac", "cpu"})
 
 #: The most files the held-out walk will list. A held-out tree larger than this is refused (the
 #: hardlink check could not finish), never read as if it had been walked.
@@ -657,6 +661,13 @@ def _run_preflight_subprocess(
     raise PreflightRefusal(detail)
 
 
+def _preflight_args_specify_hardware_target(preflight_args: Sequence[str]) -> bool:
+    return any(
+        arg == "--hardware-target" or arg.startswith("--hardware-target=")
+        for arg in preflight_args
+    )
+
+
 def run_training_preflight(
     *,
     train_shards: Path,
@@ -669,6 +680,9 @@ def run_training_preflight(
     shard_dir: Path | None = None,
     require_prereg: bool = False,
     require_all_preflight: bool = True,
+    hardware_target: str | None = None,
+    artifacts: Path | None = None,
+    model_config: Path | None = None,
     preflight_args: Sequence[str] = (),
     train_data_bin: Path | None = None,
     preflight_bin: Path | None = None,
@@ -678,10 +692,28 @@ def run_training_preflight(
     """Run ``qd-train-data``, ``qd-preflight``, and (when configured) ``qd-prereg-bind``.
 
     Fails closed via :class:`PreflightRefusal` on any missing binary, empty/malformed
-    ``benchmark_targets``, ``FAILED`` verdict, ``NOT_RUN`` verdict, timeout, or missing
-    ``RESULT: PASS`` marker. Call this before opening training shards or initializing any
-    model or GPU device.
+    ``benchmark_targets``, unknown ``hardware_target``, ``FAILED`` verdict, ``NOT_RUN``
+    verdict, timeout, or missing ``RESULT: PASS`` marker. Call this before opening training
+    shards or initializing any model or GPU device.
     """
+    if hardware_target is not None:
+        if not isinstance(hardware_target, str) or hardware_target not in VALID_HARDWARE_TARGETS:
+            raise PreflightRefusal(
+                f"NOT_RUN: unknown hardware_target {hardware_target!r} "
+                "(expected cuda, mac, or cpu)"
+            )
+        resolved_hardware_target: str | None = hardware_target
+    elif (
+        not _preflight_args_specify_hardware_target(preflight_args)
+        and (
+            run_target is RunTarget.MAC
+            or (isinstance(run_target, str) and run_target == RunTarget.MAC.value)
+        )
+    ):
+        resolved_hardware_target = RunTarget.MAC.value
+    else:
+        resolved_hardware_target = None
+
     targets = tuple(benchmark_targets)
     if not targets:
         raise PreflightRefusal(
@@ -728,6 +760,12 @@ def run_training_preflight(
     pf_argv = [str(pf_bin)]
     if require_all_preflight:
         pf_argv.append("--require-all")
+    if resolved_hardware_target is not None:
+        pf_argv.extend(["--hardware-target", resolved_hardware_target])
+    if artifacts is not None:
+        pf_argv.extend(["--artifacts", str(artifacts), "--root", str(repo_root)])
+    if model_config is not None:
+        pf_argv.extend(["--model-config", str(model_config)])
     pf_argv.extend(preflight_args)
     pf_done = _run_preflight_subprocess(
         "qd-preflight",
