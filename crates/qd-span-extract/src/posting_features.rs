@@ -34,7 +34,15 @@ use serde_json::{Value, json};
 use crate::cache::{LAYOUT, ROWS};
 use crate::posting::VEC;
 use crate::posting_arm::{self, MAX_TOKENS, strided_ids};
-use crate::posting_forward::{TowerArgs, encode, forward_last, git_head};
+#[cfg(target_os = "macos")]
+use crate::posting_forward::{TowerArgs, forward_last, git_head};
+
+fn encode(tok: &tokenizers::Tokenizer, text: &str) -> Result<Vec<u32>, String> {
+    let encoding = tok
+        .encode(text, false)
+        .map_err(|e| format!("encode: {e}"))?;
+    Ok(encoding.get_ids().to_vec())
+}
 
 pub const FORMAT: &str = "qd-j4-posting-features.v1";
 const POOL_FORMAT: &str = "qd-job-pool.v2";
@@ -655,10 +663,12 @@ pub fn write_outputs(
     Ok(report)
 }
 
+#[cfg(target_os = "macos")]
 fn file_sha256(path: &Path) -> Result<String, String> {
     crate::ready_rows::file_sha256(path)
 }
 
+#[cfg(target_os = "macos")]
 pub struct FeaturesArgs<'a> {
     pub split: Split,
     /// Synthetic is train only and reads a `qd-job-floor.v1` directory.
@@ -674,6 +684,7 @@ pub struct FeaturesArgs<'a> {
 }
 
 /// `qd-span-extract posting-features`. Returns a one-line summary (counts only).
+#[cfg(target_os = "macos")]
 pub fn run(a: &FeaturesArgs<'_>) -> Result<String, String> {
     refuse_training_input(a.out_dir, "--out-dir")?;
     if a.out_dir.exists() {

@@ -27,37 +27,22 @@
 //!
 //! macOS only (qd-span-extract's posting-features readers are).
 
-#[cfg(target_os = "macos")]
 pub mod arm_d;
-#[cfg(target_os = "macos")]
 pub mod binn;
-#[cfg(target_os = "macos")]
 pub mod binn_heldout;
-#[cfg(target_os = "macos")]
+pub mod calib_report;
 pub mod decisions;
-#[cfg(target_os = "macos")]
 pub mod floors;
-#[cfg(target_os = "macos")]
 pub mod gate;
-#[cfg(target_os = "macos")]
 pub mod head_apply;
-#[cfg(target_os = "macos")]
 pub mod heldout;
-#[cfg(target_os = "macos")]
 pub mod j5_export;
-#[cfg(target_os = "macos")]
 pub mod load;
-#[cfg(target_os = "macos")]
 pub mod metrics;
-#[cfg(target_os = "macos")]
 pub mod quick2_score;
-#[cfg(target_os = "macos")]
 pub mod r1_export;
-#[cfg(target_os = "macos")]
 pub mod run;
-#[cfg(target_os = "macos")]
 pub mod score;
-#[cfg(target_os = "macos")]
 pub mod zero_shot;
 
 /// The commit the trainer runs from, refusing a tree with uncommitted changes to tracked files:

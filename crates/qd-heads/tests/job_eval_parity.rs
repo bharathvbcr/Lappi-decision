@@ -1,6 +1,5 @@
 //! Tests for job-matching description redaction parity, prompt template parity,
 //! test_employer cluster power diagnostics, and extended test_time scorer cap.
-#![cfg(target_os = "macos")]
 
 use qd_heads::decisions::{
     DEFAULT_MIN_CLUSTERS_FOR_POWER, evaluate_cluster_power, required_clusters_for_mde,
