@@ -1199,22 +1199,19 @@ pub fn risk_coverage_curve(
 
 /// Compute the full risk-coverage curve, AURC, oracle AURC, and E-AURC.
 ///
-/// AURC uses step integration `sum_m (coverage_m - coverage_{m-1}) * selective_risk_m`, which
-/// reduces to the exact discrete Geifman & El-Yaniv (2017) sum `(1/N) * sum_{k=1..N} errors(k)/k`
-/// when confidences are distinct and remains permutation-invariant under ties.
+/// Delegates AURC and E-AURC to [`crate::eval_metrics::aurc`] and [`crate::eval_metrics::e_aurc`],
+/// which step through each confidence tie group one sample at a time using the group's average
+/// error rate. This matches the step-by-step finite-sample `oracle_aurc` so an optimal ranker
+/// (including tied plateaus) achieves `e_aurc == 0.0`, while `curve` preserves the tie-grouped
+/// operating points from [`risk_coverage_curve`].
 pub fn selective_prediction_summary(
     confidences: &[f64],
     correct: &[bool],
 ) -> Result<SelectivePredictionSummary> {
     let curve = risk_coverage_curve(confidences, correct)?;
+    let aurc = crate::eval_metrics::aurc(confidences, correct)?;
+    let e_aurc = crate::eval_metrics::e_aurc(confidences, correct)?;
     let n = confidences.len();
-    let mut aurc = 0.0f64;
-    let mut prev_cov = 0.0f64;
-    for pt in &curve {
-        let dc = pt.coverage - prev_cov;
-        aurc += dc * pt.selective_risk;
-        prev_cov = pt.coverage;
-    }
 
     let total_errors = correct.iter().filter(|ok| !**ok).count();
     let n_correct = n - total_errors;
@@ -1223,7 +1220,6 @@ pub fn selective_prediction_summary(
         oracle_sum += (k - n_correct) as f64 / k as f64;
     }
     let oracle_aurc = oracle_sum / n as f64;
-    let e_aurc = aurc - oracle_aurc;
 
     Ok(SelectivePredictionSummary {
         aurc,
