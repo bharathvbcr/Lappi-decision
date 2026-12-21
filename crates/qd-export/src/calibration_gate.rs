@@ -340,7 +340,7 @@ pub(crate) fn check(
                         .and_then(|e| e.get(&family_key).or_else(|| e.get(key)))
                         .and_then(|e| e.pointer("/scored/ece_after"));
                     let v = check_ece(&format!("{family}/{key}"), ece)?;
-                    checked.insert(key.to_string(), json!(v));
+                    checked.insert(family_key, json!(v));
                 }
             }
         }

@@ -778,7 +778,8 @@ impl CalibrationTable {
         table.with_span(CalibrationEntry::new(1.0, 0.0, 0.0))
     }
 
-    /// Return all `(key, &CalibrationEntry)` pairs in deterministic order (letters, span, by_slot).
+    /// Return all `(key, &CalibrationEntry)` pairs in deterministic order (letters, span, by_slot,
+    /// by_family).
     pub fn iter_entries(&self) -> Vec<(String, &CalibrationEntry)> {
         let mut out = Vec::new();
         for (k, e) in &self.letters {
@@ -789,6 +790,9 @@ impl CalibrationTable {
         }
         for (k, e) in &self.by_slot {
             out.push((format!("slot:{k}"), e));
+        }
+        for (k, e) in &self.by_family {
+            out.push((k.clone(), e));
         }
         out
     }
@@ -1475,5 +1479,58 @@ mod tests {
                 "case {i} should fail validation"
             );
         }
+    }
+
+    #[test]
+    fn iter_entries_includes_by_family_in_deterministic_order() {
+        let platt = CalibrationEntry {
+            calibrator: Calibrator::Platt {
+                slope: 1.2,
+                intercept: -0.1,
+            },
+            conformal_mode: ConformalMode::Weighted {
+                ess: 80.0,
+                max_weight: 2.0,
+            },
+            ..CalibrationEntry::default()
+        };
+        let pava = CalibrationEntry {
+            calibrator: Calibrator::IsotonicPava {
+                knots: vec![(0.5, 0.5), (1.0, 0.95)],
+            },
+            conformal_mode: ConformalMode::Adaptive { aps_quantile: 0.9 },
+            ..CalibrationEntry::default()
+        };
+        let table = CalibrationTable::new("iter-by-family")
+            .with_letters(SlotKind::Choice, 5, entry(1.0))
+            .with_span(entry(1.0))
+            .with_slot("role_fit", entry(1.3))
+            .with_family_letters("devcouncil.verdict", SlotKind::Choice, 5, pava)
+            .with_family_letters("code.defect_class", SlotKind::Choice, 5, platt);
+        table.validate().unwrap();
+
+        let keys_and_modes: Vec<(String, &str, &str)> = table
+            .iter_entries()
+            .into_iter()
+            .map(|(k, e)| (k, e.calibrator.mode_name(), e.conformal_mode.mode_name()))
+            .collect();
+        assert_eq!(
+            keys_and_modes,
+            vec![
+                ("choice:5".to_string(), "temperature", "split"),
+                ("span".to_string(), "temperature", "split"),
+                ("slot:role_fit".to_string(), "temperature", "split"),
+                (
+                    "code.defect_class|choice:5".to_string(),
+                    "platt",
+                    "weighted"
+                ),
+                (
+                    "devcouncil.verdict|choice:5".to_string(),
+                    "isotonic_pava",
+                    "adaptive",
+                ),
+            ]
+        );
     }
 }
