@@ -21,6 +21,8 @@ from typing import Any, TypeVar
 
 import numpy as np
 
+from .eval_metrics import aurc as _canonical_aurc
+from .eval_metrics import e_aurc as _canonical_e_aurc
 from .tristate import NotRun, Ran, TriState
 
 __all__ = [
@@ -495,29 +497,28 @@ def compute_aurc_and_e_aurc(
 ) -> dict[str, Any]:
     """Compute AURC, finite-sample oracle AURC, E-AURC, and the full risk-coverage curve.
 
-    Matches ``qd_runtime::calibration_fit::selective_prediction_summary`` within ``1e-12``.
+    Delegates AURC and E-AURC to :func:`qd_train.eval_metrics.aurc` and
+    :func:`qd_train.eval_metrics.e_aurc` (step-by-step tie-averaged accumulation), matching
+    ``qd_runtime::calibration_fit::selective_prediction_summary`` within ``1e-12``.
     """
     curve = compute_risk_coverage_curve(confidences, correct)
-    n = len(confidences)
-    aurc = 0.0
-    prev_cov = 0.0
-    for pt in curve:
-        dc = pt.coverage - prev_cov
-        aurc += dc * pt.selective_risk
-        prev_cov = pt.coverage
+    confs_arr = np.asarray(confidences, dtype=np.float64)
+    ok_arr = np.asarray(correct, dtype=bool)
+    aurc_val = _canonical_aurc(confs_arr, ok_arr)
+    e_aurc_val = _canonical_e_aurc(confs_arr, ok_arr)
 
-    total_errors = sum(1 for ok in correct if not bool(ok))
+    n = len(confs_arr)
+    total_errors = int(n - int(ok_arr.sum()))
     n_correct = n - total_errors
     oracle_sum = 0.0
     for k in range(n_correct + 1, n + 1):
         oracle_sum += (k - n_correct) / k
     oracle_aurc = oracle_sum / n
-    e_aurc = aurc - oracle_aurc
 
     return {
-        "aurc": aurc,
+        "aurc": aurc_val,
         "oracle_aurc": oracle_aurc,
-        "e_aurc": e_aurc,
+        "e_aurc": e_aurc_val,
         "risk_coverage_curve": [pt.to_json() for pt in curve],
     }
 
