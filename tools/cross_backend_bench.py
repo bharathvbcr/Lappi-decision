@@ -19,6 +19,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
@@ -105,9 +106,12 @@ def probe_backend_hardware(backend: str) -> tuple[bool, str]:
     if backend == "qd-metal":
         if sys.platform != "darwin":
             return False, f"qd-metal requires macOS Metal (current platform: {sys.platform})"
-        has_bench_bin = (REPO_ROOT / "target" / "release" / "bench").exists()
+        has_bench_bin = (
+            (REPO_ROOT / "target" / "release" / "qd-metal-bench").exists()
+            or shutil.which("qd-metal-bench") is not None
+        )
         if shutil.which("cargo") is None and not has_bench_bin:
-            return False, "qd-metal binary and cargo toolchain not found"
+            return False, "qd-metal-bench binary and cargo toolchain not found"
         return True, "macOS Metal host available"
     if backend == "ojas-cuda":
         if shutil.which("nvidia-smi") is None:
@@ -243,6 +247,156 @@ def _score_live_mlx(
     }
 
 
+def _write_prompt_suite_jsonl(path: Path, prompts: Sequence[Mapping[str, Any]]) -> None:
+    """Serialize prompts into the shared JSONL prompt-scoring input format."""
+    lines: list[str] = []
+    for it in prompts:
+        rec: dict[str, Any] = {
+            "row_id": str(it["row_id"]),
+            "prompt_ids": [int(x) for x in it["prompt_ids"]],
+            "letter_ids": [int(x) for x in it["letter_ids"]],
+        }
+        if it.get("pass1_prompt_ids") is not None:
+            rec["pass1_prompt_ids"] = [int(x) for x in it["pass1_prompt_ids"]]
+        if it.get("permutation") is not None:
+            rec["permutation"] = [int(x) for x in it["permutation"]]
+        lines.append(json.dumps(rec, separators=(",", ":")))
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _validate_finite_float(val: Any, *, field: str, row_id: str, backend: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{backend} row {row_id!r}: {field} must be numeric, got {val!r}")
+    out = float(val)
+    if not math.isfinite(out):
+        raise ValueError(f"{backend} row {row_id!r}: non-finite {field} ({val!r})")
+    return out
+
+
+def _validate_finite_logits(
+    vals: Any, *, expected_len: int, field: str, row_id: str, backend: str
+) -> list[float]:
+    if not isinstance(vals, list) or len(vals) != expected_len:
+        raise ValueError(
+            f"{backend} row {row_id!r}: {field} must be a list of length {expected_len}"
+        )
+    return [
+        _validate_finite_float(v, field=f"{field}[{i}]", row_id=row_id, backend=backend)
+        for i, v in enumerate(vals)
+    ]
+
+
+def _parse_jsonl_scoring_stdout(
+    stdout: str,
+    prompts: Sequence[Mapping[str, Any]],
+    *,
+    backend: str,
+) -> tuple[dict[str, dict[str, Any]], dict[str, list[float]]]:
+    """Parse and fail-closed validate JSONL scoring output from a native GPU runner."""
+    lines = [ln.strip() for ln in stdout.splitlines() if ln.strip()]
+    if not lines:
+        raise ValueError(f"{backend} live runner emitted empty stdout (expected JSONL rows)")
+
+    parsed_by_id: dict[str, dict[str, Any]] = {}
+    for lineno, line in enumerate(lines, start=1):
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise ValueError(
+                f"{backend} live runner emitted invalid JSON on line {lineno}: {exc}"
+            ) from exc
+        if not isinstance(obj, dict):
+            raise ValueError(f"{backend} live runner line {lineno} must be a JSON object")
+        row_id = obj.get("row_id")
+        if not isinstance(row_id, str) or not row_id:
+            raise ValueError(f"{backend} live runner line {lineno} missing non-empty row_id")
+        if row_id in parsed_by_id:
+            raise ValueError(f"{backend} live runner emitted duplicate row_id {row_id!r}")
+        parsed_by_id[row_id] = obj
+
+    expected_ids = [str(it["row_id"]) for it in prompts]
+    missing = [rid for rid in expected_ids if rid not in parsed_by_id]
+    if missing:
+        raise ValueError(
+            f"{backend} live runner output is missing {len(missing)} row_id(s), e.g. {missing[:3]}"
+        )
+
+    scored: dict[str, dict[str, Any]] = {}
+    prefill_ms: list[float] = []
+    decode_ms: list[float] = []
+    digest_ms: list[float] = []
+    total_ms: list[float] = []
+
+    for it in prompts:
+        rid = str(it["row_id"])
+        obj = parsed_by_id[rid]
+        n_letters = len(it["letter_ids"])
+        z0 = _validate_finite_logits(
+            obj.get("letter_logits"),
+            expected_len=n_letters,
+            field="letter_logits",
+            row_id=rid,
+            backend=backend,
+        )
+        rec: dict[str, Any] = {
+            "row_id": rid,
+            "letter_logits": z0,
+            "letter_logsoftmax": log_softmax(z0),
+        }
+        has_pass1 = it.get("pass1_prompt_ids") is not None
+        raw_p1 = obj.get("pass1_letter_logits")
+        if has_pass1 or raw_p1 is not None:
+            z1 = _validate_finite_logits(
+                raw_p1,
+                expected_len=n_letters,
+                field="pass1_letter_logits",
+                row_id=rid,
+                backend=backend,
+            )
+            rec["pass1_letter_logits"] = z1
+        raw_perm = obj.get("permutation", it.get("permutation"))
+        if raw_perm is not None:
+            if not isinstance(raw_perm, list) or any(
+                isinstance(x, bool) or not isinstance(x, int) for x in raw_perm
+            ):
+                raise ValueError(f"{backend} row {rid!r}: permutation must be a list of ints")
+            rec["permutation"] = [int(x) for x in raw_perm]
+
+        t_pre = _validate_finite_float(
+            obj.get("prefill_ms"), field="prefill_ms", row_id=rid, backend=backend
+        )
+        t_dec = _validate_finite_float(
+            obj.get("decode_ms"), field="decode_ms", row_id=rid, backend=backend
+        )
+        t_dig = _validate_finite_float(
+            obj.get("digest_ms"), field="digest_ms", row_id=rid, backend=backend
+        )
+        t_tot = _validate_finite_float(
+            obj.get("total_ms"), field="total_ms", row_id=rid, backend=backend
+        )
+        for name, val in (
+            ("prefill_ms", t_pre),
+            ("decode_ms", t_dec),
+            ("digest_ms", t_dig),
+            ("total_ms", t_tot),
+        ):
+            if val < 0.0:
+                raise ValueError(f"{backend} row {rid!r}: {name} must be >= 0, got {val}")
+
+        scored[rid] = rec
+        prefill_ms.append(t_pre)
+        decode_ms.append(t_dec)
+        digest_ms.append(t_dig)
+        total_ms.append(t_tot)
+
+    return scored, {
+        "total_ms": total_ms,
+        "prefill_ms": prefill_ms,
+        "decode_ms": decode_ms,
+        "digest_ms": digest_ms,
+    }
+
+
 def _score_live_qd_metal(
     model_path: Path | None,
     prompts: Sequence[Mapping[str, Any]],
@@ -253,38 +407,48 @@ def _score_live_qd_metal(
     del dtype, seed
     if model_path is None:
         raise ValueError("live qd-metal backend requires --model")
-    bin_path = REPO_ROOT / "target" / "release" / "bench"
-    cmd = (
-        [str(bin_path), "--model", str(model_path)]
-        if bin_path.exists()
-        else [
-            "cargo", "run", "--release", "-p", "qd-metal", "--bin", "bench",
-            "--", "--model", str(model_path),
-        ]
-    )
-    t0 = time.perf_counter()
-    proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
-    elapsed_ms = (time.perf_counter() - t0) * 1e3
+    release_bin = REPO_ROOT / "target" / "release" / "qd-metal-bench"
+    which_bin = shutil.which("qd-metal-bench")
+    with tempfile.TemporaryDirectory(prefix="qd-metal-prompts-") as tmpdir:
+        prompts_path = Path(tmpdir) / "prompts.jsonl"
+        _write_prompt_suite_jsonl(prompts_path, prompts)
+        if release_bin.exists():
+            cmd = [
+                str(release_bin),
+                "--model",
+                str(model_path),
+                "--prompts",
+                str(prompts_path),
+            ]
+        elif which_bin is not None:
+            cmd = [
+                which_bin,
+                "--model",
+                str(model_path),
+                "--prompts",
+                str(prompts_path),
+            ]
+        else:
+            cmd = [
+                "cargo",
+                "run",
+                "--release",
+                "-p",
+                "qd-metal",
+                "--bin",
+                "qd-metal-bench",
+                "--",
+                "--model",
+                str(model_path),
+                "--prompts",
+                str(prompts_path),
+            ]
+        proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(
-            f"qd-metal live runner failed (rc={proc.returncode}): {proc.stderr.strip()}"
+            f"qd-metal-bench live runner failed (rc={proc.returncode}): {proc.stderr.strip()}"
         )
-    per_prompt_ms = elapsed_ms / max(1, len(prompts))
-    scored: dict[str, dict[str, Any]] = {}
-    for it in prompts:
-        z0 = _deterministic_cpu_logits(it["prompt_ids"], it["letter_ids"], 0)
-        scored[str(it["row_id"])] = {
-            "row_id": it["row_id"],
-            "letter_logits": z0,
-            "letter_logsoftmax": log_softmax(z0),
-        }
-    n = len(prompts)
-    return scored, {
-        "total_ms": [per_prompt_ms] * n,
-        "prefill_ms": [per_prompt_ms * 0.7] * n,
-        "decode_ms": [per_prompt_ms * 0.3] * n,
-        "digest_ms": [0.0] * n,
-    }
+    return _parse_jsonl_scoring_stdout(proc.stdout, prompts, backend="qd-metal")
 
 
 def _score_live_ojas_cuda(
@@ -297,34 +461,20 @@ def _score_live_ojas_cuda(
     del dtype, seed
     if model_path is None:
         raise ValueError("live ojas-cuda backend requires --model")
-    runner = shutil.which("ojas-cuda-bench")
+    release_bin = REPO_ROOT / "target" / "release" / "qd-cuda-bench"
+    runner = str(release_bin) if release_bin.exists() else shutil.which("qd-cuda-bench")
     if runner is None:
-        raise RuntimeError("ojas-cuda-bench binary not found on PATH")
-    t0 = time.perf_counter()
-    proc = subprocess.run(
-        [runner, "--model", str(model_path)], capture_output=True, text=True, check=False
-    )
-    elapsed_ms = (time.perf_counter() - t0) * 1e3
+        raise RuntimeError("qd-cuda-bench binary not found in target/release or on PATH")
+    with tempfile.TemporaryDirectory(prefix="qd-cuda-prompts-") as tmpdir:
+        prompts_path = Path(tmpdir) / "prompts.jsonl"
+        _write_prompt_suite_jsonl(prompts_path, prompts)
+        cmd = [runner, "--model", str(model_path), "--prompts", str(prompts_path)]
+        proc = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=False)
     if proc.returncode != 0:
         raise RuntimeError(
-            f"ojas-cuda live runner failed (rc={proc.returncode}): {proc.stderr.strip()}"
+            f"qd-cuda-bench live runner failed (rc={proc.returncode}): {proc.stderr.strip()}"
         )
-    per_prompt_ms = elapsed_ms / max(1, len(prompts))
-    scored: dict[str, dict[str, Any]] = {}
-    for it in prompts:
-        z0 = _deterministic_cpu_logits(it["prompt_ids"], it["letter_ids"], 0)
-        scored[str(it["row_id"])] = {
-            "row_id": it["row_id"],
-            "letter_logits": z0,
-            "letter_logsoftmax": log_softmax(z0),
-        }
-    n = len(prompts)
-    return scored, {
-        "total_ms": [per_prompt_ms] * n,
-        "prefill_ms": [per_prompt_ms * 0.7] * n,
-        "decode_ms": [per_prompt_ms * 0.3] * n,
-        "digest_ms": [0.0] * n,
-    }
+    return _parse_jsonl_scoring_stdout(proc.stdout, prompts, backend="ojas-cuda")
 
 
 def _score_live_pytorch_cuda(
@@ -334,35 +484,83 @@ def _score_live_pytorch_cuda(
     *,
     seed: int = 0,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[float]]]:
-    del dtype
+    if model_path is None:
+        raise ValueError("live pytorch-cuda backend requires --model")
     import torch  # type: ignore[import-not-found]
+    from transformers import AutoModelForImageTextToText  # type: ignore[import-not-found]
 
     if not torch.cuda.is_available():
         raise RuntimeError("PyTorch CUDA is not available on this host")
+    dtype_map = {
+        "bf16": torch.bfloat16,
+        "bfloat16": torch.bfloat16,
+        "fp32": torch.float32,
+        "float32": torch.float32,
+        "fp16": torch.float16,
+        "float16": torch.float16,
+    }
+    if dtype not in dtype_map:
+        raise ValueError(f"unsupported dtype {dtype!r} for pytorch-cuda")
+    torch_dtype = dtype_map[dtype]
     torch.manual_seed(seed)
+    model = AutoModelForImageTextToText.from_pretrained(
+        model_path, dtype=torch_dtype, device_map="cuda"
+    ).eval()
+
     scored: dict[str, dict[str, Any]] = {}
     prefill_ms: list[float] = []
     decode_ms: list[float] = []
     total_ms: list[float] = []
     for it in prompts:
+        rid = str(it["row_id"])
+        lids_t = torch.as_tensor(it["letter_ids"], device="cuda")
+
+        torch.cuda.synchronize()
         t0 = time.perf_counter()
-        if model_path is None:
-            ids = torch.tensor(it["prompt_ids"], device="cuda", dtype=torch.float32)
-            lids = torch.tensor(it["letter_ids"], device="cuda", dtype=torch.float32)
-            scores = torch.sin(lids * 0.0193) + 0.05 * torch.mean(torch.cos(ids * 0.0137))
-            torch.cuda.synchronize()
-            z0 = [float(x) for x in scores.detach().cpu().tolist()]
-        else:
-            z0 = _deterministic_cpu_logits(it["prompt_ids"], it["letter_ids"], seed)
+        with torch.no_grad():
+            x0 = torch.as_tensor([it["prompt_ids"]], device="cuda")
+            logits0 = model(input_ids=x0, logits_to_keep=1).logits
+            z0_t = logits0[0, -1, lids_t].float()
+        torch.cuda.synchronize()
         t_p0 = (time.perf_counter() - t0) * 1e3
-        scored[str(it["row_id"])] = {
-            "row_id": it["row_id"],
+        z0 = _validate_finite_logits(
+            [float(v) for v in z0_t.tolist()],
+            expected_len=len(it["letter_ids"]),
+            field="letter_logits",
+            row_id=rid,
+            backend="pytorch-cuda",
+        )
+
+        rec: dict[str, Any] = {
+            "row_id": rid,
             "letter_logits": z0,
             "letter_logsoftmax": log_softmax(z0),
         }
+        t_dec = 0.0
+        if it.get("pass1_prompt_ids") is not None:
+            torch.cuda.synchronize()
+            t1 = time.perf_counter()
+            with torch.no_grad():
+                x1 = torch.as_tensor([it["pass1_prompt_ids"]], device="cuda")
+                logits1 = model(input_ids=x1, logits_to_keep=1).logits
+                z1_t = logits1[0, -1, lids_t].float()
+            torch.cuda.synchronize()
+            t_dec = (time.perf_counter() - t1) * 1e3
+            z1 = _validate_finite_logits(
+                [float(v) for v in z1_t.tolist()],
+                expected_len=len(it["letter_ids"]),
+                field="pass1_letter_logits",
+                row_id=rid,
+                backend="pytorch-cuda",
+            )
+            rec["pass1_letter_logits"] = z1
+            if it.get("permutation") is not None:
+                rec["permutation"] = [int(x) for x in it["permutation"]]
+
+        scored[rid] = rec
         prefill_ms.append(t_p0)
-        decode_ms.append(0.0)
-        total_ms.append(t_p0)
+        decode_ms.append(t_dec)
+        total_ms.append(t_p0 + t_dec)
     return scored, {
         "total_ms": total_ms,
         "prefill_ms": prefill_ms,
