@@ -7,7 +7,9 @@ use qd_runtime::backend::{
     BackendIdentity, DecisionBackend, DecodeMode, Logits, PrefillHandle, QueryKind, SlotQuery,
     StateBuffer, StateSnapshot,
 };
-use qd_runtime::calibration::CalibrationTable;
+use qd_runtime::calibration::{
+    CalibrationEntry, CalibrationTable, FeatureOodDetector, PrecisionMatrix,
+};
 use qd_runtime::ensemble::{EnsembleBackend, MAX_MEMBERS, ensemble_weight_hash};
 use qd_runtime::reference::ReferenceBackend;
 use qd_runtime::refusal::BackendError;
@@ -33,6 +35,8 @@ struct Scripted {
     inner: ReferenceBackend,
     identity: BackendIdentity,
     logits: Vec<f32>,
+    hidden: Option<Vec<f32>>,
+    follow_option: Option<String>,
     fault: Fault,
 }
 
@@ -47,6 +51,8 @@ fn member(weight: &str, logits: &[f32]) -> Scripted {
         inner: ReferenceBackend::new(true),
         identity: identity(weight),
         logits: logits.to_vec(),
+        hidden: None,
+        follow_option: None,
         fault: Fault::None,
     }
 }
@@ -78,9 +84,24 @@ impl DecisionBackend for Scripted {
         query: &SlotQuery<'_>,
         _mode: DecodeMode,
     ) -> Result<Logits, BackendError> {
-        let mut values: Vec<f32> = (0..query.rows)
-            .map(|r| self.logits[r % self.logits.len()])
-            .collect();
+        let mut values: Vec<f32> = if let Some(opt) = &self.follow_option {
+            let mut v = vec![-8.0f32; query.rows];
+            let winner_row = query
+                .suffix
+                .lines()
+                .filter_map(|line| line.split_once(". "))
+                .enumerate()
+                .find_map(|(idx, (_letter, text))| (text == opt).then_some(idx))
+                .unwrap_or(0);
+            if winner_row < query.rows {
+                v[winner_row] = 8.0;
+            }
+            v
+        } else {
+            (0..query.rows)
+                .map(|r| self.logits[r % self.logits.len()])
+                .collect()
+        };
         match self.fault {
             Fault::None => {}
             Fault::Fails => {
@@ -95,7 +116,7 @@ impl DecisionBackend for Scripted {
         Ok(Logits {
             kind: query.kind,
             values,
-            final_hidden_row: None,
+            final_hidden_row: self.hidden.clone(),
         })
     }
 
@@ -406,5 +427,259 @@ fn a_member_claiming_visible_state_but_handing_none_is_refused() {
         ),
         Response::Error(_) => {}
         other => panic!("expected the backend error, got {other:?}"),
+    }
+}
+
+fn ood_calibration_table() -> CalibrationTable {
+    let detector = FeatureOodDetector::RelativeMahalanobis {
+        dim: 4,
+        mean: vec![1.0, 0.0, 0.0, 0.0],
+        precision: PrecisionMatrix::Diagonal {
+            diag: vec![1.0, 1.0, 1.0, 1.0],
+        },
+        background_mean: None,
+        background_precision: None,
+        conformal_threshold: 1.0,
+        conformal_alpha: 0.05,
+        calibration_n: 100,
+    };
+    CalibrationTable::new("ensemble-ood-v1")
+        .with_letters(
+            qd_runtime::schema::SlotKind::Choice,
+            5,
+            CalibrationEntry {
+                temperature: 1.0,
+                conformal_quantile: 0.1,
+                noul_margin: 0.05,
+                ..Default::default()
+            },
+        )
+        .with_feature_ood(detector)
+}
+
+fn member_with_hidden(
+    weight: &str,
+    name: &str,
+    table: &CalibrationTable,
+    hidden: Option<Vec<f32>>,
+) -> Scripted {
+    let mut m = member(weight, &A);
+    m.identity.name = name.to_string();
+    m.identity.calibration_hash = table.hash();
+    m.identity.is_model = true;
+    m.identity.state_host_visible = true;
+    m.hidden = hidden;
+    m.follow_option = Some("stub".to_string());
+    m
+}
+
+#[test]
+fn ensemble_propagates_f64_mean_hidden_row_for_feature_ood() {
+    let table = ood_calibration_table();
+    table.validate().unwrap();
+
+    // 1. Aligned hidden rows: verify exact f64 mean narrowed once to f32, and ID answers.
+    let h0 = vec![0.7f32, -0.3, 0.2, 0.1];
+    let h1 = vec![1.1f32, 0.1, -0.4, 0.2];
+    let h2 = vec![1.2f32, 0.2, 0.2, -0.3];
+    let id_members: Vec<Arc<dyn DecisionBackend>> = vec![
+        Arc::new(member_with_hidden(
+            "id-0",
+            "tower-a",
+            &table,
+            Some(h0.clone()),
+        )),
+        Arc::new(member_with_hidden(
+            "id-1",
+            "tower-b",
+            &table,
+            Some(h1.clone()),
+        )),
+        Arc::new(member_with_hidden(
+            "id-2",
+            "tower-c",
+            &table,
+            Some(h2.clone()),
+        )),
+    ];
+    let id_ensemble = EnsembleBackend::new(id_members).expect("builds");
+    let got = decode(&id_ensemble, 5).expect("decodes");
+    let mean = got
+        .final_hidden_row
+        .as_ref()
+        .expect("ensemble must propagate mean final_hidden_row when all members return Some");
+    assert_eq!(mean.len(), 4);
+    for j in 0..4 {
+        let expected = ((f64::from(h0[j]) + f64::from(h1[j]) + f64::from(h2[j])) / 3.0) as f32;
+        assert_eq!(
+            mean[j].to_bits(),
+            expected.to_bits(),
+            "coord {j}: got {} vs expected {expected}",
+            mean[j]
+        );
+    }
+
+    let id_rt = Runtime::with_backend(
+        Arc::new(id_ensemble),
+        table.clone(),
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+    )
+    .expect("assembles");
+    match id_rt.answer(&request(), None) {
+        Response::Ok(env) => {
+            assert!(!env.degraded, "SlotIsolationCheck must have run");
+            let slot = &env.slots["verdict"];
+            assert!(
+                !slot.noul,
+                "in-distribution ensemble mean hidden must answer: {slot:?}"
+            );
+        }
+        other => panic!("expected Ok answer for ID ensemble, got {other:?}"),
+    }
+
+    // 2. OOD mean hidden -> abstains through Runtime with feature_ood enabled.
+    let ood_members: Vec<Arc<dyn DecisionBackend>> = vec![
+        Arc::new(member_with_hidden(
+            "ood-0",
+            "tower-a",
+            &table,
+            Some(vec![6.0, 5.0, -4.0, 3.0]),
+        )),
+        Arc::new(member_with_hidden(
+            "ood-1",
+            "tower-b",
+            &table,
+            Some(vec![8.0, 7.0, -6.0, 5.0]),
+        )),
+        Arc::new(member_with_hidden(
+            "ood-2",
+            "tower-c",
+            &table,
+            Some(vec![7.0, 6.0, -5.0, 4.0]),
+        )),
+    ];
+    let ood_rt = Runtime::with_backend(
+        Arc::new(EnsembleBackend::new(ood_members).expect("builds")),
+        table.clone(),
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+    )
+    .expect("assembles");
+    match ood_rt.answer(&request(), None) {
+        Response::Ok(env) => {
+            assert!(!env.degraded, "SlotIsolationCheck must have run");
+            let slot = &env.slots["verdict"];
+            assert!(slot.noul, "OOD ensemble mean hidden must abstain: {slot:?}");
+            assert!(slot.value.is_none());
+        }
+        other => panic!("expected Ok abstention for OOD ensemble, got {other:?}"),
+    }
+
+    // 3. All members return None -> decode_slot returns None, and OOD-enabled Runtime fails closed.
+    let none_members: Vec<Arc<dyn DecisionBackend>> = vec![
+        Arc::new(member_with_hidden("none-0", "tower-a", &table, None)),
+        Arc::new(member_with_hidden("none-1", "tower-b", &table, None)),
+    ];
+    let none_ensemble = EnsembleBackend::new(none_members).expect("builds");
+    let got_none = decode(&none_ensemble, 5).expect("decodes");
+    assert!(got_none.final_hidden_row.is_none());
+    let none_rt = Runtime::with_backend(
+        Arc::new(none_ensemble),
+        table,
+        HeadRegistry::new(),
+        RenderCaps::DEFAULT,
+    )
+    .expect("assembles");
+    match none_rt.answer(&request(), None) {
+        Response::Error(env) => assert_eq!(env.error.kind(), "decode_failed", "{:?}", env.error),
+        other => panic!(
+            "expected decode_failed when all members omit hidden under feature_ood, got {other:?}"
+        ),
+    }
+}
+
+#[test]
+fn ensemble_fails_closed_when_hidden_row_is_partial_or_mismatched() {
+    let table = ood_calibration_table();
+
+    // Case A: member 0 and 2 return Some, member 1 returns None -> DecodeFailed naming member 1.
+    let partial_drop = EnsembleBackend::new(vec![
+        Arc::new(member_with_hidden(
+            "p-0",
+            "tower-zero",
+            &table,
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+        )),
+        Arc::new(member_with_hidden("p-1", "tower-missing", &table, None)),
+        Arc::new(member_with_hidden(
+            "p-2",
+            "tower-two",
+            &table,
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+        )),
+    ])
+    .expect("builds");
+    match decode(&partial_drop, 5) {
+        Err(BackendError::DecodeFailed { detail }) => {
+            assert!(
+                detail.contains("ensemble member 1") && detail.contains("tower-missing"),
+                "error must name offending member 1 and its name: {detail}"
+            );
+        }
+        other => panic!("partial hidden rows must fail closed, got {other:?}"),
+    }
+
+    // Case B: member 0 returns None, member 1 returns Some -> DecodeFailed naming member 1.
+    let partial_late = EnsembleBackend::new(vec![
+        Arc::new(member_with_hidden("q-0", "tower-zero", &table, None)),
+        Arc::new(member_with_hidden(
+            "q-1",
+            "tower-extra",
+            &table,
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+        )),
+    ])
+    .expect("builds");
+    match decode(&partial_late, 5) {
+        Err(BackendError::DecodeFailed { detail }) => {
+            assert!(
+                detail.contains("ensemble member 1") && detail.contains("tower-extra"),
+                "error must name offending member 1 and its name: {detail}"
+            );
+        }
+        other => panic!("mixed None/Some hidden rows must fail closed, got {other:?}"),
+    }
+
+    // Case C: member 2 returns a different hidden width -> DecodeFailed naming member 2.
+    let width_mismatch = EnsembleBackend::new(vec![
+        Arc::new(member_with_hidden(
+            "w-0",
+            "tower-zero",
+            &table,
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+        )),
+        Arc::new(member_with_hidden(
+            "w-1",
+            "tower-one",
+            &table,
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+        )),
+        Arc::new(member_with_hidden(
+            "w-2",
+            "tower-narrow",
+            &table,
+            Some(vec![1.0, 0.0]),
+        )),
+    ])
+    .expect("builds");
+    match decode(&width_mismatch, 5) {
+        Err(BackendError::DecodeFailed { detail }) => {
+            assert!(
+                detail.contains("ensemble member 2") && detail.contains("tower-narrow"),
+                "error must name offending member 2 and its name: {detail}"
+            );
+        }
+        other => panic!("mismatched hidden widths must fail closed, got {other:?}"),
     }
 }

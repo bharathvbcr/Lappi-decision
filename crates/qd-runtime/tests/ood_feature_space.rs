@@ -955,3 +955,149 @@ fn all_five_routes_fail_closed_when_feature_ood_configured_and_hidden_missing() 
         );
     }
 }
+
+/// Scripted Choice backend that returns a distinct `Option<Vec<f32>>` hidden row on each
+/// `decode_slot` pass while always agreeing on `"alpha"` with high margin.
+struct PerPassHiddenBackend {
+    inner: ReferenceBackend,
+    identity: BackendIdentity,
+    hiddens: std::sync::Mutex<std::collections::VecDeque<Option<Vec<f32>>>>,
+}
+
+impl PerPassHiddenBackend {
+    fn new(table: &CalibrationTable, hiddens: Vec<Option<Vec<f32>>>) -> Self {
+        let inner = ReferenceBackend::new(true).declaring_calibration(table.hash());
+        let mut identity = inner.identity().clone();
+        identity.is_model = true;
+        identity.state_host_visible = true;
+        Self {
+            inner,
+            identity,
+            hiddens: std::sync::Mutex::new(hiddens.into()),
+        }
+    }
+}
+
+impl DecisionBackend for PerPassHiddenBackend {
+    fn identity(&self) -> &BackendIdentity {
+        &self.identity
+    }
+
+    fn prefill(&self, prefix: &str) -> Result<PrefillHandle, BackendError> {
+        self.inner.prefill(prefix)
+    }
+
+    fn snapshot(&self, handle: &PrefillHandle) -> Result<StateSnapshot, BackendError> {
+        self.inner.snapshot(handle)
+    }
+
+    fn decode_slot(
+        &self,
+        _snapshot: &mut StateSnapshot,
+        query: &SlotQuery<'_>,
+        _mode: DecodeMode,
+    ) -> Result<Logits, BackendError> {
+        let mut values = vec![-8.0f32; query.rows];
+        let winner_row = query
+            .suffix
+            .lines()
+            .filter_map(|line| line.split_once(". "))
+            .enumerate()
+            .find_map(|(idx, (_letter, text))| (text == "alpha").then_some(idx))
+            .unwrap_or(0);
+        if winner_row < query.rows {
+            values[winner_row] = 8.0;
+        }
+        let mut q = self.hiddens.lock().unwrap();
+        let final_hidden_row = q.pop_front().flatten();
+        Ok(Logits {
+            kind: query.kind,
+            values,
+            final_hidden_row,
+        })
+    }
+
+    fn pooled_features(&self, snapshot: &StateSnapshot) -> Result<Vec<f32>, BackendError> {
+        self.inner.pooled_features(snapshot)
+    }
+}
+
+#[test]
+fn choice_second_pass_ood_abstains_and_missing_second_pass_hidden_fails_closed() {
+    let table = base_table().with_feature_ood(simple_detector());
+    table.validate().unwrap();
+    let registry = HeadRegistry::default();
+    let caps = RenderCaps::default();
+    let req = choice_request();
+
+    // Pass 1 is in-distribution, pass 2 is OOD -> must abstain instead of answering "alpha".
+    let second_ood_backend = PerPassHiddenBackend::new(
+        &table,
+        vec![
+            Some(vec![1.0, 0.0, 0.0, 0.0]),
+            Some(vec![10.0, 10.0, 10.0, 10.0]),
+        ],
+    );
+    let env = answer(
+        &AnswerContext {
+            backend: &second_ood_backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap();
+    assert!(!env.degraded, "SlotIsolationCheck must have run");
+    let slot = &env.slots["verdict"];
+    assert!(
+        slot.noul,
+        "Choice must abstain when pass 1 is ID and pass 2 is OOD: {slot:?}"
+    );
+    assert!(slot.value.is_none());
+
+    // Pass 1 is in-distribution, pass 2 omits final_hidden_row -> must fail closed with DecodeFailed.
+    let second_missing_backend =
+        PerPassHiddenBackend::new(&table, vec![Some(vec![1.0, 0.0, 0.0, 0.0]), None]);
+    let err = answer(
+        &AnswerContext {
+            backend: &second_missing_backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+        "Choice must fail closed when pass 2 omits final_hidden_row: {err:?}"
+    );
+
+    // Pass 1 is OOD, pass 2 omits final_hidden_row -> must NOT short-circuit; must fail closed.
+    let no_short_circuit_backend =
+        PerPassHiddenBackend::new(&table, vec![Some(vec![10.0, 10.0, 10.0, 10.0]), None]);
+    let err = answer(
+        &AnswerContext {
+            backend: &no_short_circuit_backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &req,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+        "Choice must check pass 2 without short-circuiting when pass 1 is OOD: {err:?}"
+    );
+}
