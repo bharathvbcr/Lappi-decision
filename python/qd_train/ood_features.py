@@ -19,6 +19,7 @@ and ``campaign/ood-feature-space-preregistered.json``:
 
 from __future__ import annotations
 
+import bisect
 import hashlib
 import math
 import random
@@ -32,8 +33,10 @@ __all__ = [
     "DEFAULT_SPLIT_KEY",
     "DEV_OOD_CATEGORIES",
     "DEV_OOD_UNSEEN_LANGUAGES",
+    "CalibratedResult",
     "DevOodCase",
     "build_dev_ood_suite",
+    "calibrate_logits",
     "calibrated_margin",
     "conformal_p_value",
     "conformal_threshold",
@@ -312,13 +315,210 @@ def calibrated_margin(logits: Sequence[float], temperature: float) -> float:
     return probs[top_idx] - second
 
 
+@dataclass(frozen=True)
+class CalibratedResult:
+    """Calibrated decode output matching ``crates/qd-runtime/src/calibration.rs::Calibrated``."""
+
+    probs: tuple[float, ...]
+    top: int
+    margin: float
+    conformal_set: tuple[int, ...]
+    band: str
+    should_abstain: bool
+
+
+def _sigmoid(x: float) -> float:
+    if x >= 0.0:
+        return 1.0 / (1.0 + math.exp(-x))
+    e = math.exp(x)
+    return e / (1.0 + e)
+
+
+def _log_odds(p: float) -> float:
+    clamped = min(max(p, 1e-12), 1.0 - 1e-12)
+    return math.log(clamped / (1.0 - clamped))
+
+
+def _rescale_with_top_prob(probs: list[float], top: int, q_top: float) -> list[float]:
+    k = len(probs)
+    if k == 1:
+        return [1.0]
+    q_top = min(max(q_top, 0.0), 1.0)
+    rem_target = 1.0 - q_top
+    rem_orig = sum(p for i, p in enumerate(probs) if i != top)
+    out = [0.0] * k
+    out[top] = q_top
+    if rem_orig > 0.0:
+        scale = rem_target / rem_orig
+        for i, p in enumerate(probs):
+            if i != top:
+                out[i] = p * scale
+    else:
+        uniform = rem_target / float(k - 1)
+        for i in range(k):
+            if i != top:
+                out[i] = uniform
+    return out
+
+
+def calibrate_logits(logits: Sequence[float], entry: Mapping[str, Any]) -> CalibratedResult:
+    """Apply V2 post-hoc calibration, conformal set construction, and decision-band evaluation.
+
+    Matches ``crates/qd-runtime/src/calibration.rs::calibrate`` and ``evaluate_decision_band``.
+    Legacy entries omitting ``calibrator``, ``conformal_mode``, ``t_low``, ``t_high``, or
+    ``class_thresholds`` default to ``temperature``, ``split``, ``None``, and ``{}``.
+    """
+    if not logits:
+        raise ValueError("logits must be non-empty")
+    temperature = float(entry.get("temperature", 1.0))
+    if not (math.isfinite(temperature) and temperature > 0.0):
+        raise ValueError(f"temperature must be finite and > 0, got {temperature}")
+    scaled = [float(v) / temperature for v in logits]
+    if not all(math.isfinite(v) for v in scaled):
+        raise ValueError("logits contain non-finite values")
+    m = max(scaled)
+    exps = [math.exp(v - m) for v in scaled]
+    total = sum(exps)
+    if not (math.isfinite(total) and total > 0.0):
+        raise ValueError(f"softmax denominator is not positive/finite: {total}")
+    base_probs = [e / total for e in exps]
+    base_top = max(range(len(base_probs)), key=lambda i: base_probs[i])
+
+    calibrator_raw = entry.get("calibrator")
+    if calibrator_raw is None:
+        cal_mode = "temperature"
+    elif isinstance(calibrator_raw, Mapping):
+        cal_mode = str(calibrator_raw.get("mode", "temperature"))
+    else:
+        raise ValueError(
+            f"calibrator must be a mapping or None, got {type(calibrator_raw).__name__}"
+        )
+
+    if cal_mode == "temperature":
+        probs = base_probs
+    elif cal_mode == "platt":
+        assert isinstance(calibrator_raw, Mapping)
+        slope = float(calibrator_raw["slope"])
+        intercept = float(calibrator_raw["intercept"])
+        if not (math.isfinite(slope) and slope > 0.0):
+            raise ValueError(f"platt.slope must be finite and > 0, got {slope}")
+        if not math.isfinite(intercept):
+            raise ValueError(f"platt.intercept must be finite, got {intercept}")
+        if len(logits) == 2:
+            diff = scaled[0] - scaled[1]
+            p0 = _sigmoid(slope * diff + intercept)
+            probs = [p0, 1.0 - p0]
+        else:
+            q_top = _sigmoid(slope * _log_odds(base_probs[base_top]) + intercept)
+            probs = _rescale_with_top_prob(base_probs, base_top, q_top)
+    elif cal_mode == "isotonic_pava":
+        assert isinstance(calibrator_raw, Mapping)
+        knots = calibrator_raw.get("knots")
+        if not isinstance(knots, Sequence) or not knots:
+            raise ValueError("isotonic_pava calibrator has no knots")
+        p_raw = base_probs[base_top]
+        xs = [float(k[0]) for k in knots]
+        idx = min(bisect.bisect_left(xs, p_raw), len(knots) - 1)
+        q_top = float(knots[idx][1])
+        probs = _rescale_with_top_prob(base_probs, base_top, q_top)
+    else:
+        raise ValueError(f"unknown calibrator mode: {cal_mode!r}")
+
+    top = max(range(len(probs)), key=lambda i: probs[i])
+    second = max((p for i, p in enumerate(probs) if i != top), default=0.0)
+    margin = probs[top] - second
+
+    conformal_quantile = float(entry.get("conformal_quantile", 0.0))
+    conformal_raw = entry.get("conformal_mode")
+    if conformal_raw is None:
+        conf_mode = "split"
+    elif isinstance(conformal_raw, Mapping):
+        conf_mode = str(conformal_raw.get("mode", "split"))
+    else:
+        raise ValueError(
+            f"conformal_mode must be a mapping or None, got {type(conformal_raw).__name__}"
+        )
+
+    if conf_mode == "split":
+        conformal_set = [i for i, p in enumerate(probs) if p >= conformal_quantile]
+    elif conf_mode == "weighted":
+        conformal_set = [i for i, p in enumerate(probs) if p >= conformal_quantile]
+        if top not in conformal_set:
+            conformal_set.append(top)
+            conformal_set.sort()
+    elif conf_mode == "adaptive":
+        assert isinstance(conformal_raw, Mapping)
+        aps_quantile = float(conformal_raw["aps_quantile"])
+        order = sorted(range(len(probs)), key=lambda i: (-probs[i], i))
+        acc = 0.0
+        conformal_set = []
+        for i in order:
+            conformal_set.append(i)
+            acc += probs[i]
+            if acc >= aps_quantile:
+                break
+        if top not in conformal_set:
+            conformal_set.append(top)
+        conformal_set.sort()
+    else:
+        raise ValueError(f"unknown conformal_mode: {conf_mode!r}")
+
+    p_top = probs[top]
+    noul_margin = float(entry.get("noul_margin", 0.0))
+    t_low_raw = entry.get("t_low")
+    t_high_raw = entry.get("t_high")
+    if t_low_raw is not None and t_high_raw is not None:
+        t_low = float(t_low_raw)
+        t_high = float(t_high_raw)
+        if p_top >= t_high:
+            band = "accept"
+        elif p_top <= t_low:
+            band = "reject"
+        else:
+            band = "abstain"
+    else:
+        band = "abstain" if margin < noul_margin else "accept"
+
+    class_thresholds_raw = entry.get("class_thresholds")
+    class_abstain = False
+    if isinstance(class_thresholds_raw, Mapping):
+        thr_val = class_thresholds_raw.get(top)
+        if thr_val is None:
+            thr_val = class_thresholds_raw.get(str(top))
+        if thr_val is not None and p_top < float(thr_val):
+            class_abstain = True
+
+    if class_abstain or margin < noul_margin:
+        band = "abstain"
+
+    return CalibratedResult(
+        probs=tuple(probs),
+        top=top,
+        margin=margin,
+        conformal_set=tuple(conformal_set),
+        band=band,
+        should_abstain=(band == "abstain"),
+    )
+
+
 def lookup_calibration_entry(
-    calibration: Mapping[str, Any], *, slot_name: str, slot_kind: str, rows: int
+    calibration: Mapping[str, Any],
+    *,
+    slot_name: str,
+    slot_kind: str,
+    rows: int,
+    family_id: str | None = None,
 ) -> Mapping[str, Any] | None:
     """Look up a ``CalibrationEntry`` matching ``CalibrationTable::lookup``."""
-    by_slot = calibration.get("by_slot")
-    if slot_kind != "span" and isinstance(by_slot, Mapping) and slot_name in by_slot:
-        return by_slot[slot_name]
+    if slot_kind != "span":
+        by_slot = calibration.get("by_slot")
+        if isinstance(by_slot, Mapping) and slot_name in by_slot:
+            return by_slot[slot_name]
+        if family_id:
+            by_family = calibration.get("by_family")
+            family_key = f"{family_id}|{slot_kind}:{rows}"
+            if isinstance(by_family, Mapping) and family_key in by_family:
+                return by_family[family_key]
     if slot_kind == "span":
         span = calibration.get("span")
         return span if isinstance(span, Mapping) else None

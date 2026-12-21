@@ -285,7 +285,7 @@ from qd_train.ood import (
     ood_row_for_case,
 )
 from qd_train.ood_features import (
-    calibrated_margin,
+    calibrate_logits,
     is_feature_ood,
     lookup_calibration_entry,
     validate_feature_ood,
@@ -6254,6 +6254,7 @@ def choice_rule_abstentions(
         top1 = int(v["top"])  # type: ignore[call-overload]
         abstained = top1 == int(v["noul_row"])  # type: ignore[call-overload]
         perm = perms.get(key)
+        w = None
         if perm is not None:
             w = again.get(key)
             if w is None:
@@ -6267,12 +6268,39 @@ def choice_rule_abstentions(
             row_logits = v.get("row_logits")
             if isinstance(row_logits, Sequence) and row_logits:
                 rows = int(v.get("rows") or len(row_logits))
+                family_raw = v.get("family_id")
+                family_id = str(family_raw) if family_raw is not None else None
                 entry = lookup_calibration_entry(
-                    calibration, slot_name=key[1], slot_kind="choice", rows=rows
+                    calibration,
+                    slot_name=key[1],
+                    slot_kind="choice",
+                    rows=rows,
+                    family_id=family_id,
                 )
                 if entry is not None:
-                    margin = calibrated_margin(row_logits, float(entry["temperature"]))
-                    if margin < float(entry["noul_margin"]):
+                    cal1 = calibrate_logits(row_logits, entry)
+                    noul_margin = float(entry.get("noul_margin", 0.0))
+                    score = cal1.margin
+                    cal2 = None
+                    if w is not None:
+                        w_logits = w.get("row_logits")
+                        if isinstance(w_logits, Sequence) and w_logits:
+                            cal2 = calibrate_logits(w_logits, entry)
+                            score = min(score, cal2.margin)
+                    if (
+                        cal1.top == int(v["noul_row"])  # type: ignore[call-overload]
+                        or not cal1.conformal_set
+                        or cal1.should_abstain
+                        or score < noul_margin
+                        or (
+                            cal2 is not None
+                            and (
+                                cal2.top == int(w["noul_row"])  # type: ignore[call-overload]
+                                or not cal2.conformal_set
+                                or (perm is not None and perm[cal2.top] != cal1.top)
+                            )
+                        )
+                    ):
                         abstained = True
             if not abstained and isinstance(feature_ood, Mapping):
                 hidden = v.get("final_hidden_row")

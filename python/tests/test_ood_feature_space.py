@@ -3,10 +3,12 @@ structural admission breakdown, bf16 hidden-row parity, and offline fitting CLI.
 
 from __future__ import annotations
 
+import ast
 import json
 import math
 import random
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -31,6 +33,7 @@ from qd_train.ood import (  # noqa: E402
 from qd_train.ood_features import (  # noqa: E402
     DEV_OOD_UNSEEN_LANGUAGES,
     build_dev_ood_suite,
+    calibrate_logits,
     calibrated_margin,
     conformal_p_value,
     conformal_threshold,
@@ -310,3 +313,290 @@ def test_offline_fitter_cli_writes_valid_calibration_json(tmp_path):
     id_score = score_feature_ood([1.0, 0.0, 0.0, 0.0], saved["feature_ood"])
     ood_score = score_feature_ood([-5.0, 5.0, 5.0, 5.0], saved["feature_ood"])
     assert ood_score > saved["feature_ood"]["conformal_threshold"] > id_score
+
+
+def test_lookup_calibration_entry_precedence_by_slot_by_family_then_letters():
+    table = {
+        "name": "multi-family-v2",
+        "letters": {
+            "choice:5": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.10}
+        },
+        "by_family": {
+            "code.defect_class|choice:5": {
+                "temperature": 1.2,
+                "conformal_quantile": 0.15,
+                "noul_margin": 0.25,
+            },
+            "devcouncil.verdict|choice:5": {
+                "temperature": 0.9,
+                "conformal_quantile": 0.20,
+                "noul_margin": 0.40,
+            },
+        },
+        "by_slot": {
+            "role_fit": {"temperature": 1.5, "conformal_quantile": 0.1, "noul_margin": 0.50}
+        },
+        "span": {"temperature": 1.0, "conformal_quantile": 0.05, "noul_margin": 0.01},
+    }
+    # by_slot wins over by_family and letters
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="role_fit",
+            slot_kind="choice",
+            rows=5,
+            family_id="code.defect_class",
+        )["noul_margin"]
+        == 0.50
+    )
+    # by_family wins over letters when family_id matches
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="defect_class",
+            slot_kind="choice",
+            rows=5,
+            family_id="code.defect_class",
+        )["noul_margin"]
+        == 0.25
+    )
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="verdict",
+            slot_kind="choice",
+            rows=5,
+            family_id="devcouncil.verdict",
+        )["noul_margin"]
+        == 0.40
+    )
+    # unknown family or None falls back to letters
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="answer",
+            slot_kind="choice",
+            rows=5,
+            family_id="other.family",
+        )["noul_margin"]
+        == 0.10
+    )
+    assert (
+        lookup_calibration_entry(
+            table, slot_name="answer", slot_kind="choice", rows=5, family_id=None
+        )["noul_margin"]
+        == 0.10
+    )
+    # span ignores by_slot and by_family
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="role_fit",
+            slot_kind="span",
+            rows=5,
+            family_id="code.defect_class",
+        )["noul_margin"]
+        == 0.01
+    )
+
+
+def test_calibrate_logits_v2_calibrators_thresholds_and_conformal_parity():
+    # Legacy entry omitting V2 fields defaults to temperature + split + no dual/class thresholds
+    legacy = {"temperature": 1.0, "conformal_quantile": 0.2, "noul_margin": 0.1}
+    res = calibrate_logits([4.0, 0.0, 0.0], legacy)
+    assert res.top == 0
+    assert res.margin == pytest.approx(calibrated_margin([4.0, 0.0, 0.0], 1.0))
+    assert res.conformal_set == (0,)
+    assert res.band == "accept"
+    assert not res.should_abstain
+
+    # Split conformal empty set when no probability clears conformal_quantile
+    strict_split = {"temperature": 1.0, "conformal_quantile": 0.99, "noul_margin": 0.0}
+    res_empty = calibrate_logits([1.0, 0.5, 0.0], strict_split)
+    assert res_empty.conformal_set == ()
+
+    # Weighted conformal always retains top even when p_top < conformal_quantile
+    weighted = {
+        "temperature": 1.0,
+        "conformal_quantile": 0.99,
+        "noul_margin": 0.0,
+        "conformal_mode": {"mode": "weighted", "ess": 100.0, "max_weight": 2.0},
+    }
+    res_weighted = calibrate_logits([1.0, 0.5, 0.0], weighted)
+    assert res_weighted.conformal_set == (0,)
+
+    # Adaptive conformal (APS) accumulates descending probs until aps_quantile
+    adaptive = {
+        "temperature": 1.0,
+        "conformal_quantile": 0.99,
+        "noul_margin": 0.0,
+        "conformal_mode": {"mode": "adaptive", "aps_quantile": 0.80},
+    }
+    res_aps = calibrate_logits([0.0, 1.0, 1.2], adaptive)
+    assert res_aps.top == 2
+    assert res_aps.conformal_set == (1, 2)
+
+    # Dual thresholds [0.35, 0.80]: Accept / Abstain / Reject bands
+    dual = {
+        "temperature": 1.0,
+        "conformal_quantile": 0.2,
+        "noul_margin": 0.0,
+        "t_low": 0.35,
+        "t_high": 0.80,
+    }
+    hi = calibrate_logits([4.0, 0.0, 0.0], dual)
+    assert hi.band == "accept" and not hi.should_abstain
+    mid = calibrate_logits([1.0, 0.0, 0.0], dual)
+    assert 0.35 < mid.probs[mid.top] < 0.80
+    assert mid.band == "abstain" and mid.should_abstain
+    lo = calibrate_logits([0.0, 0.0, 0.0, 0.0], dual)
+    assert lo.band == "reject" and not lo.should_abstain
+
+    # Binary Platt scaling (K == 2) and multi-class Platt scaling (K > 2)
+    platt_bin = {
+        "temperature": 1.0,
+        "conformal_quantile": 0.1,
+        "noul_margin": 0.0,
+        "calibrator": {"mode": "platt", "slope": 2.0, "intercept": -1.0},
+    }
+    p_bin = calibrate_logits([0.5, 0.0], platt_bin)
+    # diff = 0.5 -> slope*diff + intercept = 0.0 -> sigmoid(0) = 0.5
+    assert p_bin.probs[0] == pytest.approx(0.5)
+    assert p_bin.probs[1] == pytest.approx(0.5)
+
+    platt_multi = {
+        "temperature": 1.0,
+        "conformal_quantile": 0.1,
+        "noul_margin": 0.0,
+        "calibrator": {"mode": "platt", "slope": 1.5, "intercept": -0.5},
+        "t_low": 0.3,
+        "t_high": 0.85,
+    }
+    assert calibrate_logits([1.0, 0.0, 0.0], platt_multi).should_abstain
+    assert not calibrate_logits([5.0, 0.0, 0.0], platt_multi).should_abstain
+
+    # Isotonic PAVA + class_thresholds (both str JSON keys and int keys)
+    pava_str_keys = {
+        "temperature": 1.0,
+        "conformal_quantile": 0.0,
+        "noul_margin": 0.0,
+        "calibrator": {
+            "mode": "isotonic_pava",
+            "knots": [[0.6, 0.55], [0.85, 0.82], [1.0, 0.95]],
+        },
+        "class_thresholds": {"0": 0.90},
+        "conformal_mode": {"mode": "adaptive", "aps_quantile": 0.90},
+    }
+    iso_mid = calibrate_logits([1.5, 0.0, 0.0], pava_str_keys)
+    assert iso_mid.top == 0
+    assert iso_mid.probs[0] == pytest.approx(0.82)
+    assert iso_mid.should_abstain
+    assert iso_mid.top in iso_mid.conformal_set
+
+    iso_hi = calibrate_logits([5.0, 0.0, 0.0], pava_str_keys)
+    assert iso_hi.probs[0] == pytest.approx(0.95)
+    assert not iso_hi.should_abstain
+
+    pava_int_keys = {**pava_str_keys, "class_thresholds": {0: 0.90}}
+    assert calibrate_logits([1.5, 0.0, 0.0], pava_int_keys).should_abstain
+
+
+def test_choice_rule_abstentions_v2_calibration_torch_free():
+    src = (REPO / "tools" / "real_ft_run.py").read_text(encoding="utf-8")
+    fn = None
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.FunctionDef) and node.name == "choice_rule_abstentions":
+            ns: dict[str, object] = {
+                "Mapping": Mapping,
+                "Sequence": Sequence,
+                "lookup_calibration_entry": lookup_calibration_entry,
+                "calibrate_logits": calibrate_logits,
+                "is_feature_ood": is_feature_ood,
+            }
+            seg = ast.get_source_segment(src, node)
+            assert seg is not None
+            exec("from __future__ import annotations\n" + seg, ns)
+            fn = ns["choice_rule_abstentions"]
+            break
+    assert fn is not None
+
+    perm = (1, 2, 3, 0)
+    calibration = {
+        "name": "per-family-v2",
+        "letters": {
+            "choice:5": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.05}
+        },
+        "by_family": {
+            "fam.platt_dual|choice:5": {
+                "temperature": 1.0,
+                "conformal_quantile": 0.1,
+                "noul_margin": 0.0,
+                "calibrator": {"mode": "platt", "slope": 1.5, "intercept": -0.5},
+                "t_low": 0.30,
+                "t_high": 0.85,
+            },
+            "fam.pava_cls|choice:5": {
+                "temperature": 1.0,
+                "conformal_quantile": 0.0,
+                "noul_margin": 0.0,
+                "calibrator": {
+                    "mode": "isotonic_pava",
+                    "knots": [[0.6, 0.55], [0.85, 0.80], [1.0, 0.96]],
+                },
+                "class_thresholds": {"1": 0.90},
+                "conformal_mode": {"mode": "adaptive", "aps_quantile": 0.90},
+            },
+            "fam.split_empty|choice:5": {
+                "temperature": 1.0,
+                "conformal_quantile": 0.95,
+                "noul_margin": 0.0,
+                "conformal_mode": {"mode": "split"},
+            },
+        },
+    }
+
+    mid_logits = [0.0, 1.5, 0.0, 0.0, 0.0]
+    hi_logits = [0.0, 5.0, 0.0, 0.0, 0.0]
+
+    def perm_logits(logits: list[float]) -> list[float]:
+        return [logits[perm[j]] for j in range(4)] + [logits[4]]
+
+    def verdict(
+        row: str, top: int, logits: list[float], family_id: str | None
+    ) -> dict[str, object]:
+        d: dict[str, object] = {
+            "kind": "choice",
+            "row_id": row,
+            "slot_name": "defect_class",
+            "top": top,
+            "noul_row": 4,
+            "rows": 5,
+            "expected_abstain": False,
+            "correct": True,
+            "row_logits": logits,
+        }
+        if family_id is not None:
+            d["family_id"] = family_id
+        return d
+
+    rows = [
+        ("platt-mid", mid_logits, "fam.platt_dual"),
+        ("platt-hi", hi_logits, "fam.platt_dual"),
+        ("pava-mid", mid_logits, "fam.pava_cls"),
+        ("pava-hi", hi_logits, "fam.pava_cls"),
+        ("split-empty", mid_logits, "fam.split_empty"),
+        ("no-family", mid_logits, None),
+    ]
+    first = {"verdicts": [verdict(r, 1, lg, fam) for r, lg, fam in rows]}
+    second = {"verdicts": [verdict(r, perm.index(1), perm_logits(lg), fam) for r, lg, fam in rows]}
+    perms = {(r, "defect_class"): perm for r, _, _ in rows}
+    got = fn(first, second, perms, calibration=calibration)
+    assert got == {
+        "platt-mid": True,
+        "platt-hi": False,
+        "pava-mid": True,
+        "pava-hi": False,
+        "split-empty": True,
+        "no-family": False,
+    }
+
