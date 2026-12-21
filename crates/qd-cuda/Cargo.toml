@@ -1,10 +1,11 @@
 [package]
 name = "qd-cuda"
-version.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-rust-version.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/bharathvbcr/Lappi-decision"
+rust-version = "1.100"
+publish = false
 description = "CUDA DecisionBackend for qd-runtime over ojas-cuda supporting Qwen3.5-2B-Base and Qwen 3 8B dense checkpoints."
 
 [features]
@@ -19,10 +20,10 @@ path = "src/lib.rs"
 ojas-core = { path = "../../../ojas/ojas-core" }
 ojas-cuda = { path = "../../../ojas-cuda/ojas-cuda" }
 ojas-io = { path = "../../../ojas/ojas-io" }
-ojas-nn = { path = "../../../ojas/ojas-nn" }
+ojas-model = { path = "../../../ojas/ojas-model" }
 qd-runtime = { path = "../qd-runtime" }
-serde_json.workspace = true
-thiserror.workspace = true
+serde_json = "1"
+thiserror = "2"
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 
 [dev-dependencies]

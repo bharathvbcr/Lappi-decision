@@ -17,6 +17,6 @@ pub use backend::{
     BACKEND_NAME_PREFIX, CudaBackend, CudaConfig, CudaDecisionEngine, LocalDecisionBackend,
     STATE_RECORD_BYTES, StateRecord,
 };
-pub use config::{ModelConfig, Qwen35Config};
+pub use config::ModelConfig;
 pub use error::{CudaServeError, Result, format_capacity_exceeded, map_ojas_error};
 pub use tokenizer::{CudaTokenizer, LETTER_ROWS};

@@ -14,7 +14,7 @@
 //! `CapacityDetail`) are mapped via [`crate::error::map_ojas_error`] into [`BackendError`].
 
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -22,14 +22,18 @@ use std::time::Duration;
 
 use ojas_core::{Backend, Budget, DType, OjasError, Tensor};
 use ojas_io::CheckpointView;
-use ojas_nn::{DenseCausalLm, Eval, ParamStore};
+use ojas_model::qwen35::{
+    Qwen35CacheSnapshot, Qwen35CacheStep, Qwen35HybridCache, Qwen35Norms, Qwen35Params, Qwen35Spec,
+    Qwen35Tables, forward_hidden_cached, place_hf, precompute_norms_for_spec,
+};
+use ojas_model::{Eval, Graph};
 use qd_runtime::BackendError;
 use qd_runtime::backend::{
     BackendIdentity, DecisionBackend, DecodeMode, Logits, PrefillHandle, QueryKind, SlotQuery,
     StateBuffer, StateSnapshot,
 };
 
-use crate::config::{ModelConfig, Qwen35Config};
+use crate::config::ModelConfig;
 use crate::error::{CudaServeError, Result, map_ojas_error};
 use crate::tokenizer::CudaTokenizer;
 
@@ -128,29 +132,26 @@ impl StateRecord {
     }
 }
 
-enum LoadedModel {
-    Qwen3 {
-        model: DenseCausalLm,
-        _store: ParamStore,
-    },
-    Qwen35 {
-        config: Qwen35Config,
-        embed_tokens: Tensor,
-        norm_weight: Tensor,
-    },
+struct LoadedModel {
+    spec: Qwen35Spec,
+    params: Qwen35Params<Tensor>,
+    norms: Qwen35Norms<Tensor>,
+    tables: Qwen35Tables,
+    cache: Qwen35HybridCache,
 }
 
 #[derive(Clone)]
 struct CachedState {
     prompt_digest: [u8; 32],
-    tokens: Vec<u32>,
+    token_count: usize,
     pooled: Vec<f32>,
     state_digest: [u8; 32],
+    cache_snapshot: Arc<Qwen35CacheSnapshot>,
     last_access: u64,
 }
 
-/// Result of running a letter-logit decode pass: `(logits, pooled_hidden, state_digest)`.
-type DecodePassResult = (Vec<f32>, Vec<f32>, [u8; 32]);
+/// Result of running a cached suffix decode pass: `(letter_logits, last_hidden, staged_step)`.
+type DecodePassResult = (Vec<f32>, Vec<f32>, Option<Qwen35CacheStep>);
 
 /// Core serving engine parameterized over an [`ojas_core::Backend`].
 ///
@@ -179,34 +180,43 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         let tokenizer = Arc::new(CudaTokenizer::load(
             &config.snapshot.join("tokenizer.json"),
         )?);
-        let weight_hash = validate_and_hash_checkpoint(&config.snapshot, &model_cfg)?;
+        let view =
+            Arc::new(CheckpointView::open(&config.snapshot).map_err(|e| {
+                CudaServeError::Weights(format!("{}: {e}", config.snapshot.display()))
+            })?);
+        let weight_hash = validate_and_hash_checkpoint(&view, &model_cfg)?;
 
-        let model = match model_cfg {
-            ModelConfig::Qwen3(_) => {
-                let (lm, store) = DenseCausalLm::from_hf_dir(&config.snapshot, &backend, &budget)
-                    .map_err(classify_load_error)?;
-                LoadedModel::Qwen3 {
-                    model: lm,
-                    _store: store,
-                }
-            }
-            ModelConfig::Qwen35(q35) => {
-                let (embed_tokens, norm_weight) =
-                    load_qwen35_tensors(&config.snapshot, &q35, &backend, &budget)?;
-                LoadedModel::Qwen35 {
-                    config: q35,
-                    embed_tokens,
-                    norm_weight,
-                }
-            }
+        let spec = model_cfg.spec().clone();
+        let params = place_hf(
+            &backend,
+            &spec,
+            &view,
+            model_cfg.tower_prefix(),
+            DType::F32,
+            DType::F32,
+        )
+        .map_err(classify_load_error)?;
+        let tables = Qwen35Tables::new_on(&spec, config.max_tokens, &backend)
+            .map_err(classify_load_error)?;
+        let mut eval = Eval::new(backend.clone());
+        let norms = precompute_norms_for_spec(&mut eval, &spec, &params.frozen_view(), &tables)
+            .map_err(classify_load_error)?;
+        let cache = Qwen35HybridCache::new(&backend, &spec, config.max_tokens)
+            .map_err(classify_load_error)?;
+
+        let model = LoadedModel {
+            spec,
+            params,
+            norms,
+            tables,
+            cache,
         };
 
-        let model_family = match &model {
-            LoadedModel::Qwen3 { .. } => "qwen3",
-            LoadedModel::Qwen35 { .. } => "qwen3.5-2b-base",
-        };
         let identity = BackendIdentity {
-            name: format!("{BACKEND_NAME_PREFIX}/{model_family}/ojas-cuda"),
+            name: format!(
+                "{BACKEND_NAME_PREFIX}/{}/ojas-cuda",
+                model_cfg.identity_model_family()
+            ),
             tokenizer_hash: tokenizer.hash().to_string(),
             weight_hash,
             head_hash: "none".to_string(),
@@ -244,7 +254,7 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         self.clock
     }
 
-    fn insert_entry(&mut self, state: CachedState) -> u64 {
+    fn evict_if_full(&mut self) {
         if self.entries.len() >= self.max_entries
             && let Some((&oldest_id, _)) = self.entries.iter().min_by_key(|(_, e)| e.last_access)
             && let Some(removed) = self.entries.remove(&oldest_id)
@@ -252,119 +262,131 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         {
             self.prefix_cache.remove(&removed.prompt_digest);
         }
+    }
+
+    fn insert_entry(&mut self, state: CachedState) -> u64 {
+        self.evict_if_full();
         let id = self.next_entry;
         self.next_entry = self.next_entry.saturating_add(1);
         self.entries.insert(id, state);
         id
     }
 
-    fn run_hidden_last_token(&self, tokens: &[u32]) -> std::result::Result<Vec<f32>, OjasError> {
-        let seq_len = tokens.len();
-        let input_ids = Tensor::from_u32(tokens, &[1, seq_len], &self.budget)?;
-        let hidden_3d = match &self.model {
-            LoadedModel::Qwen3 { model, .. } => {
-                let mut eval = Eval::new(self.backend.clone());
-                model.forward_hidden(&mut eval, &input_ids)?
-            }
-            LoadedModel::Qwen35 {
-                config,
-                embed_tokens,
-                norm_weight,
-            } => {
-                let h = self.backend.embedding_forward(embed_tokens, &input_ids)?;
-                self.backend
-                    .rms_norm_forward(&h, norm_weight, config.rms_norm_eps)?
-            }
-        };
-        let host = self.backend.download(&hidden_3d)?;
-        let slice = host.f32_slice()?;
-        let hidden_size = match &self.model {
-            LoadedModel::Qwen3 { model, .. } => model.config().hidden_size,
-            LoadedModel::Qwen35 { config, .. } => config.hidden_size,
-        };
-        let start = (seq_len - 1) * hidden_size;
-        Ok(slice[start..start + hidden_size].to_vec())
+    fn extract_last_row(
+        &self,
+        hidden_3d: &Tensor,
+        seq_len: usize,
+    ) -> std::result::Result<Tensor, OjasError> {
+        let d = self.model.spec.hidden;
+        let row_bytes = d * hidden_3d.dtype().size();
+        hidden_3d.narrow((seq_len - 1) * row_bytes, &[1, d], &[d, 1])
     }
 
-    fn run_letter_logits(
-        &self,
+    fn run_prefill_cached(
+        &mut self,
         tokens: &[u32],
-        answer_ids: &[u32],
-    ) -> std::result::Result<DecodePassResult, OjasError> {
+    ) -> std::result::Result<(Vec<f32>, Arc<Qwen35CacheSnapshot>), OjasError> {
         let seq_len = tokens.len();
         let input_ids = Tensor::from_u32(tokens, &[1, seq_len], &self.budget)?;
-        match &self.model {
-            LoadedModel::Qwen3 { model, .. } => {
-                let mut eval = Eval::new(self.backend.clone());
-                let hidden_3d = model.forward_hidden(&mut eval, &input_ids)?;
-                let hidden_host = self.backend.download(&hidden_3d)?;
-                let hidden_slice = hidden_host.f32_slice()?;
-                let hidden_size = model.config().hidden_size;
-                let last_start = (seq_len - 1) * hidden_size;
-                let last_hidden = hidden_slice[last_start..last_start + hidden_size].to_vec();
-                let digest = hash_f32_slice(&last_hidden);
+        self.model.cache.reset();
+        let mut eval = Eval::new(self.backend.clone());
+        let (hidden_3d, step) = forward_hidden_cached(
+            &mut eval,
+            &self.model.spec,
+            &self.model.params,
+            &self.model.norms,
+            &input_ids,
+            &self.model.tables,
+            &mut self.model.cache,
+        )?;
+        let last_row = self.extract_last_row(&hidden_3d, seq_len)?;
+        self.backend.sync()?;
+        let last_host = self.backend.download(&last_row)?;
+        let pooled = last_host.f32_slice()?.to_vec();
+        self.model.cache.commit(step);
+        self.evict_if_full();
+        let snapshot = self.model.cache.snapshot(&self.backend)?;
+        Ok((pooled, Arc::new(snapshot)))
+    }
 
-                let logits_3d = model.forward_logits(&mut eval, &input_ids)?;
-                let logits_host = self.backend.download(&logits_3d)?;
-                let logits_slice = logits_host.f32_slice()?;
-                let vocab = model.config().vocab_size;
-                let row_start = (seq_len - 1) * vocab;
-                let row = &logits_slice[row_start..row_start + vocab];
-                let mut out = Vec::with_capacity(answer_ids.len());
-                for &id in answer_ids {
-                    out.push(row[id as usize]);
-                }
-                Ok((out, last_hidden, digest))
-            }
-            LoadedModel::Qwen35 {
-                config,
-                embed_tokens,
-                norm_weight,
-            } => {
-                let h = self.backend.embedding_forward(embed_tokens, &input_ids)?;
-                let normed = self
-                    .backend
-                    .rms_norm_forward(&h, norm_weight, config.rms_norm_eps)?;
-                let hidden_host = self.backend.download(&normed)?;
-                let hidden_slice = hidden_host.f32_slice()?;
-                let last_start = (seq_len - 1) * config.hidden_size;
-                let last_hidden =
-                    hidden_slice[last_start..last_start + config.hidden_size].to_vec();
-                let digest = hash_f32_slice(&last_hidden);
+    fn run_suffix_decode(
+        &mut self,
+        cache_snapshot: &Qwen35CacheSnapshot,
+        prefix_pooled: &[f32],
+        suffix_tokens: &[u32],
+        answer_ids: &[u32],
+    ) -> std::result::Result<DecodePassResult, OjasError> {
+        self.model.cache.restore(&self.backend, cache_snapshot)?;
+        let head = self
+            .model
+            .params
+            .lm_head
+            .as_ref()
+            .unwrap_or(&self.model.params.embed);
 
-                let logits_3d = self.backend.linear_forward(&normed, embed_tokens)?;
-                let logits_host = self.backend.download(&logits_3d)?;
-                let logits_slice = logits_host.f32_slice()?;
-                let row_start = (seq_len - 1) * config.vocab_size;
-                let row = &logits_slice[row_start..row_start + config.vocab_size];
-                let mut out = Vec::with_capacity(answer_ids.len());
-                for &id in answer_ids {
-                    out.push(row[id as usize]);
-                }
-                Ok((out, last_hidden, digest))
-            }
+        let (last_row, step) = if suffix_tokens.is_empty() {
+            let d = self.model.spec.hidden;
+            let host = Tensor::from_f32(prefix_pooled, &[1, d], &self.budget)?;
+            let dev = self.backend.upload(&host)?;
+            (dev, None)
+        } else {
+            let seq_len = suffix_tokens.len();
+            let input_ids = Tensor::from_u32(suffix_tokens, &[1, seq_len], &self.budget)?;
+            let mut eval = Eval::new(self.backend.clone());
+            let (hidden_3d, step) = forward_hidden_cached(
+                &mut eval,
+                &self.model.spec,
+                &self.model.params,
+                &self.model.norms,
+                &input_ids,
+                &self.model.tables,
+                &mut self.model.cache,
+            )?;
+            let last_row = self.extract_last_row(&hidden_3d, seq_len)?;
+            (last_row, Some(step))
+        };
+
+        let mut eval = Eval::new(self.backend.clone());
+        let logits_2d = eval.linear(&last_row, head)?;
+        self.backend.sync()?;
+
+        let last_hidden = if suffix_tokens.is_empty() {
+            prefix_pooled.to_vec()
+        } else {
+            let hidden_host = self.backend.download(&last_row)?;
+            hidden_host.f32_slice()?.to_vec()
+        };
+
+        let logits_host = self.backend.download(&logits_2d)?;
+        let logits_row = logits_host.f32_slice()?;
+        let mut out = Vec::with_capacity(answer_ids.len());
+        for &id in answer_ids {
+            out.push(logits_row[id as usize]);
         }
+        Ok((out, last_hidden, step))
     }
 
     /// Execute `DecisionBackend::prefill`.
     pub fn prefill(&mut self, prefix: &str) -> std::result::Result<PrefillHandle, BackendError> {
         let prompt_digest = qd_runtime::sha256(prefix.as_bytes());
         if let Some(&entry_id) = self.prefix_cache.get(&prompt_digest)
-            && let Some(entry) = self.entries.get(&entry_id).cloned()
+            && let Some(entry) = self.entries.get(&entry_id)
         {
+            let token_count = entry.token_count;
+            let state_digest = entry.state_digest;
             let now = self.touch_clock();
             if let Some(e) = self.entries.get_mut(&entry_id) {
                 e.last_access = now;
             }
             let rec = StateRecord {
                 entry: entry_id,
-                tokens: entry.tokens.len() as u64,
-                digest: entry.state_digest,
+                tokens: token_count as u64,
+                digest: state_digest,
             };
             return Ok(PrefillHandle {
                 backend: self.identity.name.clone(),
                 prompt_digest,
-                token_count: entry.tokens.len(),
+                token_count,
                 state: StateBuffer::from_bytes(rec.to_bytes()),
             });
         }
@@ -390,17 +412,18 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
             });
         }
 
-        let pooled = self
-            .run_hidden_last_token(&tokens)
+        let token_count = tokens.len();
+        let (pooled, cache_snapshot) = self
+            .run_prefill_cached(&tokens)
             .map_err(|e| map_ojas_error("prefill", e))?;
         let state_digest = hash_f32_slice(&pooled);
-        let token_count = tokens.len();
         let now = self.touch_clock();
         let entry_id = self.insert_entry(CachedState {
             prompt_digest,
-            tokens,
+            token_count,
             pooled,
             state_digest,
+            cache_snapshot,
             last_access: now,
         });
         self.prefix_cache.insert(prompt_digest, entry_id);
@@ -441,22 +464,25 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
                     detail: format!("prefill entry {} was evicted from the cache", rec.entry),
                 })?;
         let now = self.touch_clock();
+        let token_count = source.token_count;
+        let state_digest = source.state_digest;
         let snap_id = self.insert_entry(CachedState {
             prompt_digest: source.prompt_digest,
-            tokens: source.tokens.clone(),
-            pooled: source.pooled.clone(),
-            state_digest: source.state_digest,
+            token_count,
+            pooled: source.pooled,
+            state_digest,
+            cache_snapshot: Arc::clone(&source.cache_snapshot),
             last_access: now,
         });
         let snap_rec = StateRecord {
             entry: snap_id,
-            tokens: source.tokens.len() as u64,
-            digest: source.state_digest,
+            tokens: token_count as u64,
+            digest: state_digest,
         };
         Ok(StateSnapshot {
             backend: self.identity.name.clone(),
             prompt_digest: handle.prompt_digest,
-            token_count: source.tokens.len(),
+            token_count,
             state: StateBuffer::from_bytes(snap_rec.to_bytes()),
         })
     }
@@ -500,7 +526,7 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
                 .map_err(|e| BackendError::DecodeFailed {
                     detail: e.to_string(),
                 })?;
-        let total_tokens = entry.tokens.len().saturating_add(suffix_tokens.len());
+        let total_tokens = entry.token_count.saturating_add(suffix_tokens.len());
         if total_tokens > self.max_tokens {
             return Err(BackendError::DecodeFailed {
                 detail: format!(
@@ -516,12 +542,13 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
                     detail: e.to_string(),
                 })?;
 
-        let mut combined = Vec::with_capacity(total_tokens);
-        combined.extend_from_slice(&entry.tokens);
-        combined.extend_from_slice(&suffix_tokens);
-
-        let (values, next_pooled, next_digest) = self
-            .run_letter_logits(&combined, &answer_ids)
+        let (values, next_hidden, step_opt) = self
+            .run_suffix_decode(
+                &entry.cache_snapshot,
+                &entry.pooled,
+                &suffix_tokens,
+                &answer_ids,
+            )
             .map_err(|e| map_ojas_error("decode", e))?;
 
         for (row, &v) in values.iter().enumerate() {
@@ -532,7 +559,18 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
                 });
             }
         }
+        for (i, &v) in next_hidden.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(BackendError::DecodeFailed {
+                    detail: format!(
+                        "slot `{}`: final_hidden_row[{i}] is not finite ({v})",
+                        query.slot_name
+                    ),
+                });
+            }
+        }
 
+        let next_digest = hash_f32_slice(&next_hidden);
         let now = self.touch_clock();
         match mode {
             DecodeMode::ReadOnly => {
@@ -541,10 +579,22 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
                 }
             }
             DecodeMode::WriteBack => {
+                let next_snapshot = if let Some(step) = step_opt {
+                    self.model.cache.commit(step);
+                    let snap = self
+                        .model
+                        .cache
+                        .snapshot(&self.backend)
+                        .map_err(|e| map_ojas_error("decode", e))?;
+                    Arc::new(snap)
+                } else {
+                    Arc::clone(&entry.cache_snapshot)
+                };
                 if let Some(e) = self.entries.get_mut(&rec.entry) {
-                    e.tokens = combined;
-                    e.pooled = next_pooled;
+                    e.token_count = total_tokens;
+                    e.pooled = next_hidden.clone();
                     e.state_digest = next_digest;
+                    e.cache_snapshot = next_snapshot;
                     e.last_access = now;
                 }
                 let updated = StateRecord {
@@ -560,7 +610,7 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         Ok(Logits {
             kind: QueryKind::Letters,
             values,
-            final_hidden_row: None,
+            final_hidden_row: Some(next_hidden),
         })
     }
 
@@ -591,6 +641,14 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
             e.last_access = now;
         }
         Ok(pooled)
+    }
+
+    /// Execute `DecisionBackend::final_hidden_row`.
+    pub fn final_hidden_row(
+        &mut self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Option<Vec<f32>>, BackendError> {
+        self.pooled_features(snapshot).map(Some)
     }
 }
 
@@ -659,6 +717,16 @@ impl<B: Backend + Clone + Send> DecisionBackend for LocalDecisionBackend<B> {
         })?;
         guard.pooled_features(snapshot)
     }
+
+    fn final_hidden_row(
+        &self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Option<Vec<f32>>, BackendError> {
+        let mut guard = self.engine.lock().map_err(|_| BackendError::Poisoned {
+            reason: "local decision engine mutex poisoned".into(),
+        })?;
+        guard.final_hidden_row(snapshot)
+    }
 }
 
 enum Job {
@@ -682,6 +750,10 @@ enum Job {
     Pooled {
         snapshot: StateSnapshot,
         reply: SyncSender<std::result::Result<Vec<f32>, BackendError>>,
+    },
+    FinalHiddenRow {
+        snapshot: StateSnapshot,
+        reply: SyncSender<std::result::Result<Option<Vec<f32>>, BackendError>>,
     },
 }
 
@@ -869,6 +941,17 @@ impl DecisionBackend for CudaBackend {
             reply,
         })
     }
+
+    fn final_hidden_row(
+        &self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Option<Vec<f32>>, BackendError> {
+        let owned = snapshot.clone();
+        self.send_and_wait(|reply| Job::FinalHiddenRow {
+            snapshot: owned,
+            reply,
+        })
+    }
 }
 
 fn serve_loop<B: Backend + Clone>(engine: &mut CudaDecisionEngine<B>, rx: Receiver<Job>) {
@@ -903,6 +986,9 @@ fn serve_loop<B: Backend + Clone>(engine: &mut CudaDecisionEngine<B>, rx: Receiv
             Job::Pooled { snapshot, reply } => {
                 let _ = reply.send(engine.pooled_features(&snapshot));
             }
+            Job::FinalHiddenRow { snapshot, reply } => {
+                let _ = reply.send(engine.final_hidden_row(&snapshot));
+            }
         }
     }
 }
@@ -927,10 +1013,7 @@ fn classify_load_error(err: OjasError) -> CudaServeError {
     }
 }
 
-fn validate_and_hash_checkpoint(snapshot: &Path, cfg: &ModelConfig) -> Result<String> {
-    let view = CheckpointView::open(snapshot)
-        .map_err(|e| CudaServeError::Weights(format!("{}: {e}", snapshot.display())))?;
-
+fn validate_and_hash_checkpoint(view: &CheckpointView, cfg: &ModelConfig) -> Result<String> {
     let mut names: Vec<&str> = view.names().collect();
     names.sort_unstable();
 
@@ -955,51 +1038,6 @@ fn validate_and_hash_checkpoint(snapshot: &Path, cfg: &ModelConfig) -> Result<St
         manifest.push(b'\n');
     }
     Ok(qd_runtime::hex(&qd_runtime::sha256(&manifest)))
-}
-
-fn load_qwen35_tensors<B: Backend>(
-    snapshot: &Path,
-    cfg: &Qwen35Config,
-    backend: &B,
-    budget: &Budget,
-) -> Result<(Tensor, Tensor)> {
-    let view = CheckpointView::open(snapshot)
-        .map_err(|e| CudaServeError::Weights(format!("{}: {e}", snapshot.display())))?;
-
-    let embed_name = "model.language_model.embed_tokens.weight";
-    let norm_name = "model.language_model.norm.weight";
-
-    let (embed_shape, embed_vals) = view
-        .shard(embed_name)
-        .and_then(|s| s.read_f32_widened(embed_name))
-        .map_err(|e| CudaServeError::Weights(format!("{embed_name}: {e}")))?;
-    if embed_shape != [cfg.vocab_size as u64, cfg.hidden_size as u64] {
-        return Err(CudaServeError::Weights(format!(
-            "{embed_name} shape {embed_shape:?} != [{}, {}]",
-            cfg.vocab_size, cfg.hidden_size
-        )));
-    }
-    let (norm_shape, norm_vals) = view
-        .shard(norm_name)
-        .and_then(|s| s.read_f32_widened(norm_name))
-        .map_err(|e| CudaServeError::Weights(format!("{norm_name}: {e}")))?;
-    if norm_shape != [cfg.hidden_size as u64] {
-        return Err(CudaServeError::Weights(format!(
-            "{norm_name} shape {norm_shape:?} != [{}]",
-            cfg.hidden_size
-        )));
-    }
-
-    let embed_host = Tensor::from_f32(&embed_vals, &[cfg.vocab_size, cfg.hidden_size], budget)
-        .map_err(classify_load_error)?;
-    let norm_host =
-        Tensor::from_f32(&norm_vals, &[cfg.hidden_size], budget).map_err(classify_load_error)?;
-
-    let embed_dev = backend.upload(&embed_host).map_err(classify_load_error)?;
-    let norm_dev = backend.upload(&norm_host).map_err(classify_load_error)?;
-    debug_assert_eq!(embed_dev.dtype(), DType::F32);
-    debug_assert_eq!(norm_dev.dtype(), DType::F32);
-    Ok((embed_dev, norm_dev))
 }
 
 fn hash_f32_slice(values: &[f32]) -> [u8; 32] {
