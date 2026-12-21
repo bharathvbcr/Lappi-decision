@@ -113,3 +113,333 @@ def test_cross_backend_bench_supports_cpu_live_without_leg_and_emits_cost_and_se
     assert "cost_per_pr" in report["backends"]["cpu"]
     assert report["backends"]["cpu"]["cost_per_pr"]["inference_cost_per_pr_usd"] > 0.0
     assert report["backends"]["qd-metal"]["status"] == "skipped"
+
+
+def _sample_prompts() -> list[dict[str, object]]:
+    return [
+        {
+            "row_id": "row-0",
+            "prompt_ids": [10, 20, 30, 40],
+            "letter_ids": [100, 101, 102, 103],
+            "pass1_prompt_ids": [10, 20, 40, 30],
+            "permutation": [1, 0, 2],
+        },
+        {
+            "row_id": "row-1",
+            "prompt_ids": [11, 21, 31],
+            "letter_ids": [100, 101, 102, 103],
+        },
+    ]
+
+
+def test_live_qd_metal_invokes_qd_metal_bench_parses_jsonl_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    bench = _load_tool("cross_backend_bench")
+    prompts = _sample_prompts()
+    model_dir = tmp_path / "model-metal"
+    model_dir.mkdir()
+
+    seen_cmds: list[list[str]] = []
+    seen_prompt_rows: list[dict[str, object]] = []
+
+    class _Proc:
+        def __init__(self, stdout: str, returncode: int = 0, stderr: str = "") -> None:
+            self.stdout = stdout
+            self.returncode = returncode
+            self.stderr = stderr
+
+    expected_jsonl = "\n".join(
+        [
+            json.dumps(
+                {
+                    "row_id": "row-0",
+                    "letter_logits": [4.25, -0.5, 0.1, -2.2],
+                    "pass1_letter_logits": [-0.5, 4.25, 0.1, -2.2],
+                    "permutation": [1, 0, 2],
+                    "prefill_ms": 11.5,
+                    "decode_ms": 4.25,
+                    "digest_ms": 0.25,
+                    "total_ms": 16.0,
+                }
+            ),
+            json.dumps(
+                {
+                    "row_id": "row-1",
+                    "letter_logits": [-0.2, 3.75, 0.0, -1.9],
+                    "prefill_ms": 8.4,
+                    "decode_ms": 0.0,
+                    "digest_ms": 0.1,
+                    "total_ms": 8.5,
+                }
+            ),
+        ]
+    )
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> _Proc:
+        seen_cmds.append(list(cmd))
+        assert "--prompts" in cmd, f"expected --prompts in {cmd}"
+        prompts_arg = Path(cmd[cmd.index("--prompts") + 1])
+        seen_prompt_rows.extend(
+            json.loads(line)
+            for line in prompts_arg.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+        return _Proc(expected_jsonl)
+
+    monkeypatch.setattr(bench.subprocess, "run", _fake_run)
+
+    scored, stages = bench._score_live_qd_metal(model_dir, prompts, "bfloat16")
+    assert len(seen_cmds) == 1
+    assert any("qd-metal-bench" in part for part in seen_cmds[0]), seen_cmds[0]
+    assert "--model" in seen_cmds[0]
+    assert [r["row_id"] for r in seen_prompt_rows] == ["row-0", "row-1"]
+
+    assert scored["row-0"]["letter_logits"] == [4.25, -0.5, 0.1, -2.2]
+    assert scored["row-0"]["pass1_letter_logits"] == [-0.5, 4.25, 0.1, -2.2]
+    assert scored["row-0"]["permutation"] == [1, 0, 2]
+    assert scored["row-1"]["letter_logits"] == [-0.2, 3.75, 0.0, -1.9]
+    assert stages == {
+        "total_ms": [16.0, 8.5],
+        "prefill_ms": [11.5, 8.4],
+        "decode_ms": [4.25, 0.0],
+        "digest_ms": [0.25, 0.1],
+    }
+
+    # Fail closed on missing row_id.
+    incomplete_jsonl = json.dumps(
+        {
+            "row_id": "row-0",
+            "letter_logits": [4.25, -0.5, 0.1, -2.2],
+            "pass1_letter_logits": [-0.5, 4.25, 0.1, -2.2],
+            "permutation": [1, 0, 2],
+            "prefill_ms": 11.5,
+            "decode_ms": 4.25,
+            "digest_ms": 0.25,
+            "total_ms": 16.0,
+        }
+    )
+    monkeypatch.setattr(bench.subprocess, "run", lambda _cmd, **_kw: _Proc(incomplete_jsonl))
+    with pytest.raises(ValueError, match="missing"):
+        bench._score_live_qd_metal(model_dir, prompts, "bfloat16")
+
+    # Fail closed on non-finite logit.
+    nan_jsonl = "\n".join(
+        [
+            '{"row_id":"row-0","letter_logits":[NaN,-0.5,0.1,-2.2],"pass1_letter_logits":[-0.5,4.25,0.1,-2.2],"permutation":[1,0,2],"prefill_ms":11.5,"decode_ms":4.25,"digest_ms":0.0,"total_ms":15.75}',
+            '{"row_id":"row-1","letter_logits":[-0.2,3.75,0.0,-1.9],"prefill_ms":8.4,"decode_ms":0.0,"digest_ms":0.0,"total_ms":8.4}',
+        ]
+    )
+    monkeypatch.setattr(bench.subprocess, "run", lambda _cmd, **_kw: _Proc(nan_jsonl))
+    with pytest.raises(ValueError, match="non-finite"):
+        bench._score_live_qd_metal(model_dir, prompts, "bfloat16")
+
+    # Fail closed on non-finite timing.
+    inf_timing_jsonl = "\n".join(
+        [
+            '{"row_id":"row-0","letter_logits":[4.25,-0.5,0.1,-2.2],"pass1_letter_logits":[-0.5,4.25,0.1,-2.2],"permutation":[1,0,2],"prefill_ms":Infinity,"decode_ms":4.25,"digest_ms":0.0,"total_ms":15.75}',
+            '{"row_id":"row-1","letter_logits":[-0.2,3.75,0.0,-1.9],"prefill_ms":8.4,"decode_ms":0.0,"digest_ms":0.0,"total_ms":8.4}',
+        ]
+    )
+    monkeypatch.setattr(bench.subprocess, "run", lambda _cmd, **_kw: _Proc(inf_timing_jsonl))
+    with pytest.raises(ValueError, match="non-finite"):
+        bench._score_live_qd_metal(model_dir, prompts, "bfloat16")
+
+
+def test_live_ojas_cuda_invokes_qd_cuda_bench_parses_jsonl_and_fails_closed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    bench = _load_tool("cross_backend_bench")
+    prompts = _sample_prompts()
+    model_dir = tmp_path / "model-cuda"
+    model_dir.mkdir()
+
+    fake_bin = tmp_path / "qd-cuda-bench"
+    fake_bin.write_text("#!/bin/sh\n", encoding="utf-8")
+
+    seen_cmds: list[list[str]] = []
+
+    class _Proc:
+        def __init__(self, stdout: str, returncode: int = 0, stderr: str = "") -> None:
+            self.stdout = stdout
+            self.returncode = returncode
+            self.stderr = stderr
+
+    expected_jsonl = "\n".join(
+        [
+            json.dumps(
+                {
+                    "row_id": "row-0",
+                    "letter_logits": [3.9, -0.4, 0.2, -2.1],
+                    "pass1_letter_logits": [-0.4, 3.9, 0.2, -2.1],
+                    "permutation": [1, 0, 2],
+                    "prefill_ms": 6.2,
+                    "decode_ms": 2.1,
+                    "digest_ms": 0.0,
+                    "total_ms": 8.3,
+                }
+            ),
+            json.dumps(
+                {
+                    "row_id": "row-1",
+                    "letter_logits": [0.1, 3.4, -0.3, -1.7],
+                    "prefill_ms": 5.0,
+                    "decode_ms": 0.0,
+                    "digest_ms": 0.0,
+                    "total_ms": 5.0,
+                }
+            ),
+        ]
+    )
+
+    monkeypatch.setattr(
+        bench.shutil,
+        "which",
+        lambda name: str(fake_bin) if name == "qd-cuda-bench" else None,
+    )
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> _Proc:
+        seen_cmds.append(list(cmd))
+        return _Proc(expected_jsonl)
+
+    monkeypatch.setattr(bench.subprocess, "run", _fake_run)
+
+    scored, stages = bench._score_live_ojas_cuda(model_dir, prompts, "bfloat16")
+    assert len(seen_cmds) == 1
+    assert Path(seen_cmds[0][0]).name == "qd-cuda-bench"
+    assert "--model" in seen_cmds[0]
+    assert "--prompts" in seen_cmds[0]
+    assert scored["row-0"]["letter_logits"] == [3.9, -0.4, 0.2, -2.1]
+    assert scored["row-0"]["pass1_letter_logits"] == [-0.4, 3.9, 0.2, -2.1]
+    assert scored["row-1"]["letter_logits"] == [0.1, 3.4, -0.3, -1.7]
+    assert stages == {
+        "total_ms": [8.3, 5.0],
+        "prefill_ms": [6.2, 5.0],
+        "decode_ms": [2.1, 0.0],
+        "digest_ms": [0.0, 0.0],
+    }
+
+    # Fail closed when qd-cuda-bench is absent.
+    monkeypatch.setattr(bench.shutil, "which", lambda _name: None)
+    with pytest.raises(RuntimeError, match="qd-cuda-bench"):
+        bench._score_live_ojas_cuda(model_dir, prompts, "bfloat16")
+
+
+def test_live_pytorch_cuda_requires_model_and_executes_real_forward_pass(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    bench = _load_tool("cross_backend_bench")
+    prompts = _sample_prompts()
+
+    # model_path=None must fail closed with ValueError.
+    with pytest.raises(ValueError, match="--model"):
+        bench._score_live_pytorch_cuda(None, prompts, "bfloat16")
+
+    # Inject lightweight fake torch + transformers modules to verify real forward-pass wiring.
+    import contextlib
+    import types
+
+    sync_calls: list[int] = []
+    forward_calls: list[dict[str, object]] = []
+    from_pretrained_calls: list[dict[str, object]] = []
+
+    class _FakeTensor:
+        def __init__(self, data: object) -> None:
+            self.data = data
+
+        def __getitem__(self, key: object) -> _FakeTensor:
+            assert isinstance(key, tuple) and len(key) == 3
+            batch_idx, pos_idx, col_idx = key
+            assert batch_idx == 0 and pos_idx == -1
+            lids = col_idx.data if isinstance(col_idx, _FakeTensor) else col_idx
+            row = self.data[0][-1]
+            return _FakeTensor([row[int(i)] for i in lids])
+
+        def float(self) -> _FakeTensor:
+            return self
+
+        def tolist(self) -> list[float]:
+            return [float(x) for x in self.data]
+
+    class _FakeOut:
+        def __init__(self, logits: _FakeTensor) -> None:
+            self.logits = logits
+
+    class _FakeModel:
+        def eval(self) -> _FakeModel:
+            return self
+
+        def __call__(self, *, input_ids: _FakeTensor, logits_to_keep: int) -> _FakeOut:
+            forward_calls.append({"input_ids": input_ids.data, "logits_to_keep": logits_to_keep})
+            seq = input_ids.data[0]
+            vocab = [0.0] * 128
+            # Distinct logits for pass0 vs pass1 based on last token id.
+            if seq[-1] == 40:
+                vocab[100], vocab[101], vocab[102], vocab[103] = 5.0, 1.0, 0.0, -2.0
+            elif seq[-1] == 30:
+                vocab[100], vocab[101], vocab[102], vocab[103] = 1.0, 5.0, 0.0, -2.0
+            else:
+                vocab[100], vocab[101], vocab[102], vocab[103] = 0.2, 4.1, -0.1, -1.5
+            return _FakeOut(_FakeTensor([[vocab]]))
+
+    fake_torch = types.ModuleType("torch")
+    fake_torch.bfloat16 = "bf16"
+    fake_torch.float32 = "fp32"
+    fake_torch.float16 = "fp16"
+    fake_torch.cuda = types.SimpleNamespace(
+        is_available=lambda: True,
+        synchronize=lambda: sync_calls.append(1),
+    )
+    fake_torch.manual_seed = lambda _s: None
+    fake_torch.no_grad = contextlib.nullcontext
+    fake_torch.as_tensor = lambda data, device=None: _FakeTensor(data)
+
+    class _FakeAutoModel:
+        @staticmethod
+        def from_pretrained(path: Path, *, dtype: object, device_map: str) -> _FakeModel:
+            from_pretrained_calls.append({"path": path, "dtype": dtype, "device_map": device_map})
+            return _FakeModel()
+
+    fake_transformers = types.ModuleType("transformers")
+    fake_transformers.AutoModelForImageTextToText = _FakeAutoModel
+
+    monkeypatch.setitem(sys.modules, "torch", fake_torch)
+    monkeypatch.setitem(sys.modules, "transformers", fake_transformers)
+
+    model_dir = tmp_path / "qwen-ckpt"
+    model_dir.mkdir()
+    scored, stages = bench._score_live_pytorch_cuda(model_dir, prompts, "bfloat16", seed=7)
+
+    assert len(from_pretrained_calls) == 1
+    assert from_pretrained_calls[0] == {
+        "path": model_dir,
+        "dtype": "bf16",
+        "device_map": "cuda",
+    }
+    # row-0 has pass0 + pass1, row-1 has pass0 only -> 3 forward passes, all with logits_to_keep=1.
+    assert len(forward_calls) == 3
+    assert all(c["logits_to_keep"] == 1 for c in forward_calls)
+    assert len(sync_calls) >= 6  # synchronized around each pass
+
+    assert scored["row-0"]["letter_logits"] == [5.0, 1.0, 0.0, -2.0]
+    assert scored["row-0"]["pass1_letter_logits"] == [1.0, 5.0, 0.0, -2.0]
+    assert scored["row-0"]["permutation"] == [1, 0, 2]
+    assert scored["row-1"]["letter_logits"] == [0.2, 4.1, -0.1, -1.5]
+    assert len(stages["prefill_ms"]) == 2
+    assert len(stages["decode_ms"]) == 2
+    assert stages["decode_ms"][1] == 0.0
+    assert all(t >= 0.0 for t in stages["total_ms"])
+
+
+def test_live_gpu_runners_have_no_synthetic_logits_or_hardcoded_splits():
+    import inspect
+
+    bench = _load_tool("cross_backend_bench")
+    for fn_name in ("_score_live_qd_metal", "_score_live_ojas_cuda", "_score_live_pytorch_cuda"):
+        src = inspect.getsource(getattr(bench, fn_name))
+        assert "_deterministic_cpu_logits" not in src, fn_name
+        assert "torch.sin" not in src, fn_name
+        assert "torch.cos" not in src, fn_name
+        assert "* 0.7" not in src, fn_name
+        assert "* 0.3" not in src, fn_name
+

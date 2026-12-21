@@ -15,6 +15,10 @@ cuda = ["ojas-cuda/cuda"]
 name = "qd_cuda"
 path = "src/lib.rs"
 
+[[bin]]
+name = "qd-cuda-bench"
+path = "src/bin/bench.rs"
+
 [dependencies]
 ojas-core = { path = "../../../ojas/ojas-core" }
 ojas-cuda = { path = "../../../ojas-cuda/ojas-cuda" }

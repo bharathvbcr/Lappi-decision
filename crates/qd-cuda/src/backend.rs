@@ -346,6 +346,61 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         }
     }
 
+    /// Score a raw token sequence at its last position for the requested `answer_ids`.
+    ///
+    /// Fails closed on empty inputs, sequence length exceeding `max_tokens`, out-of-range
+    /// `answer_ids`, backend/CUDA errors, or non-finite logits.
+    pub fn score_token_ids(
+        &self,
+        tokens: &[u32],
+        answer_ids: &[u32],
+    ) -> std::result::Result<Vec<f32>, BackendError> {
+        if tokens.is_empty() {
+            return Err(BackendError::DecodeFailed {
+                detail: "tokens must be non-empty".into(),
+            });
+        }
+        if answer_ids.is_empty() {
+            return Err(BackendError::DecodeFailed {
+                detail: "answer_ids must be non-empty".into(),
+            });
+        }
+        if tokens.len() > self.max_tokens {
+            return Err(BackendError::DecodeFailed {
+                detail: format!(
+                    "token count {} exceeds max_tokens {}",
+                    tokens.len(),
+                    self.max_tokens
+                ),
+            });
+        }
+        let vocab_size = match &self.model {
+            LoadedModel::Qwen3 { model, .. } => model.config().vocab_size,
+            LoadedModel::Qwen35 { config, .. } => config.vocab_size,
+        };
+        for &id in answer_ids {
+            if (id as usize) >= vocab_size {
+                return Err(BackendError::DecodeFailed {
+                    detail: format!(
+                        "answer token id {id} out of range for vocab_size {vocab_size}"
+                    ),
+                });
+            }
+        }
+        let (values, _pooled, _digest) = self
+            .run_letter_logits(tokens, answer_ids)
+            .map_err(|e| map_ojas_error("score_token_ids", e))?;
+        for (row, &v) in values.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(BackendError::NonFiniteLogit {
+                    slot: "prompt_score".into(),
+                    row,
+                });
+            }
+        }
+        Ok(values)
+    }
+
     /// Execute `DecisionBackend::prefill`.
     pub fn prefill(&mut self, prefix: &str) -> std::result::Result<PrefillHandle, BackendError> {
         let prompt_digest = qd_runtime::sha256(prefix.as_bytes());

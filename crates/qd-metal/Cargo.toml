@@ -67,3 +67,6 @@ qd-train = { path = "../qd-train" }
 serde_json.workspace = true
 tessl = { path = "../../../tessl" }
 tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
+
+[dev-dependencies]
+serde_json.workspace = true
