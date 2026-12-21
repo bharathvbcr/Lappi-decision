@@ -736,6 +736,136 @@ pub fn validate_decidability(
     Ok(counts)
 }
 
+/// Cross-fitted K-fold stratified out-of-fold calibration over `train+val` only.
+pub struct OofCalibration {
+    pub calibration: Calibration,
+    pub k_folds: usize,
+    pub min_positives: usize,
+    pub class_counts: Vec<usize>,
+}
+
+/// Run stratified K-fold out-of-fold calibration on a `train+val` pool without touching any
+/// held-out split. Enforces `MIN_POSITIVES` via [`validate_decidability`], partitions rows with
+/// [`stratified_oof_folds`], cross-fits scalar temperatures across the `k_folds` folds to produce
+/// out-of-fold calibrated probabilities, and computes per-class precision thresholds,
+/// [`CalibrationReport`], and [`DualThresholdPolicy`] on those OOF probabilities.
+///
+/// The returned `calibration.temperature` and `calibration.scaler` are fit on the full `train+val`
+/// pool for downstream held-out scoring.
+pub fn calibrate_oof(
+    logits_pool: &[Vec<f64>],
+    options: &[usize],
+    pool_refs: &[usize],
+    n_options: usize,
+    k_folds: usize,
+    min_positives: usize,
+    seed: u64,
+) -> Result<OofCalibration, String> {
+    if logits_pool.len() != pool_refs.len() {
+        return Err(format!(
+            "OOF logits ({}) and refs ({}) length mismatch",
+            logits_pool.len(),
+            pool_refs.len()
+        ));
+    }
+    let class_counts = validate_decidability(pool_refs, n_options, min_positives)?;
+    let folds = stratified_oof_folds(pool_refs, n_options, k_folds, seed)?;
+    let refs_opt: Vec<Option<usize>> = pool_refs
+        .iter()
+        .map(|&o| options.iter().position(|&v| v == o))
+        .collect();
+
+    // Cross-fit scalar temperature on each k-1 fold and apply to the held-out fold.
+    let mut oof_probs: Vec<Vec<f64>> = vec![Vec::new(); logits_pool.len()];
+    for fold in 0..k_folds {
+        let mut train_logits = Vec::new();
+        let mut train_refs = Vec::new();
+        for (i, &f) in folds.iter().enumerate() {
+            if f != fold {
+                train_logits.push(logits_pool[i].clone());
+                train_refs.push(refs_opt[i]);
+            }
+        }
+        let fold_t = fit_temperature(&train_logits, &train_refs)?;
+        for (i, &f) in folds.iter().enumerate() {
+            if f == fold {
+                oof_probs[i] = option_probs(&logits_pool[i], fold_t.beta, options, n_options);
+            }
+        }
+    }
+
+    // Fit deployment temperature on the full train+val pool for held-out application.
+    let t = fit_temperature(logits_pool, &refs_opt)?;
+    let scaler = TemperatureScaler::new(t.t)
+        .map_err(|e| format!("ojas-calibrate TemperatureScaler::new: {e}"))?;
+
+    let budget = Budget::new(
+        ((logits_pool.len() * n_options.max(2) + 256) * std::mem::size_of::<f64>() * 16 + (1 << 20))
+            as u64,
+    );
+    let report = if !oof_probs.is_empty() && n_options >= 2 {
+        let flat: Vec<f64> = oof_probs
+            .iter()
+            .flat_map(|row| row.iter().copied())
+            .collect();
+        Some(
+            CalibrationReport::multiclass(
+                &flat,
+                n_options,
+                pool_refs,
+                15,
+                BinningStrategy::FixedWidth,
+                &budget,
+            )
+            .map_err(|e| format!("ojas-calibrate CalibrationReport::multiclass: {e}"))?,
+        )
+    } else {
+        None
+    };
+
+    let mut classes = Vec::new();
+    let mut dual_thresholds = Vec::with_capacity(n_options);
+    for o in 0..n_options {
+        if !oof_probs.is_empty() {
+            let opt_probs: Vec<f64> = oof_probs.iter().map(|row| row[o]).collect();
+            let opt_labels: Vec<bool> = pool_refs.iter().map(|&r| r == o).collect();
+            let sol = DualThresholdSolver::solve(
+                &opt_probs,
+                &opt_labels,
+                &DualThresholdObjective::default(),
+                &budget,
+            )
+            .map_err(|e| format!("ojas-calibrate DualThresholdSolver::solve: {e}"))?;
+            dual_thresholds.push(sol.policy);
+        }
+        for target in TARGETS {
+            let ct = class_threshold(&oof_probs, pool_refs, o, target);
+            classes.push(json!({"option": o, "target": target, "val_positives": ct.val_positives,
+                "at_target": ct.at_target.as_ref().map(|a| json!({"threshold": a.threshold,
+                    "precision": a.precision, "recall": a.recall})),
+                "precision_unattainable_on_val": ct.at_target.is_none(),
+                "highest_val_precision": ct.highest_precision.map(|h| json!({"precision": h.0, "answered": h.1}))}));
+        }
+    }
+    let preds: Vec<usize> = logits_pool.iter().map(|z| options[argmax(z)]).collect();
+    let m = macro_f1(&preds, pool_refs, n_options);
+
+    Ok(OofCalibration {
+        calibration: Calibration {
+            temperature: t,
+            scaler,
+            report,
+            dual_thresholds,
+            macro_f1: m.value,
+            per_option_f1: m.per_option,
+            classes,
+        },
+        k_folds,
+        min_positives,
+        class_counts,
+    })
+}
+
 /// The quick scipy cross-check's fixed configuration (`amendment_2026_11_14_j4_head_trainer.
 /// oracle.quick_real_crosscheck`): arm c, role_fit, L2 1e-2, no class weights, train plus floor.
 pub const CROSSCHECK_SLOT: &str = "role_fit";

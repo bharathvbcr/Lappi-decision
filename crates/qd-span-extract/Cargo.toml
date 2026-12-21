@@ -30,6 +30,9 @@ qd-prep = { path = "../qd-prep" }
 qd-runtime = { path = "../qd-runtime" }
 qd-train = { path = "../qd-train" }
 serde_json.workspace = true
+# The same pin qd-metal and qd-heads use. Posting text is encoded with add_special_tokens false,
+# which is QwenTokenizer::encode. Already in Cargo.lock.
+tokenizers = { version = "0.22", default-features = false, features = ["onig"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 ojas-core = { path = "../../../ojas/ojas-core" }
@@ -37,6 +40,3 @@ ojas-io = { path = "../../../ojas/ojas-io" }
 ojas-metal = { path = "../../../tessl/ojas-metal" }
 ojas-model = { path = "../../../ojas/ojas-model" }
 ojas-qwen35 = { path = "../../../ojas/ojas-qwen35" }
-# The same pin qd-metal uses. Posting text is encoded with add_special_tokens false,
-# which is QwenTokenizer::encode. Not a new crate: tokenizers 0.22 is already in the lock.
-tokenizers = { version = "0.22", default-features = false, features = ["onig"] }

@@ -1142,6 +1142,8 @@ pub fn evaluate(w: &World) -> Result<(Value, Vec<Value>, Value), String> {
         "encoder_signal": "not_run (arm b not_run)",
         "cluster_counts": CELLS.iter().zip(&e.cluster_ids).map(|(c, n)| json!({"cell": c.0, "clusters": n})).collect::<Vec<_>>(),
         "cluster_power": cluster_power,
+        "ece_gate": crate::calib_report::MAX_CALIBRATED_ECE_GATE,
+        "label_provenance": crate::calib_report::teacher_agreement_provenance(),
         "provenance": w.provenance,
         "rules": ["amendment_2026_11_15_j4_step_11", "amendment_2026_11_15_j4_decisions",
                   "amendment_2026_11_15_j4_decisions_addendum",
@@ -1160,13 +1162,25 @@ pub fn evaluate(w: &World) -> Result<(Value, Vec<Value>, Value), String> {
         let agg: Vec<Value> = mine
             .iter()
             .map(|c| {
+                let cell_name = c["cell"].as_str().unwrap_or("");
                 let arms: serde_json::Map<String, Value> = c["arms"]
                     .as_object()
                     .map(|m| {
                         m.iter()
                             .map(|(k, v)| {
+                                let ece_ew15 = v["all"]["ece_ew15_after"]["mean"].as_f64();
+                                let ece_em15 = v["all"]["ece_em15_after"]["mean"].as_f64();
+                                let ece_gate = crate::calib_report::slot_ece_gate_json(
+                                    &spec.slot,
+                                    cell_name,
+                                    ece_ew15,
+                                    ece_em15,
+                                    crate::calib_report::MAX_CALIBRATED_ECE_GATE,
+                                );
                                 (k.clone(), json!({"macro_f1": {"mean": v["all"]["macro_f1"]["mean"], "range": v["all"]["macro_f1"]["range"]},
-                                                   "ece_after": {"mean": v["all"]["ece_after"]["mean"], "range": v["all"]["ece_after"]["range"]}}))
+                                                   "ece_after": {"mean": v["all"]["ece_after"]["mean"], "range": v["all"]["ece_after"]["range"]},
+                                                   "ece_ew15_after": {"mean": ece_ew15, "range": v["all"]["ece_ew15_after"]["range"]},
+                                                   "ece_gate": ece_gate}))
                             })
                             .collect()
                     })
@@ -1177,7 +1191,11 @@ pub fn evaluate(w: &World) -> Result<(Value, Vec<Value>, Value), String> {
                        "coverage": {"d1": c["comparators"]["d1"]["coverage"], "haiku": c["comparators"]["haiku"]["coverage"]}})
             })
             .collect();
-        rows.push(json!({"kind": METRICS_KIND, "slot": spec.slot, "cells": agg}));
+        rows.push(
+            json!({"kind": METRICS_KIND, "slot": spec.slot, "cells": agg,
+                         "ece_gate": crate::calib_report::MAX_CALIBRATED_ECE_GATE,
+                         "label_provenance": crate::calib_report::teacher_agreement_provenance()}),
+        );
     }
     let verdict_rows: serde_json::Map<String, Value> = decisions
         .iter()
