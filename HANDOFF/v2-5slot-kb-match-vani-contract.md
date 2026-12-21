@@ -20,8 +20,8 @@ This document records the Lappi-decision serving, training/export, evaluation, a
 
 | Contract ID | Fixture File | Expected Slots | `requires_prompt_hash` |
 | --- | --- | --- | --- |
-| `v1-4slot` | `fixtures/caller/career-jd-triage-fixture.json` (`FIXTURE_V2_SHA256`) | `role_fit`, `sponsorship`, `location`, `seniority` | `role_fit` |
-| `v2-5slot` | `fixtures/caller/career-jd-triage-fixture-v3-5slot.json` (`FIXTURE_V3_SHA256`) | `role_fit`, `domain_fit`, `sponsorship`, `location`, `seniority` | `role_fit`, `domain_fit` |
+| `v1-4slot` | `fixtures/caller/career-jd-triage-fixture.json` (`FIXTURE_V2_SHA256`) | `role_fit`, `sponsorship`, `work_mode`, `seniority` | `role_fit` |
+| `v2-5slot` | `fixtures/caller/career-jd-triage-fixture-v3.json` (`FIXTURE_V3_SHA256`) | `role_fit`, `sponsorship`, `work_mode`, `seniority`, `domain_fit` | `role_fit`, `domain_fit` |
 
 - `fixtures/caller/career-jd-triage-fixture.json` and `v1-4slot` behavior remain byte-identical.
 - `choice_heads.json` binds `prompt_hash` for every slot where `contract.requires_prompt_hash(slot)` is true (`role_fit` in `v1-4slot`; both `role_fit` and `domain_fit` in `v2-5slot`).
@@ -32,8 +32,8 @@ This document records the Lappi-decision serving, training/export, evaluation, a
 ### Vani Opt-In Checklist (Once a Promoted `v2-5slot` Release Exists)
 
 1. Pin the promoted `v2-5slot` release and update the caller fixture to `FIXTURE_V3_SHA256`.
-2. Pass `domain_fit` alongside `role_fit`, `sponsorship`, `location`, and `seniority` in `career.jd_triage` requests, including the `prompt_hash` bound to the active `domain_fit` prompt.
-3. Consume the calibrated `domain_fit` option (`core_domain`, `adjacent_domain`, `different_domain`, or `noul`) from the response.
+2. Pass `domain_fit` alongside `role_fit`, `sponsorship`, `work_mode`, and `seniority` in `career.jd_triage` requests (or via `career.jd_domain_fit` per-slot family routing), including the `prompt_hash` bound to the active `domain_fit` prompt.
+3. Consume the calibrated `domain_fit` option (`strong_fit`, `partial_fit`, `adjacent`, `mismatch_domain`, or `noul`) from the response.
 4. Keep `career.job_category`, `career.jd_reasons`, and `schema_version: 2` vector slots out of scope until separately specified.
 
 ---
@@ -48,11 +48,11 @@ Matches `vani/internal/decide/kbmatch/kbmatch.go`:
 - **Slot**: `kb_match`
 - **Options** (exact order): `["core", "partial", "adjacent", "unrelated"]`, plus `noul` (`OptionId::Noul`) when `allow_noul: true` (default).
 - **Owner-Text Redaction Guard (pre-inference)**:
-  - Before prefill/inference, `qd-runtime/src/kb_match.rs` (`admit_kb_match_request` / `check_owner_redaction`) inspects the `<owner_resume>` and `<owner_kb>` sections of the context.
-  - Refuses with `Refusal::MalformedRequest` (never echoing owner text) if residual identifying terms are detected: email addresses (including `[at]`/`(at)` obfuscations), phone numbers, LinkedIn/GitHub/personal profile URLs, credential-shaped secrets, visa/immigration/PII markers, or caller-supplied `kb_match_forbidden_terms`.
+  - Before prefill/inference, `qd-runtime/src/kb_match.rs` (`admit_kb_match_request` / `check_owner_redaction`) inspects the owner sections before `JOB POSTING:`: `JOB SEEKER'S TARGET ROLES:` and `JOB SEEKER'S EXPERIENCE:` (or, in compact+focus mode, `JOB SEEKER'S EXPERIENCE (stack terms and entry titles):` plus `THE JOB SEEKER'S EXPERIENCE CLOSEST TO THIS POSTING (picked by an embedding model):`).
+  - Refuses with `Refusal::MalformedRequest` (never echoing owner text) if residual identifying terms are detected: email addresses (including `[at]`/`(at)` obfuscations), phone numbers, LinkedIn/GitHub/personal profile URLs, credential-shaped secrets, visa/immigration/PII markers, or caller-supplied identifying terms.
 - **Digest-Hash Binding**:
-  - `digest_sha256` binds the head to the normalized `<owner_resume>` and `<owner_kb>` digest (`sha256("owner_resume\0" + resume + "\0owner_kb\0" + kb)`).
-  - If a loaded `kb_match` head binds a `digest_hash` (`kb_match_head.json`), requests with a missing or mismatched owner digest are refused before inference.
+  - `digest_sha256` binds the head to the full redacted experience digest (`d.Text`, lowercase hex `sha256(d.Text)`), and optional `compact_digest_sha256` binds compact+focus requests to the compact redacted experience digest (`d.Compact`, lowercase hex `sha256(d.Compact)`).
+  - If a loaded `kb_match` head (`kb_match_head.json`) receives a full request with a mismatched `digest_sha256` or a compact+focus request with a missing or mismatched `compact_digest_sha256`, `KbMatchHead::bind` fails closed.
 - **Serving Artifacts**:
   - Optional `kb_match_head.json` + `kb_match_head.f32` alongside `choice_heads.json` / `choice_heads.f32` in the release directory.
   - When absent, `ServedChoices::weight_digest()` is byte-identical to prior releases.

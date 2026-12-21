@@ -222,6 +222,7 @@ enum Job {
     ScoreKbMatch {
         snapshot: StateSnapshot,
         digest_sha256: String,
+        compact_mode: bool,
         reply: SyncSender<std::result::Result<SlotScore, BackendError>>,
     },
 }
@@ -237,6 +238,8 @@ pub struct MetalBackend {
     /// runtime can fit a request to a window before it reaches the worker. `None` for the CPU
     /// choice fixture, which serves no window.
     encoder: Option<Arc<QwenTokenizer>>,
+    /// Active job-choice slot contract (`v1-4slot` or `v2-5slot`) when choice heads are loaded.
+    slot_contract: Option<&'static qd_runtime::slot_contract::SlotContract>,
 }
 
 impl MetalBackend {
@@ -276,6 +279,7 @@ impl MetalBackend {
         let identity = ready_rx.recv().map_err(|_| {
             MetalError::Gpu("the GPU thread exited before reporting ready".into())
         })??;
+        let slot_contract = config.choice.as_ref().map(|c| c.contract);
         Ok(Self {
             identity,
             tx: Some(tx),
@@ -283,6 +287,7 @@ impl MetalBackend {
             job_timeout: config.job_timeout,
             worker: Some(handle),
             encoder: Some(encoder),
+            slot_contract,
         })
     }
 
@@ -426,6 +431,10 @@ impl DecisionBackend for MetalBackend {
         self.submit(|reply| Job::Pooled { snapshot, reply })
     }
 
+    fn active_slot_contract(&self) -> Option<&'static qd_runtime::slot_contract::SlotContract> {
+        self.slot_contract
+    }
+
     fn score_job_slots(
         &self,
         snapshot: &StateSnapshot,
@@ -438,12 +447,14 @@ impl DecisionBackend for MetalBackend {
         &self,
         snapshot: &StateSnapshot,
         digest_sha256: &str,
+        compact_mode: bool,
     ) -> std::result::Result<SlotScore, BackendError> {
         let snapshot = snapshot.clone();
         let digest_sha256 = digest_sha256.to_owned();
         self.submit(|reply| Job::ScoreKbMatch {
             snapshot,
             digest_sha256,
+            compact_mode,
             reply,
         })
     }
@@ -652,11 +663,12 @@ impl Worker {
                 Job::ScoreKbMatch {
                     snapshot,
                     digest_sha256,
+                    compact_mode,
                     reply,
                 } => {
-                    let r = self
-                        .guard()
-                        .and_then(|()| self.score_kb_match(&snapshot, &digest_sha256));
+                    let r = self.guard().and_then(|()| {
+                        self.score_kb_match(&snapshot, &digest_sha256, compact_mode)
+                    });
                     let _gone = reply.send(r);
                 }
             }
@@ -731,6 +743,7 @@ impl Worker {
         &mut self,
         snapshot: &StateSnapshot,
         digest_sha256: &str,
+        compact_mode: bool,
     ) -> std::result::Result<SlotScore, BackendError> {
         if self
             .choice
@@ -758,7 +771,7 @@ impl Worker {
                 detail: "no career.kb_match head is loaded in this release".into(),
             });
         };
-        match served.score_kb_match(&posting, digest_sha256) {
+        match served.score_kb_match(&posting, digest_sha256, compact_mode) {
             Ok(Some(score)) => Ok(score),
             Ok(None) => Err(BackendError::Unavailable {
                 detail: "no career.kb_match head is loaded in this release".into(),
@@ -1542,6 +1555,7 @@ pub(crate) fn start_choice_host(served: ServedChoices, posting: Vec<f32>) -> Res
         state_host_visible: true,
     };
     let (tx, rx) = mpsc::sync_channel::<Job>(4);
+    let slot_contract = Some(served.contract);
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<()>>(1);
     // The worker is built on the thread that serves it. Its `Rc` fields, and the GPU tower's
     // Metal objects, are not `Send`. `Worker::new` does the same for a real model.
@@ -1570,6 +1584,7 @@ pub(crate) fn start_choice_host(served: ServedChoices, posting: Vec<f32>) -> Res
         job_timeout: Duration::from_secs(30),
         worker: Some(handle),
         encoder: None,
+        slot_contract,
     })
 }
 

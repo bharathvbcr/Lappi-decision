@@ -212,6 +212,46 @@ pub fn answer(
         Route::Generic => None,
         Route::Registered => Some(ctx.registry.resolve(&request.task, identity)?),
     };
+    let active_contract = ctx.backend.active_slot_contract();
+
+    if head.is_none()
+        && let Some(active_contract) = active_contract
+    {
+        for spec in &request.slots {
+            let slot_name = spec.name();
+            if slot_contract::manifest().contains_slot(slot_name)
+                && !active_contract.contains_slot(slot_name)
+            {
+                if !active_contract.contains_family(&request.task)
+                    && slot_contract::manifest()
+                        .contracts
+                        .iter()
+                        .any(|c| c.contains_family(&request.task))
+                {
+                    return Err(Refusal::TaskNotTrained {
+                        task: request.task.clone(),
+                        available: active_contract
+                            .families()
+                            .into_iter()
+                            .map(str::to_owned)
+                            .collect(),
+                    }
+                    .into());
+                }
+                return Err(Refusal::SlotShapeNotTrained {
+                    task: request.task.clone(),
+                    shape: request.slots.iter().map(|s| s.name().to_string()).collect(),
+                    trained: active_contract
+                        .slot_names()
+                        .into_iter()
+                        .map(|s| vec![s.to_owned()])
+                        .collect(),
+                    contract_section: active_contract.contract_id.clone(),
+                }
+                .into());
+            }
+        }
+    }
 
     let mut plans: Vec<SlotPlan<'_>> = Vec::with_capacity(request.slots.len());
     for (index, spec) in request.slots.iter().enumerate() {
@@ -271,11 +311,13 @@ pub fn answer(
     // Career job-choice slots are scored by the heads on the posting vector, not letter rows.
     // A backend that has not loaded those heads returns `Unavailable` and the letter path below
     // is unchanged.
-    let job_scores = if head.is_none()
-        && plans
-            .iter()
-            .any(|p| slot_contract::manifest().contains_slot(p.spec.name()))
-    {
+    let serves_job_slot = |name: &str| {
+        active_contract.map_or_else(
+            || slot_contract::manifest().contains_slot(name),
+            |c| c.contains_slot(name),
+        )
+    };
+    let job_scores = if head.is_none() && plans.iter().any(|p| serves_job_slot(p.spec.name())) {
         match ctx.backend.score_job_slots(&snapshot) {
             Ok(scores) => Some(scores),
             Err(BackendError::Unavailable { .. }) => None,
@@ -290,7 +332,7 @@ pub fn answer(
     {
         match ctx
             .backend
-            .score_kb_match(&snapshot, &binding.digest_sha256)
+            .score_kb_match(&snapshot, &binding.digest_sha256, binding.compact_mode)
         {
             Ok(score) => Some(score),
             Err(BackendError::Unavailable { .. }) => None,
@@ -329,7 +371,8 @@ pub fn answer(
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
         }
-        if let Some(answer) = job_choice_answer(ctx, plan, job_scores.as_deref())? {
+        if let Some(answer) = job_choice_answer(ctx, plan, active_contract, job_scores.as_deref())?
+        {
             slots.insert(plan.spec.name().to_string(), answer);
             continue;
         }
@@ -394,13 +437,18 @@ fn check_feature_ood(
 fn job_choice_answer(
     ctx: &AnswerContext<'_>,
     plan: &SlotPlan<'_>,
+    active_contract: Option<&'static slot_contract::SlotContract>,
     scores: Option<&[SlotScore]>,
 ) -> Result<Option<SlotAnswer>, QdError> {
     let Some(scores) = scores else {
         return Ok(None);
     };
     let name = plan.spec.name();
-    if !slot_contract::manifest().contains_slot(name) {
+    let in_contract = active_contract.map_or_else(
+        || slot_contract::manifest().contains_slot(name),
+        |c| c.contains_slot(name),
+    );
+    if !in_contract {
         return Ok(None);
     }
     let score =
@@ -925,6 +973,7 @@ mod tests {
         table: CalibrationTable,
         prompt_hash: Option<String>,
         posting: Vec<f32>,
+        prefill_calls: std::sync::atomic::AtomicUsize,
     }
 
     impl DecisionBackend for JobChoiceBackend {
@@ -932,7 +981,13 @@ mod tests {
             &self.identity
         }
 
+        fn active_slot_contract(&self) -> Option<&'static SlotContract> {
+            Some(self.contract)
+        }
+
         fn prefill(&self, prompt: &str) -> Result<PrefillHandle, BackendError> {
+            self.prefill_calls
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             Ok(PrefillHandle {
                 backend: self.identity.name.clone(),
                 prompt_digest: crate::sha256(prompt.as_bytes()),
@@ -1103,6 +1158,7 @@ mod tests {
                 table: table.clone(),
                 prompt_hash: Some(prompt_hash.to_owned()),
                 posting: vec![0.25, -0.5],
+                prefill_calls: std::sync::atomic::AtomicUsize::new(0),
             };
             let req = career_request(&contract.slot_names());
             let registry = HeadRegistry::new();
@@ -1134,10 +1190,10 @@ mod tests {
     }
 
     #[test]
-    fn answer_fails_closed_when_domain_fit_is_requested_against_v1_four_slot_heads() {
+    fn answer_refuses_domain_fit_before_prefill_against_v1_four_slot_heads() {
         let v1 = default_v1();
         let v2 = v2_five_slot();
-        let table = build_calibration(v2);
+        let table = build_calibration(v1);
         let prompt_hash = "prompt-hash-v1";
         let heads: Vec<ChoiceHead> = v1
             .slots
@@ -1151,8 +1207,8 @@ mod tests {
             table: table.clone(),
             prompt_hash: Some(prompt_hash.to_owned()),
             posting: vec![0.25, -0.5],
+            prefill_calls: std::sync::atomic::AtomicUsize::new(0),
         };
-        let req = career_request(&v2.slot_names());
         let registry = HeadRegistry::new();
         let caps = RenderCaps::default();
         let ctx = AnswerContext {
@@ -1164,11 +1220,46 @@ mod tests {
             degraded: false,
             window: None,
         };
+
+        // Multi-slot career.jd_triage requesting domain_fit against v1-4slot refuses before prefill.
+        let req = career_request(&v2.slot_names());
         let err = answer(&ctx, &req).unwrap_err();
-        let msg = err.to_string();
         assert!(
-            msg.contains("domain_fit") && msg.contains("returned no score"),
-            "unexpected error: {msg}"
+            matches!(
+                err,
+                QdError::Refused(Refusal::SlotShapeNotTrained {
+                    ref contract_section,
+                    ..
+                }) if contract_section == "v1-4slot"
+            ),
+            "expected pre-prefill SlotShapeNotTrained refusal, got: {err:?}"
+        );
+        assert_eq!(
+            backend
+                .prefill_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "prefill must not run for an unsupported slot on v1-4slot"
+        );
+
+        // Single-slot career.jd_domain_fit request against v1-4slot refuses with TaskNotTrained before prefill.
+        let mut domain_req = career_request(&["domain_fit"]);
+        domain_req.task = "career.jd_domain_fit".to_owned();
+        let err = answer(&ctx, &domain_req).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                QdError::Refused(Refusal::TaskNotTrained { ref task, ref available })
+                    if task == "career.jd_domain_fit" && !available.iter().any(|f| f == "career.jd_domain_fit")
+            ),
+            "expected pre-prefill TaskNotTrained refusal, got: {err:?}"
+        );
+        assert_eq!(
+            backend
+                .prefill_calls
+                .load(std::sync::atomic::Ordering::SeqCst),
+            0,
+            "prefill must not run for career.jd_domain_fit on v1-4slot"
         );
     }
 }
