@@ -346,6 +346,47 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         }
     }
 
+    /// Score raw prompt token IDs over explicit answer-letter token IDs without CPU fallback.
+    ///
+    /// Returns `(letter_logits, digest_ms)`.
+    pub fn score_token_ids(
+        &self,
+        prompt_ids: &[u32],
+        letter_ids: &[u32],
+    ) -> std::result::Result<Vec<f32>, BackendError> {
+        if prompt_ids.is_empty() {
+            return Err(BackendError::PrefillFailed {
+                detail: "prompt_ids must not be empty".into(),
+            });
+        }
+        if prompt_ids.len() > self.max_tokens {
+            return Err(BackendError::PrefillFailed {
+                detail: format!(
+                    "prompt_ids length {} exceeds max_tokens {}",
+                    prompt_ids.len(),
+                    self.max_tokens
+                ),
+            });
+        }
+        if letter_ids.is_empty() {
+            return Err(BackendError::DecodeFailed {
+                detail: "letter_ids must not be empty".into(),
+            });
+        }
+        let (values, _hidden, _digest) = self
+            .run_letter_logits(prompt_ids, letter_ids)
+            .map_err(|e| map_ojas_error("score_token_ids", e))?;
+        for (row, &v) in values.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(BackendError::NonFiniteLogit {
+                    slot: "score_token_ids".to_string(),
+                    row,
+                });
+            }
+        }
+        Ok(values)
+    }
+
     /// Execute `DecisionBackend::prefill`.
     pub fn prefill(&mut self, prefix: &str) -> std::result::Result<PrefillHandle, BackendError> {
         let prompt_digest = qd_runtime::sha256(prefix.as_bytes());
@@ -683,6 +724,11 @@ enum Job {
         snapshot: StateSnapshot,
         reply: SyncSender<std::result::Result<Vec<f32>, BackendError>>,
     },
+    ScoreIds {
+        prompt_ids: Vec<u32>,
+        letter_ids: Vec<u32>,
+        reply: SyncSender<std::result::Result<Vec<f32>, BackendError>>,
+    },
 }
 
 /// Production CUDA [`DecisionBackend`] backed by `ojas-cuda`.
@@ -766,6 +812,21 @@ impl CudaBackend {
                 ))
             }
         }
+    }
+
+    /// Score raw prompt token IDs over explicit letter token IDs on the CUDA worker thread.
+    pub fn score_token_ids(
+        &self,
+        prompt_ids: &[u32],
+        letter_ids: &[u32],
+    ) -> std::result::Result<Vec<f32>, BackendError> {
+        let prompt_ids = prompt_ids.to_vec();
+        let letter_ids = letter_ids.to_vec();
+        self.send_and_wait(|reply| Job::ScoreIds {
+            prompt_ids,
+            letter_ids,
+            reply,
+        })
     }
 
     fn send_and_wait<T>(
@@ -902,6 +963,13 @@ fn serve_loop<B: Backend + Clone>(engine: &mut CudaDecisionEngine<B>, rx: Receiv
             }
             Job::Pooled { snapshot, reply } => {
                 let _ = reply.send(engine.pooled_features(&snapshot));
+            }
+            Job::ScoreIds {
+                prompt_ids,
+                letter_ids,
+                reply,
+            } => {
+                let _ = reply.send(engine.score_token_ids(&prompt_ids, &letter_ids));
             }
         }
     }
