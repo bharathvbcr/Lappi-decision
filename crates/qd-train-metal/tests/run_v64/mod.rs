@@ -15,8 +15,14 @@
 #![allow(dead_code)]
 #![cfg(target_os = "macos")]
 
+use std::collections::BTreeMap;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use qd_preflight::artifacts::sha256_file;
+use qd_preflight::attestation::{PreflightAttestation, REQUIRED_GATES};
+use qd_preflight::prereg_bind::{compute_dir_payload_sha256, verify_shard_dir_bytes};
+use qd_preflight::tristate::TriState;
 use qd_train::ft_data::HeadInitPin;
 use qd_train_metal::args::{Operands, Preflight, TrainArgs};
 use qd_train_metal::provider::TESSL_DIR;
@@ -138,6 +144,149 @@ pub fn args(root: &Path, steps: u64) -> TrainArgs {
         purpose: None,
         preflight_attestation: None,
     }
+}
+
+/// Write an executable shell script at `path`.
+fn write_executable(path: &Path, body: &str) -> PathBuf {
+    std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    let mut perms = std::fs::metadata(path).unwrap().permissions();
+    perms.set_mode(perms.mode() | 0o111);
+    std::fs::set_permissions(path, perms).unwrap();
+    path.to_path_buf()
+}
+
+/// Populate `a` with real passing preflight inputs under `<root>/preflight/`:
+/// a benchmark target file, a pinned artifact manifest for the snapshot weights, a valid
+/// `qd-train-metal` preflight attestation bound to `a.manifest` and `a.shards`, and strict test
+/// `qd-train-data` / `qd-preflight` binaries that still refuse missing targets or manifests.
+pub fn with_passing_preflight(root: &Path, mut a: TrainArgs) -> TrainArgs {
+    let dir = root.join("preflight");
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let target_file = dir.join("val-target.jsonl");
+    std::fs::write(
+        &target_file,
+        "{\"id\":\"target-0\",\"text\":\"Which option does the evidence support?\"}\n",
+    )
+    .unwrap();
+    a.preflight_targets = vec![format!("val={}", target_file.display())];
+
+    let weights = a.snapshot.join("model.safetensors");
+    let artifacts_manifest = dir.join("artifacts.json");
+    let manifest_body = serde_json::json!({
+        "schema_version": 1,
+        "artifacts": [{
+            "name": "weights",
+            "path": weights.to_str().unwrap(),
+            "sha256": sha256_file(&weights).unwrap(),
+        }]
+    });
+    std::fs::write(
+        &artifacts_manifest,
+        serde_json::to_vec_pretty(&manifest_body).unwrap(),
+    )
+    .unwrap();
+    a.preflight_artifacts = Some(artifacts_manifest);
+
+    let manifest_sha = sha256_file(&a.manifest).unwrap();
+    let canon_shard = std::fs::canonicalize(&a.shards).unwrap();
+    let verified = verify_shard_dir_bytes(&canon_shard).unwrap();
+    let payload_sha = compute_dir_payload_sha256(&canon_shard).unwrap();
+    let mut gates = BTreeMap::new();
+    for gate in REQUIRED_GATES {
+        gates.insert(
+            (*gate).to_owned(),
+            TriState::pass("run_v64 test preflight fixture"),
+        );
+    }
+    let att = PreflightAttestation::build(
+        "qd-train-metal",
+        manifest_sha,
+        verified.shard_hash,
+        payload_sha,
+        canon_shard.to_string_lossy().into_owned(),
+        "0000000000000000000000000000000000000000",
+        gates,
+        TriState::pass("run_v64 test preflight fixture"),
+    )
+    .unwrap();
+    let att_path = dir.join("attestation.json");
+    att.write_to(&att_path).unwrap();
+    a.preflight_attestation = Some(att_path);
+
+    let train_data_bin = write_executable(
+        &dir.join("qd-train-data"),
+        r#"prev=""
+seen_target=0
+for arg in "$@"; do
+  if [ "$prev" = "--target" ]; then
+    seen_target=1
+    file="${arg#*=}"
+    if [ ! -s "$file" ]; then
+      echo "RESULT: NOT_RUN"
+      exit 3
+    fi
+  fi
+  prev="$arg"
+done
+if [ "$seen_target" -eq 0 ]; then
+  echo "RESULT: NOT_RUN"
+  exit 3
+fi
+echo "RESULT: PASS"
+exit 0"#,
+    );
+
+    let preflight_bin = write_executable(
+        &dir.join("qd-preflight"),
+        r#"prev=""
+hw=""
+artifacts=""
+model_cfg=""
+require_all=0
+for arg in "$@"; do
+  if [ "$arg" = "--require-all" ]; then
+    require_all=1
+  elif [ "$prev" = "--hardware-target" ]; then
+    hw="$arg"
+  elif [ "$prev" = "--artifacts" ]; then
+    artifacts="$arg"
+  elif [ "$prev" = "--model-config" ]; then
+    model_cfg="$arg"
+  fi
+  prev="$arg"
+done
+if [ "$require_all" -ne 1 ]; then
+  echo "missing --require-all" >&2
+  exit 2
+fi
+if [ "$hw" != "mac" ]; then
+  echo "expected --hardware-target mac, got '$hw'" >&2
+  exit 2
+fi
+if [ -z "$artifacts" ] || [ ! -f "$artifacts" ]; then
+  echo "NOT_RUN: missing --artifacts manifest" >&2
+  exit 2
+fi
+if [ -z "$model_cfg" ] || [ ! -e "$model_cfg" ]; then
+  echo "NOT_RUN: missing --model-config path" >&2
+  exit 2
+fi
+echo "preflight ok"
+exit 0"#,
+    );
+
+    a.train_data_bin = Some(train_data_bin);
+    a.preflight_bin = Some(preflight_bin);
+    a
+}
+
+/// `args(root, steps)` with passing preflight targets, pinned artifact manifest, valid
+/// `qd-train-metal` attestation, and strict test preflight binaries so `run()` clears the
+/// preflight gate and exercises downstream checks.
+pub fn args_with_passing_preflight(root: &Path, steps: u64) -> TrainArgs {
+    let a = args(root, steps);
+    with_passing_preflight(root, a)
 }
 
 /// The ledger's lines, parsed; empty when the file does not exist.

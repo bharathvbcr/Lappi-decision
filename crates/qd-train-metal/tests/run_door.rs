@@ -15,7 +15,7 @@ use qd_train::held_out::DataConfig;
 use qd_train::shards::{ShardOpen, ShardReader};
 use qd_train_metal::remap::{REMAP_CHECK, require_identity_remap};
 use qd_train_metal::run::{RECIPE_FILE, RunError, run};
-use run_v64::{BATCH_TOKENS, args, fixture, repo, scratch};
+use run_v64::{BATCH_TOKENS, args, args_with_passing_preflight, fixture, repo, scratch};
 
 /// The fixture through the door as `run()` opens it: no `allow_stale_code`.
 fn reader() -> ShardReader {
@@ -194,10 +194,7 @@ fn a_resume_under_a_changed_recipe_is_refused_through_run_before_the_gpu() {
     let mut earlier = args(&scratch("earlier"), 4);
     earlier.lr = 5e-4;
     let (_, ckpt) = checkpoint_root("changed", &earlier.checkpoint_recipe());
-    let mut now = args(&scratch("now"), 4);
-    // The ojas pin is checked first and depends on where the sibling checkout sits, which is the
-    // host's business (tests/pin.rs and make pin own it); this test is about the resume recipe.
-    now.unpinned_ojas = true;
+    let mut now = args_with_passing_preflight(&scratch("now"), 4);
     now.resume = Some(ckpt.clone());
     let m = refusal(run(&now));
     assert!(
@@ -209,12 +206,8 @@ fn a_resume_under_a_changed_recipe_is_refused_through_run_before_the_gpu() {
 
 #[test]
 fn a_resume_whose_recipe_matches_gets_past_the_recipe_check_and_stops_at_the_checkpoint() {
-    let now = args(&scratch("same"), 4);
+    let mut now = args_with_passing_preflight(&scratch("same"), 4);
     let (_, ckpt) = checkpoint_root("matching", &now.checkpoint_recipe());
-    let mut now = now;
-    // The ojas pin is checked first and depends on where the sibling checkout sits, which is the
-    // host's business (tests/pin.rs and make pin own it); this test is about the resume recipe.
-    now.unpinned_ojas = true;
     now.resume = Some(ckpt);
     let m = refusal(run(&now));
     assert!(
@@ -229,10 +222,7 @@ fn a_resume_from_a_checkpoint_root_without_its_recipe_is_refused() {
     let root = scratch("no-recipe");
     let ckpt = root.join("checkpoints").join("ckpt-00000002");
     std::fs::create_dir_all(&ckpt).unwrap();
-    let mut now = args(&scratch("no-recipe-now"), 4);
-    // The ojas pin is checked first and depends on where the sibling checkout sits, which is the
-    // host's business (tests/pin.rs and make pin own it); this test is about the resume recipe.
-    now.unpinned_ojas = true;
+    let mut now = args_with_passing_preflight(&scratch("no-recipe-now"), 4);
     now.resume = Some(ckpt);
     let m = refusal(run(&now));
     assert!(m.contains("another recipe") && m.contains("missing"), "{m}");
@@ -240,13 +230,11 @@ fn a_resume_from_a_checkpoint_root_without_its_recipe_is_refused() {
 
 #[test]
 fn a_resume_of_another_epoch_count_is_refused_through_run_before_the_gpu() {
-    // The checkpoints were written by a one-epoch run; this command line says two epochs. The
-    // ojas pin is the host's business, not this test's, so it runs unpinned.
+    // The checkpoints were written by a one-epoch run; this command line says two epochs.
     let earlier = args(&scratch("epochs-earlier"), 4);
     let (_, ckpt) = checkpoint_root("epochs-one", &earlier.checkpoint_recipe());
-    let mut now = args(&scratch("epochs-now"), 4);
+    let mut now = args_with_passing_preflight(&scratch("epochs-now"), 4);
     now.epochs = 2;
-    now.unpinned_ojas = true;
     now.resume = Some(ckpt);
     let m = refusal(run(&now));
     assert!(
@@ -254,4 +242,25 @@ fn a_resume_of_another_epoch_count_is_refused_through_run_before_the_gpu() {
         "{m}"
     );
     assert!(!now.ledger.exists(), "a refused run writes no row");
+}
+
+#[test]
+fn run_still_refuses_empty_preflight_targets_and_missing_preflight_artifacts() {
+    let mut empty_targets = args_with_passing_preflight(&scratch("empty-targets"), 4);
+    empty_targets.preflight_targets.clear();
+    let m = refusal(run(&empty_targets));
+    assert!(
+        m.contains("NOT_RUN") && m.contains("benchmark_targets is empty"),
+        "{m}"
+    );
+    assert!(
+        !empty_targets.ledger.exists(),
+        "a refused run writes no row"
+    );
+
+    let mut no_artifacts = args_with_passing_preflight(&scratch("missing-artifacts"), 4);
+    no_artifacts.preflight_artifacts = None;
+    let m = refusal(run(&no_artifacts));
+    assert!(m.contains("NOT_RUN") && m.contains("qd-preflight"), "{m}");
+    assert!(!no_artifacts.ledger.exists(), "a refused run writes no row");
 }
