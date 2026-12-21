@@ -426,6 +426,13 @@ impl DecisionBackend for MetalBackend {
         self.submit(|reply| Job::Pooled { snapshot, reply })
     }
 
+    fn final_hidden_row(
+        &self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Option<Vec<f32>>, BackendError> {
+        self.pooled_features(snapshot).map(Some)
+    }
+
     fn score_job_slots(
         &self,
         snapshot: &StateSnapshot,

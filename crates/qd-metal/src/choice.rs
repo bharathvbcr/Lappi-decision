@@ -706,4 +706,128 @@ mod tests {
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[test]
+    fn metal_backend_final_hidden_row_supports_registered_route_feature_ood() {
+        use std::collections::BTreeMap;
+
+        use qd_runtime::answer::{AnswerContext, answer};
+        use qd_runtime::backend::DecisionBackend;
+        use qd_runtime::calibration::{
+            CalibrationEntry, CalibrationTable, FeatureOodDetector, PrecisionMatrix,
+        };
+        use qd_runtime::context::Context;
+        use qd_runtime::registry::{HeadMatrix, HeadRegistry, RegisteredHead};
+        use qd_runtime::render::RenderCaps;
+        use qd_runtime::schema::{
+            DecisionRequest, HashExpectation, Route, SlotKind, SlotSpec, SlotValue,
+        };
+
+        let posting = posting_vector();
+        let backend = crate::backend::start_choice_host(served(), posting.clone()).unwrap();
+        let handle = backend
+            .prefill("Title: Example\n\nsee the posting")
+            .unwrap();
+        let snapshot = backend.snapshot(&handle).unwrap();
+        assert_eq!(
+            backend.final_hidden_row(&snapshot).unwrap(),
+            Some(posting.clone())
+        );
+
+        let req = DecisionRequest {
+            schema_version: 1,
+            task: "openjev.nli".to_string(),
+            route: Route::Registered,
+            context: Context::from_bytes(b"Premise: water freezes at 0C.".to_vec()),
+            question: "Verdict?".to_string(),
+            slots: vec![SlotSpec::Choice {
+                name: "verdict".to_string(),
+                options: vec!["yes".to_string(), "no".to_string()],
+            }],
+            expect: HashExpectation::default(),
+        };
+        let mut head_slots = BTreeMap::new();
+        head_slots.insert(
+            "verdict".to_string(),
+            HeadMatrix {
+                // dot([40.0, -40.0], [0.25, -0.5]) = 30.0
+                rows: vec![vec![40.0, -40.0], vec![-40.0, 40.0], vec![-40.0, 40.0]],
+            },
+        );
+        let head = RegisteredHead {
+            task: "openjev.nli".to_string(),
+            head_hash: "metalreghead".to_string(),
+            backbone_hash: backend.identity().weight_hash.clone(),
+            feature_dim: 2,
+            slots: head_slots,
+        };
+        let mut registry = HeadRegistry::new();
+        registry.insert(head);
+        let caps = RenderCaps::default();
+
+        let id_detector = FeatureOodDetector::RelativeMahalanobis {
+            dim: 2,
+            mean: posting.iter().map(|&v| f64::from(v)).collect(),
+            precision: PrecisionMatrix::Diagonal {
+                diag: vec![1.0, 1.0],
+            },
+            background_mean: None,
+            background_precision: None,
+            conformal_threshold: 1.0,
+            conformal_alpha: 0.05,
+            calibration_n: 100,
+        };
+        let id_table = CalibrationTable::new("metal-reg-id")
+            .with_letters(SlotKind::Choice, 3, CalibrationEntry::new(1.0, 0.1, 0.05))
+            .with_feature_ood(id_detector);
+        let id_env = answer(
+            &AnswerContext {
+                backend: &backend,
+                calibration: &id_table,
+                registry: &registry,
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &req,
+        )
+        .unwrap();
+        assert!(!id_env.slots["verdict"].noul);
+        assert_eq!(
+            id_env.slots["verdict"].value,
+            Some(SlotValue::Choice("yes".to_string()))
+        );
+
+        let ood_detector = FeatureOodDetector::RelativeMahalanobis {
+            dim: 2,
+            mean: vec![10.0, 10.0],
+            precision: PrecisionMatrix::Diagonal {
+                diag: vec![1.0, 1.0],
+            },
+            background_mean: None,
+            background_precision: None,
+            conformal_threshold: 1.0,
+            conformal_alpha: 0.05,
+            calibration_n: 100,
+        };
+        let ood_table = CalibrationTable::new("metal-reg-ood")
+            .with_letters(SlotKind::Choice, 3, CalibrationEntry::new(1.0, 0.1, 0.05))
+            .with_feature_ood(ood_detector);
+        let ood_env = answer(
+            &AnswerContext {
+                backend: &backend,
+                calibration: &ood_table,
+                registry: &registry,
+                caps: &caps,
+                deadline: None,
+                degraded: false,
+                window: None,
+            },
+            &req,
+        )
+        .unwrap();
+        assert!(ood_env.slots["verdict"].noul);
+        assert!(ood_env.slots["verdict"].value.is_none());
+    }
 }

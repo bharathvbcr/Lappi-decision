@@ -519,10 +519,14 @@ fn answer_generic(
             {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
-            if let Some(detector) = ctx.calibration.feature_ood()
-                && check_feature_ood(detector, name, first.final_hidden_row.as_deref())?
-            {
-                return Ok((SlotAnswer::abstained(score, false), checks));
+            if let Some(detector) = ctx.calibration.feature_ood() {
+                let first_ood =
+                    check_feature_ood(detector, name, first.final_hidden_row.as_deref())?;
+                let second_ood =
+                    check_feature_ood(detector, name, second.final_hidden_row.as_deref())?;
+                if first_ood || second_ood {
+                    return Ok((SlotAnswer::abstained(score, false), checks));
+                }
             }
             // Map both winners back to the option they name. The second pass rendered option
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which
@@ -913,10 +917,102 @@ fn check_deadline(deadline: Option<Deadline>) -> Result<(), BackendError> {
 mod tests {
     use super::*;
     use crate::backend::{BackendIdentity, PrefillHandle, StateBuffer};
+    use crate::calibration::PrecisionMatrix;
     use crate::choice_head::{ChoiceHead, DTYPE_F32, score_posting_with_contract};
     use crate::context::Context;
-    use crate::schema::{HashExpectation, SUPPORTED_SCHEMA_VERSIONS};
+    use crate::reference::ReferenceBackend;
+    use crate::registry::{HeadMatrix, RegisteredHead};
+    use crate::render::{RenderCaps, render};
+    use crate::schema::{DecisionRequest, HashExpectation, Route, SUPPORTED_SCHEMA_VERSIONS};
     use crate::slot_contract::{SlotContract, default_v1, v2_five_slot};
+
+    #[test]
+    fn answer_registered_enforces_fail_closed_feature_ood() {
+        let req = DecisionRequest {
+            schema_version: 1,
+            task: "openjev.nli".to_string(),
+            route: Route::Registered,
+            context: Context::from_bytes(b"Premise: ice melts at 0C.".to_vec()),
+            question: "Verdict?".to_string(),
+            slots: vec![SlotSpec::Choice {
+                name: "verdict".to_string(),
+                options: vec!["yes".to_string(), "no".to_string()],
+            }],
+            expect: HashExpectation::default(),
+        };
+        let rendered = render(&req, &RenderCaps::default()).unwrap();
+        let entry = CalibrationEntry::new(1.0, 0.1, 0.05);
+        let plan = SlotPlan {
+            spec: &req.slots[0],
+            render: &rendered.slots[0],
+            entry: entry.clone(),
+            rows: 3,
+        };
+        let mut head_slots = BTreeMap::new();
+        head_slots.insert(
+            "verdict".to_string(),
+            HeadMatrix {
+                rows: vec![
+                    vec![10.0, 0.0, 0.0, 0.0],
+                    vec![-10.0, 0.0, 0.0, 0.0],
+                    vec![-10.0, 0.0, 0.0, 0.0],
+                ],
+            },
+        );
+        let head = RegisteredHead {
+            task: "openjev.nli".to_string(),
+            head_hash: "headdeadbeef".to_string(),
+            backbone_hash: "deadbeef".to_string(),
+            feature_dim: 4,
+            slots: head_slots,
+        };
+        let detector = FeatureOodDetector::RelativeMahalanobis {
+            dim: 4,
+            mean: vec![1.0, 0.0, 0.0, 0.0],
+            precision: PrecisionMatrix::Diagonal { diag: vec![1.0; 4] },
+            background_mean: None,
+            background_precision: None,
+            conformal_threshold: 2.0,
+            conformal_alpha: 0.05,
+            calibration_n: 100,
+        };
+        let table = CalibrationTable::new("reg-ood")
+            .with_letters(SlotKind::Choice, 3, entry)
+            .with_feature_ood(detector);
+        let backend = ReferenceBackend::new(true);
+        let registry = HeadRegistry::new();
+        let caps = RenderCaps::default();
+        let ctx = AnswerContext {
+            backend: &backend,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        };
+        let id_features = [1.0f32, 0.0, 0.0, 0.0];
+        let ood_features = [1.0f32, 5.0, 0.0, 0.0];
+
+        // In-distribution hidden vector answers "yes".
+        let answered =
+            answer_registered(&ctx, &plan, &head, &id_features, Some(&id_features)).unwrap();
+        assert!(!answered.noul);
+        assert_eq!(answered.value, Some(SlotValue::Choice("yes".to_string())));
+
+        // OOD hidden vector abstains.
+        let ood_abstained =
+            answer_registered(&ctx, &plan, &head, &ood_features, Some(&ood_features)).unwrap();
+        assert!(ood_abstained.noul);
+        assert!(ood_abstained.value.is_none());
+
+        // Missing hidden vector fails closed with DecodeFailed.
+        let err = answer_registered(&ctx, &plan, &head, &id_features, None).unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { .. })),
+            "expected DecodeFailed when final_hidden_row is None, got {err:?}"
+        );
+    }
 
     struct JobChoiceBackend {
         identity: BackendIdentity,
