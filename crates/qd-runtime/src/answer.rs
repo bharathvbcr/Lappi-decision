@@ -519,10 +519,14 @@ fn answer_generic(
             {
                 return Ok((SlotAnswer::abstained(score, false), checks));
             }
-            if let Some(detector) = ctx.calibration.feature_ood()
-                && check_feature_ood(detector, name, first.final_hidden_row.as_deref())?
-            {
-                return Ok((SlotAnswer::abstained(score, false), checks));
+            if let Some(detector) = ctx.calibration.feature_ood() {
+                let first_ood =
+                    check_feature_ood(detector, name, first.final_hidden_row.as_deref())?;
+                let second_ood =
+                    check_feature_ood(detector, name, second.final_hidden_row.as_deref())?;
+                if first_ood || second_ood {
+                    return Ok((SlotAnswer::abstained(score, false), checks));
+                }
             }
             // Map both winners back to the option they name. The second pass rendered option
             // `perm[row]` at row `row`, so agreement is about the *value*, not the letter — which

@@ -398,10 +398,17 @@ impl DecisionBackend for EnsembleBackend {
         query: &SlotQuery<'_>,
         mode: DecodeMode,
     ) -> Result<Logits, BackendError> {
+        enum HiddenAgg {
+            Unset,
+            AllNone,
+            Sum(Vec<f64>),
+        }
+
         let mut parts = self
             .parts(&snapshot.state)
             .map_err(|detail| BackendError::DecodeFailed { detail })?;
         let mut sum = vec![0f64; query.rows];
+        let mut hidden_agg = HiddenAgg::Unset;
         for (i, (member, part)) in self.members.iter().zip(parts.iter_mut()).enumerate() {
             let name = member.identity().name.as_str();
             let mut member_snapshot = StateSnapshot {
@@ -419,6 +426,45 @@ impl DecisionBackend for EnsembleBackend {
             for (acc, logp) in sum.iter_mut().zip(log_softmax(&logits.values)) {
                 *acc += logp;
             }
+            match (&mut hidden_agg, logits.final_hidden_row) {
+                (HiddenAgg::Unset, None) => hidden_agg = HiddenAgg::AllNone,
+                (HiddenAgg::Unset, Some(row)) => {
+                    hidden_agg = HiddenAgg::Sum(row.iter().map(|v| f64::from(*v)).collect());
+                }
+                (HiddenAgg::AllNone, None) => {}
+                (HiddenAgg::AllNone, Some(_)) => {
+                    return Err(BackendError::DecodeFailed {
+                        detail: format!(
+                            "ensemble member {i} (`{name}`) returned final_hidden_row, but \
+                             member 0 omitted it"
+                        ),
+                    });
+                }
+                (HiddenAgg::Sum(acc), None) => {
+                    return Err(BackendError::DecodeFailed {
+                        detail: format!(
+                            "ensemble member {i} (`{name}`) omitted final_hidden_row, but \
+                             earlier members returned width {}",
+                            acc.len()
+                        ),
+                    });
+                }
+                (HiddenAgg::Sum(acc), Some(row)) => {
+                    if row.len() != acc.len() {
+                        return Err(BackendError::DecodeFailed {
+                            detail: format!(
+                                "ensemble member {i} (`{name}`) returned final_hidden_row of \
+                                 width {}, expected {} to match member 0",
+                                row.len(),
+                                acc.len()
+                            ),
+                        });
+                    }
+                    for (h_acc, h_val) in acc.iter_mut().zip(row.iter()) {
+                        *h_acc += f64::from(*h_val);
+                    }
+                }
+            }
             part.state = member_snapshot.state.as_bytes().to_vec();
         }
         snapshot.state = StateBuffer::from_bytes(
@@ -429,11 +475,15 @@ impl DecisionBackend for EnsembleBackend {
                 detail: format!("member count: {e}"),
             }
         })?);
+        let final_hidden_row = match hidden_agg {
+            HiddenAgg::Unset | HiddenAgg::AllNone => None,
+            HiddenAgg::Sum(acc) => Some(acc.iter().map(|s| (s / n) as f32).collect()),
+        };
         Ok(Logits {
             kind: query.kind,
             // The trait carries f32. The mean is formed in f64 and narrowed once, here.
             values: sum.iter().map(|s| (s / n) as f32).collect(),
-            final_hidden_row: None,
+            final_hidden_row,
         })
     }
 
