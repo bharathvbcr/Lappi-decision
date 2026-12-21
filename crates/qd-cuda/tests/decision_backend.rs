@@ -552,3 +552,248 @@ fn maps_device_lost_and_capacity_exceeded_with_structured_detail() {
         other => panic!("expected BackendError::PrefillFailed, got {other:?}"),
     }
 }
+
+#[test]
+fn local_decision_backend_propagates_final_hidden_row_for_generic_and_registered_feature_ood() {
+    use qd_runtime::answer::{AnswerContext, answer};
+    use qd_runtime::calibration::{
+        CalibrationEntry, CalibrationTable, FeatureOodDetector, PrecisionMatrix,
+    };
+    use qd_runtime::context::Context;
+    use qd_runtime::registry::{HeadMatrix, HeadRegistry, RegisteredHead};
+    use qd_runtime::render::RenderCaps;
+    use qd_runtime::schema::{
+        DecisionRequest, HashExpectation, Route, SlotKind, SlotSpec, SlotValue,
+    };
+
+    let dir = TempDir::new("qwen3_feature_ood");
+    write_sharded_qwen3_snapshot(dir.path());
+
+    let cfg = test_config(dir.path().to_path_buf());
+    let budget = Budget::new(cfg.budget_bytes);
+    let backend =
+        LocalDecisionBackend::open(CpuBackend::new(budget.clone()), budget, &cfg).expect("open");
+
+    // 1. Direct backend contract: decode_slot returns Some(hidden) for ReadOnly and WriteBack,
+    //    and final_hidden_row returns Some(pooled).
+    let handle = backend.prefill("context question").expect("prefill");
+    let mut snap = backend.snapshot(&handle).expect("snapshot");
+    let pooled = backend.pooled_features(&snap).expect("pooled_features");
+    assert_eq!(pooled.len(), 16);
+    assert!(pooled.iter().all(|v| v.is_finite()));
+    let reg_hidden = backend
+        .final_hidden_row(&snap)
+        .expect("final_hidden_row")
+        .expect("LocalDecisionBackend must return Some(hidden)");
+    assert_eq!(reg_hidden, pooled);
+
+    let query = SlotQuery {
+        slot_name: "verdict",
+        suffix: "slot one",
+        rows: 3,
+        kind: QueryKind::Letters,
+    };
+    let logits_ro = backend
+        .decode_slot(&mut snap, &query, DecodeMode::ReadOnly)
+        .expect("readonly decode");
+    let hidden_ro = logits_ro
+        .final_hidden_row
+        .clone()
+        .expect("ReadOnly decode_slot must return Some(final_hidden_row)");
+    assert_eq!(hidden_ro.len(), 16);
+    assert!(hidden_ro.iter().all(|v| v.is_finite()));
+
+    let logits_wb = backend
+        .decode_slot(&mut snap, &query, DecodeMode::WriteBack)
+        .expect("writeback decode");
+    let hidden_wb = logits_wb
+        .final_hidden_row
+        .clone()
+        .expect("WriteBack decode_slot must return Some(final_hidden_row)");
+    assert_eq!(hidden_wb, hidden_ro);
+    assert_eq!(
+        backend.final_hidden_row(&snap).expect("updated hidden"),
+        Some(hidden_wb)
+    );
+
+    // 2. End-to-end Route::Generic with feature_ood enabled: zero DecodeFailed errors,
+    //    and OOD detector abstains when mean is far from the hidden vector.
+    let generic_req = DecisionRequest {
+        schema_version: 1,
+        task: "test.generic".to_string(),
+        route: Route::Generic,
+        context: Context::from_bytes(b"context question".to_vec()),
+        question: "question".to_string(),
+        slots: vec![SlotSpec::Choice {
+            name: "verdict".to_string(),
+            options: vec!["yes".to_string(), "no".to_string()],
+        }],
+        expect: HashExpectation::default(),
+    };
+    let caps = RenderCaps::default();
+    let registry = HeadRegistry::new();
+
+    let id_detector = FeatureOodDetector::RelativeMahalanobis {
+        dim: 16,
+        mean: vec![0.0; 16],
+        precision: PrecisionMatrix::Diagonal {
+            diag: vec![1.0; 16],
+        },
+        background_mean: None,
+        background_precision: None,
+        conformal_threshold: 1e6,
+        conformal_alpha: 0.05,
+        calibration_n: 100,
+    };
+    let id_table = CalibrationTable::new("cuda-generic-id")
+        .with_letters(SlotKind::Choice, 3, CalibrationEntry::new(1.0, 0.0, 0.0))
+        .with_feature_ood(id_detector);
+    let generic_id_env = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &id_table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &generic_req,
+    )
+    .expect("Route::Generic with feature_ood must not fail with DecodeFailed");
+    assert!(generic_id_env.slots.contains_key("verdict"));
+
+    let ood_detector = FeatureOodDetector::RelativeMahalanobis {
+        dim: 16,
+        mean: vec![100.0; 16],
+        precision: PrecisionMatrix::Diagonal {
+            diag: vec![1.0; 16],
+        },
+        background_mean: None,
+        background_precision: None,
+        conformal_threshold: 1.0,
+        conformal_alpha: 0.05,
+        calibration_n: 100,
+    };
+    let ood_table = CalibrationTable::new("cuda-generic-ood")
+        .with_letters(SlotKind::Choice, 3, CalibrationEntry::new(1.0, 0.0, 0.0))
+        .with_feature_ood(ood_detector.clone());
+    let generic_ood_env = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &ood_table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &generic_req,
+    )
+    .expect("Route::Generic OOD must abstain cleanly rather than DecodeFailed");
+    assert!(
+        generic_ood_env.slots["verdict"].noul,
+        "OOD generic query must abstain"
+    );
+
+    // 3. End-to-end Route::Registered with feature_ood enabled: ID answers "yes", OOD abstains.
+    let reg_req = DecisionRequest {
+        schema_version: 1,
+        task: "test.registered".to_string(),
+        route: Route::Registered,
+        context: Context::from_bytes(b"context question".to_vec()),
+        question: "question".to_string(),
+        slots: vec![SlotSpec::Choice {
+            name: "verdict".to_string(),
+            options: vec!["yes".to_string(), "no".to_string()],
+        }],
+        expect: HashExpectation::default(),
+    };
+    let rendered = qd_runtime::render::render(&reg_req, &caps).expect("render");
+    let reg_handle = backend.prefill(&rendered.prefix).expect("reg prefill");
+    let reg_snap = backend.snapshot(&reg_handle).expect("reg snapshot");
+    let reg_vec = backend
+        .final_hidden_row(&reg_snap)
+        .expect("reg final_hidden_row")
+        .expect("Some(reg_vec)");
+    let norm_sq: f32 = reg_vec.iter().map(|v| v * v).sum();
+    assert!(norm_sq > 0.0);
+    let pos_row: Vec<f32> = reg_vec.iter().map(|v| v * (10.0 / norm_sq)).collect();
+    let neg_row: Vec<f32> = reg_vec.iter().map(|v| -v * (10.0 / norm_sq)).collect();
+
+    let mut head_slots = BTreeMap::new();
+    head_slots.insert(
+        "verdict".to_string(),
+        HeadMatrix {
+            rows: vec![pos_row, neg_row.clone(), neg_row],
+        },
+    );
+    let head = RegisteredHead {
+        task: "test.registered".to_string(),
+        head_hash: "headdeadbeef".to_string(),
+        backbone_hash: backend.identity().weight_hash.clone(),
+        feature_dim: 16,
+        slots: head_slots,
+    };
+    let mut reg_registry = HeadRegistry::new();
+    reg_registry.insert(head);
+
+    let reg_id_detector = FeatureOodDetector::RelativeMahalanobis {
+        dim: 16,
+        mean: reg_vec.iter().map(|&v| f64::from(v)).collect(),
+        precision: PrecisionMatrix::Diagonal {
+            diag: vec![1.0; 16],
+        },
+        background_mean: None,
+        background_precision: None,
+        conformal_threshold: 1.0,
+        conformal_alpha: 0.05,
+        calibration_n: 100,
+    };
+    let reg_id_table = CalibrationTable::new("cuda-reg-id")
+        .with_letters(SlotKind::Choice, 3, CalibrationEntry::new(1.0, 0.1, 0.05))
+        .with_feature_ood(reg_id_detector);
+    let reg_id_env = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &reg_id_table,
+            registry: &reg_registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &reg_req,
+    )
+    .expect("Route::Registered ID query must succeed");
+    assert!(
+        !reg_id_env.slots["verdict"].noul,
+        "in-distribution registered query must answer: {:?}",
+        reg_id_env.slots["verdict"]
+    );
+    assert_eq!(
+        reg_id_env.slots["verdict"].value,
+        Some(SlotValue::Choice("yes".to_string()))
+    );
+
+    let reg_ood_table = CalibrationTable::new("cuda-reg-ood")
+        .with_letters(SlotKind::Choice, 3, CalibrationEntry::new(1.0, 0.1, 0.05))
+        .with_feature_ood(ood_detector);
+    let reg_ood_env = answer(
+        &AnswerContext {
+            backend: &backend,
+            calibration: &reg_ood_table,
+            registry: &reg_registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        },
+        &reg_req,
+    )
+    .expect("Route::Registered OOD query must abstain cleanly");
+    assert!(
+        reg_ood_env.slots["verdict"].noul,
+        "OOD registered query must abstain"
+    );
+}

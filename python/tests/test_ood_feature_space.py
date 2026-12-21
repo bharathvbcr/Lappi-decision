@@ -310,3 +310,215 @@ def test_offline_fitter_cli_writes_valid_calibration_json(tmp_path):
     id_score = score_feature_ood([1.0, 0.0, 0.0, 0.0], saved["feature_ood"])
     ood_score = score_feature_ood([-5.0, 5.0, 5.0, 5.0], saved["feature_ood"])
     assert ood_score > saved["feature_ood"]["conformal_threshold"] > id_score
+
+
+def test_lookup_calibration_entry_scopes_by_family_id_between_by_slot_and_letters():
+    table = {
+        "name": "family-scoped",
+        "letters": {
+            "choice:4": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.2}
+        },
+        "by_family": {
+            "code.defect_class|choice:4": {
+                "temperature": 1.2,
+                "conformal_quantile": 0.1,
+                "noul_margin": 0.45,
+            }
+        },
+        "by_slot": {
+            "role_fit": {"temperature": 1.5, "conformal_quantile": 0.1, "noul_margin": 0.3}
+        },
+    }
+    # by_slot takes precedence over by_family and letters
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="role_fit",
+            slot_kind="choice",
+            rows=4,
+            family_id="code.defect_class",
+        )["noul_margin"]
+        == 0.3
+    )
+    # by_family takes precedence over letters when family_id matches
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="verdict",
+            slot_kind="choice",
+            rows=4,
+            family_id="code.defect_class",
+        )["noul_margin"]
+        == 0.45
+    )
+    # Unknown family_id falls back to letters
+    assert (
+        lookup_calibration_entry(
+            table,
+            slot_name="verdict",
+            slot_kind="choice",
+            rows=4,
+            family_id="other.family",
+        )["noul_margin"]
+        == 0.2
+    )
+
+
+def test_ood_gate_and_choice_abstentions_apply_family_margin_and_fail_closed_feature_ood():
+    import ast
+    from collections.abc import Mapping
+
+    from qd_train.ood import choice_abstentions, feature_ood_abstentions
+
+    perm = (1, 2, 3, 0)
+    id_vec = [1.0, 0.0, 0.0, 0.0]
+    ood_vec = [1.0, 4.0, 0.0, 0.0]
+    high_logits_p1 = [0.0, 8.0, 0.0, 0.0, 0.0]  # top=1, high margin (~0.99)
+    high_logits_p2 = [8.0, 0.0, 0.0, 0.0, 0.0]  # top=0 -> perm[0]=1, high margin (~0.99)
+    med_logits_p2 = [1.5, 0.0, 0.0, 0.0, 0.0]  # top=0 -> perm[0]=1, margin ~0.41
+
+    cal = {
+        "name": "test-cal",
+        "letters": {
+            "choice:5": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.2}
+        },
+        "by_family": {
+            "code.defect_class|choice:5": {
+                "temperature": 1.0,
+                "conformal_quantile": 0.1,
+                "noul_margin": 0.6,
+            }
+        },
+        "feature_ood": {
+            "kind": "relative_mahalanobis",
+            "dim": 4,
+            "mean": [1.0, 0.0, 0.0, 0.0],
+            "precision": {"storage": "diagonal", "diag": [2.0, 2.0, 2.0, 2.0]},
+            "conformal_threshold": 2.0,
+            "conformal_alpha": 0.05,
+            "calibration_n": 100,
+        },
+    }
+
+    def verdict(
+        row_id: str,
+        top: int,
+        logits: list[float],
+        hidden: list[float] | None,
+        *,
+        family_id: str = "other.family",
+    ) -> dict:
+        rec: dict = {
+            "kind": "choice",
+            "row_id": row_id,
+            "slot_name": "verdict",
+            "family_id": family_id,
+            "top": top,
+            "noul_row": 4,
+            "expected_abstain": False,
+            "row_logits": logits,
+            "rows": 5,
+        }
+        if hidden is not None:
+            rec["final_hidden_row"] = hidden
+        return rec
+
+    first = {
+        "verdicts": [
+            verdict("id_ok", 1, high_logits_p1, id_vec),
+            verdict("pass2_ood", 1, high_logits_p1, id_vec),
+            verdict("pass2_fam_margin", 1, high_logits_p1, id_vec, family_id="code.defect_class"),
+            verdict("pass2_other_ok", 1, high_logits_p1, id_vec, family_id="other.family"),
+        ]
+    }
+    second = {
+        "verdicts": [
+            verdict("id_ok", 0, high_logits_p2, id_vec),
+            verdict("pass2_ood", 0, high_logits_p2, ood_vec),
+            verdict("pass2_fam_margin", 0, med_logits_p2, id_vec, family_id="code.defect_class"),
+            verdict("pass2_other_ok", 0, med_logits_p2, id_vec, family_id="other.family"),
+        ]
+    }
+    perms = {
+        (rid, "verdict"): perm
+        for rid in ("id_ok", "pass2_ood", "pass2_fam_margin", "pass2_other_ok")
+    }
+
+    got = choice_abstentions(first, second, perms, calibration=cal)
+    assert got == {
+        "id_ok": False,
+        "pass2_ood": True,
+        "pass2_fam_margin": True,  # family noul_margin=0.6 > 0.41 on pass 2
+        "pass2_other_ok": False,  # fallback letters noul_margin=0.2 < 0.41 on pass 2
+    }
+
+    # Verify tools/real_ft_run.py::choice_rule_abstentions matches (loaded via AST, no torch)
+    src = (REPO / "tools" / "real_ft_run.py").read_text(encoding="utf-8")
+    ns: dict[str, object] = {"Mapping": Mapping}
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.FunctionDef) and node.name == "choice_rule_abstentions":
+            exec("from __future__ import annotations\n" + ast.get_source_segment(src, node), ns)
+            break
+    choice_rule_abstentions = ns["choice_rule_abstentions"]
+    assert choice_rule_abstentions(first, second, perms, calibration=cal) == got
+
+    # Feature-space abstentions alone catch pass 2 OOD
+    feat_got = feature_ood_abstentions(first, second, perms, cal["feature_ood"])
+    assert feat_got == {
+        "id_ok": False,
+        "pass2_ood": True,
+        "pass2_fam_margin": False,
+        "pass2_other_ok": False,
+    }
+
+    # Missing final_hidden_row on pass 1 or pass 2 raises ValueError (fail closed)
+    missing_p1_first = {"verdicts": [verdict("miss1", 1, high_logits_p1, None)]}
+    missing_p1_second = {"verdicts": [verdict("miss1", 0, high_logits_p2, id_vec)]}
+    with pytest.raises(ValueError, match="final_hidden_row is missing on pass 1"):
+        choice_abstentions(
+            missing_p1_first, missing_p1_second, {("miss1", "verdict"): perm}, calibration=cal
+        )
+
+    missing_p2_first = {"verdicts": [verdict("miss2", 1, high_logits_p1, id_vec)]}
+    missing_p2_second = {"verdicts": [verdict("miss2", 0, high_logits_p2, None)]}
+    with pytest.raises(ValueError, match="final_hidden_row is missing on pass 2"):
+        choice_abstentions(
+            missing_p2_first, missing_p2_second, {("miss2", "verdict"): perm}, calibration=cal
+        )
+    with pytest.raises(ValueError, match="final_hidden_row is missing on pass 2"):
+        feature_ood_abstentions(
+            missing_p2_first,
+            missing_p2_second,
+            {("miss2", "verdict"): perm},
+            cal["feature_ood"],
+        )
+
+    # ood_gate scores two-pass verdicts directly with calibrated noul_margin + feature_ood
+    ood_first = {
+        "verdicts": [verdict(f"o{i}", 1, high_logits_p1, id_vec) for i in range(60)]
+    }
+    ood_second = {
+        "verdicts": [verdict(f"o{i}", 0, high_logits_p2, ood_vec) for i in range(60)]
+    }
+    ood_perms = {(f"o{i}", "verdict"): perm for i in range(60)}
+    in_first = {
+        "verdicts": [verdict(f"i{i}", 1, high_logits_p1, id_vec) for i in range(200)]
+    }
+    in_second = {
+        "verdicts": [verdict(f"i{i}", 0, high_logits_p2, id_vec) for i in range(200)]
+    }
+    in_perms = {(f"i{i}", "verdict"): perm for i in range(200)}
+    gate = ood_gate(
+        ood_first=ood_first,
+        ood_second=ood_second,
+        ood_perms=ood_perms,
+        in_first=in_first,
+        in_second=in_second,
+        in_perms=in_perms,
+        calibration=cal,
+    )
+    assert gate.passed is True
+    assert gate.value == pytest.approx(1.0)
+    assert "calibrated min(margin1, margin2) < noul_margin" in gate.detail
+    assert "fail-closed feature_ood across both passes" in gate.detail
+    assert "is not applied" not in gate.detail

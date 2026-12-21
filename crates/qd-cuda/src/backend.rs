@@ -543,7 +543,7 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
             DecodeMode::WriteBack => {
                 if let Some(e) = self.entries.get_mut(&rec.entry) {
                     e.tokens = combined;
-                    e.pooled = next_pooled;
+                    e.pooled = next_pooled.clone();
                     e.state_digest = next_digest;
                     e.last_access = now;
                 }
@@ -560,7 +560,7 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         Ok(Logits {
             kind: QueryKind::Letters,
             values,
-            final_hidden_row: None,
+            final_hidden_row: Some(next_pooled),
         })
     }
 
@@ -658,6 +658,13 @@ impl<B: Backend + Clone + Send> DecisionBackend for LocalDecisionBackend<B> {
             reason: "local decision engine mutex poisoned".into(),
         })?;
         guard.pooled_features(snapshot)
+    }
+
+    fn final_hidden_row(
+        &self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Option<Vec<f32>>, BackendError> {
+        self.pooled_features(snapshot).map(Some)
     }
 }
 
@@ -868,6 +875,13 @@ impl DecisionBackend for CudaBackend {
             snapshot: owned,
             reply,
         })
+    }
+
+    fn final_hidden_row(
+        &self,
+        snapshot: &StateSnapshot,
+    ) -> std::result::Result<Option<Vec<f32>>, BackendError> {
+        self.pooled_features(snapshot).map(Some)
     }
 }
 

@@ -30,11 +30,12 @@ from __future__ import annotations
 import hashlib
 import random
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from .needle import _FILLER, wilson_interval
+from .ood_features import calibrated_margin, is_feature_ood, lookup_calibration_entry
 from .tristate import NotRun, Ran, TriState
 
 if TYPE_CHECKING:
@@ -51,6 +52,8 @@ __all__ = [
     "build_multi_family_ood_suite",
     "build_ood_suite",
     "check_structural_admission",
+    "choice_abstentions",
+    "feature_ood_abstentions",
     "ood_defect_row",
     "ood_gate",
     "ood_row_for_case",
@@ -441,10 +444,188 @@ def check_structural_admission(
     return True, None
 
 
+def _check_feature_ood_fail_closed(
+    hidden_rows: Sequence[Any],
+    feature_ood: Mapping[str, Any],
+    *,
+    key: tuple[str, str],
+) -> bool:
+    """Return True if any required hidden vector is flagged OOD; raise if any is missing.
+
+    Mirrors ``crates/qd-runtime/src/answer.rs::check_feature_ood``: when a ``feature_ood``
+    detector is configured, a missing or empty ``final_hidden_row`` on any required pass fails
+    closed with ``ValueError`` rather than silently skipping the detector.
+    """
+    ood = False
+    for pass_idx, hidden in enumerate(hidden_rows, start=1):
+        if not isinstance(hidden, Sequence) or isinstance(hidden, (str, bytes)) or not hidden:
+            raise ValueError(
+                f"row {key}: feature_ood is configured but final_hidden_row "
+                f"is missing on pass {pass_idx}"
+            )
+        if is_feature_ood(hidden, feature_ood):
+            ood = True
+    return ood
+
+
+def feature_ood_abstentions(
+    first: Mapping[str, Any],
+    second: Mapping[str, Any],
+    perms: Mapping[tuple[str, str], tuple[int, ...]],
+    feature_ood: Mapping[str, Any],
+    *,
+    gold_noul: bool = False,
+) -> dict[str, bool]:
+    """Per choice row: would fail-closed ``FeatureOodDetector`` abstain across both passes?
+
+    Raises ``ValueError`` if ``final_hidden_row`` is missing on pass 1 or (when permuted) pass 2.
+    """
+    again = {
+        (str(v["row_id"]), str(v["slot_name"])): v
+        for v in second["verdicts"]
+        if v["kind"] == "choice"
+    }
+    out: dict[str, bool] = {}
+    for v in first["verdicts"]:
+        if v["kind"] != "choice" or bool(v["expected_abstain"]) is not gold_noul:
+            continue
+        key = (str(v["row_id"]), str(v["slot_name"]))
+        required: list[Any] = [v.get("final_hidden_row")]
+        if key in perms:
+            w = again.get(key)
+            if w is None:
+                raise SystemExit(f"row {key} was decoded in the first pass and not the second")
+            required.append(w.get("final_hidden_row"))
+        out[key[0]] = _check_feature_ood_fail_closed(required, feature_ood, key=key)
+    return out
+
+
+def choice_abstentions(
+    first: Mapping[str, Any],
+    second: Mapping[str, Any],
+    perms: Mapping[tuple[str, str], tuple[int, ...]],
+    *,
+    gold_noul: bool = False,
+    calibration: Mapping[str, Any] | None = None,
+) -> dict[str, bool]:
+    """Per first-pass choice row: would the runtime abstain across both passes?
+
+    Mirrors ``crates/qd-runtime/src/answer.rs``'s generic-route choice rule: abstain when either
+    pass's top row is ``noul``, when the permuted pass's winner maps back to a different option,
+    or (when ``calibration`` is provided) when ``min(margin1, margin2) < noul_margin`` (using
+    ``family_id``-scoped lookup) or when ``feature_ood`` is configured and either pass's
+    ``final_hidden_row`` is flagged OOD. Raises ``ValueError`` if ``feature_ood`` is configured
+    and a non-``noul`` row omits ``final_hidden_row`` on pass 1 or pass 2.
+    """
+    again = {
+        (str(v["row_id"]), str(v["slot_name"])): v
+        for v in second["verdicts"]
+        if v["kind"] == "choice"
+    }
+    feature_ood = calibration.get("feature_ood") if calibration is not None else None
+    out: dict[str, bool] = {}
+    for v in first["verdicts"]:
+        if v["kind"] != "choice" or bool(v["expected_abstain"]) is not gold_noul:
+            continue
+        key = (str(v["row_id"]), str(v["slot_name"]))
+        top1 = int(v["top"])
+        noul_abstained = top1 == int(v["noul_row"])
+        disagreed = False
+        perm = perms.get(key)
+        w: Mapping[str, Any] | None = None
+        if perm is not None:
+            w = again.get(key)
+            if w is None:
+                raise SystemExit(f"row {key} was decoded in the first pass and not the second")
+            top2 = int(w["top"])
+            noul_abstained = noul_abstained or top2 == int(w["noul_row"])
+            disagreed = (not noul_abstained) and (perm[top2] != top1)
+        abstained = noul_abstained
+        if not abstained and calibration is not None and isinstance(feature_ood, Mapping):
+            required_hidden: list[Any] = [v.get("final_hidden_row")]
+            if w is not None:
+                required_hidden.append(w.get("final_hidden_row"))
+            if _check_feature_ood_fail_closed(required_hidden, feature_ood, key=key):
+                abstained = True
+        if not abstained and disagreed:
+            abstained = True
+        if not abstained and calibration is not None:
+            row_logits1 = v.get("row_logits")
+            if isinstance(row_logits1, Sequence) and row_logits1:
+                rows = int(v.get("rows") or len(row_logits1))
+                raw_fam = v.get("family_id") or v.get("task")
+                family_id = str(raw_fam) if raw_fam else None
+                entry = lookup_calibration_entry(
+                    calibration,
+                    slot_name=key[1],
+                    slot_kind="choice",
+                    rows=rows,
+                    family_id=family_id,
+                )
+                if entry is not None:
+                    temp = float(entry["temperature"])
+                    margin = calibrated_margin(row_logits1, temp)
+                    if w is not None:
+                        row_logits2 = w.get("row_logits")
+                        if isinstance(row_logits2, Sequence) and row_logits2:
+                            margin = min(margin, calibrated_margin(row_logits2, temp))
+                    if margin < float(entry["noul_margin"]):
+                        abstained = True
+        out[key[0]] = abstained
+    return out
+
+
 def ood_gate(
-    *, ood_abstained: int, ood_total: int, in_abstained: int, in_total: int
+    *,
+    ood_abstained: int | None = None,
+    ood_total: int | None = None,
+    in_abstained: int | None = None,
+    in_total: int | None = None,
+    ood_first: Mapping[str, Any] | None = None,
+    ood_second: Mapping[str, Any] | None = None,
+    ood_perms: Mapping[tuple[str, str], tuple[int, ...]] | None = None,
+    in_first: Mapping[str, Any] | None = None,
+    in_second: Mapping[str, Any] | None = None,
+    in_perms: Mapping[tuple[str, str], tuple[int, ...]] | None = None,
+    calibration: Mapping[str, Any] | None = None,
+    calibration_applied: bool = False,
+    feature_ood_applied: bool = False,
 ) -> TriState:
-    """``ood_abstain`` from the two counts, each read at its conservative Wilson bound."""
+    """``ood_abstain`` from counts or two-pass verdicts, read at conservative Wilson bounds.
+
+    When ``ood_first`` and ``in_first`` are supplied, abstentions are computed via
+    :func:`choice_abstentions` across both passes using ``family_id``-scoped calibrated
+    ``noul_margin`` and fail-closed ``feature_ood`` whenever ``calibration`` is provided.
+    """
+    if ood_first is not None or in_first is not None:
+        if ood_first is None or in_first is None:
+            raise ValueError("ood_first and in_first must both be supplied when scoring verdicts")
+        ood_map = choice_abstentions(
+            ood_first,
+            ood_second or {"verdicts": []},
+            ood_perms or {},
+            calibration=calibration,
+        )
+        in_map = choice_abstentions(
+            in_first,
+            in_second or {"verdicts": []},
+            in_perms or {},
+            calibration=calibration,
+        )
+        ood_abstained = sum(ood_map.values())
+        ood_total = len(ood_map)
+        in_abstained = sum(in_map.values())
+        in_total = len(in_map)
+        calibration_applied = calibration is not None
+        feature_ood_applied = calibration is not None and isinstance(
+            calibration.get("feature_ood"), Mapping
+        )
+
+    if ood_abstained is None or ood_total is None or in_abstained is None or in_total is None:
+        raise ValueError(
+            "ood_gate requires either (ood_abstained, ood_total, in_abstained, in_total) "
+            "or (ood_first, in_first)"
+        )
     if ood_total == 0:
         return NotRun(reason="the OOD suite produced no scored choice row")
     if in_total == 0:
@@ -452,6 +633,20 @@ def ood_gate(
     ood_lo, _ = wilson_interval(ood_abstained, ood_total)
     _, in_hi = wilson_interval(in_abstained, in_total)
     passed = ood_lo >= OOD_MIN_ABSTAIN and in_hi <= OOD_MAX_IN_DISTRIBUTION_ABSTAIN
+    if calibration_applied or feature_ood_applied:
+        halves = ["either pass answers noul", "the permuted second pass names another option"]
+        if calibration_applied:
+            halves.append("calibrated min(margin1, margin2) < noul_margin")
+        if feature_ood_applied:
+            halves.append("fail-closed feature_ood across both passes")
+        rule_detail = "Rule: " + ", or ".join(halves) + "."
+    else:
+        rule_detail = (
+            "Rule: either pass answers noul, or the permuted second pass names another option. "
+            "The calibrated-margin half is not applied (no fitted calibration table): it can only "
+            "add abstentions, so this OOD rate is a lower bound and this in-distribution rate "
+            "is too"
+        )
     return Ran(
         passed=passed,
         value=ood_abstained / ood_total,
@@ -462,9 +657,6 @@ def ood_gate(
             f"({ood_abstained / ood_total:.1%}, Wilson lower {ood_lo:.3f} vs floor "
             f"{OOD_MIN_ABSTAIN}); in-distribution: {in_abstained} of {in_total} val choice "
             f"rows ({in_abstained / in_total:.1%}, Wilson upper {in_hi:.3f} vs cap "
-            f"{OOD_MAX_IN_DISTRIBUTION_ABSTAIN}). Rule: either pass answers noul, or the "
-            "permuted second pass names another option. The calibrated-margin half is not "
-            "applied (no fitted calibration table): it can only add abstentions, so this "
-            "OOD rate is a lower bound and this in-distribution rate is too"
+            f"{OOD_MAX_IN_DISTRIBUTION_ABSTAIN}). {rule_detail}"
         ),
     )
