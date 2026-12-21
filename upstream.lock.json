@@ -3,5 +3,9 @@
   "ojas": {
     "url": "https://github.com/bharathvbcr/ojas.git",
     "revision": "be33cce73e97d93d8592ef301357ca0d667aee50"
+  },
+  "ojas-cuda": {
+    "url": "https://github.com/bharathvbcr/ojas-cuda.git",
+    "revision": "a758e7f46247509d43652f8022498bf708d28128"
   }
 }

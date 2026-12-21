@@ -5,6 +5,8 @@
 //! cargo run --release -p qd-metal --bin qd-metal-bench -- 1024 4096    # chosen T
 //! cargo run --release -p qd-metal --bin qd-metal-bench -- --decision T=512,2048,8192 k=4 \
 //!     --ledger ledger/mac-qd-metal-<date>.jsonl                        # writes a quick row
+//! cargo run --release -p qd-metal --bin qd-metal-bench -- --score-prompts \
+//!     --model <snapshot-dir> --prompts <prompts.jsonl>                 # JSON logits + timings
 //! ```
 //!
 //! `--decision` is `qd_metal::decision`: prefill + 2 read-only passes + 3 state digests +
@@ -265,6 +267,225 @@ mod imp {
         Ok(ok)
     }
 
+    struct PromptItem {
+        row_id: String,
+        prompt_ids: Vec<u32>,
+        letter_ids: Vec<u32>,
+        pass1_prompt_ids: Option<Vec<u32>>,
+        permutation: Option<Vec<usize>>,
+    }
+
+    fn parse_u32_array(obj: &serde_json::Value, key: &str, lineno: usize) -> Result<Vec<u32>> {
+        let arr = obj
+            .get(key)
+            .and_then(serde_json::Value::as_array)
+            .ok_or_else(|| MetalError::Input(format!("line {lineno}: missing {key:?} array")))?;
+        if arr.is_empty() {
+            return Err(MetalError::Input(format!(
+                "line {lineno}: {key:?} must not be empty"
+            )));
+        }
+        arr.iter()
+            .enumerate()
+            .map(|(idx, v)| {
+                v.as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| {
+                        MetalError::Input(format!("line {lineno}: {key}[{idx}] is not a valid u32"))
+                    })
+            })
+            .collect()
+    }
+
+    fn load_prompt_suite(path: &std::path::Path) -> Result<Vec<PromptItem>> {
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            MetalError::Input(format!("failed to read prompts {}: {e}", path.display()))
+        })?;
+        let mut items = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for (idx, line) in raw.lines().enumerate() {
+            let lineno = idx + 1;
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let obj: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+                MetalError::Input(format!("{}:{lineno}: invalid JSON: {e}", path.display()))
+            })?;
+            if obj
+                .get("random_tokens")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
+                return Err(MetalError::Input(format!(
+                    "{}:{lineno}: random token streams are refused",
+                    path.display()
+                )));
+            }
+            let row_id = obj
+                .get("row_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| {
+                    MetalError::Input(format!(
+                        "{}:{lineno}: missing non-empty row_id",
+                        path.display()
+                    ))
+                })?
+                .to_string();
+            if !seen.insert(row_id.clone()) {
+                return Err(MetalError::Input(format!(
+                    "{}:{lineno}: duplicate row_id {row_id:?}",
+                    path.display()
+                )));
+            }
+            let prompt_ids = parse_u32_array(&obj, "prompt_ids", lineno)?;
+            let letter_ids = parse_u32_array(&obj, "letter_ids", lineno)?;
+            let pass1_prompt_ids = if obj.get("pass1_prompt_ids").is_some_and(|v| !v.is_null()) {
+                Some(parse_u32_array(&obj, "pass1_prompt_ids", lineno)?)
+            } else {
+                None
+            };
+            let permutation =
+                if let Some(arr) = obj.get("permutation").and_then(serde_json::Value::as_array) {
+                    let mut perm = Vec::with_capacity(arr.len());
+                    for (p_idx, v) in arr.iter().enumerate() {
+                        let n = v
+                            .as_u64()
+                            .and_then(|u| usize::try_from(u).ok())
+                            .ok_or_else(|| {
+                                MetalError::Input(format!(
+                                    "line {lineno}: permutation[{p_idx}] is not a non-negative int"
+                                ))
+                            })?;
+                        perm.push(n);
+                    }
+                    Some(perm)
+                } else {
+                    None
+                };
+            items.push(PromptItem {
+                row_id,
+                prompt_ids,
+                letter_ids,
+                pass1_prompt_ids,
+                permutation,
+            });
+        }
+        if items.is_empty() {
+            return Err(MetalError::Input(format!(
+                "{}: prompt suite is empty",
+                path.display()
+            )));
+        }
+        Ok(items)
+    }
+
+    fn run_score_prompts(argv: &[String]) -> Result<String> {
+        let mut model_path: Option<std::path::PathBuf> = None;
+        let mut prompts_path: Option<std::path::PathBuf> = None;
+        let mut it = argv.iter();
+        while let Some(arg) = it.next() {
+            match arg.as_str() {
+                "--score-prompts" => {}
+                "--model" => {
+                    let v = it
+                        .next()
+                        .ok_or_else(|| MetalError::Input("--model requires a path".into()))?;
+                    model_path = Some(std::path::PathBuf::from(v));
+                }
+                "--prompts" => {
+                    let v = it
+                        .next()
+                        .ok_or_else(|| MetalError::Input("--prompts requires a path".into()))?;
+                    prompts_path = Some(std::path::PathBuf::from(v));
+                }
+                other => {
+                    return Err(MetalError::Input(format!("unknown argument {other:?}")));
+                }
+            }
+        }
+        let model_path = model_path
+            .ok_or_else(|| MetalError::Input("--model <snapshot-dir> is required".into()))?;
+        let prompts_path = prompts_path
+            .ok_or_else(|| MetalError::Input("--prompts <prompts.jsonl> is required".into()))?;
+        let prompts = load_prompt_suite(&prompts_path)?;
+
+        let rt = tessl::GpuRuntime::new().map_err(MetalError::Gpu)?;
+        rt.set_async_encode(true).map_err(MetalError::Gpu)?;
+        let model = Model::load(&rt, &model_path)?;
+
+        let mut out_items = Vec::with_capacity(prompts.len());
+        let mut prefill_ms = Vec::with_capacity(prompts.len());
+        let mut decode_ms = Vec::with_capacity(prompts.len());
+        let mut digest_ms = Vec::with_capacity(prompts.len());
+        let mut total_ms = Vec::with_capacity(prompts.len());
+
+        for item in &prompts {
+            let last0 = u32::try_from(item.prompt_ids.len() - 1)
+                .map_err(|_| MetalError::Input("prompt_ids length overflows u32".into()))?;
+            let t0 = Instant::now();
+            let (out0, _state0) = model.prefill(&item.prompt_ids)?;
+            let scores0 = model.score(&out0, &[last0], &item.letter_ids)?;
+            let p_ms = t0.elapsed().as_secs_f64() * 1e3;
+            if let Some(bad) = scores0.logits.iter().find(|x| !x.is_finite()) {
+                return Err(MetalError::Gpu(format!(
+                    "row {}: non-finite pass0 logit {bad}",
+                    item.row_id
+                )));
+            }
+
+            let mut rec = serde_json::json!({
+                "row_id": item.row_id,
+                "letter_logits": scores0.logits,
+            });
+
+            let d_ms = if let Some(ref pass1_ids) = item.pass1_prompt_ids {
+                let last1 = u32::try_from(pass1_ids.len() - 1).map_err(|_| {
+                    MetalError::Input("pass1_prompt_ids length overflows u32".into())
+                })?;
+                let t1 = Instant::now();
+                let (out1, _state1) = model.prefill(pass1_ids)?;
+                let scores1 = model.score(&out1, &[last1], &item.letter_ids)?;
+                let ms = t1.elapsed().as_secs_f64() * 1e3;
+                if let Some(bad) = scores1.logits.iter().find(|x| !x.is_finite()) {
+                    return Err(MetalError::Gpu(format!(
+                        "row {}: non-finite pass1 logit {bad}",
+                        item.row_id
+                    )));
+                }
+                rec["pass1_letter_logits"] = serde_json::json!(scores1.logits);
+                if let Some(ref perm) = item.permutation {
+                    rec["permutation"] = serde_json::json!(perm);
+                }
+                ms
+            } else {
+                0.0
+            };
+
+            let dig_ms = 0.0f64;
+            prefill_ms.push(p_ms);
+            decode_ms.push(d_ms);
+            digest_ms.push(dig_ms);
+            total_ms.push(p_ms + d_ms + dig_ms);
+            out_items.push(rec);
+        }
+
+        let payload = serde_json::json!({
+            "backend": "qd-metal",
+            "weight_digest": model.weight_hash(),
+            "items": out_items,
+            "stage_samples_ms": {
+                "prefill_ms": prefill_ms,
+                "decode_ms": decode_ms,
+                "digest_ms": digest_ms,
+                "total_ms": total_ms,
+            }
+        });
+        serde_json::to_string(&payload)
+            .map_err(|e| MetalError::Input(format!("failed to serialize output JSON: {e}")))
+    }
+
     pub fn main() -> ExitCode {
         let argv: Vec<String> = std::env::args().skip(1).collect();
         if argv.first().map(String::as_str) == Some("--decision") {
@@ -273,6 +494,21 @@ mod imp {
                 Ok(false) => ExitCode::from(1),
                 Err(e) => {
                     eprintln!("qd-metal-bench --decision: NOT RUN: {e}");
+                    ExitCode::from(2)
+                }
+            };
+        }
+        if argv
+            .iter()
+            .any(|a| a == "--score-prompts" || a == "--prompts")
+        {
+            return match run_score_prompts(&argv) {
+                Ok(json_out) => {
+                    println!("{json_out}");
+                    ExitCode::SUCCESS
+                }
+                Err(e) => {
+                    eprintln!("qd-metal-bench --score-prompts: NOT RUN: {e}");
                     ExitCode::from(2)
                 }
             };

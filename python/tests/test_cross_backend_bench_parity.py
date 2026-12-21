@@ -247,7 +247,7 @@ def test_unified_runner_end_to_end_and_refuses_random_tokens_or_bad_preflight(tm
 
     def _write_leg(name: str, delta: float, base_ms: float) -> Path:
         p = tmp_path / f"{name}.json"
-        leg = {
+        leg: dict[str, object] = {
             "backend": name,
             "weight_digest": f"sha256-{name}-fixed",
             "items": [
@@ -271,6 +271,21 @@ def test_unified_runner_end_to_end_and_refuses_random_tokens_or_bad_preflight(tm
                 "digest_ms": [base_ms * 0.05 + 0.01 * i for i in range(15)],
             },
         }
+        if name in ("ojas-cuda", "pytorch-cuda"):
+            leg["preflight"] = {
+                "preflight.torch_pin": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": PINNED_CUDA_TORCH_VERSION,
+                    "detail": f"torch version matches repo pin {PINNED_CUDA_TORCH_VERSION!r}",
+                },
+                "preflight.gdn_fast_path": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": 24,
+                    "detail": "GDN fast-path confirmed on CUDA",
+                },
+            }
         p.write_text(json.dumps(leg), encoding="utf-8")
         return p
 
@@ -342,3 +357,166 @@ def test_unified_runner_end_to_end_and_refuses_random_tokens_or_bad_preflight(tm
     hist_rows = Ledger(hist).rows()
     assert len(hist_rows) == 1
     assert hist_rows[0].row_id == "6248e98d-0a27-4dcf-9208-51f477478a77"
+
+
+def test_cuda_leg_preflight_enforcement_refuses_missing_or_invalid(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+    prompts = [
+        {
+            "row_id": "p1",
+            "prompt_ids": [10, 20, 30],
+            "letter_ids": [100, 101, 102, 103],
+        }
+    ]
+    base_leg = {
+        "weight_digest": "sha256-cuda",
+        "items": [{"row_id": "p1", "letter_logits": [3.0, 0.2, 0.1, -2.0]}],
+        "stage_samples_ms": {
+            "total_ms": [9.0, 9.1, 9.2],
+            "prefill_ms": [6.5, 6.6, 6.7],
+            "decode_ms": [2.0, 2.0, 2.0],
+            "digest_ms": [0.5, 0.5, 0.5],
+        },
+    }
+
+    cases = [
+        ("ojas-cuda", "missing_preflight", None),
+        (
+            "pytorch-cuda",
+            "gdn_not_run",
+            {
+                "preflight.torch_pin": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": PINNED_CUDA_TORCH_VERSION,
+                },
+                "preflight.gdn_fast_path": {
+                    "state": "not_run",
+                    "reason": "fla not installed",
+                },
+            },
+        ),
+        (
+            "ojas-cuda",
+            "wrong_torch_pin",
+            {
+                "preflight.torch_pin": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": "2.14.1+cu130",
+                },
+                "preflight.gdn_fast_path": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": 24,
+                },
+            },
+        ),
+        (
+            "pytorch-cuda",
+            "torch_pin_failed",
+            {
+                "preflight.torch_pin": {
+                    "state": "ran",
+                    "passed": False,
+                    "value": PINNED_CUDA_TORCH_VERSION,
+                    "detail": "mismatch",
+                },
+                "preflight.gdn_fast_path": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": 24,
+                },
+            },
+        ),
+    ]
+
+    for backend, label, preflight in cases:
+        leg = dict(base_leg, backend=backend)
+        if preflight is not None:
+            leg["preflight"] = preflight
+        leg_path = tmp_path / f"{backend}_{label}.json"
+        leg_path.write_text(json.dumps(leg), encoding="utf-8")
+        ledger_path = tmp_path / f"ledger_{backend}_{label}.jsonl"
+
+        rc, rep = runner.run_benchmark(
+            prompts=prompts,
+            backends=[backend],
+            leg_files={backend: leg_path},
+            reference_name=backend,
+            reference_file=None,
+            ledger_path=ledger_path,
+            report_out=None,
+            header_path=None,
+            model_path=None,
+            weight_digest="w0",
+            tokenizer_hash="t0",
+            backbone_commit="c0",
+            noise_floor_samples=5,
+        )
+        assert rc == 2, f"expected exit 2 for {backend}/{label}, got {rc}: {rep}"
+        assert rep["status"] == "preflight_refused"
+        assert rep["ledger_written"] is False
+        assert not ledger_path.exists()
+
+
+def test_missing_stage_samples_ms_records_not_run_and_zero_passed_timings(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+    prompts = [
+        {
+            "row_id": "p1",
+            "prompt_ids": [10, 20, 30],
+            "letter_ids": [100, 101, 102, 103],
+        },
+        {
+            "row_id": "p2",
+            "prompt_ids": [11, 21, 31],
+            "letter_ids": [100, 101, 102, 103],
+        },
+    ]
+
+    # JSONL leg always has stage_samples_ms=None.
+    leg_path = tmp_path / "mlx_no_timings.jsonl"
+    leg_path.write_text(
+        "\n".join(
+            [
+                json.dumps({"row_id": "p1", "letter_logits": [3.0, 0.2, 0.1, -2.0]}),
+                json.dumps({"row_id": "p2", "letter_logits": [0.1, 2.8, 0.0, -1.8]}),
+            ]
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    ledger_path = tmp_path / "missing_timings_ledger.jsonl"
+
+    rc, rep = runner.run_benchmark(
+        prompts=prompts,
+        backends=["mlx"],
+        leg_files={"mlx": leg_path},
+        reference_name="mlx",
+        reference_file=None,
+        ledger_path=ledger_path,
+        report_out=None,
+        header_path=None,
+        model_path=None,
+        weight_digest="w0",
+        tokenizer_hash="t0",
+        backbone_commit="c0",
+        noise_floor_samples=5,
+    )
+    assert rc == 1
+    assert rep["status"] == "parity_failed_or_not_run"
+    assert rep["backends"]["mlx"]["cost_per_pr"]["state"] == "not_run"
+    for stage in ("total_ms", "prefill_ms", "decode_ms", "digest_ms"):
+        assert rep["backends"]["mlx"]["latency_ms"][stage]["state"] == "not_run"
+
+    rows = Ledger(ledger_path).rows()
+    assert len(rows) == 1
+    for metric_name in (
+        "backend.mlx.total_ms",
+        "backend.mlx.prefill_ms",
+        "backend.mlx.decode_ms",
+        "backend.mlx.digest_ms",
+        "backend.mlx.cost_per_pr",
+    ):
+        assert isinstance(rows[0].metrics[metric_name], NotRun)
