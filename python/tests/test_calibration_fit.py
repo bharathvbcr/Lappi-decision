@@ -27,6 +27,7 @@ from qd_train.calibration_fit import (
     fit_noul_margin,
     fit_table,
     fit_temperature,
+    fit_temperature_coral,
     letters_key,
     probability_cutoff_from_nonconformity,
     wilson_lower_bound,
@@ -394,6 +395,46 @@ def test_calibrate_coral_decodes_cumulative_probabilities():
         [-5.0, -5.0, -5.0, -5.0, 6.0], temperature=1.0, conformal_quantile=0.5
     )
     assert top_noul == 4
+
+
+def test_calibrate_coral_empty_set_when_no_row_clears_quantile():
+    probs, top, margin, members = calibrate_coral(
+        [4.0, 0.5, -2.0, -4.0, -4.0, -4.0], temperature=1.0, conformal_quantile=0.95
+    )
+    assert top == 1
+    assert margin >= 0.01
+    assert probs[top] < 0.95
+    assert members == []
+
+
+def test_fit_temperature_coral_recovers_scale_and_handles_zero_mass_bins():
+    rng = np.random.default_rng(123)
+    n = 300
+    labels = rng.integers(0, 5, size=n)
+    logits = np.empty((n, 6), dtype=np.float64)
+    for i, gold in enumerate(labels):
+        pred = int(gold) if rng.random() < 0.85 else int((gold + 1) % 5)
+        for j in range(5):
+            logits[i, j] = (2.5 if j <= pred else -2.5) + float(rng.normal(0.0, 0.15))
+        logits[i, 5] = -3.0
+    t1 = fit_temperature_coral(logits, labels)
+    t3 = fit_temperature_coral(logits * 3.0, labels)
+    assert t3 / t1 == pytest.approx(3.0, rel=0.05)
+
+    # Zero-mass bin from monotone projection must not yield NaN/inf.
+    zero_mass = np.array(
+        [
+            [0.0, 2.0, 2.0, -4.0],
+            [4.0, -4.0, -4.0, -4.0],
+            [4.0, 4.0, -4.0, -4.0],
+        ],
+        dtype=np.float64,
+    )
+    t_zero = fit_temperature_coral(zero_mass, np.array([1, 0, 1]))
+    assert math.isfinite(t_zero) and t_zero > 0.0
+
+    with pytest.raises(ValueError, match="at least 3"):
+        fit_temperature_coral(np.array([[1.0, -1.0]]), np.array([0]))
 
 
 def test_calibrate_coral_emits_empty_set_when_no_row_clears_quantile():

@@ -1272,6 +1272,24 @@ mod tests {
     }
 
     #[test]
+    fn calibrate_coral_conformal_set_is_empty_when_no_row_clears_quantile() {
+        let entry = CalibrationEntry::new(1.0, 0.95, 0.01);
+        let cal = calibrate_coral("severity", &[4.0, 0.5, -2.0, -4.0, -4.0, -4.0], &entry).unwrap();
+        assert_eq!(cal.top, 1);
+        assert!(cal.margin >= entry.noul_margin, "margin {}", cal.margin);
+        assert!(
+            cal.probs[cal.top] < entry.conformal_quantile,
+            "max_p {}",
+            cal.probs[cal.top]
+        );
+        assert!(
+            cal.set.is_empty(),
+            "no row cleared conformal_quantile, so CORAL set must be empty: {:?}",
+            cal.set
+        );
+    }
+
+    #[test]
     fn conformal_set_is_empty_when_no_row_clears_quantile() {
         let entry = CalibrationEntry {
             temperature: 1.0,

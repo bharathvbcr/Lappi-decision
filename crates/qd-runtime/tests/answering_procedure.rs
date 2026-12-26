@@ -1146,10 +1146,27 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
     assert_eq!(ans.conformal_set, None);
     assert!((ans.score - cal1_s.margin.min(cal2_e.margin)).abs() < 1e-12);
 
-    // 2. Generic score: empty conformal set abstains.
-    let score_table =
-        CalibrationTable::new("strict-score").with_letters(SlotKind::Score, 6, strict_entry);
-    let score_logits = vec![1.5, 0.0, 0.0, 0.0, 0.0, 0.0];
+    // 2. Generic score: empty conformal set abstains (even when top != noul_row and margin >= noul_margin).
+    let score_table = CalibrationTable::new("strict-score").with_letters(
+        SlotKind::Score,
+        6,
+        strict_entry.clone(),
+    );
+    let score_logits = vec![4.0, 0.5, -2.0, -4.0, -4.0, -4.0];
+    let cal_score =
+        qd_runtime::calibration::calibrate_coral("severity", &score_logits, &strict_entry).unwrap();
+    assert_ne!(cal_score.top, 5);
+    assert!(
+        cal_score.margin >= strict_entry.noul_margin,
+        "margin {} must clear noul_margin {} so abstention comes from empty set",
+        cal_score.margin,
+        strict_entry.noul_margin
+    );
+    assert!(
+        cal_score.set.is_empty(),
+        "CORAL conformal set must be empty: {:?}",
+        cal_score.set
+    );
     let runtime =
         ScriptedLogits::runtime(vec![score_logits], None, score_table, HeadRegistry::new());
     let score_req = common::request_with_slots(
@@ -1163,6 +1180,7 @@ fn empty_conformal_set_abstains_across_generic_registered_and_job_choice_routes(
     );
     assert_eq!(ans.value, None);
     assert_eq!(ans.conformal_set, None);
+    assert!((ans.score - cal_score.margin).abs() < 1e-12);
 
     // 3. Registered route: empty conformal set abstains.
     let ref_backend = ReferenceBackend::new(true);
