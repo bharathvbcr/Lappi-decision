@@ -11,7 +11,7 @@
 //! **Registration 1's rows (lane INT3, 2026-12-05).** In place of `--rows`/`--rows-sha256`,
 //! `--prepass <dir> --prepass-sha256 <summary.json sha256> --eval-export <dir>` scores an eval
 //! pre-pass (`qd-window-rows --path eval` over a `qd-heads r1-eval-export`) through
-//! [`letter_rows::read_prepass_rows`]: the ids are the pre-pass's `window.jsonl` ids, checked
+//! `letter_rows::read_prepass_rows`: the ids are the pre-pass's `window.jsonl` ids, checked
 //! against their `ids_sha256`, the letters the first k of `qd_train::answer_ids` over the
 //! snapshot's `tokenizer.json` (which must be the one the pre-pass encoded with), and only the
 //! four `career.jd_*` families are admitted (ruling R8: the ids scored are the ids served). The
@@ -22,16 +22,16 @@
 //! Per row, batch 1 with seq equal to the row's own length (no padding; `Model::run` has no mask):
 //! one forward from nothing, then at the last position
 //!
-//! * `<arm>`: [`Model::score`] over the row's k letter ids, the path `qd-metal-serve` decodes a
+//! * `<arm>`: `Model::score` over the row's k letter ids, the path `qd-metal-serve` decodes a
 //!   letter slot with (final norm and the tied bf16 embedding, all in f32);
 //! * `<arm>-bf16state`: the torch scorer's readout, the final-norm state rounded to bf16
-//!   ([`Model::final_hidden`]) dotted with the bf16 embedding rows in f32. Descriptive: it separates
+//!   (`Model::final_hidden`) dotted with the bf16 embedding rows in f32. Descriptive: it separates
 //!   the readout's rounding from the tower's kernels.
 //!
 //! The rows' token ids are used as they are; nothing is re-tokenized. Refused before the GPU opens:
 //! a rows file that does not hash to its pin, a bad row, a weights file that does not hash to its
 //! pin, an output that exists, and rows from a held-out path written outside one. A model that
-//! carries a D17 is refused (a fresh [`Model::load`] carries none). Exit 0 when both arms were
+//! carries a D17 is refused (a fresh `Model::load` carries none). Exit 0 when both arms were
 //! written, 2 when it refused before the GPU opened, 1 when it failed after.
 //!
 //! The summary printed on stdout carries `served_latency`: per-row milliseconds of `Model::run` plus

@@ -1,5 +1,5 @@
 //! The D3 quantisation gate over arms the letter-logits harness wrote (Fable's ruling of
-//! 2026-12-04, D3; definitions on [`qd_metal::quant_gate`]).
+//! 2026-12-04, D3; definitions on `qd_metal::quant_gate`).
 //!
 //! ```text
 //! qd-metal-quant-gate --registration <file.json> --registration-sha256 <hex> --gate-block <json pointer> \
