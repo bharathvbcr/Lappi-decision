@@ -336,14 +336,21 @@ pub struct KbMatchHead {
     pub weight: Vec<f32>,
     pub bias: Vec<f32>,
     pub dtype: String,
-    /// Required SHA-256 hex digest of the redacted knowledge-base digest this head was bound to.
+    /// Required SHA-256 hex digest of the full redacted knowledge-base digest (`d.Text`).
     pub digest_sha256: String,
+    /// Optional SHA-256 hex digest of the compact redacted knowledge-base digest (`d.Compact`)
+    /// used when Vani sends compact+focus requests.
+    pub compact_digest_sha256: Option<String>,
 }
 
 impl KbMatchHead {
     /// Fail closed unless this head is full-precision f32, shaped for the 5 `kb_match` probe rows,
-    /// finite, and bound to `expected_digest_sha256`.
-    pub fn bind(&self, expected_digest_sha256: &str) -> Result<(), String> {
+    /// finite, and bound to `expected_digest_sha256` for the request mode (`compact_mode`).
+    ///
+    /// Full-digest requests (`compact_mode == false`) verify against `self.digest_sha256`.
+    /// Compact+focus requests (`compact_mode == true`) verify against `self.compact_digest_sha256`
+    /// and fail closed if `compact_digest_sha256` is absent, empty, or mismatched.
+    pub fn bind(&self, expected_digest_sha256: &str, compact_mode: bool) -> Result<(), String> {
         if self.dtype != DTYPE_F32 {
             return Err(format!(
                 "{KB_MATCH_SLOT}: dtype {:?} is not full precision",
@@ -371,9 +378,25 @@ impl KbMatchHead {
         if self.weight.iter().any(|v| !v.is_finite()) || self.bias.iter().any(|v| !v.is_finite()) {
             return Err(format!("{KB_MATCH_SLOT}: a weight is non-finite"));
         }
-        if self.digest_sha256.is_empty()
-            || expected_digest_sha256.is_empty()
-            || self.digest_sha256 != expected_digest_sha256
+        if self.digest_sha256.is_empty() {
+            return Err(format!("{KB_MATCH_SLOT}: head digest sha256 is empty"));
+        }
+        if compact_mode {
+            let Some(head_compact) = self
+                .compact_digest_sha256
+                .as_deref()
+                .filter(|s| !s.is_empty())
+            else {
+                return Err(format!(
+                    "{KB_MATCH_SLOT}: compact digest sha256 is not bound on head (request {expected_digest_sha256:?})"
+                ));
+            };
+            if expected_digest_sha256.is_empty() || head_compact != expected_digest_sha256 {
+                return Err(format!(
+                    "{KB_MATCH_SLOT}: compact digest sha256 does not match (head {head_compact:?}, request {expected_digest_sha256:?})"
+                ));
+            }
+        } else if expected_digest_sha256.is_empty() || self.digest_sha256 != expected_digest_sha256
         {
             return Err(format!(
                 "{KB_MATCH_SLOT}: digest sha256 does not match (head {:?}, request {:?})",
@@ -416,8 +439,9 @@ pub fn score_kb_match(
     vector: &[f32],
     table: &CalibrationTable,
     expected_digest_sha256: &str,
+    compact_mode: bool,
 ) -> Result<SlotScore, String> {
-    head.bind(expected_digest_sha256)?;
+    head.bind(expected_digest_sha256, compact_mode)?;
     let entry = table
         .lookup_named_slot(KB_MATCH_SLOT, head.rows)
         .map_err(|e| e.to_string())?;
@@ -524,9 +548,16 @@ mod tests {
             &self,
             _snapshot: &StateSnapshot,
             digest_sha256: &str,
+            compact_mode: bool,
         ) -> Result<SlotScore, BackendError> {
-            score_kb_match(&self.head, &self.posting, &self.table, digest_sha256)
-                .map_err(|detail| BackendError::DecodeFailed { detail })
+            score_kb_match(
+                &self.head,
+                &self.posting,
+                &self.table,
+                digest_sha256,
+                compact_mode,
+            )
+            .map_err(|detail| BackendError::DecodeFailed { detail })
         }
     }
 
@@ -556,6 +587,14 @@ mod tests {
     }
 
     fn make_head(bias: [f32; 5], digest: &str) -> KbMatchHead {
+        make_head_with_compact(bias, digest, None)
+    }
+
+    fn make_head_with_compact(
+        bias: [f32; 5],
+        digest: &str,
+        compact_digest: Option<&str>,
+    ) -> KbMatchHead {
         KbMatchHead {
             rows: KB_MATCH_PROBE_ROWS,
             hidden: 2,
@@ -563,7 +602,21 @@ mod tests {
             bias: bias.to_vec(),
             dtype: DTYPE_F32.into(),
             digest_sha256: digest.into(),
+            compact_digest_sha256: compact_digest.map(str::to_owned),
         }
+    }
+
+    const CLEAN_COMPACT: &str = "Rust, Metal, GPU kernels, distributed systems\n\
+- Systems Engineer\n";
+
+    fn compact_focus_context(compact: &str, focus: &str) -> String {
+        format!(
+            "JOB SEEKER'S TARGET ROLES:\nStaff Systems / ML Infrastructure Engineer\n\n\
+             JOB SEEKER'S EXPERIENCE (stack terms and entry titles):\n{compact}\n\
+             THE JOB SEEKER'S EXPERIENCE CLOSEST TO THIS POSTING (picked by an embedding model):\n{focus}\n\
+             JOB POSTING:\nTitle: Staff ML Systems Engineer\nLocation: Remote\n\n\
+             Build local GPU inference runtimes. Contact recruiter@company.com or 415-555-0199."
+        )
     }
 
     #[test]
@@ -681,7 +734,117 @@ mod tests {
         let digest = digest_sha256(CLEAN_DIGEST);
         let mut head = make_head([1.0; 5], &digest);
         head.dtype = "int8".into();
-        let err = score_kb_match(&head, &[1.0, 1.0], &kb_table(), &digest).unwrap_err();
+        let err = score_kb_match(&head, &[1.0, 1.0], &kb_table(), &digest, false).unwrap_err();
         assert!(err.contains("full precision"), "{err}");
+    }
+
+    #[test]
+    fn compact_focus_mode_binds_compact_digest_and_fails_closed_when_unbound_or_mismatched() {
+        let focus = "- Systems Engineer: Built local Metal inference kernels.\n";
+        let ctx = compact_focus_context(CLEAN_COMPACT, focus);
+        let req = kb_request(&ctx);
+        let binding = admit_kb_match_request(&req).unwrap();
+        assert!(binding.compact_mode);
+        assert_eq!(binding.digest_sha256, digest_sha256(CLEAN_COMPACT));
+
+        let full_digest = digest_sha256(CLEAN_DIGEST);
+        let compact_digest = digest_sha256(CLEAN_COMPACT);
+        assert_ne!(full_digest, compact_digest);
+
+        let table = kb_table();
+        let registry = HeadRegistry::new();
+        let caps = RenderCaps::default();
+
+        // Bound compact_digest_sha256 scores compact+focus requests cleanly.
+        let backend_ok = StubKbBackend {
+            identity: stub_identity(),
+            head: make_head_with_compact(
+                [4.0, -2.0, -2.0, -2.0, -2.0],
+                &full_digest,
+                Some(&compact_digest),
+            ),
+            table: table.clone(),
+            posting: vec![1.0, 0.5],
+        };
+        let actx_ok = AnswerContext {
+            backend: &backend_ok,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        };
+        let env = answer(&actx_ok, &req).unwrap();
+        assert_eq!(
+            env.slots[KB_MATCH_SLOT].value,
+            Some(SlotValue::Choice("core".to_owned()))
+        );
+
+        // Full-digest request still verifies against digest_sha256 on the same head.
+        let full_req = kb_request(&clean_context(CLEAN_DIGEST));
+        let full_env = answer(&actx_ok, &full_req).unwrap();
+        assert_eq!(
+            full_env.slots[KB_MATCH_SLOT].value,
+            Some(SlotValue::Choice("core".to_owned()))
+        );
+
+        // Compact+focus request fails closed when compact_digest_sha256 is absent.
+        let backend_unbound = StubKbBackend {
+            identity: stub_identity(),
+            head: make_head([4.0, -2.0, -2.0, -2.0, -2.0], &full_digest),
+            table: table.clone(),
+            posting: vec![1.0, 0.5],
+        };
+        let actx_unbound = AnswerContext {
+            backend: &backend_unbound,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        };
+        let err = answer(&actx_unbound, &req).unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { ref detail }) if detail.contains("compact digest sha256")),
+            "expected fail-closed unbound compact digest error, got: {err:?}"
+        );
+
+        // Compact+focus request fails closed when compact_digest_sha256 mismatches.
+        let backend_mismatch = StubKbBackend {
+            identity: stub_identity(),
+            head: make_head_with_compact(
+                [4.0, -2.0, -2.0, -2.0, -2.0],
+                &full_digest,
+                Some("deadbeef"),
+            ),
+            table: table.clone(),
+            posting: vec![1.0, 0.5],
+        };
+        let actx_mismatch = AnswerContext {
+            backend: &backend_mismatch,
+            calibration: &table,
+            registry: &registry,
+            caps: &caps,
+            deadline: None,
+            degraded: false,
+            window: None,
+        };
+        let err = answer(&actx_mismatch, &req).unwrap_err();
+        assert!(
+            matches!(err, QdError::Backend(BackendError::DecodeFailed { ref detail }) if detail.contains("compact digest sha256")),
+            "expected fail-closed mismatched compact digest error, got: {err:?}"
+        );
+
+        // Redaction guard still refuses identifying terms in focus lines before inference.
+        let leaky_ctx = compact_focus_context(
+            CLEAN_COMPACT,
+            "- Systems Engineer: Reach alice@example.com for details.\n",
+        );
+        let leaky_req = kb_request(&leaky_ctx);
+        let err = admit_kb_match_request(&leaky_req).unwrap_err();
+        assert!(err.to_string().contains("residual identifying terms"));
+        assert!(!err.to_string().contains("alice"));
     }
 }

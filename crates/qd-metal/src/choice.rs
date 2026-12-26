@@ -66,11 +66,12 @@ impl ServedChoices {
         &self,
         posting: &[f32],
         digest_sha256: &str,
+        compact_mode: bool,
     ) -> Result<Option<SlotScore>, String> {
         let Some(head) = &self.kb_match else {
             return Ok(None);
         };
-        score_kb_match(head, posting, &self.table, digest_sha256).map(Some)
+        score_kb_match(head, posting, &self.table, digest_sha256, compact_mode).map(Some)
     }
 
     /// This slot's raw unscaled logits, when `slot` is in the active [`SlotContract`]. `Ok(None)`
@@ -348,6 +349,11 @@ fn load_kb_match(
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
         .ok_or_else(|| format!("{}: digest_sha256 is missing", json_path.display()))?;
+    let compact_digest = spec
+        .get("compact_digest_sha256")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let weight_path = dir.join(KB_MATCH_HEAD_F32);
     let bytes =
         std::fs::read(&weight_path).map_err(|e| format!("{}: {e}", weight_path.display()))?;
@@ -382,9 +388,13 @@ fn load_kb_match(
         bias: values[n_weight..].to_vec(),
         dtype: dtype.to_owned(),
         digest_sha256: digest.to_owned(),
+        compact_digest_sha256: compact_digest,
     };
     let zeros = vec![0.0; hidden];
-    let _bound = score_kb_match(&head, &zeros, table, digest)?;
+    let _bound = score_kb_match(&head, &zeros, table, digest, false)?;
+    if let Some(cd) = head.compact_digest_sha256.as_deref() {
+        let _bound_compact = score_kb_match(&head, &zeros, table, cd, true)?;
+    }
     Ok(Some(head))
 }
 

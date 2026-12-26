@@ -279,6 +279,15 @@ pub trait DecisionBackend: Send + Sync {
         Ok(None)
     }
 
+    /// The active job-choice [`crate::slot_contract::SlotContract`] served by this backend's
+    /// loaded release (`v1-4slot` or `v2-5slot`), if it serves contract-bound job-choice heads.
+    ///
+    /// `None` (the default) means this backend does not serve contract-bound job-choice heads
+    /// (for example generic letter-decode or reference backends).
+    fn active_slot_contract(&self) -> Option<&'static crate::slot_contract::SlotContract> {
+        None
+    }
+
     /// Score the job-choice heads on the posting vector this prefill kept.
     ///
     /// The default refuses. A backend that has not loaded the heads leaves letter decode as it
@@ -292,14 +301,19 @@ pub trait DecisionBackend: Send + Sync {
 
     /// Score a `career.kb_match` posting vector against a digest-bound full-precision head.
     ///
+    /// When `compact_mode` is true, `digest_sha256` is the SHA-256 of the compact redacted digest
+    /// (`d.Compact`) and the head must bind a matching `compact_digest_sha256`. When false, it is
+    /// the SHA-256 of the full redacted digest (`d.Text`).
+    ///
     /// The default returns `Unavailable`, leaving generic letter decode in charge when no
     /// dedicated `kb_match` head is loaded.
     fn score_kb_match(
         &self,
         snapshot: &StateSnapshot,
         digest_sha256: &str,
+        compact_mode: bool,
     ) -> Result<SlotScore, BackendError> {
-        let _ = (snapshot, digest_sha256);
+        let _ = (snapshot, digest_sha256, compact_mode);
         Err(BackendError::Unavailable {
             detail: "this backend does not serve a career.kb_match head".into(),
         })

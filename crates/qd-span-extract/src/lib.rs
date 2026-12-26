@@ -38,11 +38,11 @@ pub mod ready_rows;
 #[cfg(target_os = "macos")]
 pub mod tower;
 
-/// Refuse any checkpoint config outside the dense Qwen3.5 family before touching `ojas-qwen35`
-/// or Metal. Native Rust Metal span extraction supports only Qwen3.5 checkpoints.
-pub fn require_qwen35_config_file(config: &std::path::Path) -> Result<(), String> {
+/// Refuse any checkpoint config outside the dense Qwen3 / Qwen3.5 family (including MoE and
+/// non-Qwen3 families) before touching `ojas-qwen35` or Metal.
+pub fn require_dense_qwen_config_file(config: &std::path::Path) -> Result<(), String> {
     let text = std::fs::read_to_string(config).map_err(|e| format!("{}: {e}", config.display()))?;
-    qd_export::layout::require_qwen35_config_json(&text)
+    qd_export::layout::require_dense_qwen_config_json(&text)
         .map_err(|e| format!("{}: {}", config.display(), e.detail))
 }
 
@@ -69,7 +69,7 @@ mod arch_guard_tests {
         let p = write_cfg(include_str!(
             "../../qd-export/tests/fixtures/qwen35_2b_base_config.json"
         ));
-        assert!(require_qwen35_config_file(&p).is_ok());
+        assert!(require_dense_qwen_config_file(&p).is_ok());
         // Also verify Layout::from_config_json accepts the real Qwen3.5-2B-Base fixture.
         let text = std::fs::read_to_string(&p).unwrap();
         assert!(qd_export::layout::Layout::from_config_json(&text).is_ok());
@@ -77,7 +77,7 @@ mod arch_guard_tests {
     }
 
     #[test]
-    fn refuses_dense_qwen3_and_moe_configs_with_explicit_family_message() {
+    fn accepts_dense_qwen3_and_refuses_moe_and_non_qwen3_configs() {
         let qwen3 = serde_json::json!({
             "architectures": ["Qwen3ForCausalLM"],
             "model_type": "qwen3",
@@ -92,14 +92,10 @@ mod arch_guard_tests {
         })
         .to_string();
         let p = write_cfg(&qwen3);
-        let err = require_qwen35_config_file(&p).unwrap_err();
         assert!(
-            err.contains("Qwen3.5") && err.contains("qwen3"),
-            "unexpected refusal: {err}"
+            require_dense_qwen_config_file(&p).is_ok(),
+            "dense qwen3 config must be accepted"
         );
-        // Since #65 qd-export's Layout reads Qwen 3 dense (export layout for the dense family);
-        // the span-extract guard above is what keeps a dense checkpoint out of the Qwen3.5-only
-        // Metal span tower, so this crate still refuses it.
         let layout = qd_export::layout::Layout::from_config_json(&qwen3)
             .expect("qd-export reads a Qwen 3 dense config");
         assert_eq!(layout.model_type, "qwen3");
@@ -114,11 +110,36 @@ mod arch_guard_tests {
         })
         .to_string();
         let p_moe = write_cfg(&moe);
-        let err_moe = require_qwen35_config_file(&p_moe).unwrap_err();
-        assert!(
-            err_moe.contains("MoE") && err_moe.contains("Qwen3.5"),
-            "unexpected MoE refusal: {err_moe}"
-        );
+        let err_moe = require_dense_qwen_config_file(&p_moe).unwrap_err();
+        assert!(err_moe.contains("MoE"), "unexpected MoE refusal: {err_moe}");
         let _ = std::fs::remove_dir_all(p_moe.parent().unwrap());
+
+        let qwen3_with_experts = serde_json::json!({
+            "architectures": ["Qwen3ForCausalLM"],
+            "model_type": "qwen3",
+            "num_experts": 64
+        })
+        .to_string();
+        let p_exp = write_cfg(&qwen3_with_experts);
+        let err_exp = require_dense_qwen_config_file(&p_exp).unwrap_err();
+        assert!(
+            err_exp.contains("MoE"),
+            "unexpected num_experts refusal: {err_exp}"
+        );
+        let _ = std::fs::remove_dir_all(p_exp.parent().unwrap());
+
+        let llama = serde_json::json!({
+            "architectures": ["LlamaForCausalLM"],
+            "model_type": "llama",
+            "hidden_size": 4096
+        })
+        .to_string();
+        let p_llama = write_cfg(&llama);
+        let err_llama = require_dense_qwen_config_file(&p_llama).unwrap_err();
+        assert!(
+            err_llama.contains("llama"),
+            "unexpected non-Qwen3 refusal: {err_llama}"
+        );
+        let _ = std::fs::remove_dir_all(p_llama.parent().unwrap());
     }
 }
