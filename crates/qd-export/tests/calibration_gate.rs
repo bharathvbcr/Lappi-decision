@@ -639,3 +639,81 @@ fn extended_calibration_schema_passes_gate_and_invalid_entry_is_refused() {
     let out_bad = run(&c_bad, Some(&r_bad), Some(&default_shapes()), &[]);
     assert_ne!(out_bad.status.code(), Some(0));
 }
+
+#[test]
+fn multi_family_shared_shape_retains_per_family_modes_and_ece() {
+    use qd_runtime::calibration::{Calibrator, ConformalMode};
+
+    let mut platt = entry();
+    platt.calibrator = Calibrator::Platt {
+        slope: 1.25,
+        intercept: -0.1,
+    };
+    platt.conformal_mode = ConformalMode::Weighted {
+        ess: 95.0,
+        max_weight: 2.2,
+    };
+
+    let mut pava = entry();
+    pava.calibrator = Calibrator::IsotonicPava {
+        knots: vec![(0.0, 0.05), (0.5, 0.5), (1.0, 0.95)],
+    };
+    pava.conformal_mode = ConformalMode::Adaptive { aps_quantile: 0.9 };
+
+    let fam_table = CalibrationTable::new("multi-family-gate")
+        .with_family_letters("code.defect_class", SlotKind::Choice, 5, platt)
+        .with_family_letters("devcouncil.verdict", SlotKind::Choice, 5, pava)
+        .with_span(entry());
+
+    let c = case(true);
+    let table_bytes = serde_json::to_vec_pretty(&fam_table).unwrap();
+    std::fs::write(&c.table, &table_bytes).unwrap();
+    let table_sha = qd_runtime::hex(&qd_runtime::sha256(&table_bytes));
+    let r = report(
+        &table_sha,
+        &[
+            ("code.defect_class|choice:5", ran(0.011)),
+            ("devcouncil.verdict|choice:5", ran(0.027)),
+        ],
+        true,
+        ECE_THRESHOLD,
+    );
+    let out = run(&c, Some(&r), Some(&default_shapes()), &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+
+    let m: Value =
+        serde_json::from_slice(&std::fs::read(c.fx.out.join("release_manifest.json")).unwrap())
+            .unwrap();
+    let gate = &m["calibration"]["gate"];
+    assert_eq!(
+        gate["calibrator_modes"]["code.defect_class|choice:5"],
+        "platt"
+    );
+    assert_eq!(
+        gate["calibrator_modes"]["devcouncil.verdict|choice:5"],
+        "isotonic_pava"
+    );
+    assert_eq!(
+        gate["conformal_modes"]["code.defect_class|choice:5"],
+        "weighted"
+    );
+    assert_eq!(
+        gate["conformal_modes"]["devcouncil.verdict|choice:5"],
+        "adaptive"
+    );
+    assert_eq!(
+        gate["ece_after_by_shape"]["code.defect_class|choice:5"]
+            .as_f64()
+            .unwrap(),
+        0.011
+    );
+    assert_eq!(
+        gate["ece_after_by_shape"]["devcouncil.verdict|choice:5"]
+            .as_f64()
+            .unwrap(),
+        0.027
+    );
+    assert!(gate["ece_after_by_shape"]["span"].as_f64().unwrap() <= ECE_THRESHOLD);
+    assert!(gate["ece_after_by_shape"].get("choice:5").is_none());
+}

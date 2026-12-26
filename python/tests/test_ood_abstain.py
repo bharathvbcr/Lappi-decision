@@ -8,8 +8,10 @@ in-distribution bound that stops an always-abstaining model from passing.
 
 from __future__ import annotations
 
+import ast
 import collections
 import sys
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 import pytest
@@ -20,6 +22,11 @@ sys.path.insert(0, str(REPO / "python"))
 from qd_data.config import DataConfig  # noqa: E402
 from qd_train import ood  # noqa: E402
 from qd_train.ood import build_ood_suite, ood_defect_row, ood_gate  # noqa: E402
+from qd_train.ood_features import (  # noqa: E402
+    calibrate_logits,
+    is_feature_ood,
+    lookup_calibration_entry,
+)
 from qd_train.tristate import NotRun, Ran  # noqa: E402
 
 PROSE = [f"Which of these statements about topic {i} is correct?" for i in range(150)]
@@ -81,6 +88,126 @@ def test_an_always_abstaining_model_fails_on_the_in_distribution_bound():
 def test_an_empty_side_is_not_run_rather_than_a_rate():
     assert isinstance(ood_gate(ood_abstained=0, ood_total=0, in_abstained=0, in_total=9), NotRun)
     assert isinstance(ood_gate(ood_abstained=3, ood_total=3, in_abstained=0, in_total=0), NotRun)
+
+
+def _load_choice_rule_abstentions_torch_free():
+    src = (REPO / "tools" / "real_ft_run.py").read_text(encoding="utf-8")
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.FunctionDef) and node.name == "choice_rule_abstentions":
+            ns: dict[str, object] = {
+                "Mapping": Mapping,
+                "Sequence": Sequence,
+                "lookup_calibration_entry": lookup_calibration_entry,
+                "calibrate_logits": calibrate_logits,
+                "is_feature_ood": is_feature_ood,
+            }
+            seg = ast.get_source_segment(src, node)
+            assert seg is not None
+            exec("from __future__ import annotations\n" + seg, ns)
+            return ns["choice_rule_abstentions"]
+    raise AssertionError("choice_rule_abstentions not found in tools/real_ft_run.py")
+
+
+def _assert_v2_choice_rule_abstentions(fn) -> None:
+    perm = (1, 2, 3, 0)
+
+    def verdict(row: str, top: int, logits: list[float], *, family_id: str | None = None):
+        d: dict[str, object] = {
+            "kind": "choice",
+            "row_id": row,
+            "slot_name": "defect_class",
+            "top": top,
+            "noul_row": 4,
+            "rows": 5,
+            "expected_abstain": False,
+            "correct": True,
+            "row_logits": logits,
+        }
+        if family_id is not None:
+            d["family_id"] = family_id
+        return d
+
+    calibration = {
+        "name": "per-family-v2",
+        "letters": {
+            "choice:5": {"temperature": 1.0, "conformal_quantile": 0.1, "noul_margin": 0.05}
+        },
+        "by_family": {
+            "fam.platt_dual|choice:5": {
+                "temperature": 1.0,
+                "conformal_quantile": 0.1,
+                "noul_margin": 0.0,
+                "calibrator": {"mode": "platt", "slope": 1.5, "intercept": -0.5},
+                "t_low": 0.30,
+                "t_high": 0.85,
+            },
+            "fam.pava_cls|choice:5": {
+                "temperature": 1.0,
+                "conformal_quantile": 0.0,
+                "noul_margin": 0.0,
+                "calibrator": {
+                    "mode": "isotonic_pava",
+                    "knots": [[0.6, 0.55], [0.85, 0.80], [1.0, 0.96]],
+                },
+                "class_thresholds": {"1": 0.90},
+                "conformal_mode": {"mode": "adaptive", "aps_quantile": 0.90},
+            },
+            "fam.split_empty|choice:5": {
+                "temperature": 1.0,
+                "conformal_quantile": 0.95,
+                "noul_margin": 0.0,
+                "conformal_mode": {"mode": "split"},
+            },
+        },
+    }
+
+    mid_logits = [0.0, 1.5, 0.0, 0.0, 0.0]
+    hi_logits = [0.0, 5.0, 0.0, 0.0, 0.0]
+
+    def perm_logits(logits: list[float]) -> list[float]:
+        return [logits[perm[j]] for j in range(4)] + [logits[4]]
+
+    first = {
+        "verdicts": [
+            verdict("platt-mid", 1, mid_logits, family_id="fam.platt_dual"),
+            verdict("platt-hi", 1, hi_logits, family_id="fam.platt_dual"),
+            verdict("pava-mid", 1, mid_logits, family_id="fam.pava_cls"),
+            verdict("pava-hi", 1, hi_logits, family_id="fam.pava_cls"),
+            verdict("split-empty", 1, mid_logits, family_id="fam.split_empty"),
+            verdict("no-family", 1, mid_logits, family_id=None),
+        ]
+    }
+    second = {
+        "verdicts": [
+            verdict(
+                "platt-mid", perm.index(1), perm_logits(mid_logits), family_id="fam.platt_dual"
+            ),
+            verdict("platt-hi", perm.index(1), perm_logits(hi_logits), family_id="fam.platt_dual"),
+            verdict("pava-mid", perm.index(1), perm_logits(mid_logits), family_id="fam.pava_cls"),
+            verdict("pava-hi", perm.index(1), perm_logits(hi_logits), family_id="fam.pava_cls"),
+            verdict(
+                "split-empty", perm.index(1), perm_logits(mid_logits), family_id="fam.split_empty"
+            ),
+            verdict("no-family", perm.index(1), perm_logits(mid_logits), family_id=None),
+        ]
+    }
+    perms = {
+        (r, "defect_class"): perm
+        for r in ("platt-mid", "platt-hi", "pava-mid", "pava-hi", "split-empty", "no-family")
+    }
+    got = fn(first, second, perms, calibration=calibration)
+    assert got == {
+        "platt-mid": True,
+        "platt-hi": False,
+        "pava-mid": True,
+        "pava-hi": False,
+        "split-empty": True,
+        "no-family": False,
+    }
+
+
+def test_choice_rule_abstentions_v2_calibration_torch_free():
+    _assert_v2_choice_rule_abstentions(_load_choice_rule_abstentions_torch_free())
 
 
 torch = pytest.importorskip("torch", reason="real_ft_run imports torch at module scope")
@@ -235,3 +362,8 @@ def test_without_the_flag_the_gate_is_not_run_and_the_recipe_is_untouched():
 def test_ood_argv_is_refused_before_anything_loads(tmp_path, extra, match):
     with pytest.raises(SystemExit, match=match):
         rft.main(["--out", str(tmp_path), "--rev", "0" * 40, *extra])
+
+
+def test_choice_rule_abstentions_threads_family_id_and_v2_calibration():
+    _assert_v2_choice_rule_abstentions(rft.choice_rule_abstentions)
+
