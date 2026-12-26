@@ -122,6 +122,11 @@ select = ["E", "F", "I", "B", "UP", "RUF", "SIM", "PTH"]
 "AUDIT/finalize-2026-10-03/predrops/a7_pool_refusals.py" = ["I001"]
 "AUDIT/finalize-2026-10-03/predrops/dryrun_drops.py" = ["I001"]
 "AUDIT/finalize-2026-10-03/predrops/knockers.py" = ["I001"]
+# The LoRA-merge oracles (2026-11-29), the numpy checks their RESULT.md cites, kept as they ran.
+# The same ruling, rule by rule, only what each already breaks.
+"AUDIT/job-model-2026-11-09/lora-merge-2026-11-29/oracle.py" = ["E401", "E501", "E701", "E702", "I001", "PTH123", "SIM115"]
+"AUDIT/job-model-2026-11-09/lora-merge-2026-11-29/oracle_f32_canonical.py" = ["E401", "E501", "E701", "E702", "I001", "PTH123", "SIM115"]
+"AUDIT/job-model-2026-11-09/lora-merge-2026-11-29/oracle_full.py" = ["E401", "E501", "E701", "E702", "I001", "PTH123", "SIM115"]
 # Lane L3's containment-scan evidence (2026-10-21, merged with ft-57fc7484 b3): the probes and
 # the six-run table scripts the HANDOFF cites, kept as they ran. The same ruling, rule by rule,
 # only what each already breaks (ruff 0.16.8).
