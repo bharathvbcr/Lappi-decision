@@ -75,6 +75,18 @@ pub fn composite_sharded_sha256(
     sha256_hex(&payload)
 }
 
+/// The weights entry point a run opens and is identified by. An index that names exactly one shard
+/// is that shard: the published Qwen3.5-2B-Base snapshot is an index beside one file, and its arm
+/// registers the file's sha256. A single file, or an index naming several shards, is returned as is.
+pub fn base_entry_point(weights_path: &Path) -> Result<PathBuf, StepError> {
+    let mut files = base_weight_files(weights_path)?;
+    Ok(if files.len() == 2 {
+        files.swap_remove(1)
+    } else {
+        weights_path.to_path_buf()
+    })
+}
+
 /// The shard names an open index file lists, read bounded by [`MAX_BASE_INDEX_BYTES`].
 fn read_shard_names(idx_file: std::fs::File, path: &Path) -> Result<Vec<String>, StepError> {
     let mut text = String::new();
@@ -209,6 +221,18 @@ mod tests {
         hashed.extend(resolved.shards.iter().map(|s| dir.join(&s.file_name)));
         assert_eq!(hashed.len(), 3);
         assert_eq!(base_weight_files(&index).unwrap(), hashed);
+        assert_eq!(base_entry_point(&index).unwrap(), index);
+        assert_eq!(base_entry_point(&single).unwrap(), single);
+        fs::write(
+            &index,
+            r#"{"weight_map":{"x":"a.safetensors","y":"a.safetensors"}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            base_entry_point(&index).unwrap(),
+            dir.join("a.safetensors"),
+            "an index naming one shard is that shard, whose own sha256 the arm registers"
+        );
 
         fs::remove_file(&index).unwrap();
         assert!(matches!(base_weight_files(&index), Err(StepError::Io(_))));

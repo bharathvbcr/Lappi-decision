@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use qd_heads::heldout::{LedgerLine, ledger_lines};
 use qd_heads::quick2_score::{
     self as q2, ARM, DEATH_KIND, FROZEN_KIND, HELDOUT_KIND, MAX_DEATHS, NOT_RUN_KIND,
+    RegistrationVersion, V2_DEATH_KIND, V2_FROZEN_KIND,
 };
 use qd_prep::sha256::sha256_hex;
 use serde_json::{Value, json};
@@ -126,4 +127,19 @@ fn a_death_in_the_other_set_does_not_admit_a_declaration() {
     )
     .unwrap_err();
     assert!(e.contains("no death"), "{e}");
+}
+
+#[test]
+fn quick2s_ruling_does_not_let_v2_leave_a_set_unread() {
+    let d = scratch("v2");
+    let r = ruling(&d);
+    let q2 = lines(
+        &d,
+        &[
+            json!({"kind": V2_FROZEN_KIND, "arm": q2::V2_ARM, "label": "v2"}),
+            json!({"kind": V2_DEATH_KIND, "arm": q2::V2_ARM, "set": "test_time", "death": 1}),
+        ],
+    );
+    let e = q2::not_run_row_for(&q2, "test_time", &r, RegistrationVersion::V2).unwrap_err();
+    assert!(e.contains("covers quick2 only"), "{e}");
 }

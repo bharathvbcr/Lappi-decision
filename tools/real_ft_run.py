@@ -279,7 +279,9 @@ from qd_train.ood import (
     OodCase,
     build_multi_family_ood_suite,
     build_ood_suite,
+    calibration_coverage,
     check_structural_admission,
+    choice_rows_missing_hidden,
     feature_ood_abstentions,
     ood_defect_row,
     ood_gate,
@@ -7196,6 +7198,18 @@ def score_ood(
             "ood_abstain.margin": margin,
         }, ()
     first, second, ood_rule_only = decode_ood(step, suite)
+    if calibration is not None and isinstance(calibration.get("feature_ood"), Mapping):
+        # The detector fails closed on a missing hidden row by raising, which here would lose the
+        # eval row of a finished run. Say the gate did not run instead: it still cannot pass.
+        missing = choice_rows_missing_hidden(first, second, scored, val_second)
+        if missing:
+            unfit = NotRun(
+                reason=f"feature_ood is configured but {missing} decoded choice verdict(s) carry "
+                "no final_hidden_row"
+            )
+            return unfit, {
+                "ood_abstain.margin": unfit, "ood_abstain.feature_space": unfit,
+            }, ()
     if calibration is not None:
         ood = choice_rule_abstentions(
             first, second, suite.second_pass.perms, calibration=calibration
@@ -7316,10 +7330,15 @@ def score_ood(
     ))
     metrics.update(selective_risk_metrics(scored, indist))
     metrics.update(selective_prediction_metrics(scored, indist))
+    covered = None
+    if calibration is not None:
+        ood_cov = calibration_coverage(ood.keys(), first, calibration)
+        in_cov = calibration_coverage(indist.keys(), scored, calibration)
+        covered = (ood_cov[0] + in_cov[0], ood_cov[1] + in_cov[1])
     gate = ood_gate(
         ood_abstained=sum(ood.values()), ood_total=len(ood),
         in_abstained=in_k, in_total=len(indist),
-        calibration_applied=calibration is not None,
+        calibration_covered=covered,
         feature_ood_applied=(
             calibration is not None and isinstance(calibration.get("feature_ood"), Mapping)
         ),

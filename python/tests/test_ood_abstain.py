@@ -277,6 +277,43 @@ def test_score_ood_records_the_margin_half_as_not_run_and_scores_the_rest(monkey
     assert [v["case_id"] for v in lines] == [c.case_id for c in cases]
 
 
+def _calibrated_score_ood(monkeypatch, calibration):
+    cases = build_ood_suite(PROSE, per_category=1, seed=0)
+
+    def dist(row, top):
+        return {**_v(row, top), "row_logits": [0.1, 2.0, 0.3, 0.2, -1.0], "rows": 5}
+
+    passes = iter([
+        {"verdicts": [dist(c.case_id, 1) for c in cases]},
+        {"verdicts": [dist(c.case_id, PERM.index(1)) for c in cases]},
+    ])
+    monkeypatch.setattr(rft, "_decode", lambda *a, **k: next(passes))
+    val = rft.ValSet(reader=None, labels=[], plan=[], labels_for={}, letter_id={})  # type: ignore[arg-type]
+    perms = {(c.case_id, "defect_class"): PERM for c in cases}
+    return len(cases), rft.score_ood(
+        None, rft.OodSuite(cases, val, rft.SecondPass([], {}, perms)),  # type: ignore[arg-type]
+        scored={"verdicts": [dist("v0", 1)]},
+        val_second={"verdicts": [dist("v0", PERM.index(1))]},
+        val_second_pass=rft.SecondPass([], {}, {("v0", "defect_class"): PERM}),
+        calibration=calibration,
+    )
+
+
+def test_score_ood_with_feature_ood_and_no_hidden_rows_is_not_run_rather_than_raising(monkeypatch):
+    """`_decode` emits no final_hidden_row. Raising here would lose a finished run's eval row."""
+    _, (gate, metrics, lines) = _calibrated_score_ood(
+        monkeypatch, {"name": "t", "letters": {}, "feature_ood": {"kind": "x"}}
+    )
+    assert isinstance(gate, NotRun) and "final_hidden_row" in gate.reason
+    assert isinstance(metrics["ood_abstain.feature_space"], NotRun) and lines == ()
+
+
+def test_the_gate_says_how_many_rows_had_a_calibration_entry(monkeypatch):
+    n, (gate, _, _) = _calibrated_score_ood(monkeypatch, {"name": "t", "letters": {}})
+    assert isinstance(gate, Ran)
+    assert f"applied to 0 of {n + 1} rows" in gate.detail
+
+
 def test_score_ood_keeps_both_passes_per_case(monkeypatch):
     """2026-09-30: the suite failed at 22 of 180 and only the counts survived, so whether a
     calibrated margin would have abstained on the rest could not be asked of the run. Both

@@ -221,10 +221,10 @@ fn backend_err<E: std::fmt::Display>(what: &str) -> impl FnOnce(E) -> StepError 
     move |e| StepError::Backend(format!("{what}: {e}"))
 }
 
-/// The weights entry point of `snapshot`: either a single `.safetensors` file or a
-/// `model.safetensors.index.json` multi-shard index.
+/// The weights entry point of `snapshot` ([`crate::shards::base_entry_point`]): a single
+/// `.safetensors` file, or a `model.safetensors.index.json` that names several shards.
 pub fn base_weights_file(snapshot: &Snapshot) -> Result<PathBuf, StepError> {
-    Ok(snapshot.weights_path.clone())
+    crate::shards::base_entry_point(&snapshot.weights_path)
 }
 
 /// The base's identity: for a single `.safetensors` file, its file name and SHA-256; for a

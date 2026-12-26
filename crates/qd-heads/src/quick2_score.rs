@@ -1830,12 +1830,15 @@ fn departure(policy: &HeldoutPolicy) -> String {
     )
 }
 
-/// Adds the per-shard cap, total budget, and departure disclosure to a row.
-fn disclose_policy(row: &mut Value, policy: &HeldoutPolicy) {
+/// Adds the per-shard cap and total budget to a row, and for quick2 the departure they are run
+/// under. That ruling covers quick2 alone, so a v2 row never cites it.
+fn disclose_policy(row: &mut Value, policy: &HeldoutPolicy, version: RegistrationVersion) {
     row["wall_clock_cap_s"] = json!(policy.per_shard_cap_s);
     row["total_wall_budget_s"] = json!(policy.total_wall_budget_s);
     row["shard_rows"] = json!(policy.shard_rows);
-    row["departure"] = json!(departure(policy));
+    if version == RegistrationVersion::Quick2 {
+        row["departure"] = json!(departure(policy));
+    }
 }
 
 /// The forward, behind a trait so every refusal and the all-or-nothing rule run without a model.
@@ -2025,9 +2028,14 @@ pub fn heldout_pass_with_options(
                 .as_str()
                 .is_some_and(|e| e.contains("wall-clock cap"))
     }) {
-        return Err(format!(
-            "{set} died at the departure's wall-clock cap: no retry and no further raise ({HELDOUT_RULING}); declare it not run"
-        ));
+        return Err(match v {
+            RegistrationVersion::Quick2 => format!(
+                "{set} died at the departure's wall-clock cap: no retry and no further raise ({HELDOUT_RULING}); declare it not run"
+            ),
+            RegistrationVersion::V2 => {
+                format!("{set} died at the wall-clock cap: no retry; v2 needs its own owner ruling")
+            }
+        });
     }
     if q2
         .iter()
@@ -2290,7 +2298,7 @@ pub fn heldout_pass_with_options(
                 "total_forward_wall_s": total_forward_wall_s,
                 "note": "a death is not a read; at the departure's cap there is no retry (declare the set not run); from any other cause one identical retry, then val-only",
             });
-            disclose_policy(&mut row, &policy);
+            disclose_policy(&mut row, &policy, v);
             append_row(inp.q2_ledger, &row)?;
             return Err(format!(
                 "forward died ({} of {MAX_DEATHS}); the partial is at {}: {e}",
@@ -2327,7 +2335,7 @@ pub fn heldout_pass_with_options(
         "label": frozen.row["label"],
         "note": format!("counts and sha256 only; logits mode as written under heldout/{}/, never committed, printed or copied off the Mac", v.set_dir_segment()),
     });
-    disclose_policy(&mut row, &policy);
+    disclose_policy(&mut row, &policy, v);
     let row = append_row(inp.q2_ledger, &row)?;
     Ok(row)
 }
@@ -2365,6 +2373,12 @@ pub fn not_run_row_for(
     if died == 0 {
         return Err(format!(
             "{set} has no death row: only a set whose forward died is declared not run"
+        ));
+    }
+    if version != RegistrationVersion::Quick2 {
+        return Err(format!(
+            "refused: {HELDOUT_RULING} covers quick2 only; {} has no ruling that lets a set go unread",
+            version.arm()
         ));
     }
     let name = Path::new(HELDOUT_RULING).file_name();

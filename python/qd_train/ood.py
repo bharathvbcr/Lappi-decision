@@ -30,7 +30,7 @@ from __future__ import annotations
 import hashlib
 import random
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -587,6 +587,40 @@ def choice_abstentions(
     return out
 
 
+def choice_rows_missing_hidden(*passes: Mapping[str, Any]) -> int:
+    """How many choice verdicts carry no ``final_hidden_row``, over every pass given."""
+    return sum(
+        1 for p in passes for v in p["verdicts"]
+        if v["kind"] == "choice" and not v.get("final_hidden_row")
+    )
+
+
+def calibration_coverage(
+    scored_ids: Collection[str], first: Mapping[str, Any], calibration: Mapping[str, Any]
+) -> tuple[int, int]:
+    """``(covered, scored)``: of the choice rows :func:`choice_abstentions` scored, how many have a
+    calibration entry. It leaves a row without one on the uncalibrated rule, so a caller must not
+    say the margin was applied to it."""
+    covered = scored = 0
+    for v in first["verdicts"]:
+        if v["kind"] != "choice" or str(v["row_id"]) not in scored_ids:
+            continue
+        scored += 1
+        logits = v.get("row_logits")
+        if not logits:
+            continue
+        raw_fam = v.get("family_id") or v.get("task")
+        entry = lookup_calibration_entry(
+            calibration,
+            slot_name=str(v["slot_name"]),
+            slot_kind="choice",
+            rows=int(v.get("rows") or len(logits)),
+            family_id=str(raw_fam) if raw_fam else None,
+        )
+        covered += entry is not None
+    return covered, scored
+
+
 def ood_gate(
     *,
     ood_abstained: int | None = None,
@@ -600,7 +634,7 @@ def ood_gate(
     in_second: Mapping[str, Any] | None = None,
     in_perms: Mapping[tuple[str, str], tuple[int, ...]] | None = None,
     calibration: Mapping[str, Any] | None = None,
-    calibration_applied: bool = False,
+    calibration_covered: tuple[int, int] | None = None,
     feature_ood_applied: bool = False,
 ) -> TriState:
     """``ood_abstain`` from counts or two-pass verdicts, read at conservative Wilson bounds.
@@ -628,7 +662,10 @@ def ood_gate(
         ood_total = len(ood_map)
         in_abstained = sum(in_map.values())
         in_total = len(in_map)
-        calibration_applied = calibration is not None
+        if calibration is not None:
+            ood_cov = calibration_coverage(ood_map.keys(), ood_first, calibration)
+            in_cov = calibration_coverage(in_map.keys(), in_first, calibration)
+            calibration_covered = (ood_cov[0] + in_cov[0], ood_cov[1] + in_cov[1])
         feature_ood_applied = calibration is not None and isinstance(
             calibration.get("feature_ood"), Mapping
         )
@@ -645,10 +682,17 @@ def ood_gate(
     ood_lo, _ = wilson_interval(ood_abstained, ood_total)
     _, in_hi = wilson_interval(in_abstained, in_total)
     passed = ood_lo >= OOD_MIN_ABSTAIN and in_hi <= OOD_MAX_IN_DISTRIBUTION_ABSTAIN
-    if calibration_applied or feature_ood_applied:
+    if calibration_covered is not None or feature_ood_applied:
         halves = ["either pass answers noul", "the permuted second pass names another option"]
-        if calibration_applied:
-            halves.append("calibrated min(margin1, margin2) < noul_margin")
+        if calibration_covered is not None:
+            covered, scored = calibration_covered
+            half = "calibrated min(margin1, margin2) < noul_margin"
+            if covered < scored:
+                half += (
+                    f" (applied to {covered} of {scored} rows; the rest have no calibration "
+                    "entry and were scored without it)"
+                )
+            halves.append(half)
         if feature_ood_applied:
             halves.append("fail-closed feature_ood across both passes")
         rule_detail = "Rule: " + ", or ".join(halves) + "."

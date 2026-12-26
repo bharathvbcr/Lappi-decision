@@ -680,8 +680,9 @@ impl Model {
         self.readout.as_ref().map(|r| r.delta.file_sha256())
     }
 
-    /// The bf16 embedding rows (the tied LM head) of `ids`, row-major `[ids.len(), hidden]` bits.
-    /// Read from the uploaded table, so it is the table [`Model::score`] reads.
+    /// The bf16 LM-head rows of `ids`, row-major `[ids.len(), hidden]` bits: the untied `lm_head`
+    /// when the checkpoint has one, else the tied embedding. Read from the uploaded table, so it is
+    /// the table [`Model::score`] reads.
     pub fn embedding_rows_bf16(&self, ids: &[u32]) -> Result<Vec<u16>> {
         let h = self.cfg.hidden;
         if let Some(bad) = ids.iter().find(|&&id| id as usize >= self.cfg.vocab) {
@@ -689,7 +690,8 @@ impl Model {
                 "embedding id {bad} is outside the vocabulary"
             )));
         }
-        let table = self.embed.buffer.try_contents_u16().gpu("map embedding")?;
+        let head = self.lm_head.as_ref().unwrap_or(&self.embed);
+        let table = head.buffer.try_contents_u16().gpu("map the LM head")?;
         Ok(ids
             .iter()
             .flat_map(|&id| {

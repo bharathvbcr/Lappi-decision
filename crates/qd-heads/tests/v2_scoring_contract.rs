@@ -838,6 +838,7 @@ fn v2_synthetic_end_to_end_round_trip_with_oof_calibration_and_ece_report() {
         assert_eq!(ho["kind"], q2::V2_HELDOUT_KIND);
         assert_eq!(ho["arm"], q2::V2_ARM);
         assert_eq!(ho["quick"], false);
+        assert!(ho.get("departure").is_none(), "{ho}");
 
         // 6. Records join
         let rec = q2::records_pass(&RecordsInputs {

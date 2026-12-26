@@ -95,8 +95,13 @@ fn a_sharded_base_is_rechecked_shard_by_shard() {
     let mut snap = snapshot(&d);
     let shard = d.join("shard-1.safetensors");
     std::fs::copy(d.join("init.safetensors"), &shard).unwrap();
+    std::fs::copy(d.join("init.safetensors"), d.join("shard-2.safetensors")).unwrap();
     let index = d.join("model.safetensors.index.json");
-    std::fs::write(&index, r#"{"weight_map":{"x":"shard-1.safetensors"}}"#).unwrap();
+    std::fs::write(
+        &index,
+        r#"{"weight_map":{"x":"shard-1.safetensors","y":"shard-2.safetensors"}}"#,
+    )
+    .unwrap();
     snap.weights_path.clone_from(&index);
     let base = provider::hashed_base(&snap).unwrap();
     let resolved = qd_train_metal::shards::resolve_base_weights(&index).unwrap();
@@ -113,4 +118,26 @@ fn a_sharded_base_is_rechecked_shard_by_shard() {
         e.contains("shard-1.safetensors changed since it was hashed"),
         "{e}"
     );
+}
+
+/// An index beside one shard, as the published 2B base ships, is identified by that shard's own
+/// sha256: that is what the arm registers.
+#[test]
+fn an_index_naming_one_shard_is_that_shard() {
+    let d = scratch("one-shard");
+    let mut snap = snapshot(&d);
+    let shard = d.join("shard-1.safetensors");
+    std::fs::copy(d.join("init.safetensors"), &shard).unwrap();
+    let index = d.join("model.safetensors.index.json");
+    std::fs::write(&index, r#"{"weight_map":{"x":"shard-1.safetensors"}}"#).unwrap();
+    let alone = provider::hashed_base(&{
+        let mut s = snapshot(&d);
+        s.weights_path.clone_from(&shard);
+        s
+    })
+    .unwrap();
+    snap.weights_path = index;
+    let base = provider::hashed_base(&snap).unwrap();
+    assert_eq!(base.path(), shard);
+    assert_eq!(base.sha256(), alone.sha256());
 }
