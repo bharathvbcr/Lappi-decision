@@ -1325,13 +1325,15 @@ pub fn risk_coverage_curve(
 /// error rate. This matches the step-by-step finite-sample `oracle_aurc` so an optimal ranker
 /// (including tied plateaus) achieves `e_aurc == 0.0`, while `curve` preserves the tie-grouped
 /// operating points from [`risk_coverage_curve`].
+///
+/// With no ties the two are the same sum, `(1/N) * sum_k errors(k)/k`, but not the same rounding.
+/// Tie-free inputs therefore keep the original step integration over `curve`, so reports written
+/// before the delegation stay byte-identical (`tests/gate_report_exclude.rs`).
 pub fn selective_prediction_summary(
     confidences: &[f64],
     correct: &[bool],
 ) -> Result<SelectivePredictionSummary> {
     let curve = risk_coverage_curve(confidences, correct)?;
-    let aurc = crate::eval_metrics::aurc(confidences, correct)?;
-    let e_aurc = crate::eval_metrics::e_aurc(confidences, correct)?;
     let n = confidences.len();
 
     let total_errors = correct.iter().filter(|ok| !**ok).count();
@@ -1341,6 +1343,21 @@ pub fn selective_prediction_summary(
         oracle_sum += (k - n_correct) as f64 / k as f64;
     }
     let oracle_aurc = oracle_sum / n as f64;
+
+    let (aurc, e_aurc) = if curve.len() == n {
+        let mut aurc = 0.0f64;
+        let mut prev_cov = 0.0f64;
+        for pt in &curve {
+            aurc += (pt.coverage - prev_cov) * pt.selective_risk;
+            prev_cov = pt.coverage;
+        }
+        (aurc, aurc - oracle_aurc)
+    } else {
+        (
+            crate::eval_metrics::aurc(confidences, correct)?,
+            crate::eval_metrics::e_aurc(confidences, correct)?,
+        )
+    };
 
     Ok(SelectivePredictionSummary {
         aurc,
