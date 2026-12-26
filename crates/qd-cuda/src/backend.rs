@@ -317,6 +317,19 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
         answer_ids: &[u32],
     ) -> std::result::Result<DecodePassResult, OjasError> {
         self.model.cache.restore(&self.backend, cache_snapshot)?;
+        self.decode_from_cache(prefix_pooled, suffix_tokens, answer_ids)
+    }
+
+    /// Advance the live cache by `suffix_tokens` and project the last row onto `answer_ids`.
+    ///
+    /// The returned step is staged, not committed. `prefix_pooled` is the hidden row projected
+    /// when `suffix_tokens` is empty.
+    fn decode_from_cache(
+        &mut self,
+        prefix_pooled: &[f32],
+        suffix_tokens: &[u32],
+        answer_ids: &[u32],
+    ) -> std::result::Result<DecodePassResult, OjasError> {
         let head = self
             .model
             .params
@@ -364,6 +377,59 @@ impl<B: Backend + Clone> CudaDecisionEngine<B> {
             out.push(logits_row[id as usize]);
         }
         Ok((out, last_hidden, step))
+    }
+
+    /// Score a raw token sequence at its last position for the requested `answer_ids`.
+    ///
+    /// Runs the whole sequence once from an empty cache and commits nothing, so prefill handles
+    /// and snapshots held by the caller are unaffected. Fails closed on empty inputs, a sequence
+    /// longer than `max_tokens`, any id outside the vocabulary, backend/CUDA errors, or
+    /// non-finite logits.
+    pub fn score_token_ids(
+        &mut self,
+        tokens: &[u32],
+        answer_ids: &[u32],
+    ) -> std::result::Result<Vec<f32>, BackendError> {
+        if tokens.is_empty() {
+            return Err(BackendError::DecodeFailed {
+                detail: "tokens must be non-empty".into(),
+            });
+        }
+        if answer_ids.is_empty() {
+            return Err(BackendError::DecodeFailed {
+                detail: "answer_ids must be non-empty".into(),
+            });
+        }
+        if tokens.len() > self.max_tokens {
+            return Err(BackendError::DecodeFailed {
+                detail: format!(
+                    "token count {} exceeds max_tokens {}",
+                    tokens.len(),
+                    self.max_tokens
+                ),
+            });
+        }
+        let vocab = self.model.spec.vocab;
+        for (what, ids) in [("prompt", tokens), ("answer", answer_ids)] {
+            if let Some(id) = ids.iter().find(|&&id| id as usize >= vocab) {
+                return Err(BackendError::DecodeFailed {
+                    detail: format!("{what} token id {id} out of range for vocab size {vocab}"),
+                });
+            }
+        }
+        self.model.cache.reset();
+        let (values, _hidden, _step) = self
+            .decode_from_cache(&[], tokens, answer_ids)
+            .map_err(|e| map_ojas_error("decode", e))?;
+        for (row, &v) in values.iter().enumerate() {
+            if !v.is_finite() {
+                return Err(BackendError::NonFiniteLogit {
+                    slot: "prompt_score".into(),
+                    row,
+                });
+            }
+        }
+        Ok(values)
     }
 
     /// Execute `DecisionBackend::prefill`.

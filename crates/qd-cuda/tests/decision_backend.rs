@@ -12,8 +12,8 @@ use ojas_io::{CheckpointView, StDtype, TensorOut, encode_f32_as, write_safetenso
 use ojas_model::qwen35::{Qwen35Tables, forward_hidden, hf_tensors, place_hf};
 use ojas_model::{ActivationCheckpoint, Eval, Graph};
 use qd_cuda::{
-    CudaBackend, CudaConfig, CudaServeError, CudaTokenizer, LocalDecisionBackend, ModelConfig,
-    map_ojas_error,
+    CudaBackend, CudaConfig, CudaDecisionEngine, CudaServeError, CudaTokenizer,
+    LocalDecisionBackend, ModelConfig, map_ojas_error,
 };
 use qd_runtime::BackendError;
 use qd_runtime::answer::{AnswerContext, answer};
@@ -1067,4 +1067,51 @@ fn cache_snapshot_budget_and_lru_eviction() {
         matches!(&err, BackendError::DecodeFailed { detail } if detail.contains("evicted")),
         "expected evicted DecodeFailed, got {err:?}"
     );
+}
+
+#[test]
+fn score_token_ids_matches_uncached_forward_and_refuses_bad_ids() {
+    for (label, is_qwen35) in [("qwen3", false), ("qwen35", true)] {
+        let dir = TempDir::new(&format!("score_ids_{label}"));
+        if is_qwen35 {
+            write_qwen35_snapshot(dir.path());
+        } else {
+            write_sharded_qwen3_snapshot(dir.path());
+        }
+        let cfg = test_config(dir.path().to_path_buf());
+        let budget = Budget::new(cfg.budget_bytes);
+        let mut engine =
+            CudaDecisionEngine::open(CpuBackend::new(budget.clone()), budget, &cfg).expect("open");
+
+        let text = "context question slot one";
+        let tokens = engine.tokenizer().encode(text).expect("encode");
+        let answers = engine.tokenizer().answer_ids(3).expect("answer ids");
+        let first = engine.score_token_ids(&tokens, &answers).expect("score");
+        let (expected, _) = uncached_full_forward(dir.path(), text, 3);
+        assert_slice_close(&first, &expected, 1e-4, &format!("{label} raw-id logits"));
+
+        // Neither an earlier score nor a cached prefill leaks into the next score.
+        engine.prefill("two yes no").expect("prefill");
+        let again = engine.score_token_ids(&tokens, &answers).expect("rescore");
+        assert_eq!(
+            again, first,
+            "{label}: each score starts from an empty cache"
+        );
+
+        let vocab = u32::try_from(ModelConfig::load(dir.path()).unwrap().vocab_size()).unwrap();
+        let too_long = vec![0u32; cfg.max_tokens + 1];
+        for (ids, letters, needle) in [
+            (&[][..], &answers[..], "non-empty"),
+            (&tokens[..], &[][..], "non-empty"),
+            (&tokens[..], &[vocab][..], "answer token id"),
+            (&[vocab][..], &answers[..], "prompt token id"),
+            (&too_long[..], &answers[..], "max_tokens"),
+        ] {
+            let err = engine.score_token_ids(ids, letters).unwrap_err();
+            assert!(
+                matches!(&err, BackendError::DecodeFailed { detail } if detail.contains(needle)),
+                "{label}: expected {needle:?}, got {err:?}"
+            );
+        }
+    }
 }

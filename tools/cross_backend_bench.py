@@ -123,6 +123,8 @@ def _discover_cli_binary(explicit: Path | None, candidates: Sequence[str]) -> Pa
         return explicit
     search_dirs = (
         REPO_ROOT / "target" / "release",
+        # qd-cuda is excluded from the root workspace, so it builds into its own target.
+        REPO_ROOT / "crates" / "qd-cuda" / "target" / "release",
         REPO_ROOT.parent / "ojas-cuda" / "target" / "release",
     )
     for name in candidates:
@@ -168,6 +170,48 @@ def probe_backend_hardware(backend: str) -> tuple[bool, str]:
     return False, f"unsupported backend {backend!r}"
 
 
+def _validate_finite_float(val: Any, *, field: str, backend: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)):
+        raise ValueError(f"{backend} {field} must be numeric, got {val!r}")
+    out = float(val)
+    if not math.isfinite(out):
+        raise ValueError(f"{backend} {field} is non-finite ({val!r})")
+    return out
+
+
+def _validate_finite_logits(
+    vals: Any, *, expected_len: int, field: str, row_id: str, backend: str
+) -> list[float]:
+    if not isinstance(vals, list) or len(vals) != expected_len:
+        raise ValueError(
+            f"{backend} row {row_id!r}: {field} must be a list of length {expected_len}"
+        )
+    return [
+        _validate_finite_float(v, field=f"row {row_id!r}: {field}[{i}]", backend=backend)
+        for i, v in enumerate(vals)
+    ]
+
+
+def _validate_stage_samples(raw: Any, *, reps: int, backend: str) -> dict[str, list[float]]:
+    """Every stage must carry exactly one finite, non-negative sample per rep."""
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"{backend} scoring CLI output is missing stage_samples_ms")
+    stages: dict[str, list[float]] = {}
+    for stage in STAGE_NAMES:
+        vals = raw.get(stage)
+        if not isinstance(vals, list) or len(vals) != reps:
+            raise ValueError(
+                f"{backend} stage_samples_ms.{stage} must be a list of length {reps} (one per rep)"
+            )
+        stages[stage] = [
+            _validate_finite_float(v, field=f"stage_samples_ms.{stage}[{i}]", backend=backend)
+            for i, v in enumerate(vals)
+        ]
+        if min(stages[stage]) < 0.0:
+            raise ValueError(f"{backend} stage_samples_ms.{stage} has a negative sample")
+    return stages
+
+
 def _score_live_cli_backend(
     backend: str,
     cli_bin: Path,
@@ -176,14 +220,14 @@ def _score_live_cli_backend(
     model_path: Path | None,
     warmup: int,
     reps: int,
-    fallback_weight_digest: str,
     subprocess_run: Callable[..., Any] | None = None,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[float]], str]:
-    """Invoke a JSONL scoring CLI (``qd-metal-score`` or ``ojas-cuda-score`` / ``qd-cuda-score``).
+    """Invoke a JSONL scoring CLI (``qd-metal-score`` or ``qd-cuda-bench``).
 
     Writes the fixed prompt suite to a temporary JSONL file, runs the CLI with
     ``--prompts``, ``--warmup``, ``--reps`` (and ``--snapshot`` when ``model_path`` is set),
     and parses its JSON leg output containing ``items`` and real ``stage_samples_ms``.
+    Output that is incomplete, non-finite or the wrong length is refused, never repaired.
     """
     runner = subprocess.run if subprocess_run is None else subprocess_run
     with tempfile.TemporaryDirectory(prefix=f"qd_bench_{backend}_") as tmpdir:
@@ -214,22 +258,56 @@ def _score_live_cli_backend(
         if not stdout:
             raise RuntimeError(f"{backend} scoring CLI {cli_bin} produced empty stdout")
         payload = json.loads(stdout)
-        if not isinstance(payload, dict) or "items" not in payload:
+        if not isinstance(payload, dict) or not isinstance(payload.get("items"), list):
             raise RuntimeError(f"{backend} scoring CLI {cli_bin} output must be a leg JSON object")
 
-    items_map = _items_by_row_id(payload["items"])
-    scored = _align_items_to_prompts(backend, prompts, items_map)
-    raw_stages = payload.get("stage_samples_ms")
-    if not isinstance(raw_stages, Mapping) or not raw_stages.get("total_ms"):
-        raise RuntimeError(
-            f"{backend} scoring CLI {cli_bin} omitted required stage_samples_ms.total_ms"
+    if payload.get("backend") != backend:
+        raise ValueError(
+            f"scoring CLI {cli_bin} reports backend {payload.get('backend')!r}, not {backend!r}"
         )
-    stages: dict[str, list[float]] = {
-        stage: [float(x) for x in raw_stages.get(stage, [])]
-        for stage in STAGE_NAMES
-        if raw_stages.get(stage)
-    }
-    weight_digest = str(payload.get("weight_digest") or fallback_weight_digest)
+    weight_digest = payload.get("weight_digest")
+    if not isinstance(weight_digest, str) or not weight_digest:
+        raise ValueError(f"{backend} scoring CLI {cli_bin} output is missing weight_digest")
+
+    raw_items: dict[str, Mapping[str, Any]] = {}
+    for item in payload["items"]:
+        if not isinstance(item, Mapping) or not isinstance(item.get("row_id"), str):
+            raise ValueError(f"{backend} scoring CLI item is missing a row_id")
+        if item["row_id"] in raw_items:
+            raise ValueError(f"{backend} scoring CLI emitted duplicate row_id {item['row_id']!r}")
+        raw_items[item["row_id"]] = item
+
+    scored: dict[str, dict[str, Any]] = {}
+    for it in prompts:
+        rid = str(it["row_id"])
+        if rid not in raw_items:
+            raise ValueError(f"{backend} scoring CLI output is missing row_id {rid!r}")
+        n_letters = len(it["letter_ids"])
+        z0 = _validate_finite_logits(
+            raw_items[rid].get("letter_logits"),
+            expected_len=n_letters,
+            field="letter_logits",
+            row_id=rid,
+            backend=backend,
+        )
+        rec: dict[str, Any] = {
+            "row_id": rid,
+            "letter_logits": z0,
+            "letter_logsoftmax": log_softmax(z0),
+        }
+        if it.get("pass1_prompt_ids") is not None:
+            rec["pass1_letter_logits"] = _validate_finite_logits(
+                raw_items[rid].get("pass1_letter_logits"),
+                expected_len=n_letters,
+                field="pass1_letter_logits",
+                row_id=rid,
+                backend=backend,
+            )
+            if it.get("permutation") is not None:
+                rec["permutation"] = it["permutation"]
+        scored[rid] = rec
+
+    stages = _validate_stage_samples(payload.get("stage_samples_ms"), reps=reps, backend=backend)
     return scored, stages, weight_digest
 
 
@@ -301,7 +379,16 @@ def _score_live_pytorch_cuda(
         round_prefill = 0.0
         round_decode = 0.0
         for it in prompts:
+            rid = str(it["row_id"])
+            n_letters = len(it["letter_ids"])
             z0, t_p0 = _score_one(it["prompt_ids"], it["letter_ids"])
+            _validate_finite_logits(
+                z0,
+                expected_len=n_letters,
+                field="letter_logits",
+                row_id=rid,
+                backend="pytorch-cuda",
+            )
             rec: dict[str, Any] = {
                 "row_id": it["row_id"],
                 "letter_logits": z0,
@@ -310,9 +397,16 @@ def _score_live_pytorch_cuda(
             t_dec = 0.0
             if "pass1_prompt_ids" in it and "permutation" in it:
                 z1, t_dec = _score_one(it["pass1_prompt_ids"], it["letter_ids"])
+                _validate_finite_logits(
+                    z1,
+                    expected_len=n_letters,
+                    field="pass1_letter_logits",
+                    row_id=rid,
+                    backend="pytorch-cuda",
+                )
                 rec["pass1_letter_logits"] = z1
                 rec["permutation"] = it["permutation"]
-            round_scored[str(it["row_id"])] = rec
+            round_scored[rid] = rec
             round_prefill += t_p0
             round_decode += t_dec
         stage_acc["prefill_ms"].append(round_prefill)
@@ -641,13 +735,16 @@ def run_benchmark(
             )
             resolved_cli_bins[b] = cand
         elif b == "ojas-cuda":
-            cand = _discover_cli_binary(ojas_cuda_bin, ("qd-cuda-score", "ojas-cuda-score"))
+            cand = _discover_cli_binary(
+                ojas_cuda_bin, ("qd-cuda-bench", "qd-cuda-score", "ojas-cuda-score")
+            )
             if cand is None or (
                 subprocess_run is None and not (cand.is_file() and os.access(cand, os.X_OK))
             ):
                 reason = (
                     "ojas-cuda scoring CLI not found or not executable "
-                    "(pass --ojas-cuda-bin or build qd-cuda-score / ojas-cuda-score)"
+                    "(pass --ojas-cuda-bin, or run `cargo build --release --features cuda "
+                    "--bin qd-cuda-bench` in crates/qd-cuda beside the ojas-cuda checkout)"
                 )
                 preflight_checks["preflight.ojas_cuda_cli"] = NotRun(reason=reason)
                 return 2, {
@@ -788,7 +885,6 @@ def run_benchmark(
                 model_path=model_path,
                 warmup=warmup,
                 reps=reps,
-                fallback_weight_digest=weight_digest,
                 subprocess_run=subprocess_run,
             )
             backend_items[b] = scored
@@ -1204,7 +1300,7 @@ def main(argv: list[str] | None = None) -> int:
         "--ojas-cuda-bin",
         type=Path,
         default=None,
-        help="path to qd-cuda-score / ojas-cuda-score CLI executable for live ojas-cuda runs",
+        help="path to the qd-cuda-bench CLI executable for live ojas-cuda runs",
     )
     ap.add_argument("--dtype", type=str, default="bfloat16", help="live scoring dtype")
     ap.add_argument(

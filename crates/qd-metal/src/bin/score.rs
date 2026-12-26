@@ -389,6 +389,10 @@ mod tests {
         let bad = r#"{"row_id":"r0","prompt_ids":[1,2],"letter_ids":[10,11],"random_tokens":true}"#;
         let err = parse_prompt_suite_str(bad).unwrap_err();
         assert!(err.contains("random token streams are refused"), "{err}");
+
+        let dup = format!("{jsonl}{jsonl}");
+        let err = parse_prompt_suite_str(&dup).unwrap_err();
+        assert!(err.contains("duplicate row_id"), "{err}");
     }
 
     #[test]
