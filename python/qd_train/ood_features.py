@@ -509,16 +509,21 @@ def lookup_calibration_entry(
     rows: int,
     family_id: str | None = None,
 ) -> Mapping[str, Any] | None:
-    """Look up a ``CalibrationEntry`` matching ``CalibrationTable::lookup``."""
-    if slot_kind != "span":
-        by_slot = calibration.get("by_slot")
-        if isinstance(by_slot, Mapping) and slot_name in by_slot:
-            return by_slot[slot_name]
-        if family_id:
-            by_family = calibration.get("by_family")
-            family_key = f"{family_id}|{slot_kind}:{rows}"
-            if isinstance(by_family, Mapping) and family_key in by_family:
-                return by_family[family_key]
+    """Look up a ``CalibrationEntry`` matching ``CalibrationTable::lookup``.
+
+    Precedence for non-span slots mirrors ``crates/qd-runtime/src/calibration.rs``:
+    ``by_slot[slot_name]`` > ``by_family[f"{family_id}|{slot_kind}:{rows}"]`` >
+    ``letters[f"{slot_kind}:{rows}"]``.
+    """
+    by_slot = calibration.get("by_slot")
+    if slot_kind != "span" and isinstance(by_slot, Mapping) and slot_name in by_slot:
+        return by_slot[slot_name]
+    if slot_kind != "span" and family_id:
+        by_family = calibration.get("by_family")
+        if isinstance(by_family, Mapping):
+            fam_entry = by_family.get(f"{family_id}|{slot_kind}:{rows}")
+            if fam_entry is not None:
+                return fam_entry
     if slot_kind == "span":
         span = calibration.get("span")
         return span if isinstance(span, Mapping) else None

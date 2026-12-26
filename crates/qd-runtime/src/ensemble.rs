@@ -402,6 +402,8 @@ impl DecisionBackend for EnsembleBackend {
             .parts(&snapshot.state)
             .map_err(|detail| BackendError::DecodeFailed { detail })?;
         let mut sum = vec![0f64; query.rows];
+        let mut hidden_sum: Option<Vec<f64>> = None;
+        let mut hidden_valid = true;
         for (i, (member, part)) in self.members.iter().zip(parts.iter_mut()).enumerate() {
             let name = member.identity().name.as_str();
             let mut member_snapshot = StateSnapshot {
@@ -419,6 +421,30 @@ impl DecisionBackend for EnsembleBackend {
             for (acc, logp) in sum.iter_mut().zip(log_softmax(&logits.values)) {
                 *acc += logp;
             }
+            if hidden_valid {
+                match logits.final_hidden_row.as_deref() {
+                    Some(row) if !row.is_empty() && row.iter().all(|v| v.is_finite()) => {
+                        match &mut hidden_sum {
+                            None => {
+                                hidden_sum = Some(row.iter().map(|v| f64::from(*v)).collect());
+                            }
+                            Some(acc) if acc.len() == row.len() => {
+                                for (a, v) in acc.iter_mut().zip(row) {
+                                    *a += f64::from(*v);
+                                }
+                            }
+                            Some(_) => {
+                                hidden_valid = false;
+                                hidden_sum = None;
+                            }
+                        }
+                    }
+                    _ => {
+                        hidden_valid = false;
+                        hidden_sum = None;
+                    }
+                }
+            }
             part.state = member_snapshot.state.as_bytes().to_vec();
         }
         snapshot.state = StateBuffer::from_bytes(
@@ -429,11 +455,13 @@ impl DecisionBackend for EnsembleBackend {
                 detail: format!("member count: {e}"),
             }
         })?);
+        let final_hidden_row =
+            hidden_sum.map(|acc| acc.into_iter().map(|s| (s / n) as f32).collect());
         Ok(Logits {
             kind: query.kind,
             // The trait carries f32. The mean is formed in f64 and narrowed once, here.
             values: sum.iter().map(|s| (s / n) as f32).collect(),
-            final_hidden_row: None,
+            final_hidden_row,
         })
     }
 
