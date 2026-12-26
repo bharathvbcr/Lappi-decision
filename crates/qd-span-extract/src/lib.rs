@@ -24,13 +24,12 @@ pub mod heads;
 pub mod plan;
 pub mod posting;
 pub mod posting_arm;
+pub mod posting_features;
 pub mod precision;
 pub mod ready;
 
 #[cfg(target_os = "macos")]
 pub mod extract;
-#[cfg(target_os = "macos")]
-pub mod posting_features;
 #[cfg(target_os = "macos")]
 pub mod posting_forward;
 #[cfg(target_os = "macos")]
