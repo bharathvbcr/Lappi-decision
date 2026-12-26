@@ -169,3 +169,8 @@ select = ["E", "F", "I", "B", "UP", "RUF", "SIM", "PTH"]
 "AUDIT/ojas-train-readiness-2026-11-09/rebuild/edit_flag.py" = ["E501"]
 "AUDIT/ojas-train-readiness-2026-11-09/rebuild/edit_seam_c172.py" = ["E501"]
 "AUDIT/v6-rebuild-rerun-2026-11-17/compare_rows.py" = ["E501", "PTH123", "SIM115"]
+# The LoRA merge check's oracles (2026-11-29), beside the RESULT.md that reports them, kept
+# as they ran. The same ruling, rule by rule, only what each already breaks (ruff 0.16.8).
+"AUDIT/job-model-2026-11-09/lora-merge-2026-11-29/oracle.py" = ["E401", "E501", "E701", "E702", "I001", "PTH123", "SIM115"]
+"AUDIT/job-model-2026-11-09/lora-merge-2026-11-29/oracle_f32_canonical.py" = ["E401", "E501", "E701", "E702", "I001", "PTH123", "SIM115"]
+"AUDIT/job-model-2026-11-09/lora-merge-2026-11-29/oracle_full.py" = ["E401", "E501", "E701", "E702", "I001", "PTH123", "SIM115"]
