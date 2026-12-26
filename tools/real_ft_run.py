@@ -291,6 +291,7 @@ from qd_train.ood_features import (
     validate_feature_ood,
 )
 from qd_train.optim import DEFAULT_BETA2, MasterWeightAdamW, apply_lr
+from qd_train.pool_rule import RunTarget
 from qd_train.power import resolution_state
 from qd_train.replay import PriorCache, PriorKLReplay, ReplayRefusal, check_attestation
 
@@ -5167,6 +5168,24 @@ def corpus_facts(
         train_manifest_sha256=manifest_sha256,
         val_without_train=raw.get("val_without_train"),
     )
+
+
+def resolve_preflight_hardware_target(
+    *, run_target: RunTarget, devices: Sequence[str] | None
+) -> str | None:
+    """Resolve ``qd-preflight --hardware-target`` from host target and requested ``--devices``.
+
+    Explicit ``cuda`` always preserves the CUDA preflight gate. Local Mac/MPS runs derive
+    ``"mac"`` so CUDA device checks report N/A while artifact and model-config checks still bind.
+    """
+    dev_set = set(devices or ())
+    if "cuda" in dev_set:
+        return "cuda"
+    if "mps" in dev_set or run_target is RunTarget.MAC:
+        return "mac"
+    if dev_set == {"cpu"}:
+        return "cpu"
+    return None
 
 
 def check_allow_not_run_snapshot_allowed(
@@ -11793,6 +11812,13 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--preflight-artifacts", type=Path, default=None,
+        help=(
+            "pinned artifact manifest JSON passed to qd-preflight --artifacts before training "
+            "(required under --require-all)"
+        ),
+    )
+    parser.add_argument(
         "--prereg", type=Path, default=None,
         help="preregistration JSON bound via qd-prereg-bind before training",
     )
@@ -12739,12 +12765,19 @@ def main(argv: list[str] | None = None) -> int:
     if is_training_run:
         from qd_train.pool_rule import this_host
 
+        host_target = this_host()
         train_manifest_path = args.out / "data" / "pool" / "train.json"
         run_training_preflight(
             train_shards=shard_dir,
             benchmark_targets=args.preflight_target,
             repo_root=REPO,
-            run_target=this_host(),
+            run_target=host_target,
+            hardware_target=resolve_preflight_hardware_target(
+                run_target=host_target,
+                devices=args.devices,
+            ),
+            artifacts=args.preflight_artifacts,
+            model_config=args.real_backbone,
             manifest=train_manifest_path if train_manifest_path.is_file() else None,
             prereg=args.prereg,
             shard_dir=shard_dir,

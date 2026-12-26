@@ -404,3 +404,154 @@ def test_env_var_fallback_works_and_fails_closed_when_invalid(
             repo_root=tmp_path,
         )
     assert os.environ.get("QD_TRAIN_DATA_BIN") is not None
+
+
+def _recording_preflight_bins(tmp_path: Path) -> tuple[dict[str, Path], Path]:
+    log = tmp_path / "qd-preflight.argv"
+    bins = _passing_bins(tmp_path)
+    bins["preflight_bin"] = _write_script(
+        tmp_path,
+        "qd-preflight-record",
+        f'printf "%s\\n" "$@" > "{log}"\necho "preflight ok"\nexit 0',
+    )
+    return bins, log
+
+
+def test_run_training_preflight_derives_mac_hardware_target_and_forwards_typed_inputs(
+    tmp_path: Path,
+) -> None:
+    bins, log = _recording_preflight_bins(tmp_path)
+    artifacts = tmp_path / "artifacts.json"
+    model_cfg = tmp_path / "snapshot"
+
+    result = run_training_preflight(
+        train_shards=tmp_path / "shards",
+        benchmark_targets=("val=/tmp/val.jsonl",),
+        repo_root=tmp_path,
+        run_target=RunTarget.MAC,
+        artifacts=artifacts,
+        model_config=model_cfg,
+        **bins,
+    )
+    assert result.preflight_exit == 0
+    argv = log.read_text(encoding="utf-8").splitlines()
+    assert argv == [
+        "--require-all",
+        "--hardware-target",
+        "mac",
+        "--artifacts",
+        str(artifacts),
+        "--root",
+        str(tmp_path),
+        "--model-config",
+        str(model_cfg),
+    ]
+
+    # Explicit hardware_target="cuda" overrides RunTarget.MAC auto-derivation.
+    run_training_preflight(
+        train_shards=tmp_path / "shards",
+        benchmark_targets=("val=/tmp/val.jsonl",),
+        repo_root=tmp_path,
+        run_target=RunTarget.MAC,
+        hardware_target="cuda",
+        **bins,
+    )
+    argv_cuda = log.read_text(encoding="utf-8").splitlines()
+    assert argv_cuda == ["--require-all", "--hardware-target", "cuda"]
+
+
+def test_run_training_preflight_preserves_cuda_gate_on_cloud_and_refuses_unknown_target(
+    tmp_path: Path,
+) -> None:
+    bins, log = _recording_preflight_bins(tmp_path)
+    artifacts = tmp_path / "artifacts.json"
+    model_cfg = tmp_path / "snapshot"
+
+    result = run_training_preflight(
+        train_shards=tmp_path / "shards",
+        benchmark_targets=("val=/tmp/val.jsonl",),
+        repo_root=tmp_path,
+        run_target=RunTarget.CLOUD,
+        artifacts=artifacts,
+        model_config=model_cfg,
+        **bins,
+    )
+    assert result.preflight_exit == 0
+    argv = log.read_text(encoding="utf-8").splitlines()
+    assert "--hardware-target" not in argv
+    assert argv == [
+        "--require-all",
+        "--artifacts",
+        str(artifacts),
+        "--root",
+        str(tmp_path),
+        "--model-config",
+        str(model_cfg),
+    ]
+
+    with pytest.raises(PreflightRefusal, match="unknown hardware_target"):
+        run_training_preflight(
+            train_shards=tmp_path / "shards",
+            benchmark_targets=("val=/tmp/val.jsonl",),
+            repo_root=tmp_path,
+            run_target=RunTarget.MAC,
+            hardware_target="tpu",
+            **bins,
+        )
+
+
+def test_real_ft_run_forwards_mac_mps_preflight_flags(tmp_path: Path) -> None:
+    """Confirm real_ft_run wires --preflight-artifacts and forwards Mac MPS preflight flags."""
+    source = (REPO / "tools" / "real_ft_run.py").read_text(encoding="utf-8")
+    assert '"--preflight-artifacts"' in source
+    real_ft_main = source[source.index("def main(") :]
+    call_start = real_ft_main.index("run_training_preflight(")
+    call_end = real_ft_main.index("reader = ShardReader(", call_start)
+    call_src = real_ft_main[call_start:call_end]
+    assert "hardware_target=" in call_src
+    assert "artifacts=args.preflight_artifacts" in call_src
+    assert "model_config=args.real_backbone" in call_src
+
+    # Execute the standalone hardware-target resolver without requiring torch.
+    start = source.index("def resolve_preflight_hardware_target(")
+    end = source.index("\ndef check_allow_not_run_snapshot_allowed(", start)
+    ns: dict[str, object] = {"RunTarget": RunTarget, "Sequence": tuple}
+    exec("from __future__ import annotations\n" + source[start:end], ns)
+    resolve_fn = ns["resolve_preflight_hardware_target"]
+    assert callable(resolve_fn)
+
+    assert resolve_fn(run_target=RunTarget.MAC, devices=["mps"]) == "mac"
+    assert resolve_fn(run_target=RunTarget.MAC, devices=None) == "mac"
+    assert resolve_fn(run_target=RunTarget.MAC, devices=["cuda"]) == "cuda"
+    assert resolve_fn(run_target=RunTarget.CLOUD, devices=["cuda"]) == "cuda"
+    assert resolve_fn(run_target=RunTarget.CLOUD, devices=None) is None
+    assert resolve_fn(run_target=RunTarget.CLOUD, devices=["cpu"]) == "cpu"
+
+    # End-to-end check with run_training_preflight using the resolved Mac MPS hardware target.
+    bins, log = _recording_preflight_bins(tmp_path)
+    artifacts = tmp_path / "artifacts.json"
+    model_cfg = tmp_path / "qwen35-snapshot"
+    hw = resolve_fn(run_target=RunTarget.MAC, devices=["mps"])
+    run_training_preflight(
+        train_shards=tmp_path / "shards",
+        benchmark_targets=("val=/tmp/val.jsonl",),
+        repo_root=tmp_path,
+        run_target=RunTarget.MAC,
+        hardware_target=hw,
+        artifacts=artifacts,
+        model_config=model_cfg,
+        **bins,
+    )
+    argv = log.read_text(encoding="utf-8").splitlines()
+    assert argv == [
+        "--require-all",
+        "--hardware-target",
+        "mac",
+        "--artifacts",
+        str(artifacts),
+        "--root",
+        str(tmp_path),
+        "--model-config",
+        str(model_cfg),
+    ]
+
