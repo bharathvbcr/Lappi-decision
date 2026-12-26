@@ -1,3 +1,8 @@
+# Its own workspace root: the repository root excludes this crate, because ojas-cuda is not
+# available to CI. Package fields are literal for the same reason and must match the root's
+# [workspace.package].
+[workspace]
+
 [package]
 name = "qd-cuda"
 version = "0.1.0"

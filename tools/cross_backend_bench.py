@@ -311,6 +311,20 @@ def _score_live_cli_backend(
     return scored, stages, weight_digest
 
 
+def _hf_auto_class_name(model_path: Path) -> str:
+    """The transformers auto class for a snapshot: a dense text-only checkpoint has no VLM class.
+
+    Defaults to ``AutoModelForImageTextToText`` when ``config.json`` is absent.
+    """
+    cfg_path = model_path / "config.json"
+    if cfg_path.exists():
+        cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+        archs = cfg.get("architectures") or []
+        if "text_config" not in cfg and not any("ConditionalGeneration" in str(a) for a in archs):
+            return "AutoModelForCausalLM"
+    return "AutoModelForImageTextToText"
+
+
 def _score_live_pytorch_cuda(
     model_path: Path | None,
     prompts: Sequence[Mapping[str, Any]],
@@ -323,7 +337,7 @@ def _score_live_pytorch_cuda(
 ) -> tuple[dict[str, dict[str, Any]], dict[str, list[float]]]:
     """Score prompts live on PyTorch CUDA with ``logits_to_keep=1`` and explicit CUDA sync.
 
-    Mirrors ``tools/teacher_torch_score.py:L117-L143``: loads ``AutoModelForImageTextToText``
+    Mirrors ``tools/teacher_torch_score.py:L117-L143``: loads the checkpoint
     on ``cuda``, runs pass 0 and optional pass 1 with ``logits_to_keep=1``, synchronizes via
     ``torch.cuda.synchronize()``, and records per-stage latency samples across ``reps``.
     """
@@ -349,7 +363,8 @@ def _score_live_pytorch_cuda(
         raise ValueError(f"unsupported pytorch-cuda dtype {dtype!r}")
     torch_dtype = dtype_map[dtype]
 
-    model = transformers_module.AutoModelForImageTextToText.from_pretrained(
+    auto_class = getattr(transformers_module, _hf_auto_class_name(model_path))
+    model = auto_class.from_pretrained(
         model_path, dtype=torch_dtype, device_map="cuda"
     ).eval()
 
@@ -1024,6 +1039,12 @@ def run_benchmark(
                 ),
             )
 
+    # The live cpu backend scores with _deterministic_cpu_logits: no model is involved.
+    synthetic_backends = [
+        b for b in ran_backends if b not in leg_files and runners.get(b) is _score_live_cpu
+    ]
+    is_synthetic = bool(synthetic_backends)
+
     # 4. Resolve reference leg.
     ref_items: dict[str, dict[str, Any]] | None = None
     ref_label = reference_name
@@ -1090,6 +1111,7 @@ def run_benchmark(
                 refused_backends_report[b] = {
                     "status": "ran",
                     "available": True,
+                    "synthetic": b in synthetic_backends,
                     "weight_digest": backend_weight_digests[b],
                     "timing_source": backend_timing_source[b],
                     "latency_ms": _report_latency_block(b),
@@ -1101,6 +1123,7 @@ def run_benchmark(
             "error": err_msg,
             "ledger_written": False,
             "ledger_row_id": None,
+            "synthetic": is_synthetic,
             "prompts_sha256": prompts_hash,
             "noise_floor_ms": noise_floor,
             "metal_numerics_exact": metal_meta,
@@ -1138,6 +1161,8 @@ def run_benchmark(
         "timing_sources": backend_timing_source,
         "expected_torch_version": expected_torch_version,
         "metal_numerics_exact": metal_meta,
+        "synthetic": is_synthetic,
+        "synthetic_backends": synthetic_backends,
     }
     recipe_hash = hashlib.sha256(
         json.dumps(recipe, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -1173,11 +1198,24 @@ def run_benchmark(
             f"Unified cross-backend bench across {list(backends)} "
             f"(ran={ran_backends}, skipped={list(skipped_backends)}, ref={ref_label}, "
             f"held_out_set={held_out_set}, n={len(prompts)}, seeds={seed_list}, "
-            f"warmup={warmup}, reps={reps}, parity_only={parity_only})."
+            f"warmup={warmup}, reps={reps}, parity_only={parity_only}, "
+            f"synthetic={is_synthetic})."
         ),
     )
 
     with rec:
+        if is_synthetic:
+            rec.metric(
+                "benchmark.synthetic",
+                Ran(
+                    passed=True,
+                    value=True,
+                    detail=(
+                        f"backend(s) {synthetic_backends} score with a deterministic host-CPU "
+                        "probe; their logits and timings do not measure a model"
+                    ),
+                ),
+            )
         rec.metric(
             "host.noise_floor_ms",
             Ran(
@@ -1235,6 +1273,7 @@ def run_benchmark(
             entry: dict[str, Any] = {
                 "status": "ran",
                 "available": True,
+                "synthetic": b in synthetic_backends,
                 "weight_digest": backend_weight_digests[b],
                 "timing_source": backend_timing_source[b],
                 "latency_ms": _report_latency_block(b),
@@ -1248,6 +1287,7 @@ def run_benchmark(
         "ledger_written": True,
         "ledger_row_id": row.row_id if row is not None else None,
         "run_kind": run_kind,
+        "synthetic": is_synthetic,
         "held_out_set": held_out_set,
         "sample_size": len(prompts),
         "strongest_baseline": strongest_baseline,

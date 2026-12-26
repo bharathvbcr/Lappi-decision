@@ -692,6 +692,8 @@ def test_live_qd_metal_and_ojas_cuda_cli_adapters_and_missing_cli_refusal(tmp_pa
         noise_floor_samples=5,
     )
     assert rc_live == 0
+    assert rep_live["synthetic"] is False
+    assert Ledger(live_ledger).rows()[0].recipe["synthetic"] is False
     assert rep_live["ledger_written"] is True
     assert rep_live["run_kind"] == "throughput"
     assert len(seen_cmds) == 2
@@ -930,3 +932,104 @@ def test_unavailable_qd_metal_is_skipped_by_the_default_probe(
     }
     rows = Ledger(ledger_path).rows()
     assert isinstance(rows[0].metrics["backend.qd-metal.hardware_probe"], NotRun)
+
+
+def test_cuda_leg_preflight_enforcement_refuses_missing_or_invalid(tmp_path: Path):
+    runner = _load_tool("cross_backend_bench")
+    prompts = [
+        {
+            "row_id": "p1",
+            "prompt_ids": [10, 20, 30],
+            "letter_ids": [100, 101, 102, 103],
+        }
+    ]
+    base_leg = {
+        "weight_digest": "sha256-cuda",
+        "items": [{"row_id": "p1", "letter_logits": [3.0, 0.2, 0.1, -2.0]}],
+        "stage_samples_ms": {
+            "total_ms": [9.0, 9.1, 9.2],
+            "prefill_ms": [6.5, 6.6, 6.7],
+            "decode_ms": [2.0, 2.0, 2.0],
+            "digest_ms": [0.5, 0.5, 0.5],
+        },
+    }
+
+    cases = [
+        ("ojas-cuda", "missing_preflight", None),
+        (
+            "pytorch-cuda",
+            "gdn_not_run",
+            {
+                "preflight.torch_pin": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": PINNED_CUDA_TORCH_VERSION,
+                },
+                "preflight.gdn_fast_path": {
+                    "state": "not_run",
+                    "reason": "fla not installed",
+                },
+            },
+        ),
+        (
+            "ojas-cuda",
+            "wrong_torch_pin",
+            {
+                "preflight.torch_pin": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": "2.14.1+cu130",
+                },
+                "preflight.gdn_fast_path": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": 24,
+                },
+            },
+        ),
+        (
+            "pytorch-cuda",
+            "torch_pin_failed",
+            {
+                "preflight.torch_pin": {
+                    "state": "ran",
+                    "passed": False,
+                    "value": PINNED_CUDA_TORCH_VERSION,
+                    "detail": "mismatch",
+                },
+                "preflight.gdn_fast_path": {
+                    "state": "ran",
+                    "passed": True,
+                    "value": 24,
+                },
+            },
+        ),
+    ]
+
+    for backend, label, preflight in cases:
+        leg = dict(base_leg, backend=backend)
+        if preflight is not None:
+            leg["preflight"] = preflight
+        leg_path = tmp_path / f"{backend}_{label}.json"
+        leg_path.write_text(json.dumps(leg), encoding="utf-8")
+        ledger_path = tmp_path / f"ledger_{backend}_{label}.jsonl"
+
+        rc, rep = runner.run_benchmark(
+            prompts=prompts,
+            backends=[backend],
+            leg_files={backend: leg_path},
+            reference_name=backend,
+            reference_file=None,
+            ledger_path=ledger_path,
+            report_out=None,
+            header_path=None,
+            model_path=None,
+            weight_digest="w0",
+            tokenizer_hash="t0",
+            backbone_commit="c0",
+            noise_floor_samples=5,
+        )
+        assert rc == 2, f"expected exit 2 for {backend}/{label}, got {rc}: {rep}"
+        assert rep["status"] == "preflight_refused"
+        assert rep["ledger_written"] is False
+        assert not ledger_path.exists()

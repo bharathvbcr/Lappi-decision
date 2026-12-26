@@ -14,6 +14,7 @@ sys.path.insert(0, str(REPO / "python"))
 sys.path.insert(0, str(REPO / "tools"))
 
 from qd_train.bench_parity import load_prompt_suite  # noqa: E402
+from qd_train.ledger import Ledger  # noqa: E402
 
 
 def _load_tool(name: str):
@@ -110,9 +111,18 @@ def test_cross_backend_bench_supports_cpu_live_without_leg_and_emits_cost_and_se
     assert "seed_spread" in report
     assert "cpu" in report["backends"]
     assert report["backends"]["cpu"]["status"] == "ran"
+    assert report["synthetic"] is True
+    assert report["backends"]["cpu"]["synthetic"] is True
     assert "cost_per_pr" in report["backends"]["cpu"]
     assert report["backends"]["cpu"]["cost_per_pr"]["inference_cost_per_pr_usd"] > 0.0
     assert report["backends"]["qd-metal"]["status"] == "skipped"
+
+    rows = Ledger(ledger_path).rows()
+    assert len(rows) == 1
+    assert rows[0].recipe["synthetic"] is True
+    assert rows[0].recipe["synthetic_backends"] == ["cpu"]
+    assert rows[0].metrics["benchmark.synthetic"].passed is True
+    assert rows[0].metrics["benchmark.synthetic"].value is True
 
 
 def _sample_prompts() -> list[dict[str, object]]:
@@ -326,3 +336,22 @@ def test_live_gpu_runners_have_no_synthetic_logits_or_hardcoded_splits():
         assert "torch.cos" not in src, fn_name
         assert "* 0.7" not in src, fn_name
         assert "* 0.3" not in src, fn_name
+
+
+@pytest.mark.parametrize(
+    ("config", "expected"),
+    [
+        (None, "AutoModelForImageTextToText"),
+        ({"text_config": {}}, "AutoModelForImageTextToText"),
+        (
+            {"architectures": ["Qwen3_5ForConditionalGeneration"]},
+            "AutoModelForImageTextToText",
+        ),
+        ({"architectures": ["Qwen3ForCausalLM"]}, "AutoModelForCausalLM"),
+    ],
+)
+def test_pytorch_cuda_picks_the_auto_class_from_config(tmp_path: Path, config, expected: str):
+    bench = _load_tool("cross_backend_bench")
+    if config is not None:
+        (tmp_path / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    assert bench._hf_auto_class_name(tmp_path) == expected
