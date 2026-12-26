@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .tristate import NotRun, Ran, TriState
+from .tristate import NotRun, Ran, TriState, parse_tristate
 
 # Repo-pinned PyTorch CUDA build required by GPU benchmarks (Requirement 8).
 PINNED_CUDA_TORCH_VERSION = "2.11.0+cu128"
@@ -596,6 +596,103 @@ def cuda_preflight_gate(
 
     ok = not errors
     return ok, checks, "; ".join(errors)
+
+
+def validate_cuda_leg_preflight(
+    backend: str,
+    leg: Mapping[str, Any],
+    *,
+    expected_torch_version: str = PINNED_CUDA_TORCH_VERSION,
+) -> tuple[bool, dict[str, TriState], str]:
+    """Fail-closed validation of CUDA preflight provenance inside a ``--leg`` file.
+
+    Requires ``leg["preflight"]`` to contain both ``torch_pin`` (or ``preflight.torch_pin``)
+    and ``gdn_fast_path`` (or ``preflight.gdn_fast_path``) as ``Ran(passed=True)`` with
+    ``torch_pin.value == expected_torch_version``.
+    """
+    raw_pf = leg.get("preflight")
+    checks: dict[str, TriState] = {}
+    errors: list[str] = []
+
+    if not isinstance(raw_pf, Mapping):
+        reason = (
+            f"CUDA leg {backend!r} is missing required 'preflight' provenance "
+            "(preflight.torch_pin and preflight.gdn_fast_path)"
+        )
+        checks["preflight.torch_pin"] = NotRun(reason=reason)
+        checks["preflight.gdn_fast_path"] = NotRun(reason=reason)
+        return False, checks, reason
+
+    def _extract(full_key: str, short_key: str) -> object | None:
+        if full_key in raw_pf:
+            return raw_pf[full_key]
+        if short_key in raw_pf:
+            return raw_pf[short_key]
+        return None
+
+    # 1. Validate preflight.torch_pin provenance.
+    raw_torch = _extract("preflight.torch_pin", "torch_pin")
+    if raw_torch is None:
+        reason = f"CUDA leg {backend!r} is missing preflight.torch_pin provenance"
+        checks["preflight.torch_pin"] = NotRun(reason=reason)
+        errors.append(reason)
+    else:
+        try:
+            torch_state = parse_tristate(raw_torch, field=f"{backend}.preflight.torch_pin")
+        except (TypeError, ValueError) as exc:
+            torch_state = Ran(
+                passed=False,
+                detail=f"malformed preflight.torch_pin in CUDA leg {backend!r}: {exc}",
+            )
+        if isinstance(torch_state, NotRun):
+            checks["preflight.torch_pin"] = torch_state
+            errors.append(
+                f"CUDA leg {backend!r} preflight.torch_pin NotRun: {torch_state.reason}"
+            )
+        elif not torch_state.passed:
+            checks["preflight.torch_pin"] = torch_state
+            errors.append(
+                f"CUDA leg {backend!r} preflight.torch_pin failed: {torch_state.detail}"
+            )
+        elif torch_state.value != expected_torch_version:
+            mismatch = Ran(
+                passed=False,
+                value=torch_state.value,
+                detail=(
+                    f"CUDA leg {backend!r} recorded torch {torch_state.value!r}; "
+                    f"expected repo pin {expected_torch_version!r}"
+                ),
+            )
+            checks["preflight.torch_pin"] = mismatch
+            errors.append(mismatch.detail)
+        else:
+            checks["preflight.torch_pin"] = torch_state
+
+    # 2. Validate preflight.gdn_fast_path provenance.
+    raw_gdn = _extract("preflight.gdn_fast_path", "gdn_fast_path")
+    if raw_gdn is None:
+        reason = f"CUDA leg {backend!r} is missing preflight.gdn_fast_path provenance"
+        checks["preflight.gdn_fast_path"] = NotRun(reason=reason)
+        errors.append(reason)
+    else:
+        try:
+            gdn_state = parse_tristate(raw_gdn, field=f"{backend}.preflight.gdn_fast_path")
+        except (TypeError, ValueError) as exc:
+            gdn_state = Ran(
+                passed=False,
+                detail=f"malformed preflight.gdn_fast_path in CUDA leg {backend!r}: {exc}",
+            )
+        checks["preflight.gdn_fast_path"] = gdn_state
+        if isinstance(gdn_state, NotRun):
+            errors.append(
+                f"CUDA leg {backend!r} preflight.gdn_fast_path NotRun: {gdn_state.reason}"
+            )
+        elif not gdn_state.passed:
+            errors.append(
+                f"CUDA leg {backend!r} preflight.gdn_fast_path failed: {gdn_state.detail}"
+            )
+
+    return (not errors), checks, "; ".join(errors)
 
 
 def load_prompt_suite(path: Path) -> list[dict[str, Any]]:
