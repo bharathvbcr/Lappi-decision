@@ -11,7 +11,7 @@ use qd_runtime::schema::DecisionRequest;
 use qd_runtime::window::{Fit, Window, WindowPath, fit_request, ids_sha256};
 use serde_json::{Map, Value, json};
 
-use crate::backend::continuation_ids;
+use crate::backend::{PrefixBoundary, continuation_ids};
 use crate::tokenizer::QwenTokenizer;
 
 /// The pre-pass output's format name, in its `summary.json`.
@@ -51,25 +51,29 @@ pub fn served_encoding(
     caps: &RenderCaps,
 ) -> Result<Vec<Vec<u32>>, String> {
     let rendered = render(request, caps).map_err(|e| e.to_string())?;
-    let prefix_ids = tok
-        .encode_untrusted(&rendered.prefix)
+    let (prefix_ids, offsets) = tok
+        .encode_untrusted_with_offsets(&rendered.prefix)
+        .map_err(|e| e.to_string())?;
+    let boundary = PrefixBoundary::compute(tok, &rendered.prefix, &prefix_ids, &offsets)
         .map_err(|e| e.to_string())?;
     let state_tokens = u32::try_from(prefix_ids.len()).map_err(|e| e.to_string())?;
     let mut out = Vec::with_capacity(rendered.slots.len());
     for slot in &rendered.slots {
-        let (cont, _, _) = continuation_ids(
+        let cont = continuation_ids(
             tok,
             0,
             state_tokens,
             &rendered.prefix,
             &prefix_ids,
+            boundary,
             &slot.suffix,
             &slot.name,
             usize::MAX,
         )
         .map_err(|e| e.to_string())?;
-        let mut ids = prefix_ids.clone();
-        ids.extend(cont);
+        let mut ids = Vec::with_capacity(prefix_ids.len() + cont.len());
+        ids.extend_from_slice(&prefix_ids);
+        ids.extend_from_slice(&cont);
         out.push(ids);
     }
     Ok(out)

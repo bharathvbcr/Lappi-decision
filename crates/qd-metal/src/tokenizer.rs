@@ -23,6 +23,10 @@ pub struct QwenTokenizer {
     inner: tokenizers::Tokenizer,
     /// `A`..`P` then `Z`, in `qd_runtime::render::SlotRender::letter_for_row` order.
     letter_ids: [u32; LETTER_ROWS],
+    /// Added tokens whose text looks like a control tag (`<`…`>`), cached at load time.
+    added_tags: Vec<(u32, String)>,
+    /// Maximum byte length among `added_tags` (0 when none are present).
+    max_added_tag_len: usize,
     /// SHA-256 of `tokenizer.json`, hex.
     hash: String,
 }
@@ -33,9 +37,17 @@ impl QwenTokenizer {
             .map_err(|e| MetalError::Tokenizer(format!("{}: {e}", path.display())))?;
         let inner = tokenizers::Tokenizer::from_bytes(&bytes)
             .map_err(|e| MetalError::Tokenizer(format!("{}: {e}", path.display())))?;
+        let added_tags = collect_added_tags(&inner);
+        let max_added_tag_len = added_tags
+            .iter()
+            .map(|(_, content)| content.len())
+            .max()
+            .unwrap_or(0);
         let mut t = Self {
             inner,
             letter_ids: [0; LETTER_ROWS],
+            added_tags,
+            max_added_tag_len,
             hash: qd_runtime::hex(&qd_runtime::sha256(&bytes)),
         };
         let letters = OPTION_LETTERS
@@ -77,7 +89,7 @@ impl QwenTokenizer {
     /// snapshot's `<tool_call>` / `</tool_call>` are added tokens that are not marked special, and
     /// [`Self::encode`] still returns their ids. The renderer's `<|` escape does not cover them.
     pub fn encode_untrusted(&self, text: &str) -> Result<Vec<u32>> {
-        encode_text_without_added_tags(&self.inner, text).map(|(ids, _)| ids)
+        encode_text_ids_without_added_tags(&self.inner, text, &self.added_tags)
     }
 
     /// [`Self::encode_untrusted`], and each token's `(start, end)` byte span in `text`. The span
@@ -85,7 +97,12 @@ impl QwenTokenizer {
     /// the offsets of the very tokens the model reads: where a control tag is split into one
     /// piece per character, each piece's offsets are shifted to its place in `text`.
     pub fn encode_untrusted_with_offsets(&self, text: &str) -> Result<Encoded> {
-        encode_text_without_added_tags(&self.inner, text)
+        encode_text_offsets_without_added_tags(&self.inner, text, &self.added_tags)
+    }
+
+    /// Maximum byte length among cached added control tags (`<`…`>`), or 0 if none.
+    pub(crate) fn max_added_tag_len(&self) -> usize {
+        self.max_added_tag_len
     }
 
     pub fn hash(&self) -> &str {
@@ -117,7 +134,15 @@ impl qd_runtime::window::PromptEncoder for QwenTokenizer {
 }
 
 fn encode_ids(tok: &tokenizers::Tokenizer, text: &str) -> Result<Vec<u32>> {
-    encode_ids_offsets(tok, text, 0).map(|(ids, _)| ids)
+    encode_ids_only(tok, text)
+}
+
+/// Token ids of `text` without allocating or shifting byte offsets.
+fn encode_ids_only(tok: &tokenizers::Tokenizer, text: &str) -> Result<Vec<u32>> {
+    let encoding = tok
+        .encode(text, false)
+        .map_err(|error| MetalError::Tokenizer(format!("encode: {error}")))?;
+    Ok(encoding.get_ids().to_vec())
 }
 
 /// Ids and byte offsets of `text`, the offsets shifted by `base`: `text`'s place in a longer string.
@@ -137,8 +162,19 @@ fn looks_like_added_tag(content: &str) -> bool {
     content.contains('<') && content.contains('>')
 }
 
+fn collect_added_tags(tok: &tokenizers::Tokenizer) -> Vec<(u32, String)> {
+    tok.get_added_tokens_decoder()
+        .into_iter()
+        .filter(|(_, token)| looks_like_added_tag(&token.content))
+        .map(|(id, token)| (id, token.content))
+        .collect()
+}
+
 /// Leftmost-longest match, the same order the tokenizers crate uses for added tokens.
 fn next_added_tag<'a>(text: &str, tags: &'a [(u32, String)]) -> Option<(usize, &'a str)> {
+    if !text.contains('<') || !text.contains('>') {
+        return None;
+    }
     let mut best: Option<(usize, &str)> = None;
     for (_, content) in tags {
         if content.is_empty() {
@@ -160,20 +196,56 @@ fn next_added_tag<'a>(text: &str, tags: &'a [(u32, String)]) -> Option<(usize, &
     best
 }
 
-fn encode_text_without_added_tags(tok: &tokenizers::Tokenizer, text: &str) -> Result<Encoded> {
-    let tags: Vec<(u32, String)> = tok
-        .get_added_tokens_decoder()
-        .into_iter()
-        .filter(|(_, token)| looks_like_added_tag(&token.content))
-        .map(|(id, token)| (id, token.content))
-        .collect();
-    if tags.is_empty() || next_added_tag(text, &tags).is_none() {
+fn encode_text_ids_without_added_tags(
+    tok: &tokenizers::Tokenizer,
+    text: &str,
+    tags: &[(u32, String)],
+) -> Result<Vec<u32>> {
+    if tags.is_empty() || next_added_tag(text, tags).is_none() {
+        return encode_ids_only(tok, text);
+    }
+    let mut ids = Vec::new();
+    let mut rest = text;
+    let mut char_buf = [0u8; 4];
+    while let Some((index, tag)) = next_added_tag(rest, tags) {
+        let (before, at_tag) = rest.split_at(index);
+        if !before.is_empty() {
+            ids.extend(encode_ids_only(tok, before)?);
+        }
+        // Encode the tag one character at a time so the added vocabulary cannot match it whole.
+        for ch in tag.chars() {
+            let piece = ch.encode_utf8(&mut char_buf);
+            ids.extend(encode_ids_only(tok, piece)?);
+        }
+        rest = &at_tag[tag.len()..];
+    }
+    if !rest.is_empty() {
+        ids.extend(encode_ids_only(tok, rest)?);
+    }
+    if ids
+        .iter()
+        .any(|id| tags.iter().any(|(tag_id, _)| tag_id == id))
+    {
+        return Err(MetalError::Tokenizer(
+            "untrusted text still encoded an added special-looking token".into(),
+        ));
+    }
+    Ok(ids)
+}
+
+fn encode_text_offsets_without_added_tags(
+    tok: &tokenizers::Tokenizer,
+    text: &str,
+    tags: &[(u32, String)],
+) -> Result<Encoded> {
+    if tags.is_empty() || next_added_tag(text, tags).is_none() {
         return encode_ids_offsets(tok, text, 0);
     }
     let mut ids = Vec::new();
     let mut offsets = Vec::new();
     let mut rest = text;
-    while let Some((index, tag)) = next_added_tag(rest, &tags) {
+    let mut char_buf = [0u8; 4];
+    while let Some((index, tag)) = next_added_tag(rest, tags) {
         let (before, at_tag) = rest.split_at(index);
         let rest_at = text.len() - rest.len();
         if !before.is_empty() {
@@ -183,8 +255,8 @@ fn encode_text_without_added_tags(tok: &tokenizers::Tokenizer, text: &str) -> Re
         }
         // Encode the tag one character at a time so the added vocabulary cannot match it whole.
         for (at, ch) in tag.char_indices() {
-            let piece = ch.to_string();
-            let (i, o) = encode_ids_offsets(tok, &piece, rest_at + index + at)?;
+            let piece = ch.encode_utf8(&mut char_buf);
+            let (i, o) = encode_ids_offsets(tok, piece, rest_at + index + at)?;
             ids.extend(i);
             offsets.extend(o);
         }
@@ -204,6 +276,12 @@ fn encode_text_without_added_tags(tok: &tokenizers::Tokenizer, text: &str) -> Re
         ));
     }
     Ok((ids, offsets))
+}
+
+#[cfg(test)]
+fn encode_text_without_added_tags(tok: &tokenizers::Tokenizer, text: &str) -> Result<Encoded> {
+    let tags = collect_added_tags(tok);
+    encode_text_offsets_without_added_tags(tok, text, &tags)
 }
 
 pub fn answer_ids(letters: &[u32; LETTER_ROWS], rows: usize) -> Result<Vec<u32>> {
@@ -287,5 +365,20 @@ mod tests {
             encode_ids(&tok, plain).expect("plain raw"),
             "text with no added tag must stay on the ordinary encode path"
         );
+        let tags = collect_added_tags(&tok);
+        assert_eq!(
+            encode_text_ids_without_added_tags(&tok, text, &tags).expect("ids only tagged"),
+            safe,
+            "offset-free untrusted encode must match offset-bearing ids on tagged text"
+        );
+        assert_eq!(
+            encode_text_ids_without_added_tags(&tok, plain, &tags).expect("ids only plain"),
+            encode_ids(&tok, plain).expect("plain raw"),
+            "offset-free untrusted encode must match ordinary encode on plain text"
+        );
+        assert_eq!(next_added_tag("hello < world", &tags), None);
+        assert_eq!(next_added_tag("hello > world", &tags), None);
+        assert_eq!(next_added_tag("hello world", &tags), None);
+        assert_eq!(next_added_tag(text, &tags), Some((6, "<tool_call>")));
     }
 }
