@@ -10,11 +10,13 @@ Verifies:
 from __future__ import annotations
 
 import json
+import math
 import subprocess
 import sys
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "python"))
@@ -85,15 +87,25 @@ def test_python_matches_golden_fixture():
         compute_aurc_and_e_aurc,
         compute_hard_pr_abstention_concentration,
     )
+    from qd_train.eval_metrics import aurc as canonical_aurc
+    from qd_train.eval_metrics import e_aurc as canonical_e_aurc
 
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
     tol = float(golden["tolerance"])
+    aurc_tol = 1e-12
     for case in golden["cases"]:
         summary = compute_aurc_and_e_aurc(case["confidences"], case["correct"])
         exp = case["expected"]
-        assert abs(summary["aurc"] - exp["aurc"]) <= tol, case["name"]
-        assert abs(summary["oracle_aurc"] - exp["oracle_aurc"]) <= tol, case["name"]
-        assert abs(summary["e_aurc"] - exp["e_aurc"]) <= tol, case["name"]
+        assert abs(summary["aurc"] - exp["aurc"]) <= aurc_tol, case["name"]
+        assert abs(summary["oracle_aurc"] - exp["oracle_aurc"]) <= aurc_tol, case["name"]
+        assert abs(summary["e_aurc"] - exp["e_aurc"]) <= aurc_tol, case["name"]
+        assert (
+            abs(summary["aurc"] - canonical_aurc(case["confidences"], case["correct"])) <= aurc_tol
+        )
+        assert (
+            abs(summary["e_aurc"] - canonical_e_aurc(case["confidences"], case["correct"]))
+            <= aurc_tol
+        )
         assert len(summary["risk_coverage_curve"]) == exp["curve_len"], case["name"]
 
         strat = compute_hard_pr_abstention_concentration(
@@ -104,14 +116,79 @@ def test_python_matches_golden_fixture():
         assert abs(strat["hard_base_rate"] - exp["hard_base_rate"]) <= tol
 
 
-def test_qd_gate_report_emits_aurc_and_matches_python_parity(tmp_path: Path):
+def test_optimal_tied_ranker_and_isotonic_pava_plateaus():
+    from qd_train.eval_harness import compute_aurc_and_e_aurc
+    from qd_train.eval_metrics import aurc as canonical_aurc
+    from qd_train.eval_metrics import e_aurc as canonical_e_aurc
+
+    # Optimal tied ranker must achieve exact e_aurc == 0.0 (never negative or -0.0).
+    opt_confs = [0.9, 0.9, 0.2, 0.2]
+    opt_ok = [True, True, False, False]
+    opt_summary = compute_aurc_and_e_aurc(opt_confs, opt_ok)
+    assert opt_summary["e_aurc"] == 0.0
+    assert not math.copysign(1.0, opt_summary["e_aurc"]) < 0.0
+    assert abs(opt_summary["aurc"] - opt_summary["oracle_aurc"]) <= 1e-12
+    assert len(opt_summary["risk_coverage_curve"]) == 2
+
+    # IsotonicPava-style 5-plateau distribution: permutation-invariant and matches eval_metrics.
+    pava_confs = np.array(
+        [0.95] * 40 + [0.80] * 40 + [0.60] * 40 + [0.40] * 40 + [0.15] * 40,
+        dtype=np.float64,
+    )
+    pava_ok = np.array(
+        ([True] * 38 + [False] * 2)
+        + ([True] * 32 + [False] * 8)
+        + ([True] * 24 + [False] * 16)
+        + ([True] * 16 + [False] * 24)
+        + ([True] * 6 + [False] * 34),
+        dtype=bool,
+    )
+    sp = compute_aurc_and_e_aurc(pava_confs, pava_ok)
+    assert abs(sp["aurc"] - canonical_aurc(pava_confs, pava_ok)) <= 1e-12
+    assert abs(sp["e_aurc"] - canonical_e_aurc(pava_confs, pava_ok)) <= 1e-12
+    assert len(sp["risk_coverage_curve"]) == 5
+
+    # Permutation invariance under reversed input order.
+    sp_rev = compute_aurc_and_e_aurc(pava_confs[::-1], pava_ok[::-1])
+    assert abs(sp["aurc"] - sp_rev["aurc"]) <= 1e-12
+    assert abs(sp["e_aurc"] - sp_rev["e_aurc"]) <= 1e-12
+    assert sp["risk_coverage_curve"] == sp_rev["risk_coverage_curve"]
+
+
+def test_compute_aurc_edge_cases_and_signed_zero():
+    from qd_train.eval_harness import compute_aurc_and_e_aurc
+
+    # -0.0 and +0.0 must be grouped together as a single tie group.
+    sp_signed = compute_aurc_and_e_aurc([0.5, -0.0, 0.0], [True, True, False])
+    sp_canon = compute_aurc_and_e_aurc([0.5, 0.0, 0.0], [True, True, False])
+    assert len(sp_signed["risk_coverage_curve"]) == 2
+    assert abs(sp_signed["aurc"] - sp_canon["aurc"]) <= 1e-12
+    assert abs(sp_signed["e_aurc"] - sp_canon["e_aurc"]) <= 1e-12
+
+    with pytest.raises(ValueError, match="non-empty"):
+        compute_aurc_and_e_aurc([], [])
+    with pytest.raises(ValueError, match="length"):
+        compute_aurc_and_e_aurc([0.5, 0.4], [True])
+    with pytest.raises(ValueError, match="finite"):
+        compute_aurc_and_e_aurc([0.5, float("nan")], [True, False])
+    with pytest.raises(ValueError, match="finite"):
+        compute_aurc_and_e_aurc([0.5, float("inf")], [True, False])
+
+
+@pytest.mark.parametrize(
+    "case_name",
+    ["held_out_pr_subset", "optimal_tied_plateau", "isotonic_pava_plateaus"],
+)
+def test_qd_gate_report_emits_aurc_and_matches_python_parity(
+    tmp_path: Path, case_name: str
+):
     from qd_train.eval_harness import (
         compute_aurc_and_e_aurc,
         compute_hard_pr_abstention_concentration,
     )
 
     golden = json.loads(GOLDEN_PATH.read_text(encoding="utf-8"))
-    case = golden["cases"][1]  # held_out_pr_subset
+    case = next(c for c in golden["cases"] if c["name"] == case_name)
 
     # Build a minimal valid verdicts JSONL + eval ledger row for qd-gate-report.
     ledger_path = tmp_path / "eval.jsonl"
@@ -231,6 +308,8 @@ def test_qd_gate_report_emits_aurc_and_matches_python_parity(tmp_path: Path):
     )
     assert abs(sp["aurc"]["value"] - py_summary["aurc"]) <= 1e-6
     assert abs(sp["e_aurc"]["value"] - py_summary["e_aurc"]) <= 1e-6
+    if case_name == "optimal_tied_plateau":
+        assert sp["e_aurc"]["value"] == 0.0
     assert abs(sp["hard_pr_abstention_concentration"]["value"] - py_strat["concentration"]) <= 1e-6
     assert len(sp["risk_coverage_curve"]["value"]) == len(py_summary["risk_coverage_curve"])
     # Backward-compatible 4-cutoff grid is preserved alongside the full curve.
