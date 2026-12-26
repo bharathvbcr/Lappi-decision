@@ -181,14 +181,34 @@ def _balanced_body(src: str, open_index: int, *, what: str) -> str:
     raise RustParseError(f"{what}: unbalanced braces from offset {open_index}")
 
 
-def _declaration_body(src: str, pattern: str, *, what: str) -> str:
+def _strip_comments(body: str) -> str:
+    """Remove doc comments and line comments from a declaration body, keeping attributes.
+
+    A struct's field attributes decide whether a field is on the wire at all
+    (``#[serde(skip)]``), so the struct reader keeps them and judges each one
+    (:func:`_field_on_the_wire`) instead of dropping them with the rest of the noise.
+    """
+    lines: list[str] = []
+    for raw in body.splitlines():
+        stripped = raw.strip()
+        if stripped.startswith("///") or stripped.startswith("//!"):
+            continue
+        comment = _find_line_comment(raw)
+        line = raw if comment is None else raw[:comment]
+        if line.strip():
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _declaration_body(src: str, pattern: str, *, what: str, keep_attributes: bool = False) -> str:
     match = re.search(pattern, src)
     if match is None:
         raise RustParseError(f"{what}: declaration not found (pattern {pattern!r})")
     brace = src.find("{", match.end() - 1)
     if brace < 0:
         raise RustParseError(f"{what}: no body after the declaration")
-    return _strip_noise(_balanced_body(src, brace, what=what))
+    body = _balanced_body(src, brace, what=what)
+    return _strip_comments(body) if keep_attributes else _strip_noise(body)
 
 
 _FIELD = re.compile(r"^(?:pub\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:\s*(.+)$", re.DOTALL)
@@ -241,14 +261,124 @@ def _parse_field_list(text: str, what: str) -> dict[str, str]:
     return fields
 
 
+# serde's field attributes (serde.rs/field-attrs). Only the bare ``skip`` takes a field off
+# the wire in both directions; each of the others leaves it on the wire in at least one.
+_SERDE_FIELD_ARGS = frozenset(
+    {
+        "rename",
+        "alias",
+        "default",
+        "flatten",
+        "skip",
+        "skip_serializing",
+        "skip_deserializing",
+        "skip_serializing_if",
+        "serialize_with",
+        "deserialize_with",
+        "with",
+        "borrow",
+        "bound",
+        "getter",
+    }
+)
+# Non-serde attributes that cannot change what serde writes or reads.
+_INERT_FIELD_ATTRS = frozenset({"doc", "allow", "expect", "warn", "deny", "deprecated"})
+_SERDE_ARG = re.compile(r"^([a-z_]+)\s*(?:=\s*\"(?:[^\"\\]|\\.)*\"|\((?s:.*)\))?$")
+
+
+def _leading_attributes(part: str, what: str) -> tuple[list[str], str]:
+    """Split ``#[a] #[b(..)] pub x: T`` into ``(["a", "b(..)"], "pub x: T")``."""
+    attrs: list[str] = []
+    rest = part.lstrip()
+    while rest.startswith("#["):
+        try:
+            close = _skip_balanced(rest, 1, opener="[", closer="]")
+        except RustParseError as exc:
+            raise RustParseError(f"{what}: an unterminated attribute in {part!r}") from exc
+        attrs.append(rest[2 : close - 1].strip())
+        rest = rest[close:].lstrip()
+    return attrs, rest
+
+
+def _field_on_the_wire(attrs: list[str], what: str, field: str) -> bool:
+    """False only when one attribute is ``serde(...)`` holding the bare ``skip``."""
+    on_wire = True
+    for attr in attrs:
+        head = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", attr)
+        name = head.group(1) if head else ""
+        if name in _INERT_FIELD_ATTRS:
+            continue
+        if name != "serde" or not re.match(r"^serde\s*\(", attr) or not attr.endswith(")"):
+            raise RustParseError(
+                f"{what}: field {field!r} carries #[{attr}], which this derivation cannot "
+                "judge for the wire; teach rust_source.py what it means before relying on it"
+            )
+        inner = attr[attr.index("(") + 1 : -1]
+        args = _split_top_level(inner)
+        if not args:
+            raise RustParseError(f"{what}: field {field!r} carries an empty #[{attr}]")
+        for arg in args:
+            m = _SERDE_ARG.match(arg)
+            if m is None or m.group(1) not in _SERDE_FIELD_ARGS:
+                raise RustParseError(
+                    f"{what}: field {field!r} carries serde argument {arg!r}, which this "
+                    "derivation cannot judge for the wire"
+                )
+            if m.group(1) == "skip":
+                if arg != "skip":
+                    raise RustParseError(
+                        f"{what}: field {field!r} carries serde argument {arg!r}; "
+                        "`skip` takes no value"
+                    )
+                on_wire = False
+    return on_wire
+
+
+def _parse_struct_fields(text: str, what: str) -> dict[str, str]:
+    """A struct body with its field attributes: the fields serde reads or writes."""
+    fields: dict[str, str] = {}
+    for part in _split_top_level(text):
+        attrs, rest = _leading_attributes(part, what)
+        m = _FIELD.match(rest)
+        if m is None:
+            raise RustParseError(f"{what}: could not read a field from {part!r}")
+        if _field_on_the_wire(attrs, what, m.group(1)):
+            fields[m.group(1)] = _normalise_type(m.group(2))
+    return fields
+
+
 def extract_struct_fields(src: str, name: str) -> dict[str, str]:
-    """``pub struct NAME { pub a: T, ... }`` -> ``{"a": "T"}``."""
+    """``pub struct NAME { pub a: T, ... }`` -> ``{"a": "T"}``, wire fields only.
+
+    A field marked ``#[serde(skip)]`` is neither written nor read by serde, so it is not
+    on the wire and is left out. Every other serde field attribute keeps the field. A
+    field attribute this module cannot judge raises, naming the struct and the field.
+    """
     what = f"struct {name}"
-    body = _declaration_body(src, rf"\bpub\s+struct\s+{re.escape(name)}\b", what=what)
-    fields = _parse_field_list(body, what)
+    body = _declaration_body(
+        src, rf"\bpub\s+struct\s+{re.escape(name)}\b", what=what, keep_attributes=True
+    )
+    fields = _parse_struct_fields(body, what)
     if not fields:
         raise RustParseError(f"{what}: parsed zero fields, which cannot be right")
     return fields
+
+
+#: Variant-level attributes that cannot change a variant's tag or fields on the wire: the inert
+#: field set plus thiserror's display text (``#[error("...")]``).
+_INERT_VARIANT_ATTRS = _INERT_FIELD_ATTRS | {"error"}
+
+
+def _variant_attributes_inert(attrs: list[str], what: str, variant: str) -> None:
+    """Refuse a variant-level attribute this derivation cannot judge (a serde one can rename
+    or drop the variant's tag), naming the enum and the variant."""
+    for attr in attrs:
+        head = re.match(r"^([A-Za-z_][A-Za-z0-9_]*)", attr)
+        if (head.group(1) if head else "") not in _INERT_VARIANT_ATTRS:
+            raise RustParseError(
+                f"{what}: variant {variant!r} carries #[{attr}], which this derivation cannot "
+                "judge for the wire; teach rust_source.py what it means before relying on it"
+            )
 
 
 def extract_enum_variants(src: str, name: str) -> dict[str, dict[str, str]]:
@@ -258,13 +388,22 @@ def extract_enum_variants(src: str, name: str) -> dict[str, dict[str, str]]:
     ``"0"`` mapped to the inner type, because an internally tagged newtype variant
     flattens its inner struct's fields onto the wire and the caller needs to know
     which struct that is.
+
+    A struct variant's fields are judged by the struct rule (:func:`_field_on_the_wire`): a
+    ``#[serde(skip)]`` field is left out, every other serde field attribute keeps the field, and
+    one this module cannot judge raises naming the enum, the variant and the field. A
+    variant-level attribute other than ``#[error(..)]`` and the inert ones raises too.
     """
     what = f"enum {name}"
-    body = _declaration_body(src, rf"\bpub\s+enum\s+{re.escape(name)}\b", what=what)
+    body = _declaration_body(
+        src, rf"\bpub\s+enum\s+{re.escape(name)}\b", what=what, keep_attributes=True
+    )
     variants: dict[str, dict[str, str]] = {}
     i = 0
     text = body
     while i < len(text):
+        attrs, rest = _leading_attributes(text[i:], what)
+        i = len(text) - len(rest)
         m = re.compile(r"\s*([A-Z][A-Za-z0-9_]*)\s*").match(text, i)
         if m is None:
             rest = text[i:].strip()
@@ -272,14 +411,21 @@ def extract_enum_variants(src: str, name: str) -> dict[str, dict[str, str]]:
                 break
             raise RustParseError(f"{what}: could not read a variant at {rest[:80]!r}")
         variant = m.group(1)
+        _variant_attributes_inert(attrs, what, variant)
         j = m.end()
         if j < len(text) and text[j] == "{":
-            inner = _strip_noise(_balanced_body(text, j, what=f"{what}::{variant}"))
-            variants[variant] = _parse_field_list(inner, f"{what}::{variant}")
+            inner = _balanced_body(text, j, what=f"{what}::{variant}")
+            variants[variant] = _parse_struct_fields(inner, f"{what}::{variant}")
             j = _skip_balanced(text, j)
         elif j < len(text) and text[j] == "(":
             close = _skip_balanced(text, j, opener="(", closer=")")
-            variants[variant] = {"0": _normalise_type(text[j + 1 : close - 1])}
+            inner = text[j + 1 : close - 1]
+            if "#[" in inner:
+                raise RustParseError(
+                    f"{what}: variant {variant!r} carries an attribute inside its tuple field "
+                    f"({inner.strip()!r}), which this derivation cannot judge for the wire"
+                )
+            variants[variant] = {"0": _normalise_type(inner)}
             j = close
         else:
             variants[variant] = {}

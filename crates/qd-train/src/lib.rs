@@ -23,6 +23,7 @@ pub mod files;
 pub mod ft_data;
 pub mod held_out;
 pub mod ledger;
+pub mod letter_logits;
 pub mod lora_init;
 pub mod np_random;
 pub mod npy;
@@ -33,6 +34,7 @@ pub mod posting_head;
 pub mod pyjson;
 pub mod remap;
 pub mod run_files;
+pub mod score_door;
 pub mod shard_writer;
 pub mod shards;
 pub mod span_head;
@@ -58,3 +60,6 @@ pub mod trainer {
     pub use ojas_train::lappi::trainer::*;
     pub type TrainConfig = ojas_train::lappi::trainer::LappiTrainConfig;
 }
+/// The base-identity checks every trainer calls before its device opens, owned by qd-export so
+/// the export and the merge share them (lane QB, 2026-12-05).
+pub use qd_export::identity;

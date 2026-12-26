@@ -1,0 +1,128 @@
+# cmd: MAC_HEAVY_MAX_WAIT_S=28800 MAC_HEAVY_MAX_LOAD=24 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb bash tools/mac_heavy.sh laneb-release cargo build --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml --release -p qd-export --bin qd-merge-lora -p qd-metal --bin qd-metal-letter-logits --bin qd-metal-letter-parity
+# exit 0
+/Users/bharath/Code/research/Lappi-decision/tools/mac_heavy.sh: line 448: /Users/bharath/Code/research/Lappi-decision/build/mac-heavy.lock.d/owner: No such file or directory
+mac_heavy: 2026-12-04T22:20:26Z 'laneb-release' waiting 0s for the lock; holder: unknown
+mac_heavy: 2026-12-04T22:25:27Z 'laneb-release' waiting 300s for the lock; holder: label=lane-e-full pid=8837 start=2026-12-04T22:20:45Z cwd=/Users/bharath/Code/research/Lappi-decision/build/wt-lane-e 
+mac_heavy: 2026-12-04T22:30:28Z 'laneb-release' waiting 600s for the lock; holder: label=lane-e-full pid=8837 start=2026-12-04T22:20:45Z cwd=/Users/bharath/Code/research/Lappi-decision/build/wt-lane-e 
+mac_heavy: 2026-12-04T22:35:29Z 'laneb-release' waiting 900s for the lock; holder: label=lane-e-full pid=8837 start=2026-12-04T22:20:45Z cwd=/Users/bharath/Code/research/Lappi-decision/build/wt-lane-e 
+mac_heavy: 2026-12-04T22:40:30Z 'laneb-release' waiting 1200s for the lock; holder: label=lane-e-full pid=8837 start=2026-12-04T22:20:45Z cwd=/Users/bharath/Code/research/Lappi-decision/build/wt-lane-e 
+mac_heavy: 2026-12-04T22:45:31Z 'laneb-release' waiting 1500s for the lock; holder: label=lane-e-full pid=8837 start=2026-12-04T22:20:45Z cwd=/Users/bharath/Code/research/Lappi-decision/build/wt-lane-e 
+mac_heavy: 2026-12-04T22:47:51Z 'laneb-release' waits without the lock: machine busy (load 29.81, max 24; 1219 processes, max 2500)
+mac_heavy: 2026-12-04T22:52:32Z 'laneb-release' waiting 1920s for the lock; holder: label=lane-e-full pid=8837 start=2026-12-04T22:20:45Z cwd=/Users/bharath/Code/research/Lappi-decision/build/wt-lane-e 
+mac_heavy: 2026-12-04T22:53:52Z 'laneb-release' holds the lock (waited 2000s; load 15.84, 1083 processes); running: cargo build --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml --release -p qd-export --bin qd-merge-lora -p qd-metal --bin qd-metal-letter-logits --bin qd-metal-letter-parity
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.189
+   Compiling syn v3.0.5
+   Compiling serde_core v1.0.229
+   Compiling cfg-if v1.0.4
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling memchr v2.8.3
+   Compiling typenum v1.20.1
+   Compiling hybrid-array v0.4.15
+   Compiling syn v2.0.119
+   Compiling zmij v1.0.23
+   Compiling utf8parse v0.2.2
+   Compiling anstyle-parse v1.0.0
+   Compiling crossbeam-utils v0.8.23
+   Compiling itoa v1.0.18
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling objc2 v0.6.4
+   Compiling serde_json v1.0.151
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling thiserror v2.0.20
+   Compiling anstream v1.0.0
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling thiserror-impl v2.0.20
+   Compiling getrandom v0.3.4
+   Compiling strsim v0.11.1
+   Compiling objc2-encode v4.1.0
+   Compiling const-oid v0.10.2
+   Compiling ident_case v1.0.1
+   Compiling crossbeam-epoch v0.9.21
+   Compiling fnv v1.0.7
+   Compiling zerocopy v0.8.57
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.0
+   Compiling bitflags v2.13.2
+   Compiling clap_builder v4.6.6
+   Compiling clap_derive v4.6.4
+   Compiling darling_core v0.20.11
+   Compiling digest v0.11.3
+   Compiling cpufeatures v0.3.1
+   Compiling crossbeam-deque v0.8.8
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.12
+   Compiling cc v1.4.5
+   Compiling sha2 v0.11.0
+   Compiling darling_macro v0.20.11
+   Compiling clap v4.6.6
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-lang)
+   Compiling base64 v0.23.1
+   Compiling rustversion v1.0.23
+   Compiling pkg-config v0.3.34
+   Compiling rayon-core v1.13.0
+   Compiling onig_sys v69.9.3
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-runtime)
+   Compiling darling v0.20.11
+   Compiling block2 v0.6.2
+   Compiling ojas-core v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-core)
+   Compiling either v1.18.0
+   Compiling version_check v0.9.5
+   Compiling ahash v0.8.12
+   Compiling ojas-io v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-io)
+   Compiling derive_builder_core v0.20.2
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_core v0.9.5
+   Compiling objc2-core-foundation v0.3.2
+   Compiling aho-corasick v1.1.5
+   Compiling paste v1.0.15
+   Compiling minimal-lexical v0.2.1
+   Compiling regex-syntax v0.8.11
+   Compiling once_cell v1.21.4
+   Compiling esaxx-rs v0.1.10
+   Compiling regex-automata v0.4.18
+   Compiling nom v7.1.3
+   Compiling objc2-foundation v0.3.2
+   Compiling rand_chacha v0.9.0
+   Compiling castaway v0.2.4
+   Compiling derive_builder_macro v0.20.2
+   Compiling rayon v1.12.0
+   Compiling itertools v0.14.0
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export)
+   Compiling dispatch2 v0.3.1
+   Compiling monostate-impl v0.1.18
+   Compiling smallvec v1.16.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling ryu v1.0.23
+   Compiling pastey v0.2.3
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling static_assertions v1.1.0
+   Compiling tessl v0.2.0 (/Users/bharath/Code/research/Lappi-decision/build/tessl)
+   Compiling base64 v0.13.1
+   Compiling spm_precompiled v0.1.4
+   Compiling compact_str v0.9.1
+   Compiling macro_rules_attribute v0.2.3
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling monostate v0.1.18
+   Compiling objc2-metal v0.3.2
+   Compiling rayon-cond v0.4.0
+   Compiling derive_builder v0.20.2
+   Compiling rand v0.9.5
+   Compiling regex v1.13.1
+   Compiling onig v6.5.3
+   Compiling ojas-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-train)
+   Compiling dary_heap v0.3.9
+   Compiling log v0.4.34
+   Compiling unicode_categories v0.1.1
+   Compiling tokenizers v0.22.2
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-train)
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-prep)
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-metal)
+    Finished `release` profile [optimized] target(s) in 1m 45s
+mac_heavy: 2026-12-04T22:55:39Z 'laneb-release' finished with exit 0

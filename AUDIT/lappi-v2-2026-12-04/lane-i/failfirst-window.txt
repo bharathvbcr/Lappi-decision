@@ -1,0 +1,69 @@
+/Users/bharath/Code/research/Lappi-decision/tools/mac_heavy.sh: line 448: /Users/bharath/Code/research/Lappi-decision/build/mac-heavy.lock.d/owner: No such file or directory
+mac_heavy: 2026-12-05T00:26:59Z 'lane-i-ff-window' waiting 0s for the lock; holder: unknown
+mac_heavy: 2026-12-05T00:32:00Z 'lane-i-ff-window' waiting 300s for the lock; holder: label=lane-x-verify pid=3416 start=2026-12-05T00:27:01Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T00:37:00Z 'lane-i-ff-window' waiting 600s for the lock; holder: label=lane-x-verify pid=3416 start=2026-12-05T00:27:01Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T00:42:01Z 'lane-i-ff-window' waiting 900s for the lock; holder: label=lane-x-verify pid=3416 start=2026-12-05T00:27:01Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T00:47:02Z 'lane-i-ff-window' waiting 1200s for the lock; holder: label=lane-x-verify pid=3416 start=2026-12-05T00:27:01Z cwd=/Users/bharath/Code/research/ojas 
+mac_heavy: 2026-12-05T00:50:43Z 'lane-i-ff-window' holds the lock (waited 1420s; load 9.26, 1061 processes); running: bash /private/tmp/claude-501/s/254037474184/scratchpad/lane-i-ff-window.sh
+STEP ff-letter-rows
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 1.75s
+     Running tests/letter_rows_cpu.rs (/Users/bharath/Code/research/lappi-lane-i-build/debug/build/qd-metal/f572082ae6906246/out/letter_rows_cpu-f572082ae6906246)
+
+running 16 tests
+test the_bf16_state_readout_is_the_torch_dot_in_f32 ... ok
+test latency_percentiles_are_nearest_rank ... ok
+test rows_under_a_held_out_segment_need_an_output_under_one ... ok
+test eval_rows_and_gate_rows_parse_and_no_label_is_kept ... ok
+test the_writer_refuses_what_it_cannot_lay_out ... ok
+test bad_rows_are_refused ... ok
+test the_rows_file_must_hash_to_its_pin ... ok
+test an_arm_reads_back_what_write_arm_wrote_and_a_pin_binds_it ... ok
+test the_arm_file_is_n_by_kmax_with_minus_inf_past_k_and_is_never_overwritten ... ok
+test arms_with_different_row_counts_are_refused_by_count ... ok
+test a_shift_shared_by_every_option_moves_rel_l2_but_no_log_probability ... ok
+test the_comparison_follows_its_stated_definitions ... ok
+test arms_over_different_rows_are_not_compared ... ok
+test arms_scored_on_different_rows_files_are_not_compared ... ok
+test the_torch_scorers_index_is_read_and_a_bad_layout_is_refused ... ok
+test arms_scored_at_different_windows_are_not_compared ... FAILED
+
+failures:
+
+---- arms_scored_at_different_windows_are_not_compared stdout ----
+
+thread 'arms_scored_at_different_windows_are_not_compared' (188349602) panicked at crates/qd-metal/tests/letter_rows_cpu.rs:447:36:
+arms at different windows were compared: ParityReport { overall: ParityStats { n: 2, argmax_agree: 2, max_rel_l2: 0.0, max_rel_l2_ordinal: 4, mean_rel_l2: 0.0, pooled_rel_l2: 0.0, max_abs_dlogp: 0.0, mean_abs_dlogp: 0.0, max_logprob_rel_l2: 0.0 }, per_slot: {"career.jd_role_fit": ParityStats { n: 1, argmax_agree: 1, max_rel_l2: 0.0, max_rel_l2_ordinal: 4, mean_rel_l2: 0.0, pooled_rel_l2: 0.0, max_abs_dlogp: 0.0, mean_abs_dlogp: 0.0, max_logprob_rel_l2: 0.0 }, "career.jd_work_mode": ParityStats { n: 1, argmax_agree: 1, max_rel_l2: 0.0, max_rel_l2_ordinal: 9, mean_rel_l2: 0.0, pooled_rel_l2: 0.0, max_abs_dlogp: 0.0, mean_abs_dlogp: 0.0, max_logprob_rel_l2: 0.0 }}, disagreements: [] }
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+
+failures:
+    arms_scored_at_different_windows_are_not_compared
+
+test result: FAILED. 15 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+
+error: test failed, to rerun pass `-p qd-metal --test letter_rows_cpu`
+EXIT ff-letter-rows 101
+STEP ff-quant-gate
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-lane-i/crates/qd-metal)
+error[E0560]: struct `GateSpec` has no field named `window_tokens`
+  --> crates/qd-metal/tests/quant_gate_cpu.rs:84:9
+   |
+84 |         window_tokens: WINDOW,
+   |         ^^^^^^^^^^^^^ `GateSpec` does not have this field
+   |
+   = note: all struct fields are already assigned
+
+error[E0609]: no field `window_tokens` on type `GateSpec`
+   --> crates/qd-metal/tests/quant_gate_cpu.rs:760:40
+    |
+760 |     assert_eq!(parse_spec(&b).unwrap().window_tokens, 4096);
+    |                                        ^^^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `readout`, `precisions`, `flip_rate`, `ece_difference`
+
+Some errors have detailed explanations: E0560, E0609.
+For more information about an error, try `rustc --explain E0560`.
+error: could not compile `qd-metal` (test "quant_gate_cpu") due to 2 previous errors
+EXIT ff-quant-gate 101
+mac_heavy: 2026-12-05T00:50:47Z 'lane-i-ff-window' finished with exit 0

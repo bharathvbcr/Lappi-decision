@@ -34,7 +34,8 @@ use qd_train::step::{
 };
 use qd_train::trainer::{
     CheckpointPolicy, EpochSource, EtaRule, Hooks, LappiTrainConfig, MicroLoss, Objective,
-    ResumeState, Termination, TrainError, TrainResult, parameters_digest, train, train_epochs,
+    Progress, ResumeState, Termination, TrainError, TrainResult, parameters_digest, train,
+    train_epochs,
 };
 
 const V: usize = 13;
@@ -1343,6 +1344,20 @@ fn copy_dir(from: &Path, to: &Path) {
     }
 }
 
+/// The entries of a checkpoint policy directory, sorted by name.
+fn entries(dir: &Path) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().unwrap().to_string_lossy().into_owned()
+}
+
 #[test]
 fn a_call_for_epoch_one_from_epoch_zeros_checkpoint_is_refused_by_train_itself() {
     // Characterization of the refusal that stays: `train` never changes epoch on its own.
@@ -1999,6 +2014,8 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
     let ckpt = killed.final_checkpoint.clone().unwrap();
     let state = || ResumeState::read(&ckpt).unwrap();
     assert_eq!((state().epoch, state().epochs), (1, RUN_EPOCHS));
+    let before = checkpoint_bytes(&ckpt);
+    assert_eq!(entries(&dir), [file_name(&ckpt)]);
 
     // The same schedule, said to be a two- or a four-epoch run: refused.
     for other in [2, 4] {
@@ -2012,6 +2029,14 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
             "{err}"
         );
         assert_eq!(p.step_count(), 0, "a refused resume trained");
+        // A refused resume consumes nothing: the checkpoint is still the policy directory's one
+        // resume point, byte for byte.
+        assert_eq!(entries(&dir), [file_name(&ckpt)]);
+        assert_eq!(
+            checkpoint_bytes(&ckpt),
+            before,
+            "a refused resume changed the checkpoint"
+        );
     }
     // Bodies no run wrote are refused at read: an `epochs` of 0 or 1 (a one-epoch run records
     // none), and an epoch past the recorded count.
@@ -2056,6 +2081,72 @@ fn a_checkpoint_of_another_epoch_count_is_refused() {
     let resumed = drive(&mut p, &mut o, &cfg3, Some(state())).unwrap();
     assert_eq!(resumed.optimizer_steps, RUN_EPOCHS * EPOCH_LEN);
     assert!(!ckpt.exists(), "the resumed-from checkpoint was kept");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ojas ft-2ac45473's retention rule, from Lappi's side: a resumed run removes the checkpoint it
+/// resumed from only once its own next checkpoint is durable. Until then the old one stays the
+/// policy directory's resume point (a crash in between still has it); afterwards the newer one is
+/// the only entry, and it loads.
+#[test]
+fn a_resume_removes_its_checkpoint_only_after_writing_a_newer_one() {
+    let dir = temp_dir("retention");
+    let mut cfg = config(12);
+    cfg.checkpoint = Some(CheckpointPolicy {
+        dir: dir.clone(),
+        every: 4,
+    });
+    let first = {
+        let (mut p, mut o) = fresh();
+        run(&mut p, &mut o, batches(6, 3), &cfg).unwrap()
+    };
+    let from = first.final_checkpoint.clone().unwrap();
+    assert_eq!(file_name(&from), "ckpt-00000006");
+    assert_eq!(entries(&dir), ["ckpt-00000006"]);
+
+    // What the policy directory holds at every optimizer step of the resumed run, taken before
+    // that step's checkpoint (if any) is written.
+    let seen = std::cell::RefCell::new(Vec::new());
+    let mut look = |pr: &Progress| {
+        seen.borrow_mut()
+            .push((pr.record.optimizer_step, entries(&dir)));
+    };
+    let (mut p, mut o) = fresh();
+    let resumed = train(
+        &mut p,
+        &mut o,
+        batches(12, 3),
+        &cfg,
+        &MonotonicClock::new(),
+        Some(ResumeState::read(&from).unwrap()),
+        &mut Hooks {
+            on_progress: Some(&mut look),
+        },
+    )
+    .unwrap();
+    let seen = seen.into_inner();
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    // Not removed at resume time: the first step still sees it as the only resume point.
+    assert_eq!(seen[0].1, ["ckpt-00000006"], "{seen:?}");
+    // Never zero resume points, never two at a step boundary; the old one goes only after a newer
+    // one exists, and does not come back.
+    let mut gone = false;
+    for (step, names) in &seen {
+        assert_eq!(names.len(), 1, "step {step}: {names:?}");
+        if names[0] == "ckpt-00000006" {
+            assert!(!gone, "step {step}: the old checkpoint came back");
+        } else {
+            gone = true;
+        }
+    }
+    assert!(
+        gone,
+        "the resumed run wrote no checkpoint before its last step: {seen:?}"
+    );
+    let newest = resumed.final_checkpoint.clone().unwrap();
+    assert!(!from.exists(), "the resumed-from checkpoint survived");
+    assert_eq!(entries(&dir), [file_name(&newest)]);
+    assert_eq!(ResumeState::read(&newest).unwrap().optimizer_step, 12);
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

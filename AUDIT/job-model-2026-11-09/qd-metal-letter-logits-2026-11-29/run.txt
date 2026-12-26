@@ -1,0 +1,285 @@
+mac_heavy: 2026-11-29T15:39:51Z 'qdm-kernel-parity' holds the lock (waited 0s; load 8.72, 1294 processes); running: /Users/bharath/.venvs/ml/bin/python /Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/tools/qd_metal_parity_probe.py --bin /Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2merge/release/qd-metal-letter-logits --code-commit a75791c6c21975e7e3f262c6af63c4b54c14dea9 --data-root /Users/bharath/Code/research/Lappi-decision
+{
+  "constant": 0.020462,
+  "gate_pooled_mean_abs_dlogp_Q_vs_T": 0.016001320391354087,
+  "outcome": "gap_below",
+  "per_set": {
+    "gate": {
+      "C1_Q_vs_T": {
+        "career.jd_role_fit": {
+          "bound": 5,
+          "flips": 0,
+          "max_abs_dlogp": 0.1796498728660758,
+          "mean_abs_dlogp": 0.018127807985395154,
+          "n": 1099,
+          "within": true
+        },
+        "career.jd_seniority": {
+          "bound": 5,
+          "flips": 0,
+          "max_abs_dlogp": 0.08292312356485709,
+          "mean_abs_dlogp": 0.015615349644389685,
+          "n": 1035,
+          "within": true
+        },
+        "career.jd_sponsorship": {
+          "bound": 4,
+          "flips": 0,
+          "max_abs_dlogp": 0.14245504507273665,
+          "mean_abs_dlogp": 0.015591954285378662,
+          "n": 931,
+          "within": true
+        },
+        "career.jd_work_mode": {
+          "bound": 3,
+          "flips": 0,
+          "max_abs_dlogp": 0.0862427359827933,
+          "mean_abs_dlogp": 0.01400336108701537,
+          "n": 779,
+          "within": true
+        }
+      },
+      "C2_Q_vs_U": {
+        "career.jd_role_fit": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.25791105805732784,
+          "mean_abs_dlogp": 0.019832130467360293,
+          "n": 1099,
+          "within": null
+        },
+        "career.jd_seniority": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.10247164585443258,
+          "mean_abs_dlogp": 0.01759931126728723,
+          "n": 1035,
+          "within": null
+        },
+        "career.jd_sponsorship": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.10243742236867703,
+          "mean_abs_dlogp": 0.01656966954115671,
+          "n": 931,
+          "within": null
+        },
+        "career.jd_work_mode": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.09070066529778131,
+          "mean_abs_dlogp": 0.014521049957874467,
+          "n": 779,
+          "within": null
+        }
+      },
+      "Qb_vs_Q": {
+        "career.jd_role_fit": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.010266339808850944,
+          "mean_abs_dlogp": 0.001769809364604564,
+          "n": 1099,
+          "within": null
+        },
+        "career.jd_seniority": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.009822743013668145,
+          "mean_abs_dlogp": 0.0017681451073992922,
+          "n": 1035,
+          "within": null
+        },
+        "career.jd_sponsorship": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.009832299718055992,
+          "mean_abs_dlogp": 0.0017521516216603267,
+          "n": 931,
+          "within": null
+        },
+        "career.jd_work_mode": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.009134698905192806,
+          "mean_abs_dlogp": 0.0016373122340647694,
+          "n": 779,
+          "within": null
+        }
+      },
+      "Qb_vs_T": {
+        "career.jd_role_fit": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.1768780537653356,
+          "mean_abs_dlogp": 0.01815616455357081,
+          "n": 1099,
+          "within": null
+        },
+        "career.jd_seniority": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.08930814662343778,
+          "mean_abs_dlogp": 0.015653751972263468,
+          "n": 1035,
+          "within": null
+        },
+        "career.jd_sponsorship": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.1471107624310477,
+          "mean_abs_dlogp": 0.01579507138187317,
+          "n": 931,
+          "within": null
+        },
+        "career.jd_work_mode": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.08532621946987007,
+          "mean_abs_dlogp": 0.014021220275778137,
+          "n": 779,
+          "within": null
+        }
+      }
+    },
+    "val": {
+      "C1_Q_vs_T": {
+        "career.jd_role_fit": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.18393873459330834,
+          "mean_abs_dlogp": 0.022783557011423292,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_seniority": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.29142738692126713,
+          "mean_abs_dlogp": 0.021233783867486734,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_sponsorship": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.14001892255226167,
+          "mean_abs_dlogp": 0.014125798254163685,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_work_mode": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.3686994763077287,
+          "mean_abs_dlogp": 0.027200676359732306,
+          "n": 91,
+          "within": null
+        }
+      },
+      "C2_Q_vs_U": {
+        "career.jd_role_fit": {
+          "bound": null,
+          "flips": 1,
+          "max_abs_dlogp": 0.18727390728554738,
+          "mean_abs_dlogp": 0.02133391008222498,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_seniority": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.30425877468063334,
+          "mean_abs_dlogp": 0.02213881062877794,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_sponsorship": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.13238735965114046,
+          "mean_abs_dlogp": 0.01804490550954954,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_work_mode": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.4772244188201249,
+          "mean_abs_dlogp": 0.03371790281848616,
+          "n": 91,
+          "within": null
+        }
+      },
+      "Qb_vs_Q": {
+        "career.jd_role_fit": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.009338275979015265,
+          "mean_abs_dlogp": 0.0017643068477854694,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_seniority": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.006787700937316288,
+          "mean_abs_dlogp": 0.0014377438625180399,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_sponsorship": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.009003560110620867,
+          "mean_abs_dlogp": 0.0018843006551594076,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_work_mode": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.008511410831520294,
+          "mean_abs_dlogp": 0.0015150896221196952,
+          "n": 91,
+          "within": null
+        }
+      },
+      "Qb_vs_T": {
+        "career.jd_role_fit": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.18385086828449104,
+          "mean_abs_dlogp": 0.022975851553569748,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_seniority": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.2872673011822684,
+          "mean_abs_dlogp": 0.02121208758688069,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_sponsorship": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.13951547419152632,
+          "mean_abs_dlogp": 0.014661431130926791,
+          "n": 91,
+          "within": null
+        },
+        "career.jd_work_mode": {
+          "bound": null,
+          "flips": 0,
+          "max_abs_dlogp": 0.3705198540317305,
+          "mean_abs_dlogp": 0.027181709569441406,
+          "n": 91,
+          "within": null
+        }
+      }
+    }
+  }
+}
+mac_heavy: 2026-11-29T15:44:53Z 'qdm-kernel-parity' finished with exit 0

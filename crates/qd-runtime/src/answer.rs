@@ -44,7 +44,7 @@ use crate::backend::{
     validate_logits,
 };
 use crate::calibration::{
-    CalibrationEntry, CalibrationTable, FeatureOodDetector, calibrate, calibrate_coral,
+    Calibrated, CalibrationEntry, CalibrationTable, FeatureOodDetector, calibrate, calibrate_coral,
 };
 use crate::choice_head::SlotScore;
 use crate::context::Context;
@@ -158,6 +158,15 @@ pub struct Deadline {
 }
 
 impl Deadline {
+    /// A deadline at a given instant, for a caller whose clock started before this request did (an
+    /// HTTP adapter that spent part of its budget reading the request).
+    pub fn at(at: Instant, limit: std::time::Duration) -> Self {
+        Self {
+            at,
+            limit_ms: limit.as_millis().min(u64::MAX as u128) as u64,
+        }
+    }
+
     pub fn after(limit: std::time::Duration) -> Self {
         Self {
             at: Instant::now() + limit,
@@ -384,6 +393,20 @@ fn check_feature_ood(
     detector.is_ood(hidden)
 }
 
+/// The calibrated probability of each named option, in request order: the first pass's softmax with
+/// the reserved `noul` row's mass left out (not renormalised, so the list sums to `1 - p_noul`).
+///
+/// This is an in-process sidecar of a `choice` answer ([`SlotAnswer::option_probabilities`]) and
+/// is never serialized: the socket's reply keeps the margin as its only score.
+fn option_probabilities(cal: &Calibrated, noul_row: usize) -> Vec<f64> {
+    cal.probs
+        .iter()
+        .enumerate()
+        .filter(|(row, _)| *row != noul_row)
+        .map(|(_, p)| *p)
+        .collect()
+}
+
 /// One job-choice slot from the posting-vector heads.
 ///
 /// The question is baked into the head, so there is no permuted letter pass. The logits
@@ -466,11 +489,14 @@ fn choice_head_answer(
         .filter(|row| **row != noul_row)
         .filter_map(|row| options.get(*row).cloned())
         .collect();
-    Ok(Some(SlotAnswer::answered(
-        SlotValue::Choice(value.clone()),
-        Some(ConformalSet::Choices(set)),
-        cal.margin,
-    )))
+    Ok(Some(
+        SlotAnswer::answered(
+            SlotValue::Choice(value.clone()),
+            Some(ConformalSet::Choices(set)),
+            cal.margin,
+        )
+        .with_option_probabilities(option_probabilities(&cal, noul_row)),
+    ))
 }
 
 /// A slot on the generic route: one or two 1-token queries against the snapshot.
@@ -552,7 +578,8 @@ fn answer_generic(
                     SlotValue::Choice(first_value.clone()),
                     Some(ConformalSet::Choices(set)),
                     score,
-                ),
+                )
+                .with_option_probabilities(option_probabilities(&cal, noul_row)),
                 checks,
             ))
         }
@@ -732,7 +759,8 @@ fn answer_registered(
                 SlotValue::Choice(value.clone()),
                 Some(ConformalSet::Choices(set)),
                 cal.margin,
-            ))
+            )
+            .with_option_probabilities(option_probabilities(&cal, noul_row)))
         }
         SlotSpec::Score { .. } => {
             let bin = bin_for_row(plan.render, cal.top).ok_or_else(|| {

@@ -1,0 +1,7 @@
+# cmd: MAC_HEAVY_MAX_WAIT_S=28800 MAC_HEAVY_MAX_LOAD=24 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb bash tools/mac_heavy.sh laneb-clippy2 cargo clippy --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-export -p qd-metal --all-targets --no-deps --keep-going -- -D warnings
+# exit 0
+mac_heavy: 2026-12-04T23:10:28Z 'laneb-clippy2' waits without the lock: machine busy (load 66.97, max 24; 1036 processes, max 2500)
+mac_heavy: 2026-12-04T23:12:49Z 'laneb-clippy2' holds the lock (waited 140s; load 20.92, 1053 processes); running: cargo clippy --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-export -p qd-metal --all-targets --no-deps --keep-going -- -D warnings
+    Checking qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 7.32s
+mac_heavy: 2026-12-04T23:12:58Z 'laneb-clippy2' finished with exit 0

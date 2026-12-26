@@ -75,6 +75,41 @@ pub fn composite_sharded_sha256(
     sha256_hex(&payload)
 }
 
+/// The shard names an open index file lists, read bounded by [`MAX_BASE_INDEX_BYTES`].
+fn read_shard_names(idx_file: std::fs::File, path: &Path) -> Result<Vec<String>, StepError> {
+    let mut text = String::new();
+    idx_file
+        .take(MAX_BASE_INDEX_BYTES + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| StepError::Io(format!("{}: {e}", path.display())))?;
+    if text.len() as u64 > MAX_BASE_INDEX_BYTES {
+        return Err(contract(format!(
+            "{}: index exceeds the {MAX_BASE_INDEX_BYTES}-byte cap",
+            path.display()
+        )));
+    }
+    CheckpointView::index_shard_names(&text)
+        .map_err(|e| contract(format!("{}: {e}", path.display())))
+}
+
+/// Every file [`resolve_base_weights`] will hash for `weights_path`: the path itself, then for an
+/// index each shard it names. For a caller that must look at the files before they are hashed.
+pub fn base_weight_files(weights_path: &Path) -> Result<Vec<PathBuf>, StepError> {
+    let mut files = vec![weights_path.to_path_buf()];
+    let is_index = weights_path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| n.ends_with(".index.json"));
+    if is_index {
+        let idx_file = std::fs::File::open(weights_path)
+            .map_err(|e| StepError::Io(format!("{}: {e}", weights_path.display())))?;
+        for name in read_shard_names(idx_file, weights_path)? {
+            files.push(weights_path.with_file_name(name));
+        }
+    }
+    Ok(files)
+}
+
 /// Resolve and SHA-256-verify either a single `.safetensors` file or a multi-shard
 /// `model.safetensors.index.json` checkpoint.
 pub fn resolve_base_weights(weights_path: &Path) -> Result<ResolvedBaseWeights, StepError> {
@@ -100,20 +135,7 @@ pub fn resolve_base_weights(weights_path: &Path) -> Result<ResolvedBaseWeights, 
                 weights_path.display()
             )));
         }
-        let mut text = String::with_capacity(usize::try_from(idx_len).unwrap_or(0));
-        idx_file
-            .take(MAX_BASE_INDEX_BYTES + 1)
-            .read_to_string(&mut text)
-            .map_err(|e| StepError::Io(format!("{}: {e}", weights_path.display())))?;
-        if text.len() as u64 > MAX_BASE_INDEX_BYTES {
-            return Err(contract(format!(
-                "{}: index exceeds the {MAX_BASE_INDEX_BYTES}-byte cap",
-                weights_path.display()
-            )));
-        }
-
-        let shard_names = CheckpointView::index_shard_names(&text)
-            .map_err(|e| contract(format!("{}: {e}", weights_path.display())))?;
+        let shard_names = read_shard_names(idx_file, weights_path)?;
         let mut shards = Vec::with_capacity(shard_names.len());
         for shard_name in shard_names {
             let shard_path = dir.join(&shard_name);
@@ -163,6 +185,34 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// What a caller stamps before the hash is exactly what the hash reads: the path, and for an
+    /// index every shard it names, in the resolved manifest's order.
+    #[test]
+    fn the_files_to_stamp_are_the_files_the_resolver_hashes() {
+        let dir = tmp_dir("files");
+        let single = dir.join("model.safetensors");
+        fs::write(&single, b"one").unwrap();
+        assert_eq!(base_weight_files(&single).unwrap(), vec![single.clone()]);
+
+        let index = dir.join("model.safetensors.index.json");
+        fs::write(dir.join("b.safetensors"), b"bb").unwrap();
+        fs::write(dir.join("a.safetensors"), b"aa").unwrap();
+        fs::write(
+            &index,
+            r#"{"weight_map":{"x":"b.safetensors","y":"a.safetensors","z":"b.safetensors"}}"#,
+        )
+        .unwrap();
+        let resolved = resolve_base_weights(&index).unwrap();
+        let mut hashed = vec![index.clone()];
+        hashed.extend(resolved.shards.iter().map(|s| dir.join(&s.file_name)));
+        assert_eq!(hashed.len(), 3);
+        assert_eq!(base_weight_files(&index).unwrap(), hashed);
+
+        fs::remove_file(&index).unwrap();
+        assert!(matches!(base_weight_files(&index), Err(StepError::Io(_))));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
