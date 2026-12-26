@@ -83,10 +83,16 @@ mod imp {
         #[arg(long, value_name = "PATH")]
         pub socket: Option<PathBuf>,
 
-        /// Drop the warm runtime (and the model) after this long with no request. The default is
-        /// qd-runtime's; a longer one for a resident 3.8 GB model is the human's decision.
-        #[arg(long, value_name = "MS", default_value_t = default_idle_timeout_ms())]
-        pub idle_timeout_ms: NonZeroU64,
+        /// Drop the warm runtime (and the model) after this long with no request. Defaults to
+        /// qd-runtime's 10 minutes unless `--keep-warm` is set (which disables idle eviction
+        /// unless `--idle-timeout-ms` is also explicitly specified).
+        #[arg(long, value_name = "MS")]
+        pub idle_timeout_ms: Option<NonZeroU64>,
+
+        /// Load the model at startup, before accepting requests, and disable idle eviction (unless
+        /// `--idle-timeout-ms` is explicitly set).
+        #[arg(long, default_value_t = false)]
+        pub keep_warm: bool,
 
         /// Wall clock for one request, end to end.
         #[arg(long, value_name = "MS", default_value_t = default_request_timeout_ms())]
@@ -122,6 +128,16 @@ mod imp {
         /// Without it nothing is cut.
         #[arg(long, value_name = "JSON")]
         pub window_registration: Option<PathBuf>,
+    }
+
+    impl Cli {
+        fn effective_idle_timeout(&self) -> Duration {
+            match self.idle_timeout_ms {
+                Some(ms) => Duration::from_millis(ms.get()),
+                None if self.keep_warm => Duration::MAX,
+                None => Duration::from_millis(default_idle_timeout_ms().get()),
+            }
+        }
     }
 
     fn default_socket_path() -> Option<PathBuf> {
@@ -169,28 +185,43 @@ mod imp {
             window,
             metal_starter(bounds, choice),
         );
+        let idle_timeout = cli.effective_idle_timeout();
         let cfg = ServiceConfig {
             runtime: RuntimeConfig {
                 caps,
                 enable_reference_backend: false,
             },
-            idle_timeout: Duration::from_millis(cli.idle_timeout_ms.get()),
+            idle_timeout,
             request_timeout: Duration::from_millis(cli.request_timeout_ms.get()),
             max_in_flight: cli.max_in_flight.get(),
         };
         let service = Arc::new(Service::with_factory(cfg, factory));
+        if cli.keep_warm {
+            service
+                .warm_up()
+                .map_err(|e| format!("keep-warm startup failed: {e}; nothing was served"))?;
+        }
         let mut options = ServeOptions::new(socket);
         options.max_connections = cli.max_connections.get();
         let server = Server::bind(Arc::clone(&service), options)
             .map_err(|e| format!("could not bind the socket: {e}"))?;
+        let idle_desc = if idle_timeout == Duration::MAX {
+            "disabled (keep-warm)".to_string()
+        } else {
+            format!("{} ms", idle_timeout.as_millis())
+        };
+        let load_desc = if cli.keep_warm {
+            "model pre-warmed at startup"
+        } else {
+            "the model loads on the first request"
+        };
         eprintln!(
             "qd-metal-serve: listening on {} (release {}, weight_hash {}, calibration {}; idle \
-         eviction {} ms, request timeout {} ms; the model loads on the first request)",
+         eviction {idle_desc}, request timeout {} ms; {load_desc})",
             server.socket_path().display(),
             release.dir().display(),
             release.weight_hash(),
             release.calibration().hash(),
-            cli.idle_timeout_ms,
             cli.request_timeout_ms,
         );
         match release.trained_families() {
@@ -223,9 +254,10 @@ mod imp {
         #[test]
         fn the_idle_timeout_default_is_qd_runtimes_not_a_new_one() {
             let cli = Cli::try_parse_from(["qd-metal-serve", "--release", "/r"]).unwrap();
-            assert_eq!(cli.idle_timeout_ms.get(), 600_000);
+            assert!(!cli.keep_warm);
+            assert_eq!(cli.idle_timeout_ms, None);
             assert_eq!(
-                Duration::from_millis(cli.idle_timeout_ms.get()),
+                cli.effective_idle_timeout(),
                 ServiceConfig::default().idle_timeout
             );
             assert_eq!(
@@ -258,7 +290,30 @@ mod imp {
                 "3600000",
             ])
             .unwrap();
-            assert_eq!(cli.idle_timeout_ms.get(), 3_600_000);
+            assert_eq!(cli.idle_timeout_ms.map(NonZeroU64::get), Some(3_600_000));
+        }
+
+        #[test]
+        fn keep_warm_disables_idle_eviction_unless_explicitly_overridden() {
+            let cli =
+                Cli::try_parse_from(["qd-metal-serve", "--release", "/r", "--keep-warm"]).unwrap();
+            assert!(cli.keep_warm);
+            assert_eq!(cli.effective_idle_timeout(), Duration::MAX);
+
+            let with_timeout = Cli::try_parse_from([
+                "qd-metal-serve",
+                "--release",
+                "/r",
+                "--keep-warm",
+                "--idle-timeout-ms",
+                "3600000",
+            ])
+            .unwrap();
+            assert!(with_timeout.keep_warm);
+            assert_eq!(
+                with_timeout.effective_idle_timeout(),
+                Duration::from_millis(3_600_000)
+            );
         }
 
         /// Fail-first (audit 2026-10-03, M4): a zero bound used to parse. `--max-in-flight 0` and
