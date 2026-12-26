@@ -1,0 +1,87 @@
+mac_heavy: 2026-11-29T02:12:12Z 'lora-merge-probe' waits without the lock: machine busy (load 26.37, max 12; 1263 processes, max 2500)
+mac_heavy: 2026-11-29T02:17:13Z 'lora-merge-probe' waits without the lock: machine busy (load 20.38, max 12; 1270 processes, max 2500)
+mac_heavy: 2026-11-29T02:22:17Z 'lora-merge-probe' waits without the lock: machine busy (load 24.02, max 12; 1240 processes, max 2500)
+mac_heavy: 2026-11-29T02:27:24Z 'lora-merge-probe' waits without the lock: machine busy (load 16.48, max 12; 1264 processes, max 2500)
+mac_heavy: 2026-11-29T02:32:34Z 'lora-merge-probe' waits without the lock: machine busy (load 24.23, max 12; 1249 processes, max 2500)
+mac_heavy: 2026-11-29T02:37:36Z 'lora-merge-probe' waits without the lock: machine busy (load 19.70, max 12; 1357 processes, max 2500)
+mac_heavy: 2026-11-29T02:42:37Z 'lora-merge-probe' waits without the lock: machine busy (load 13.62, max 12; 1284 processes, max 2500)
+mac_heavy: 2026-11-29T02:43:37Z 'lora-merge-probe' holds the lock (waited 1860s; load 11.97, 1264 processes); running: /Users/bharath/.venvs/ml/bin/python tools/lora_merge_probe.py --base /Users/bharath/.cache/huggingface/hub/models--Qwen--Qwen3.5-2B-Base/snapshots/b1485b2fa6dfa1287294f269f5fb618e03d52d7c --code-commit 14e28a792c670e53054493bef181b49ff26b86ec --data-root /Users/bharath/Code/research/Lappi-decision
+[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.
+[transformers] `chunk_gated_delta_rule` is falling back to its reference PyTorch implementation because `flash-linear-attention` is not installed. This is correct but much slower; install `flash-linear-attention` for the optimized kernel.
+{
+  "per_set": {
+    "gate": {
+      "career.jd_role_fit": {
+        "bound": 5,
+        "flips": 0,
+        "max_abs_dlogp": 0.30766411485310385,
+        "mean_abs_dlogp": 0.023118997585307492,
+        "n": 1099,
+        "within": true
+      },
+      "career.jd_seniority": {
+        "bound": 5,
+        "flips": 0,
+        "max_abs_dlogp": 0.122292571095862,
+        "mean_abs_dlogp": 0.020828143858646522,
+        "n": 1035,
+        "within": true
+      },
+      "career.jd_sponsorship": {
+        "bound": 4,
+        "flips": 0,
+        "max_abs_dlogp": 0.16849008203999816,
+        "mean_abs_dlogp": 0.020031073822158678,
+        "n": 931,
+        "within": true
+      },
+      "career.jd_work_mode": {
+        "bound": 3,
+        "flips": 0,
+        "max_abs_dlogp": 0.11858128117904698,
+        "mean_abs_dlogp": 0.016740182196688394,
+        "n": 779,
+        "within": true
+      }
+    },
+    "val": {
+      "career.jd_role_fit": {
+        "bound": 0,
+        "flips": 1,
+        "max_abs_dlogp": 0.18962783957145746,
+        "mean_abs_dlogp": 0.025860135111747024,
+        "n": 91,
+        "within": false
+      },
+      "career.jd_seniority": {
+        "bound": 0,
+        "flips": 0,
+        "max_abs_dlogp": 0.15438662494395317,
+        "mean_abs_dlogp": 0.0206505311849605,
+        "n": 91,
+        "within": true
+      },
+      "career.jd_sponsorship": {
+        "bound": 0,
+        "flips": 0,
+        "max_abs_dlogp": 0.09127387187593428,
+        "mean_abs_dlogp": 0.021521702796515937,
+        "n": 91,
+        "within": true
+      },
+      "career.jd_work_mode": {
+        "bound": 0,
+        "flips": 0,
+        "max_abs_dlogp": 0.5086664057686043,
+        "mean_abs_dlogp": 0.030423169400036868,
+        "n": 91,
+        "within": true
+      }
+    }
+  },
+  "verdict": "fail"
+}
+mac_heavy: 2026-11-29T03:25:29Z 'lora-merge-probe' finished with exit 0
+
+=== flipped rows (U vs M argmax; no label read) ===
+[{"row": 12, "slot": "career.jd_role_fit", "k": 5, "U_argmax": 2, "M_argmax": 4, "U_top2_margin_logp": 0.2446613311767578, "M_top2_margin_logp": 0.03135871887207031}]

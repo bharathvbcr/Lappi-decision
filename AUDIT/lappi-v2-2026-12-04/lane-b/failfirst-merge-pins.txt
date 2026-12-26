@@ -1,0 +1,221 @@
+# fail-first: tests/lora_merge.rs with the 2026-12-04 tests, against lora_merge.rs at e191ef6d (unmodified)
+# cmd: MAC_HEAVY_MAX_WAIT_S=28800 MAC_HEAVY_MAX_LOAD=24 CARGO_INCREMENTAL=0 CARGO_TARGET_DIR=/Users/bharath/Code/research/Lappi-decision/.gitpulse/scratch/target-v2w1-laneb bash tools/mac_heavy.sh laneb-failfirst cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-export --test lora_merge --no-fail-fast
+# exit 101
+/Users/bharath/Code/research/Lappi-decision/tools/mac_heavy.sh: line 448: /Users/bharath/Code/research/Lappi-decision/build/mac-heavy.lock.d/owner: No such file or directory
+mac_heavy: 2026-12-04T22:04:21Z 'laneb-failfirst' waiting 0s for the lock; holder: unknown
+mac_heavy: 2026-12-04T22:08:22Z 'laneb-failfirst' holds the lock (waited 240s; load 9.32, 1088 processes); running: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/Cargo.toml -p qd-export --test lora_merge --no-fail-fast
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.24
+   Compiling libc v0.2.189
+   Compiling syn v3.0.5
+   Compiling serde_core v1.0.229
+   Compiling strsim v0.11.1
+   Compiling cfg-if v1.0.4
+   Compiling serde v1.0.229
+   Compiling serde_derive v1.0.229
+   Compiling memchr v2.8.3
+   Compiling typenum v1.20.1
+   Compiling hybrid-array v0.4.15
+   Compiling utf8parse v0.2.2
+   Compiling zmij v1.0.23
+   Compiling anstyle-parse v1.0.0
+   Compiling serde_json v1.0.151
+   Compiling thiserror v2.0.20
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling anstyle-query v1.1.5
+   Compiling itoa v1.0.18
+   Compiling colorchoice v1.0.5
+   Compiling anstyle v1.0.14
+   Compiling anstream v1.0.0
+   Compiling crypto-common v0.2.2
+   Compiling block-buffer v0.12.1
+   Compiling thiserror-impl v2.0.20
+   Compiling syn v2.0.119
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.0
+   Compiling const-oid v0.10.2
+   Compiling digest v0.11.3
+   Compiling clap_builder v4.6.6
+   Compiling clap_derive v4.6.4
+   Compiling cpufeatures v0.3.1
+   Compiling crossbeam-utils v0.8.23
+   Compiling objc2 v0.6.4
+   Compiling sha2 v0.11.0
+   Compiling clap v4.6.6
+   Compiling qd-lang v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-lang)
+   Compiling ident_case v1.0.1
+   Compiling fnv v1.0.7
+   Compiling crossbeam-epoch v0.9.21
+   Compiling bitflags v2.13.2
+   Compiling getrandom v0.3.4
+   Compiling base64 v0.23.1
+   Compiling objc2-encode v4.1.0
+   Compiling zerocopy v0.8.57
+   Compiling qd-runtime v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-runtime)
+   Compiling darling_core v0.20.11
+   Compiling shlex v2.0.1
+   Compiling find-msvc-tools v0.1.12
+   Compiling crossbeam-deque v0.8.8
+   Compiling cc v1.4.5
+   Compiling darling_macro v0.20.11
+   Compiling pkg-config v0.3.34
+   Compiling rayon-core v1.13.0
+   Compiling rustversion v1.0.23
+   Compiling onig_sys v69.9.3
+   Compiling darling v0.20.11
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-export)
+   Compiling block2 v0.6.2
+   Compiling version_check v0.9.5
+   Compiling ojas-core v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-core)
+   Compiling either v1.18.0
+   Compiling ojas-io v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-io)
+   Compiling ahash v0.8.12
+   Compiling ppv-lite86 v0.2.21
+   Compiling derive_builder_core v0.20.2
+   Compiling rand_core v0.9.5
+   Compiling objc2-core-foundation v0.3.2
+   Compiling aho-corasick v1.1.5
+   Compiling esaxx-rs v0.1.10
+   Compiling minimal-lexical v0.2.1
+   Compiling paste v1.0.15
+   Compiling regex-syntax v0.8.11
+   Compiling once_cell v1.21.4
+   Compiling nom v7.1.3
+   Compiling regex-automata v0.4.18
+   Compiling objc2-foundation v0.3.2
+   Compiling rand_chacha v0.9.0
+   Compiling castaway v0.2.4
+   Compiling derive_builder_macro v0.20.2
+   Compiling rayon v1.12.0
+   Compiling itertools v0.14.0
+   Compiling dispatch2 v0.3.1
+   Compiling monostate-impl v0.1.18
+   Compiling base64 v0.13.1
+   Compiling tessl v0.2.0 (/Users/bharath/Code/research/Lappi-decision/build/tessl)
+   Compiling static_assertions v1.1.0
+   Compiling smallvec v1.16.2
+   Compiling unicode-segmentation v1.13.3
+   Compiling ryu v1.0.23
+   Compiling pastey v0.2.3
+   Compiling macro_rules_attribute-proc_macro v0.2.3
+   Compiling macro_rules_attribute v0.2.3
+   Compiling compact_str v0.9.1
+   Compiling objc2-metal v0.3.2
+   Compiling spm_precompiled v0.1.4
+   Compiling unicode-normalization-alignments v0.1.12
+   Compiling monostate v0.1.18
+   Compiling rayon-cond v0.4.0
+   Compiling derive_builder v0.20.2
+   Compiling rand v0.9.5
+   Compiling regex v1.13.1
+   Compiling onig v6.5.3
+   Compiling ojas-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/ojas/ojas-train)
+   Compiling dary_heap v0.3.9
+   Compiling unicode_categories v0.1.1
+   Compiling log v0.4.34
+   Compiling tokenizers v0.22.2
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-train)
+   Compiling qd-prep v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-prep)
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2w1-laneb/crates/qd-metal)
+error[E0432]: unresolved imports `qd_export::lora_merge::AdapterPins`, `qd_export::lora_merge::GivenPins`, `qd_export::lora_merge::TrainRowRef`, `qd_export::lora_merge::pins_from_train_row`, `qd_export::lora_merge::read_train_row`
+  --> crates/qd-export/tests/lora_merge.rs:12:5
+   |
+12 |     AdapterPins, GivenPins, LORA_TARGET_SUFFIXES, MANIFEST_FILE, MODEL_FILE, MergeRequest,
+   |     ^^^^^^^^^^^  ^^^^^^^^^ no `GivenPins` in `lora_merge`
+   |     |
+   |     no `AdapterPins` in `lora_merge`
+13 |     TrainRowRef, merge_lora, pins_from_train_row, read_train_row,
+   |     ^^^^^^^^^^^              ^^^^^^^^^^^^^^^^^^^  ^^^^^^^^^^^^^^ no `read_train_row` in `lora_merge`
+   |     |                        |
+   |     |                        no `pins_from_train_row` in `lora_merge`
+   |     no `TrainRowRef` in `lora_merge`
+
+error[E0560]: struct `MergeRequest` has no field named `base_sha256`
+   --> crates/qd-export/tests/lora_merge.rs:191:9
+    |
+191 |         base_sha256: hex(sha256_file(&c.base.join(SHARD)).unwrap()),
+    |         ^^^^^^^^^^^ `MergeRequest` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `MergeRequest` has no field named `rank`
+   --> crates/qd-export/tests/lora_merge.rs:194:9
+    |
+194 |         rank: R,
+    |         ^^^^ `MergeRequest` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0560]: struct `MergeRequest` has no field named `train_row`
+   --> crates/qd-export/tests/lora_merge.rs:196:9
+    |
+196 |         train_row: None,
+    |         ^^^^^^^^^ `MergeRequest` does not have this field
+    |
+    = note: all struct fields are already assigned
+
+error[E0609]: no field `rank` on type `MergeRequest`
+   --> crates/qd-export/tests/lora_merge.rs:619:7
+    |
+619 |     r.rank = 1;
+    |       ^^^^ unknown field
+    |
+    = note: available fields are: `base_snapshot`, `adapter`, `adapter_sha256`, `alpha`, `out`
+
+error[E0609]: no field `base_sha256` on type `MergeRequest`
+   --> crates/qd-export/tests/lora_merge.rs:636:7
+    |
+636 |     r.base_sha256 = "0".repeat(64);
+    |       ^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `base_snapshot`, `adapter`, `adapter_sha256`, `alpha`, `out`
+
+error[E0599]: no variant, associated function, or constant named `Base` found for enum `RefusalKind` in the current scope
+   --> crates/qd-export/tests/lora_merge.rs:637:34
+    |
+637 |     refused(&c, &r, RefusalKind::Base, "sha256");
+    |                                  ^^^^ variant, associated function, or constant not found in `RefusalKind`
+
+error[E0609]: no field `base_sha256` on type `MergeRequest`
+   --> crates/qd-export/tests/lora_merge.rs:639:7
+    |
+639 |     r.base_sha256 = "ABC".into();
+    |       ^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `base_snapshot`, `adapter`, `adapter_sha256`, `alpha`, `out`
+
+error[E0599]: no variant, associated function, or constant named `Base` found for enum `RefusalKind` in the current scope
+   --> crates/qd-export/tests/lora_merge.rs:640:34
+    |
+640 |     refused(&c, &r, RefusalKind::Base, "64 hex");
+    |                                  ^^^^ variant, associated function, or constant not found in `RefusalKind`
+
+error[E0609]: no field `rank` on type `MergeRequest`
+   --> crates/qd-export/tests/lora_merge.rs:647:7
+    |
+647 |     r.rank = R + 1;
+    |       ^^^^ unknown field
+    |
+    = note: available fields are: `base_snapshot`, `adapter`, `adapter_sha256`, `alpha`, `out`
+
+error[E0609]: no field `train_row` on type `MergeRequest`
+   --> crates/qd-export/tests/lora_merge.rs:660:7
+    |
+660 |     r.train_row = Some(row);
+    |       ^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `base_snapshot`, `adapter`, `adapter_sha256`, `alpha`, `out`
+
+error[E0609]: no field `base_sha256` on type `MergeRequest`
+   --> crates/qd-export/tests/lora_merge.rs:664:57
+    |
+664 |     assert_eq!(m["base"]["safetensors_sha256"], json!(r.base_sha256));
+    |                                                         ^^^^^^^^^^^ unknown field
+    |
+    = note: available fields are: `base_snapshot`, `adapter`, `adapter_sha256`, `alpha`, `out`
+
+Some errors have detailed explanations: E0432, E0560, E0599, E0609.
+For more information about an error, try `rustc --explain E0432`.
+error: could not compile `qd-export` (test "lora_merge") due to 12 previous errors
+mac_heavy: 2026-12-04T22:09:01Z 'laneb-failfirst' finished with exit 101

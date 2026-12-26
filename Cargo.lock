@@ -822,6 +822,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "qd-export",
+ "qd-prep",
  "qd-runtime",
  "qd-train",
  "serde_json",
@@ -921,6 +922,7 @@ dependencies = [
  "ojas-io",
  "ojas-train",
  "qd-export",
+ "qd-runtime",
  "serde",
  "serde_json",
  "sha2",
@@ -932,12 +934,15 @@ name = "qd-train-metal"
 version = "0.1.0"
 dependencies = [
  "ojas-core",
+ "ojas-cpu",
  "ojas-io",
  "ojas-metal",
  "ojas-model",
  "ojas-qwen35",
  "qd-export",
+ "qd-metal",
  "qd-preflight",
+ "qd-runtime",
  "qd-train",
  "serde_json",
 ]

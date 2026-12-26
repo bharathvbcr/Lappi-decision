@@ -63,6 +63,15 @@
 //! the output dtype; the base holds a release manifest (it is a release, not a base snapshot);
 //! `d17.delta` is not F32 `[17, H]` with `H` the base's hidden size, or not finite.
 //!
+//! **Identity (lane QB, 2026-12-05).** An adapter `qd-export-checkpoint` wrote carries its
+//! training base's sha256, its arm, rank and alpha in its header
+//! ([`crate::identity::AdapterIdentity`]); the merge refuses it unless that base is the base file it
+//! folds into and the rank and alpha are the pins. With an arm (`--registration`, `--arm`) the base
+//! must also be the arm's and the header must name it, and an adapter with no identity header is
+//! refused for an arm whose base is not the source (provenance unknown). With no arm, a header-less
+//! adapter keeps the legacy path: the J-track adapters, whose train-row pins tie the base
+//! ([`crate::identity::require_merge_identity`]). Nothing new is written by a merge.
+//!
 //! **D17 (lane W, 2026-12-04).** An adapter may carry [`D17_KEY`] (`d17.delta`, the 17-row readout
 //! delta a LoRA+D17 run trains). It is not folded into the tower: the merge copies it bit for bit
 //! into `d17.safetensors` and names its data hash in the tower's header ([`META_D17`], written
@@ -84,6 +93,7 @@ use crate::bf16::{bf16_bits_to_f32, f32_to_bf16_rne};
 pub use crate::checkpoint_export::ExportManifestRef;
 use crate::checkpoint_export::read_export_pins;
 use crate::export::{D17_FILE, d17_block, d17_row_letters, read_small, refuse};
+use crate::identity::{AdapterIdentity, require_merge_identity};
 use crate::layout::{D17_ROWS, D17_TENSOR};
 use crate::refusal::{Refusal, RefusalKind, Result};
 use crate::safetensors::{
@@ -163,6 +173,10 @@ pub struct MergeRequest {
     /// manifest ([`PinSource`]); `None` when all four were given by hand (still every one pinned
     /// and checked against the files).
     pub pins_from: Option<PinSource>,
+    /// The registered arm the merge is bound to, when one is given: the base must be the arm's,
+    /// and an adapter without an identity header is refused for a non-source arm
+    /// ([`crate::identity::require_merge_identity`]).
+    pub arm: Option<crate::identity::ArmSelection>,
     /// The snapshot directory to create. It must not exist.
     pub out: PathBuf,
 }
@@ -501,6 +515,10 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
             ),
         ));
     }
+    let arm = match &req.arm {
+        Some(sel) => Some(sel.resolve().map_err(|e| adapter_err(e.to_string()))?.1),
+        None => None,
+    };
     let adapter_sha256 = hex(sha256_file(&req.adapter)?);
     if adapter_sha256 != pin {
         return Err(adapter_err(format!(
@@ -540,6 +558,16 @@ pub fn merge_lora(req: &MergeRequest) -> Result<MergeSummary> {
         check_index(&names, &base)?;
     }
     let adapter = SafeTensorsFile::open(&req.adapter)?;
+    let header = AdapterIdentity::from_metadata(adapter.metadata())
+        .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+    require_merge_identity(
+        header.as_ref(),
+        &base_sha256,
+        req.rank,
+        req.alpha,
+        arm.as_ref(),
+    )
+    .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
     let (rank, targets, d17) = plan(&base, &adapter)?;
     if rank != req.rank {
         return Err(adapter_err(format!(
@@ -1315,6 +1343,19 @@ fn check_export_pins(req: &MergeRequest, m: &ExportManifestRef) -> Result<()> {
         return Err(adapter_err(format!(
             "{D17_KEY}'s data hashes to {got}, not the export manifest's {}",
             p.d17_content_sha256
+        )));
+    }
+    // The arm the manifest names is the one the adapter's header names (both written by the same
+    // export); a manifest from before exports named an arm pins an adapter with no header.
+    let header = AdapterIdentity::from_metadata(adapter.metadata())
+        .map_err(|e| adapter_err(format!("{}: {e}", req.adapter.display())))?;
+    let header_arm = header.as_ref().map(|h| h.arm.as_str());
+    if header_arm != p.arm.as_deref() {
+        return Err(adapter_err(format!(
+            "{}: the adapter header names arm {header_arm:?}, the export manifest ({}) names {:?}",
+            req.adapter.display(),
+            m.path.display(),
+            p.arm
         )));
     }
     Ok(())

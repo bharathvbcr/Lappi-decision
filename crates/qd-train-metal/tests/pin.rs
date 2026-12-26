@@ -115,6 +115,10 @@ fn base() -> Vec<String> {
     [
         "--snapshot",
         "/nonexistent/snap/b1485b2f",
+        "--registration",
+        "/nonexistent/registration.json",
+        "--arm",
+        "2b.bf16",
         "--data-root",
         "/nonexistent/out",
         "--shards",

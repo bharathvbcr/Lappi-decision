@@ -1,0 +1,105 @@
+{
+ "note": "comparator check: 11-29 Q (c70c85fc) vs the pinned quick2 val forward (d2aee7d6); per-slot flips/max/mean |dlogp| must equal ledger/qd-metal-kernel-parity-2026-11-29.jsonl C2_Q_vs_U (written by tools/qd_metal_parity_probe.py, Python)",
+ "comparator_sha256": "1125385ca35819d7e1e64f19c09de3eead62ea7fd94e7e297ed2c6498e588204",
+ "parity": {
+  "argmax_disagreement_ordinals": [
+   12
+  ],
+  "overall": {
+   "argmax_agree": 363,
+   "argmax_agreement": 0.9972527472527473,
+   "max_abs_dlogp": 0.4772244188201249,
+   "max_logprob_rel_l2": 0.06512865218489562,
+   "max_rel_l2": 0.016971289379927337,
+   "max_rel_l2_ordinal": 224,
+   "mean_abs_dlogp": 0.02357860204817539,
+   "mean_rel_l2": 0.0021574994594750828,
+   "n": 364,
+   "pooled_rel_l2": 0.002946446412003289
+  },
+  "per_slot": {
+   "career.jd_role_fit": {
+    "argmax_agree": 90,
+    "argmax_agreement": 0.989010989010989,
+    "max_abs_dlogp": 0.18727390728554738,
+    "max_logprob_rel_l2": 0.02505740722481824,
+    "max_rel_l2": 0.006095177762850543,
+    "max_rel_l2_ordinal": 12,
+    "mean_abs_dlogp": 0.02133391008222494,
+    "mean_rel_l2": 0.001969437355647282,
+    "n": 91,
+    "pooled_rel_l2": 0.002258669640587978
+   },
+   "career.jd_seniority": {
+    "argmax_agree": 91,
+    "argmax_agreement": 1,
+    "max_abs_dlogp": 0.30425877468063334,
+    "max_logprob_rel_l2": 0.024339888949345145,
+    "max_rel_l2": 0.011093839966026905,
+    "max_rel_l2_ordinal": 324,
+    "mean_abs_dlogp": 0.022138810628777917,
+    "mean_rel_l2": 0.0020400484903016036,
+    "n": 91,
+    "pooled_rel_l2": 0.0025702859442049046
+   },
+   "career.jd_sponsorship": {
+    "argmax_agree": 91,
+    "argmax_agreement": 1,
+    "max_abs_dlogp": 0.13238735965114046,
+    "max_logprob_rel_l2": 0.01249900223747168,
+    "max_rel_l2": 0.005424723188433328,
+    "max_rel_l2_ordinal": 113,
+    "mean_abs_dlogp": 0.01804490550954954,
+    "mean_rel_l2": 0.0016762633884270664,
+    "n": 91,
+    "pooled_rel_l2": 0.00197326399979869
+   },
+   "career.jd_work_mode": {
+    "argmax_agree": 91,
+    "argmax_agreement": 1,
+    "max_abs_dlogp": 0.4772244188201249,
+    "max_logprob_rel_l2": 0.06512865218489562,
+    "max_rel_l2": 0.016971289379927337,
+    "max_rel_l2_ordinal": 224,
+    "mean_abs_dlogp": 0.03371790281848614,
+    "mean_rel_l2": 0.002944248603524384,
+    "n": 91,
+    "pooled_rel_l2": 0.004427120794124373
+   }
+  }
+ },
+ "ledger_C2_Q_vs_U": {
+  "career.jd_role_fit": {
+   "bound": null,
+   "flips": 1,
+   "max_abs_dlogp": 0.18727390728554738,
+   "mean_abs_dlogp": 0.02133391008222498,
+   "n": 91,
+   "within": null
+  },
+  "career.jd_seniority": {
+   "bound": null,
+   "flips": 0,
+   "max_abs_dlogp": 0.30425877468063334,
+   "mean_abs_dlogp": 0.02213881062877794,
+   "n": 91,
+   "within": null
+  },
+  "career.jd_sponsorship": {
+   "bound": null,
+   "flips": 0,
+   "max_abs_dlogp": 0.13238735965114046,
+   "mean_abs_dlogp": 0.01804490550954954,
+   "n": 91,
+   "within": null
+  },
+  "career.jd_work_mode": {
+   "bound": null,
+   "flips": 0,
+   "max_abs_dlogp": 0.4772244188201249,
+   "mean_abs_dlogp": 0.03371790281848616,
+   "n": 91,
+   "within": null
+  }
+ }
+}

@@ -1,0 +1,73 @@
+{
+  "format": "lappi-probe-preregistration.v1",
+  "name": "lora-merge-probe-2026-11-29",
+  "written_utc": "2026-11-29",
+  "status": "Binding from its commit. Written before any probe forward ran; no merged-snapshot logit exists when this is committed.",
+  "label_on_every_row": "quick; probe; cannot promote (rules 2, 8); measures whether a bf16-merged adapter gives the unmerged adapter's decisions under torch MPS bf16",
+  "ruled_by": "the owner ('yes, start the converter', 'next', 2026-11-29) on the plan in AUDIT/job-model-2026-11-09/owner-ruling-2026-11-28-v2-colab.md; the bound is the quick2 gate's (campaign/job-model-lora-quick2-preregistered.json gate.flip_bound)",
+  "question": "Does folding a quick2 LoRA adapter into bf16 weights (qd-merge-lora) change the letter decisions the unmerged adapter makes, on the torch MPS bf16 path the quick2 scorer uses?",
+  "not_the_question": "qd-metal's kernels (the second half of the probe, registered separately); calibration; any accuracy against labels (no label is read).",
+  "adapter": {
+    "file": "build/job-model-2026-11-09/lora-quick2/adapters/seed0/adapter-epoch3.safetensors",
+    "sha256": "9ba9950ca58fd5dc425ac4cb8bffe50eb0f82bb400a4b6a2abaede562aff6c7f",
+    "from": "ledger/job-model-lora-quick2-2026-11-19.jsonl, seed-0 train row, epoch 3 (the frozen epoch)",
+    "r": 16,
+    "alpha": 16
+  },
+  "base": {
+    "snapshot": "Qwen/Qwen3.5-2B-Base snapshot b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+    "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d"
+  },
+  "merged": {
+    "dir": "build/job-model-2026-11-09/lora-merge/seed0-epoch3",
+    "model_sha256": "c7a3c4f5eed103fce6634ddcea0390d5744d62a281c3ac181f19ea47eb2925b5",
+    "lora_merge_json_sha256": "24cb175720a051cc00c95d6381cf8178c451b9cd94b6cbe9845c551ac3cc6407",
+    "tool": "qd-merge-lora at branch v2/lora-merge 566f3e82"
+  },
+  "arms": {
+    "U": "base + qd_train.lora.attach_lora(seed 0) + the pinned adapter: the quick2 scorer's path (tools/job_lora_score.py score_rows, tools/job_lora_run.py load_base / last_hidden / letter_logits), MPS, bf16, no fp32 fallback",
+    "M": "the merged snapshot with no adapter, the same loader, readout, device and dtype"
+  },
+  "sets": {
+    "val": {
+      "rows_dir": "build/job-model-2026-11-09/heldout/quick2/val/rows",
+      "rows_sha256": "57106f492a5424eadcfd7cfa275024c948ba9c8fb0191b8acffd5aa46c78aa72",
+      "manifest_sha256": "4fbaf510db8ded6eb0ae47429458d6a6e9245234aca1a1a40cfb93ab366f7539",
+      "n_by_slot": {
+        "career.jd_role_fit": 91,
+        "career.jd_seniority": 91,
+        "career.jd_sponsorship": 91,
+        "career.jd_work_mode": 91
+      },
+      "harness_check": "arm U's val logits must equal the pinned quick2 val forward byte for byte (build/job-model-2026-11-09/heldout/quick2/val/logits/seed0-epoch3/logits.f32, sha256 d2aee7d60fd9c5b457ab024002fa8eb0168e381f5ac7792bb9c1a322226d8721, the frozen row's val_forwards); if not, the probe stops: its harness is not the scorer's"
+    },
+    "gate": {
+      "rows_dir": "build/job-model-2026-11-09/lora-quick2/gate-rows",
+      "rows_sha256": "e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229",
+      "what": "the quick2 gate's 3,844 fresh synthetic rows (no real row); labels in the file are not read",
+      "n_by_slot": {
+        "career.jd_role_fit": 1099,
+        "career.jd_seniority": 1035,
+        "career.jd_sponsorship": 931,
+        "career.jd_work_mode": 779
+      }
+    }
+  },
+  "readout": "per row, argmax over the first k letter logits (ties to the lower index); a flip is a row whose argmax differs between U and M",
+  "bound": "per set and per slot: agreement >= 0.995, i.e. flips <= floor(0.005 x n_slot). val: 0 per slot. gate: role_fit 5, seniority 5, sponsorship 4, work_mode 3.",
+  "also_reported": "per set and slot: max and mean |log_softmax(U) - log_softmax(M)| over the first k letters; wall time per arm",
+  "verdict": "pass: every slot of both sets within the bound and the harness check holds. fail: any slot over its bound. stop (no verdict): the harness check fails, a non-finite logit, a refusal, a death (memguard, the mac_heavy cap, the wall-clock cap).",
+  "meaning": {
+    "pass": "the bf16 merge is accepted as the torch-side serve form of this adapter; the qd-metal half is next",
+    "fail": "the bf16 merge is not a serve form; the options are an F32 store of the adapted linears with a qd-metal change, or a runtime LoRA path in qd-metal (neither built)"
+  },
+  "limits": "one adapter (seed 0, epoch 3); val is 91 rows per slot, so its bound allows no flip and detects only gross change; the gate rows are synthetic and train-distribution. Not a promotion input.",
+  "no_rerun": "one run per set; a death is reported, and a rerun needs a dated amendment committed alone",
+  "wall_clock_cap_s": 10800,
+  "runs_under": "tools/mac_heavy.sh (its footprint cap and memguard's 32 GiB per-process line); one model loaded at a time",
+  "outputs": "val under build/job-model-2026-11-09/heldout/lora-merge-probe-2026-11-29/val (a held-out path segment, as the scorer requires); gate under build/job-model-2026-11-09/lora-merge-probe-2026-11-29/gate; ledger rows in ledger/lora-merge-probe-2026-11-29.jsonl",
+  "kill_and_stop": {
+    "rule_2": "no bound, set, adapter or verdict rule in this file moves after its commit",
+    "amendments": "a new dated key committed alone; never an edit"
+  }
+}

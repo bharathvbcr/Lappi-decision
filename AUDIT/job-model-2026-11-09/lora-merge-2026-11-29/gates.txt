@@ -1,0 +1,369 @@
+mac_heavy: 2026-11-29T00:39:47Z 'v2-merge-test' holds the lock (waited 0s; load 11.31, 1400 processes); running: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/Cargo.toml -p qd-export --test lora_merge -- --test-threads=2
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-export)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 2.06s
+     Running tests/lora_merge.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/f5e5c70d63b4bb6e/out/lora_merge-f5e5c70d63b4bb6e)
+
+running 19 tests
+test a_base_split_over_two_shards_is_refused ... ok
+test a_base_index_that_disagrees_with_its_shard_is_refused ... ok
+test a_factor_shape_that_does_not_fit_the_base_is_refused ... ok
+test a_factor_that_is_not_f32_is_refused ... ok
+test a_key_that_is_not_a_lora_factor_is_refused ... ok
+test a_merge_that_overflows_bf16_is_refused ... ok
+test a_module_outside_the_target_table_is_refused ... ok
+test a_non_finite_factor_is_refused ... ok
+test alpha_zero_is_refused ... ok
+test an_adapter_module_the_base_lacks_is_refused ... ok
+test a_rerun_gives_the_same_bytes ... ok
+test an_adapter_that_is_not_the_pinned_file_is_refused ... ok
+test an_adapter_that_misses_a_base_target_is_refused ... ok
+test an_existing_output_is_refused ... ok
+test an_unpaired_factor_is_refused ... ok
+test ranks_that_disagree_are_refused ... ok
+test merged_targets_equal_the_oracle_and_everything_else_is_copied ... ok
+test the_target_table_equals_the_trainers ... ok
+test the_scaling_is_alpha_over_rank ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+mac_heavy: 2026-11-29T00:39:51Z 'v2-merge-test' finished with exit 0
+
+=== clippy -p qd-export --all-targets --no-deps -D warnings ===
+
+mac_heavy: 2026-11-29T00:41:08Z 'v2-merge-clippy' waits without the lock: machine busy (load 12.29, max 12; 1405 processes, max 2500)
+mac_heavy: 2026-11-29T00:43:09Z 'v2-merge-clippy' holds the lock (waited 120s; load 10.65, 1406 processes); running: cargo clippy --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/Cargo.toml -p qd-export --all-targets --no-deps -- -D warnings
+    Checking qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-export)
+    Checking qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-train)
+    Checking qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-metal)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 5.26s
+mac_heavy: 2026-11-29T00:43:15Z 'v2-merge-clippy' finished with exit 0
+
+=== cargo test -p qd-export (all targets) ===
+
+mac_heavy: 2026-11-29T00:43:15Z 'v2-merge-test' waits without the lock: machine busy (load 12.68, max 12; 1406 processes, max 2500)
+mac_heavy: 2026-11-29T00:44:16Z 'v2-merge-test' holds the lock (waited 60s; load 11.52, 1416 processes); running: cargo test --manifest-path /Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/Cargo.toml -p qd-export -- --test-threads=2
+   Compiling qd-export v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-export)
+   Compiling qd-train v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-train)
+   Compiling qd-metal v0.1.0 (/Users/bharath/Code/research/Lappi-decision/build/wt-v2-merge/crates/qd-metal)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 12.92s
+     Running unittests src/lib.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/98e0013a41aafa27/out/qd_export-98e0013a41aafa27)
+
+running 15 tests
+test bf16::tests::f16_widens_exactly ... ok
+test bf16::tests::refuses_what_is_not_a_finite_bf16 ... ok
+test bf16::tests::chunk_conversion_reports_the_first_bad_element ... ok
+test bf16::tests::rounds_to_nearest_with_ties_to_even ... ok
+test layout::tests::the_real_2b_config_is_320_tensors_at_the_248320_row_vocab ... ok
+test safetensors::tests::a_non_ascii_path_is_named_in_the_refusal ... ok
+test safetensors::tests::a_writer_that_is_not_finished_says_so ... ok
+test layout::tests::refuses_configs_whose_layout_the_loader_does_not_read ... ok
+test safetensors::tests::an_empty_archive_is_accepted ... ok
+test safetensors::tests::header_is_padded_to_eight_and_tensors_are_contiguous_in_name_order ... ok
+test safetensors::tests::metadata_is_written_in_key_order_and_an_empty_map_changes_no_byte ... ok
+test safetensors::tests::reader_refuses_gaps_trailing_bytes_and_duplicate_keys ... ok
+test safetensors::tests::reader_refuses_malformed_headers ... ok
+test safetensors::tests::writer_round_trips_through_the_reader_and_enforces_the_plan ... ok
+test safetensors::tests::contiguous_layouts_open_and_one_extra_byte_does_not ... ok
+
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running unittests src/main.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/a6e6928823210701/out/qd_export-a6e6928823210701)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/qd_export_ensemble.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/55853cd147c2ff2c/out/qd_export_ensemble-55853cd147c2ff2c)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running unittests src/bin/qd_merge_lora.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/d4d1741e83ab09df/out/qd_merge_lora-d4d1741e83ab09df)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/adapter_visibility.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/b64810e012cd7f25/out/adapter_visibility-b64810e012cd7f25)
+
+running 5 tests
+test a_private_release_over_a_train_manifest_that_does_not_say_private_is_refused ... ok
+test a_private_release_over_a_private_train_manifest_records_private ... ok
+test a_release_states_public_when_the_caller_states_public ... ok
+test only_the_two_spellings_parse ... ok
+test a_train_manifest_with_an_unknown_visibility_is_refused_even_for_a_public_release ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/adapter_visibility_cli.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/9fc251ce759369f8/out/adapter_visibility_cli-9fc251ce759369f8)
+
+running 4 tests
+test leaving_the_flag_off_records_public_never_private ... ok
+test private_over_a_train_manifest_that_does_not_say_private_is_refused_by_the_binary ... ok
+test an_unknown_value_is_a_usage_error_and_writes_nothing ... ok
+test the_flag_states_private_and_the_release_records_it ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.46s
+
+     Running tests/adv_visibility_wc.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/2665bf0d35daa6ac/out/adv_visibility_wc-2665bf0d35daa6ac)
+
+running 5 tests
+test duplicate_key_last_wins_like_python ... ok
+test list_object_false_in_a_train_manifest_are_refused ... ok
+test null_reads_public_so_private_is_refused_over_it ... ok
+test private_release_manifest_binds_train_manifest_sha ... ok
+test lookalike_spellings_are_refused_in_a_train_manifest ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.30s
+
+     Running tests/calibration_gate.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/7df033cc63b24bf2/out/calibration_gate-7df033cc63b24bf2)
+
+running 17 tests
+test a_check_that_could_not_run_is_not_a_check_that_passed ... ok
+test a_failing_recorded_check_is_refused_and_names_the_entry ... ok
+test a_calibrated_table_whose_checks_all_passed_is_exported_and_the_gate_is_recorded ... ok
+test a_family_whose_trained_span_slot_has_no_entry_is_refused ... ok
+test a_fitted_span_entry_with_no_recorded_check_is_refused ... ok
+test a_family_the_train_manifest_has_no_rows_for_is_not_admitted_and_so_not_gated ... ok
+test a_report_fitted_under_another_ece_threshold_is_refused ... ok
+test a_report_for_another_table_is_refused ... ok
+test a_release_without_a_table_needs_a_recorded_reason ... ok
+test a_shape_spelled_so_the_runtimes_lookup_misses_it_is_refused ... ok
+test a_shape_no_request_can_produce_is_refused_though_the_table_has_the_entry ... ok
+test a_shape_the_table_has_no_entry_for_is_refused ... ok
+test a_table_with_no_fit_report_is_refused ... ok
+test a_train_manifest_that_records_no_slot_shapes_is_refused ... ok
+test an_exclusion_without_a_reason_or_for_an_unknown_family_is_refused ... ok
+test an_explicit_exclusion_is_the_way_past_and_is_recorded ... ok
+test a_span_fit_is_admitted_on_its_recorded_check_and_refused_when_miscalibrated ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.58s
+
+     Running tests/d17.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/58da6d67b23c90ab/out/d17-58da6d67b23c90ab)
+
+running 4 tests
+test a_d17_tree_with_any_other_tensor_is_still_an_unexplained_extra ... ok
+test a_source_with_d17_exports_it_f32_bit_for_bit_and_records_it ... ok
+test a_d17_that_is_not_17_rows_by_hidden_f32_and_finite_is_refused ... ok
+test a_source_without_d17_exports_as_before ... ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+
+     Running tests/ensemble.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/a7bf4c80440ffac4/out/ensemble-a7bf4c80440ffac4)
+
+running 17 tests
+test a_member_whose_config_was_swapped_refuses_the_whole_ensemble ... ok
+test a_member_that_is_not_the_tower_the_manifest_names_is_refused ... ok
+test a_runtime_built_from_the_ensemble_answers_under_the_ensemble_identity_and_table ... ok
+test a_runtime_built_from_the_ensemble_refuses_a_task_its_members_did_not_train ... ok
+test a_missing_member_tower_refuses_the_whole_ensemble ... ok
+test a_runtime_is_not_built_from_fewer_swapped_or_miscalibrated_members ... ok
+test an_ensemble_manifest_without_the_members_prompt_format_is_refused ... ok
+test an_ensemble_manifest_without_a_width_a_decode_or_a_contained_dir_is_refused ... ok
+test members_exported_from_v4_checkpoints_are_refused_by_the_writer ... ok
+test an_ensemble_whose_table_is_not_the_written_one_is_refused ... ok
+test the_binary_writes_what_the_reader_opens_and_exits_2_on_a_refusal ... ok
+test the_reader_refuses_members_trained_on_different_families ... ok
+test the_writer_refuses_a_count_width_or_source_it_cannot_stand_behind ... ok
+test the_writer_refuses_a_missing_repeated_or_disagreeing_member ... ok
+test members_that_disagree_on_tokenizer_config_or_width_are_refused_by_the_reader ... ok
+test the_writer_refuses_members_trained_on_different_families ... ok
+test three_seeds_write_an_ensemble_the_runtime_reader_opens ... ok
+
+test result: ok. 17 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.75s
+
+     Running tests/ensemble_gate.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/7d12bbd196958463/out/ensemble_gate-7d12bbd196958463)
+
+running 6 tests
+test a_check_that_could_not_run_on_the_ensemble_table_is_refused ... ok
+test a_failing_recorded_check_on_the_ensemble_table_is_refused ... ok
+test a_report_for_another_table_is_refused ... ok
+test an_ensemble_table_whose_checks_passed_is_written_and_the_gate_is_recorded ... ok
+test an_ensemble_with_no_fit_report_is_refused ... ok
+test members_that_trained_on_different_shapes_are_refused ... ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.10s
+
+     Running tests/ledger_real_producer.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/d8a515e8f482a8b7/out/ledger_real_producer-d8a515e8f482a8b7)
+
+running 5 tests
+test a_linked_worktree_resolves_the_main_checkouts_venv ... ok
+test a_hung_interpreter_fails_loudly_within_the_bound ... ok
+test a_real_row_that_recorded_another_manifest_is_refused ... ok
+test a_real_row_that_recorded_no_manifest_is_refused_as_not_recorded ... ok
+test a_row_the_real_recorder_wrote_binds_the_train_manifest ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.56s
+
+     Running tests/lora_merge.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/f5e5c70d63b4bb6e/out/lora_merge-f5e5c70d63b4bb6e)
+
+running 19 tests
+test a_base_split_over_two_shards_is_refused ... ok
+test a_base_index_that_disagrees_with_its_shard_is_refused ... ok
+test a_factor_shape_that_does_not_fit_the_base_is_refused ... ok
+test a_factor_that_is_not_f32_is_refused ... ok
+test a_key_that_is_not_a_lora_factor_is_refused ... ok
+test a_merge_that_overflows_bf16_is_refused ... ok
+test a_module_outside_the_target_table_is_refused ... ok
+test a_non_finite_factor_is_refused ... ok
+test alpha_zero_is_refused ... ok
+test an_adapter_module_the_base_lacks_is_refused ... ok
+test a_rerun_gives_the_same_bytes ... ok
+test an_adapter_that_is_not_the_pinned_file_is_refused ... ok
+test an_adapter_that_misses_a_base_target_is_refused ... ok
+test an_existing_output_is_refused ... ok
+test an_unpaired_factor_is_refused ... ok
+test ranks_that_disagree_are_refused ... ok
+test merged_targets_equal_the_oracle_and_everything_else_is_copied ... ok
+test the_target_table_equals_the_trainers ... ok
+test the_scaling_is_alpha_over_rank ... ok
+
+test result: ok. 19 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/refusals.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/07a8559c290b357c/out/refusals-07a8559c290b357c)
+
+running 11 tests
+test a_config_whose_layout_the_loader_does_not_read_is_refused ... ok
+test a_shape_the_config_does_not_imply_is_refused ... ok
+test a_dtype_that_is_not_a_trained_float_is_refused ... ok
+test a_tensor_the_loader_needs_must_be_there ... ok
+test an_existing_output_directory_is_never_written_into ... ok
+test a_value_that_is_not_a_finite_bf16_is_refused_and_staging_is_cleaned_up ... ok
+test an_extra_tensor_is_refused_unless_dropped_with_a_reason ... ok
+test the_calibration_table_must_be_one_the_runtime_reads_back_unchanged ... ok
+test the_tokenizer_must_be_the_pinned_one_and_complete ... ok
+test the_source_manifest_must_describe_the_source ... ok
+test the_vocabulary_must_agree_everywhere ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.40s
+
+     Running tests/release_binding.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/9b20cd2cc41a6517/out/release_binding-9b20cd2cc41a6517)
+
+running 16 tests
+test a_backend_declaring_another_calibration_table_is_not_built_into_a_runtime ... ok
+test a_backend_that_loaded_another_tower_or_tokenizer_is_refused ... ok
+test a_calibration_file_that_is_not_the_exported_one_is_refused ... ok
+test a_checkpoint_that_states_no_prompt_format_is_stamped_1_and_refused_not_mislabelled ... ok
+test a_calibration_file_that_is_not_a_usable_table_is_refused ... ok
+test a_manifest_whose_calibration_hashes_disagree_with_each_other_is_refused ... ok
+test a_release_exported_without_a_calibration_table_is_refused_at_load ... ok
+test a_manifest_that_does_not_bind_the_config_or_disagrees_with_itself_is_refused ... ok
+test a_runtime_built_from_the_release_calibrates_with_the_release_table_and_pins_it ... ok
+test a_same_shaped_config_from_another_revision_is_refused_at_load ... ok
+test a_runtime_built_from_the_release_refuses_a_task_the_release_did_not_train ... ok
+test a_table_whose_hash_is_not_the_bound_one_is_refused_even_when_its_file_hash_was_rerecorded ... ok
+test a_source_prompt_format_that_is_not_a_positive_integer_is_refused_before_anything_is_written ... ok
+test the_loaded_table_is_the_exported_table_under_the_hash_the_manifest_binds ... ok
+test the_manifest_binds_config_json_to_the_tower_and_the_reader_accepts_the_release ... ok
+test the_stamp_is_the_source_manifests_never_the_runtimes_constant ... ok
+
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.38s
+
+     Running tests/roundtrip.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/3d8b3969646af58d/out/roundtrip-3d8b3969646af58d)
+
+running 5 tests
+test snapshot_the_base_weights_export_at_248320_and_load_through_qd_metal ... ignored, needs the model snapshot and ~9 GB of temp disk
+test f16_widening_is_tessls_on_every_half ... ok
+test the_real_2b_layout_is_the_set_qd_metal_reads ... ok
+test the_bf16_cast_is_tessls_on_every_finite_result ... ok
+test the_release_loads_through_qd_metal_and_holds_the_bf16_cast_of_every_tensor ... ok
+
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.12s
+
+     Running tests/safetensors_adversarial.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/e0d30a0f005f8c51/out/safetensors_adversarial-e0d30a0f005f8c51)
+
+running 3 tests
+test an_empty_archive_is_accepted_by_both_readers ... ok
+test qd_metal_alone_refuses_a_valid_dtype_it_does_not_load ... ok
+test both_rust_readers_refuse_and_accept_the_same_files_in_the_same_words ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.12s
+
+     Running tests/span_head_provenance.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/d55ba21616191132/out/span_head_provenance-d55ba21616191132)
+
+running 8 tests
+test a_file_that_only_says_the_right_sentence_is_not_the_committed_preregistration ... ok
+test a_seed_heads_source_is_recorded_with_the_serving_contract_and_the_heads_digest ... ok
+test a_preregistration_cannot_cover_a_head_that_is_not_the_averaged_one_or_does_not_say_so ... ok
+test a_source_that_states_none_is_recorded_as_none_not_guessed ... ok
+test a_span_head_source_in_the_wrong_shape_is_refused ... ok
+test an_averaged_head_is_refused_without_ledger_evidence_that_every_seed_shared_one_init ... ok
+test the_pinned_preregistration_digest_is_the_committed_campaign_files ... ok
+test the_averaged_head_carries_its_preregistration_and_the_shared_init_verified_from_the_ledger ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+
+     Running tests/train_manifest_binding.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/3c71368d45b74717/out/train_manifest_binding-3c71368d45b74717)
+
+running 18 tests
+test a_ledger_whose_rows_record_this_manifests_sha_binds_it_and_the_release_says_so ... ok
+test a_manifest_path_that_is_not_a_regular_file_is_refused_with_the_ledger_given ... ok
+test a_manifest_with_no_digest_or_an_unknown_digest_version_is_refused ... ok
+test a_manifest_whose_digest_matches_its_entries_is_read ... ok
+test a_moved_manifest_is_verified_by_override_and_a_missing_one_is_refused ... ok
+test a_row_the_source_manifest_names_but_the_ledger_lacks_is_refused ... ok
+test a_release_exported_without_a_ledger_binding_is_refused_not_passed ... ok
+test a_row_with_no_recorded_sha_is_refused_not_skipped ... ok
+test a_train_manifest_edited_after_the_ledger_recorded_it_is_refused_even_with_a_fresh_digest ... ok
+test a_train_manifest_edited_after_the_export_is_detected_at_verify_time ... ok
+test a_verification_without_a_ledger_is_refused_not_passed ... ok
+test an_edit_that_also_rewrites_the_release_manifests_hashes_is_caught_by_the_ledger ... ok
+test an_untouched_train_manifest_verifies_against_the_release_and_the_ledger ... ok
+test one_edited_slot_shape_with_the_old_digest_is_refused ... ok
+test one_row_recording_another_sha_is_refused_and_named ... ok
+test the_digest_definition_has_the_pinned_value ... ok
+test with_no_ledger_the_release_says_the_binding_was_not_verified ... ok
+test an_eval_or_failed_row_carrying_the_right_sha_is_not_an_anchor ... ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+     Running tests/train_manifest_shapes.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/54a841b00697b629/out/train_manifest_shapes-54a841b00697b629)
+
+running 7 tests
+test a_family_trained_on_two_shapes_has_both_recorded_and_both_gated ... ok
+test a_malformed_shape_is_refused ... ok
+test a_train_manifest_that_records_no_shapes_is_refused ... ok
+test a_trained_shape_the_table_has_no_entry_for_is_refused_by_name ... ok
+test one_entry_without_a_shape_refuses_the_whole_manifest ... ok
+test the_hand_passed_shapes_flag_no_longer_exists ... ok
+test the_release_records_the_shapes_its_train_manifest_holds_with_no_flag ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/trained_families.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/0aa5b6f9e3d32ba9/out/trained_families-0aa5b6f9e3d32ba9)
+
+running 5 tests
+test a_train_manifest_past_its_own_bound_is_refused ... ok
+test a_train_manifest_that_does_not_describe_trained_rows_is_refused ... ok
+test an_export_that_cannot_say_what_was_trained_is_refused ... ok
+test the_release_records_the_families_its_train_manifest_holds ... ok
+test a_train_manifest_past_the_small_file_bound_is_read ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.74s
+
+     Running tests/w2b_adversarial.rs (.gitpulse/scratch/target-v2merge/debug/build/qd-export/2296fdd74c5c3130/out/w2b_adversarial-2296fdd74c5c3130)
+
+running 12 tests
+test a_200_mb_manifest_verifies ... ignored, writes 200 MB; run explicitly under /usr/bin/time -l
+test a_directory_as_the_manifest_is_refused ... ok
+test a_failed_or_non_ft_ledger_row_is_not_an_anchor ... ok
+test a_ledger_path_that_does_not_exist_is_refused ... ok
+test a_non_regular_manifest_path_is_refused_not_hashed_forever ... ok
+test a_swapped_manifest_with_rewritten_release_hashes_is_not_ok_without_a_ledger ... ok
+test a_swapped_manifest_with_rewritten_release_hashes_is_refused_with_a_ledger ... ok
+test a_canonical_score_shape_with_an_entry_is_accepted ... ok
+test an_upper_case_ft_row_sha_is_accepted_today ... ok
+test exclude_family_still_exempts_a_family_with_an_unlookable_shape ... ok
+test malformed_ft_row_shas_are_refused ... ok
+test ambiguous_shape_keys_are_all_refused ... ok
+
+test result: ok. 11 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.62s
+
+   Doc-tests qd_export
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+mac_heavy: 2026-11-29T00:44:53Z 'v2-merge-test' finished with exit 0

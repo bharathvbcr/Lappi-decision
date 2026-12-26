@@ -11,7 +11,11 @@
 //! 4. the snapshot's config and weights header pass ojas-qwen35's checks, its directory name
 //!    can be a `backbone_snapshot`, and qd-export's `Layout` reads its config;
 //! 5. the shard set's remap is the identity over the snapshot's vocabulary ([`crate::remap`]);
-//! 6. the span head's initial weights load at the tower's width.
+//! 6. the snapshot's weights file is the training base of the registered arm (`--registration`,
+//!    `--arm`): its sha256, hashed here once, is the arm's, and this trainer can train that arm's
+//!    base (`qd_train::identity`; a twin or resident arm is refused: this trainer writes no quantizer record and has no
+//!    resident provider);
+//! 7. the span head's initial weights load at the tower's width.
 //!
 //! Then the ft row's id is minted, the provider opens (ojas-model's `TapeStepProvider` on
 //! Metal: [`crate::provider::open_lora`] or [`crate::provider::open_full`], each past its device
@@ -47,6 +51,7 @@ use qd_train::export::{
 };
 use qd_train::files::OsFiles;
 use qd_train::ft_data::{HostSpanHead, RealBatch, load_span_head_pinned};
+use qd_train::identity;
 use qd_train::ledger::{
     self, Environment, FtRecipe, FtRow, LORA_OPTIMIZER_RECIPE, LoraInit, LoraQuickReason,
     METAL_FULL_FT_OPTIMIZER_RECIPE, Protocol, RunFacts, Status, WallClockSource, lora_ft_row,
@@ -120,7 +125,6 @@ fn quick_reason(
     )
 }
 
-/// Run `a` to completion. See the module docs for the order of checks.
 /// The hardware this trainer runs on, as `qd-preflight --hardware-target` names it.
 pub const HARDWARE_TARGET: &str = "mac";
 
@@ -148,6 +152,21 @@ pub fn preflight_gate(a: &TrainArgs) -> PreflightGate {
     }
 }
 
+/// The base weights this run trains over, hashed once, after checking them against the arm it names
+/// (`--registration`, `--arm`): a twin and its source share a config and a dtype map and differ only
+/// in this sha256 (lane QB). An arm this trainer cannot train at the current ojas pin is refused
+/// too. No device is opened.
+pub fn arm_base(a: &TrainArgs, snapshot: &Snapshot) -> Result<provider::HashedBase, RunError> {
+    let refuse = |e: &dyn std::fmt::Display| RunError::Refused(e.to_string());
+    let (_, arm) = a.arm.resolve().map_err(|e| refuse(&e))?;
+    let base = provider::hashed_base(snapshot)
+        .map_err(|e| RunError::Refused(format!("the snapshot's weights: {e}")))?;
+    identity::require_train_base(&arm, base.sha256()).map_err(|e| refuse(&e))?;
+    identity::require_trainable(&arm, provider::TRAINER_CAPS).map_err(|e| refuse(&e))?;
+    Ok(base)
+}
+
+/// Run `a` to completion. See the module docs for the order of checks.
 pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     // ---- host-side refusals, before the GPU ------------------------------------------------
     if a.promotable && a.unpinned_ojas {
@@ -246,6 +265,8 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
             layout.hidden
         ));
     }
+    // Refused here, before the head init and the device.
+    let base = arm_base(a, &snapshot)?;
     let (head, head_sha, head_content) =
         load_span_head_pinned(&a.head_init, hidden, &a.head_init_pin)
             .map_err(|e| RunError::Refused(format!("the head init: {e}")))?;
@@ -327,13 +348,20 @@ pub fn run(a: &TrainArgs) -> Result<RunSummary, RunError> {
     // ---- the GPU --------------------------------------------------------------------------
     let (mut provider, opened) = match &a.lora {
         Some(_) => {
-            let (p, o) =
-                provider::open_lora(&snapshot, a.operands, a.seed, widest, &header.buckets, plan)
-                    .map_err(failed("TapeStepProvider::open_lora"))?;
+            let (p, o) = provider::open_lora(
+                &snapshot,
+                base,
+                a.operands,
+                a.seed,
+                widest,
+                &header.buckets,
+                plan,
+            )
+            .map_err(failed("TapeStepProvider::open_lora"))?;
             (p, Some(o))
         }
         None => (
-            provider::open_full(&snapshot, a.operands, widest, &header.buckets, plan)
+            provider::open_full(&snapshot, base, a.operands, widest, &header.buckets, plan)
                 .map_err(failed("TapeStepProvider::open_full"))?,
             None,
         ),
