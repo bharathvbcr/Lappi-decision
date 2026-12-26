@@ -74,8 +74,12 @@ jobs:
       - name: Run portable quality gates via qd-gate-run (--profile ci)
         # Preserves native tri-state exit codes: 0 PASS, 1 FAILED, 3 NotRun.
         # Any non-zero exit (both FAILED and NotRun) fails the CI job.
+        # --accept-legacy-unchained: the six byte-pinned ledgers in LEGACY_UNCHAINED_LEDGERS have no
+        # hash chain and cannot be given one without rewriting them. They are reported as
+        # LEGACY-UNCHAINED, not PASS, and do not fail this job. An edited byte in one of them, a
+        # broken chain in any other ledger, or any other NotRun still does.
         run: |
-          cargo run --manifest-path Cargo.toml -p qd-preflight --bin qd-gate-run -- --profile ci
+          cargo run --manifest-path Cargo.toml -p qd-preflight --bin qd-gate-run -- --profile ci --accept-legacy-unchained
 
       - name: Check workspace rustdoc (broken intra-doc links)
         run: |

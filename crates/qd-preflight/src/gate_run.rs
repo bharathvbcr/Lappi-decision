@@ -156,6 +156,11 @@ pub enum GateStatus {
     Failed,
     #[serde(rename = "NotRun")]
     NotRun,
+    /// `ledger-verify` only, and only under [`RunConfig::accept_legacy_unchained`]: every ledger
+    /// verified except the closed, byte-pinned legacy table, which has no chain to verify. Not a
+    /// pass and never labelled one; it does not fail the run.
+    #[serde(rename = "LEGACY-UNCHAINED")]
+    LegacyUnchained,
 }
 
 impl GateStatus {
@@ -164,6 +169,7 @@ impl GateStatus {
             Self::Pass => EXIT_PASS,
             Self::Failed => EXIT_FAILED,
             Self::NotRun => EXIT_NOT_RUN,
+            Self::LegacyUnchained => EXIT_PASS,
         }
     }
 
@@ -172,6 +178,7 @@ impl GateStatus {
             Self::Pass => "PASS",
             Self::Failed => "FAILED",
             Self::NotRun => "NotRun",
+            Self::LegacyUnchained => "LEGACY-UNCHAINED",
         }
     }
 }
@@ -215,6 +222,9 @@ pub struct RunConfig {
     pub pin_audit: PathBuf,
     pub ledger_dir: PathBuf,
     pub ledger_file: Option<PathBuf>,
+    /// Report `verify-all`'s legacy-unchained result (exit 4) as
+    /// [`GateStatus::LegacyUnchained`] instead of `NotRun`. Off by default.
+    pub accept_legacy_unchained: bool,
     pub extra_pytest_args: Vec<String>,
 }
 
@@ -278,6 +288,7 @@ impl RunConfig {
             pin_audit,
             ledger_dir,
             ledger_file: None,
+            accept_legacy_unchained: false,
             extra_pytest_args: Vec::new(),
         }
     }
@@ -322,6 +333,7 @@ fn is_executable(path: &Path) -> bool {
 /// - Empty gate list -> `NotRun` (never a vacuous pass).
 /// - Any `Failed` -> `Failed` (`Failed` outranks `NotRun`).
 /// - Otherwise any `NotRun` -> `NotRun` (`NotRun` never maps to `Pass`).
+/// - Otherwise any `LegacyUnchained` -> `LegacyUnchained` (exits 0, but is not called a pass).
 /// - Otherwise -> `Pass`.
 pub fn aggregate_statuses(results: &[GateResult]) -> GateStatus {
     if results.is_empty() {
@@ -332,6 +344,12 @@ pub fn aggregate_statuses(results: &[GateResult]) -> GateStatus {
     }
     if results.iter().any(|r| r.status == GateStatus::NotRun) {
         return GateStatus::NotRun;
+    }
+    if results
+        .iter()
+        .any(|r| r.status == GateStatus::LegacyUnchained)
+    {
+        return GateStatus::LegacyUnchained;
     }
     GateStatus::Pass
 }
@@ -646,6 +664,15 @@ fn run_ledger_verify(cfg: &RunConfig) -> (GateStatus, u8, String) {
             EXIT_PASS,
             "all committed ledgers verified".to_owned(),
         ),
+        // The same state, with the caller having accepted it by flag. The row keeps exit 4 and
+        // its own label.
+        Ok(LEDGER_EXIT_LEGACY_UNCHAINED) if cfg.accept_legacy_unchained => (
+            GateStatus::LegacyUnchained,
+            LEDGER_EXIT_LEGACY_UNCHAINED as u8,
+            "pinned legacy ledger(s) present and accepted by --accept-legacy-unchained; they are \
+             not chain-verified. Every other ledger verified"
+                .to_owned(),
+        ),
         // A pinned legacy ledger is present: not chain-verified, so not a pass, and not a
         // failure (the Makefile's LEGACY handling in `gates`).
         Ok(LEDGER_EXIT_LEGACY_UNCHAINED) => (
@@ -864,6 +891,7 @@ pub fn format_summary(summary: &GateSummary, json_only: bool) -> String {
         let label = match g.status {
             GateStatus::Pass => "PASS".to_owned(),
             GateStatus::NotRun => "NotRun".to_owned(),
+            GateStatus::LegacyUnchained => "LEGACY-UNCHAINED (not chain-verified)".to_owned(),
             GateStatus::Failed => format!("FAILED (exit {})", g.exit_code),
         };
         out.push_str(&format!("  {:<15} {label}\n", g.name));
@@ -874,6 +902,13 @@ pub fn format_summary(summary: &GateSummary, json_only: bool) -> String {
         }
         GateStatus::Failed => {
             out.push_str("\nRESULT: FAILED - at least one gate ran and failed.\n");
+        }
+        GateStatus::LegacyUnchained => {
+            out.push_str(
+                "\nRESULT: LEGACY-UNCHAINED - every other gate ran and passed. ledger-verify found \
+                 only the\npinned legacy ledgers unchained, accepted by --accept-legacy-unchained. \
+                 Those ledgers are\nnot chain-verified.\n",
+            );
         }
         GateStatus::NotRun => {
             out.push_str(
@@ -941,6 +976,63 @@ mod tests {
         assert_eq!(GateStatus::Pass.exit_code(), 0);
         assert_eq!(GateStatus::Failed.exit_code(), 1);
         assert_eq!(GateStatus::NotRun.exit_code(), 3);
+    }
+
+    #[test]
+    fn legacy_unchained_exits_0_but_never_hides_a_notrun_or_a_failure() {
+        use GateStatus::{Failed, LegacyUnchained, NotRun, Pass};
+        let agg = |s: &[GateStatus]| {
+            aggregate_statuses(&s.iter().map(|&s| mk("g", s)).collect::<Vec<_>>())
+        };
+        assert_eq!(agg(&[Pass, LegacyUnchained]), LegacyUnchained);
+        assert_eq!(agg(&[LegacyUnchained, NotRun]), NotRun);
+        assert_eq!(agg(&[LegacyUnchained, Failed]), Failed);
+        assert_eq!(LegacyUnchained.exit_code(), 0);
+        assert_eq!(LegacyUnchained.label(), "LEGACY-UNCHAINED");
+    }
+
+    /// A stand-in interpreter that exits with `code`, so each `verify-all` status is exercised.
+    #[cfg(unix)]
+    fn ledger_gate(code: i32, accept: bool) -> GateSummary {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = env::temp_dir().join(format!(
+            "qd-gate-run-ledger-{}-{code}-{accept}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(dir.join("ledger")).unwrap();
+        let py = dir.join("python");
+        std::fs::write(&py, format!("#!/bin/sh\nexit {code}\n")).unwrap();
+        std::fs::set_permissions(&py, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let mut cfg = RunConfig::from_repo(dir.clone(), Profile::Ci);
+        cfg.py = py;
+        cfg.gates = vec!["ledger-verify".to_owned()];
+        cfg.json_only = true;
+        cfg.accept_legacy_unchained = accept;
+        let summary = execute(&cfg);
+        std::fs::remove_dir_all(&dir).unwrap();
+        summary
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_flag_changes_only_the_legacy_unchained_exit() {
+        let status = |code, accept| {
+            let s = ledger_gate(code, accept);
+            (s.overall, s.exit_code)
+        };
+        assert_eq!(status(4, false), (GateStatus::NotRun, 3));
+        assert_eq!(status(4, true), (GateStatus::LegacyUnchained, 0));
+        for accept in [false, true] {
+            assert_eq!(status(0, accept), (GateStatus::Pass, 0));
+            assert_eq!(status(1, accept), (GateStatus::Failed, 1));
+            assert_eq!(status(2, accept), (GateStatus::Failed, 1));
+            assert_eq!(status(3, accept), (GateStatus::NotRun, 3));
+        }
+        let accepted = ledger_gate(4, true);
+        assert_eq!(accepted.gates[0].exit_code, 4);
+        let text = format_summary(&accepted, false);
+        assert!(text.contains("RESULT: LEGACY-UNCHAINED"), "{text}");
+        assert!(!text.contains("PASS"), "{text}");
     }
 
     #[test]

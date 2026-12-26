@@ -512,6 +512,11 @@ and `make gates` reports it as LEGACY-UNCHAINED and ends NotRun, not PASS. One e
 byte makes the file verify, and fail, as a normal ledger. The table is closed: no date or shape
 rule, and any other file must verify as a chain.
 
+`qd-gate-run` reports this state as NotRun (exit 3), like `make gates`. The Quality Gates workflow
+alone passes `--accept-legacy-unchained` (since 2026-12-26): the gate and the overall result then read
+LEGACY-UNCHAINED, still not PASS, and the job exits 0. The flag covers exit 4 only; a broken ledger,
+an edited legacy file and every other NotRun still fail the job.
+
 **Flat J-track rows.** Rows from `tools/job_lora_run.py` and `crates/qd-heads` are flat objects
 with a string `kind` (and `family` absent or a string), no `protocol`. They are not
 `LedgerRow`s, so the row-schema checks skip them, but they are chained: they are written by

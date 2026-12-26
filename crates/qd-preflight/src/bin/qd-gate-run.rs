@@ -59,6 +59,12 @@ struct Args {
     #[arg(long)]
     ledger: Option<PathBuf>,
 
+    /// Let the run exit 0 when the only thing `ledger-verify` could not verify is the closed,
+    /// byte-pinned legacy table (LEGACY_UNCHAINED_LEDGERS). It is still reported as
+    /// LEGACY-UNCHAINED, not PASS. Without this flag that state is NotRun (exit 3).
+    #[arg(long)]
+    accept_legacy_unchained: bool,
+
     /// Extra arguments forwarded to pytest (repeatable).
     #[arg(long = "pytest-arg", allow_hyphen_values = true)]
     pytest_args: Vec<String>,
@@ -110,6 +116,7 @@ fn main() -> ExitCode {
     if let Some(ledger) = args.ledger {
         cfg.ledger_file = Some(ledger);
     }
+    cfg.accept_legacy_unchained = args.accept_legacy_unchained;
     cfg.extra_pytest_args = args.pytest_args;
 
     let summary = execute(&cfg);
