@@ -52,8 +52,8 @@ use std::collections::BTreeMap;
 pub use ojas_calibrate::{
     BinningStrategy, CalibrationReport, Calibrator, DecisionOutcome, DualThresholdObjective,
     DualThresholdPolicy, DualThresholdSolution, DualThresholdSolver, IsotonicCalibrator,
-    PlattConfig, PlattScaler, ReliabilityBin, RiskCoveragePoint, TemperatureConfig,
-    TemperatureScaler,
+    PlattConfig, PlattScaler, PriorShiftReport, ReliabilityBin, RiskCoveragePoint,
+    TemperatureConfig, TemperatureScaler, adjust_prior_prob, adjust_prior_probs,
 };
 use ojas_core::Budget;
 
@@ -604,6 +604,20 @@ pub fn solve_dual_threshold(
     let budget = calibration_budget(probs.len() * 8 + objective.max_candidates * 4);
     DualThresholdSolver::solve(probs, labels, objective, &budget)
         .map_err(|e| format!("ojas-calibrate DualThresholdSolver::solve: {e}"))
+}
+
+/// Evaluate a [`DualThresholdPolicy`] under class-prior shift from `source_prior` to
+/// `target_prior` through `ojas-calibrate`'s [`PriorShiftReport::evaluate`].
+pub fn evaluate_prior_shift(
+    probs: &[f64],
+    labels: &[bool],
+    source_prior: f64,
+    target_prior: f64,
+    policy: &DualThresholdPolicy,
+) -> Result<PriorShiftReport> {
+    let budget = calibration_budget(probs.len() * 8);
+    PriorShiftReport::evaluate(probs, labels, source_prior, target_prior, policy, &budget)
+        .map_err(|e| format!("ojas-calibrate PriorShiftReport::evaluate: {e}"))
 }
 
 /// What `ece_gate` returns, as data.

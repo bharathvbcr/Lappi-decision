@@ -247,6 +247,15 @@ def test_verify_archive_sha256_pins_accepts_matching_hex_and_refuses_mismatch(
     with pytest.raises(ValueError, match="missing archive digest"):
         verify_archive_sha256_pins("zenodo/CodeReviewer", {})
 
+    # All three CodeReviewer archives pass once explicit human fetch approval records 64-char pins.
+    all_three = tuple(
+        (fname, f"{idx + 1}" * 64)
+        for idx, (fname, _) in enumerate(source_by_id("zenodo/CodeReviewer").archive_sha256_pins)
+    )
+    pinned_all = replace(source_by_id("zenodo/CodeReviewer"), archive_sha256_pins=all_three)
+    monkeypatch.setitem(SOURCES, "zenodo/CodeReviewer", pinned_all)
+    verify_archive_sha256_pins("zenodo/CodeReviewer", dict(all_three))
+
 
 def test_zenodo_codereviewer_archive_sha256_pin_verification_on_disk(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
