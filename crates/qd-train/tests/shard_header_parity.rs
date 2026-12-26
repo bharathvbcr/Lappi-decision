@@ -347,3 +347,154 @@ fn shard_reader_open_reports_truthful_shard_not_packed_status() {
     );
     let _ = std::fs::remove_dir_all(&scratch);
 }
+
+/// Archived v4/v5/v6 shard sets keep their exact hashes under v7: `packed=false` and an empty
+/// `model_architecture` hash to nothing, so every set written before v7 still verifies with the
+/// hash it recorded. The hashes are literals, so a hashing change cannot pass by rewriting the
+/// fixtures, and each header re-serialized by this crate keeps the same hash.
+#[test]
+fn archived_v4_v5_v6_shard_sets_keep_their_exact_hashes_under_v7() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let on_disk = [
+        (
+            "qd-train/tests/fixtures/shards-tiny/shards/train/header.json",
+            "57d1bb0c3fa8f2278e52572dba5a360b98e1a1869a8bef116b02bb21c343d8d2",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny/shards/val-report-only/header.json",
+            "bccbcd92f75d899da37951a7343a9d8cc5e2f3f1817ee44c9d8982c34c60b7f3",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny-v64/shards/train/header.json",
+            "c6804075b2b45ad40b1a55465fb33d26f4e26ca6e8c42cffe671ee8148fbb00f",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny-v64/shards/val-report-only/header.json",
+            "b6d06fa1d722fc4833a98dd5298a074291db1cec78112f69cf17242b6766ba05",
+        ),
+        (
+            "qd-train/tests/fixtures/shards-tiny-weighted/shards/train/header.json",
+            "a484e30caedafa0c52e2f3390904cafe3d223fac83e3ad795f63167235aac1c3",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/jd/shards-plain/header.json",
+            "56dda33122880fd0a7ce53ba37653ce952f03abc5dbd09b6d505749b4c58424e",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/jd/shards/header.json",
+            "5836f15eecb1e69f081f555173f88a3801a7a542f0ede48a50e2d6866547c68b",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/unit/shards/header.json",
+            "8490079b5c66e862eab0c8da0d1622bf20551e7e1671f519f176ea6e17c8c2e9",
+        ),
+        (
+            "qd-prep/tests/fixtures/window-shards/weighted/shards/header.json",
+            "0d10bfb4d2b586a89d11248dae57176a2aa938086deaf2aaff97f573494e6a15",
+        ),
+    ];
+    let mut archived: Vec<(String, Value, &str)> = on_disk
+        .iter()
+        .map(|(rel, hash)| {
+            let text = std::fs::read_to_string(root.join(rel)).expect("fixture header");
+            ((*rel).to_owned(), parse(&text), *hash)
+        })
+        .collect();
+    for (name, text, hash) in [
+        (
+            "V5_TRAIN",
+            V5_TRAIN,
+            "d816dbfe587ddde55f0ddc471a4dee232be6bdfa86c836b2afe3048033b6e974",
+        ),
+        (
+            "V5_VAL_REPORT_ONLY",
+            V5_VAL_REPORT_ONLY,
+            "6ec84e5f67a901100ed7c779d9f6906bf12cbcd971492511ee0333c3ff5113cd",
+        ),
+        (
+            "V5_EXCLUSIONS_ONLY",
+            V5_EXCLUSIONS_ONLY,
+            "aae799287ea6e23878bcf284fb85afa6bed3da2ae9f506650f2ed2b5435ec186",
+        ),
+        (
+            "V5_CONTRAST_ONLY",
+            V5_CONTRAST_ONLY,
+            "caeae7c8816438156fd5e7fe6e18ba0dce5940e38379a601ab07639295d1abe1",
+        ),
+        (
+            "V6_PARITY_TRAIN",
+            V6_PARITY_TRAIN,
+            "b833b2ebe4638db3e250504dd29047db74e9d6441b60a96d56c231feaa9ead77",
+        ),
+        (
+            "V6_PARITY_VAL",
+            V6_PARITY_VAL,
+            "f62b7eb02341816b478c472a6486c3c75a61a4fa7308d09f4dd545811b468087",
+        ),
+    ] {
+        archived.push((name.to_owned(), parse(text), hash));
+    }
+    for (name, raw, hash) in &archived {
+        assert_eq!(raw["shard_hash"], json!(hash), "{name}: the recorded hash");
+        let header = verifies(raw);
+        assert!(!header.packed, "{name}: archived sets are unpacked");
+        assert!(header.model_architecture.is_empty(), "{name}: pre-v7");
+        assert_eq!(header.shard_hash().expect("hash"), *hash, "{name}");
+        let created_at = raw["created_at"].as_str().expect("created_at");
+        let rewritten = header.to_json(created_at).expect("to_json");
+        assert_eq!(
+            rewritten["packed"],
+            json!(false),
+            "{name}: `packed` keeps its spelling"
+        );
+        assert!(rewritten.get("model_architecture").is_none(), "{name}");
+        assert_eq!(
+            rewritten["shard_hash"],
+            json!(hash),
+            "{name}: re-serialized"
+        );
+    }
+}
+
+/// From #68: to_json round-trips model_architecture and packed with the shard_hash unchanged.
+#[test]
+fn to_json_round_trips_model_architecture_and_packed_preserving_shard_hash() {
+    let ts = "2026-12-18T00:00:00+00:00";
+
+    // Dense unpacked and dense packed both round-trip with identical shard_hash and accurate packed.
+    for (fixture, want_packed) in [(V7_DENSE_UNPACKED, false), (V7_DENSE_PACKED, true)] {
+        let header = verifies(&parse(fixture));
+        let orig_hash = header.shard_hash().expect("orig hash");
+        let serialized = header.to_json(ts).expect("to_json");
+        assert_eq!(serialized["model_architecture"], json!("dense"));
+        assert_eq!(serialized["packed"], json!(want_packed));
+        let reloaded = ShardHeader::from_json(&serialized).expect("from_json round-trip");
+        assert_eq!(reloaded, header);
+        assert_eq!(reloaded.shard_hash().expect("reloaded hash"), orig_hash);
+    }
+
+    // hybrid_gdn unpacked round-trips with model_architecture preserved and shard_hash unchanged.
+    let mut hybrid = verifies(&parse(V7_DENSE_UNPACKED));
+    hybrid.model_architecture = "hybrid_gdn".to_owned();
+    hybrid.packed = false;
+    let hybrid_hash = hybrid.shard_hash().expect("hybrid hash");
+    let hybrid_json = hybrid.to_json(ts).expect("hybrid to_json");
+    assert_eq!(hybrid_json["model_architecture"], json!("hybrid_gdn"));
+    assert_eq!(hybrid_json["packed"], json!(false));
+    let hybrid_reloaded = ShardHeader::from_json(&hybrid_json).expect("hybrid round-trip");
+    assert_eq!(hybrid_reloaded, hybrid);
+    assert_eq!(
+        hybrid_reloaded.shard_hash().expect("reloaded hybrid hash"),
+        hybrid_hash
+    );
+
+    // Legacy empty model_architecture omits the key in JSON and round-trips cleanly.
+    let legacy = verifies(&parse(V5_EXCLUSIONS_ONLY));
+    assert!(legacy.model_architecture.is_empty());
+    assert!(!legacy.packed);
+    let legacy_json = legacy.to_json(ts).expect("legacy to_json");
+    assert!(legacy_json.get("model_architecture").is_none());
+    assert_eq!(legacy_json["packed"], json!(false));
+    let legacy_reloaded = ShardHeader::from_json(&legacy_json).expect("legacy round-trip");
+    assert_eq!(legacy_reloaded, legacy);
+}

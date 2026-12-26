@@ -877,4 +877,176 @@ mod tests {
         assert_eq!(out_lines.len(), 2);
         let _ = fs::remove_dir_all(&base);
     }
+
+    /// Ported from PR #50's `tssb_heldout` builder (dropped as a duplicate): the same six steps,
+    /// read through a real `.zip` whose member is a `.jsonl.gz`, the shape of `tssb_data_3M.zip`.
+    #[test]
+    fn streams_zip_with_jsonl_gz_members_through_all_six_steps() {
+        use std::io::Write;
+        let base = temp_dir("zip-e2e");
+        let row = |project: &str, sha: &str, file_path: &str, before: &str, after: &str| {
+            json!({
+                "project": project,
+                "project_url": format!("https://github.com/{project}"),
+                "commit_sha": sha,
+                "parent_sha": format!("parent-{sha}"),
+                "file_path": file_path,
+                "likely_bug": true,
+                "comodified": false,
+                "in_function": true,
+                "diff": "-x\n+y",
+                "before": before,
+                "after": after,
+                "sstub_pattern": "CHANGE_OPERATOR",
+                "edit_script": "replace",
+            })
+        };
+        let mut comodified = row(
+            "org/a",
+            "c1",
+            "a.py",
+            "def f(x): return x + 1",
+            "def f(x): return x + 2",
+        );
+        comodified["comodified"] = json!(true);
+        let rows = [
+            comodified,
+            row(
+                "org/a",
+                "c2",
+                "a.js",
+                "function f(x) { return x; }",
+                "function f(x) { return x + 1; }",
+            ),
+            row(
+                "org/gpl",
+                "c3",
+                "g.py",
+                "def g(x): return x - 1",
+                "def g(x): return x + 1",
+            ),
+            row(
+                "org/trainrepo",
+                "c4",
+                "t.py",
+                "def t(x): return x",
+                "def t(x): return x + 1",
+            ),
+            row(
+                "org/leaked",
+                "c5",
+                "l.py",
+                "alpha beta gamma delta epsilon zeta eta theta iota kappa",
+                "alpha beta gamma delta epsilon zeta eta theta iota lambda",
+            ),
+            row(
+                "org/keep1",
+                "c6",
+                "k1.py",
+                "def k1(a, b): return a == b",
+                "def k1(a, b): return a != b",
+            ),
+            row(
+                "org/keep1",
+                "c7",
+                "k1_alt.py",
+                "def k1b(a, b): return a < b",
+                "def k1b(a, b): return a <= b",
+            ),
+            row(
+                "org/keep2",
+                "c8",
+                "k2.py",
+                "def k2(n): return n * 2",
+                "def k2(n): return n * 3",
+            ),
+            row(
+                "org/keep3",
+                "c9",
+                "k3.py",
+                "def k3(s): return s.strip()",
+                "def k3(s): return s.lstrip()",
+            ),
+        ];
+        let body: String = rows
+            .iter()
+            .map(|r| serde_json::to_string(r).unwrap() + "\n")
+            .collect();
+        let gz_path = base.join("file-0.jsonl.gz");
+        let mut gzip = Command::new("gzip")
+            .arg("-c")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        gzip.stdin
+            .take()
+            .unwrap()
+            .write_all(body.as_bytes())
+            .unwrap();
+        let gz_out = gzip.wait_with_output().unwrap();
+        assert!(gz_out.status.success());
+        fs::write(&gz_path, &gz_out.stdout).unwrap();
+        let zip_path = base.join("tssb_sample.zip");
+        let zipped = Command::new("python3")
+            .arg("-c")
+            .arg(
+                "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'w'); \
+                 z.write(sys.argv[2], 'data/file-0.jsonl.gz'); z.close()",
+            )
+            .arg(&zip_path)
+            .arg(&gz_path)
+            .status()
+            .unwrap();
+        assert!(zipped.success());
+
+        let lic = base.join("lic.json");
+        fs::write(
+            &lic,
+            serde_json::to_string(&json!({
+                "https://github.com/org/gpl": {"status": "found", "spdx_id": "GPL-3.0"},
+                "https://github.com/org/trainrepo": {"status": "found", "spdx_id": "MIT"},
+                "https://github.com/org/leaked": {"status": "found", "spdx_id": "MIT"},
+                "https://github.com/org/keep1": {"status": "found", "spdx_id": "MIT"},
+                "https://github.com/org/keep2": {"status": "found", "spdx_id": "Apache-2.0"},
+                "https://github.com/org/keep3": {"status": "found", "spdx_id": "BSD-3-Clause"},
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let train_repos = base.join("train_repos.txt");
+        fs::write(&train_repos, "org/trainrepo\n").unwrap();
+        let train_texts = base.join("train_texts.jsonl");
+        fs::write(
+            &train_texts,
+            "{\"text\":\"alpha beta gamma delta epsilon zeta eta theta iota kappa\"}\n",
+        )
+        .unwrap();
+
+        let out = base.join("heldout").join("tssb-v1");
+        run(&Inputs {
+            input: &zip_path,
+            licence_cache: &lic,
+            train_repos: &[train_repos],
+            train_texts: &[train_texts],
+            out_dir: &out,
+            seed: DEFAULT_SEED,
+            max_projects: 2,
+        })
+        .expect("builder succeeds on a zip of jsonl.gz members");
+        let manifest: Value =
+            serde_json::from_slice(&fs::read(out.join(MANIFEST_FILENAME)).unwrap()).unwrap();
+        assert_eq!(manifest["counts"]["total_rows"], 9);
+        assert_eq!(manifest["counts"]["removed_step1_filter"], 1);
+        assert_eq!(manifest["counts"]["removed_step2_language"], 1);
+        assert_eq!(manifest["counts"]["removed_step3_licence"], 1);
+        assert_eq!(manifest["counts"]["removed_step4_train_repo"], 1);
+        assert_eq!(manifest["counts"]["removed_step4_containment"], 1);
+        assert_eq!(manifest["counts"]["removed_step5_per_project_dedup"], 1);
+        assert_eq!(manifest["counts"]["removed_step6_size_cap"], 1);
+        assert_eq!(manifest["survivors"], 2);
+        let kept = fs::read_to_string(out.join(ROWS_FILENAME)).unwrap();
+        assert_eq!(kept.lines().count(), 2);
+        let _ = fs::remove_dir_all(&base);
+    }
 }

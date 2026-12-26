@@ -1,5 +1,5 @@
 //! The letter-parity comparator: one arm's letter logits against a reference arm's on the same rows,
-//! with the definitions on [`qd_metal::letter_rows::ParityStats`], and an optional ledger row.
+//! with the definitions on `qd_metal::letter_rows::ParityStats`, and an optional ledger row.
 //!
 //! ```text
 //! qd-metal-letter-parity --arm-index <A.index.json> --arm-logits <A.logits.f32> [--arm-sha256 <hex>] \
@@ -9,7 +9,7 @@
 //! ```
 //!
 //! CPU only: it reads two logits files and prints one JSON object. With `--ledger` it appends that
-//! object as one chained flat line through [`qd_train::ledger::append_flat`] (the lock, O_APPEND,
+//! object as one chained flat line through `qd_train::ledger::append_flat` (the lock, O_APPEND,
 //! fsync and `prev_row_hash` have one owner) to a `ledger/*.jsonl` file that is not `runs.jsonl`
 //! and not a qd-metal or trainer ledger. Exit 0 printed (and appended), 2 refused.
 
