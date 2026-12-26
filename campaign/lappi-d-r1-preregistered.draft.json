@@ -1,0 +1,601 @@
+{
+  "format": "lappi-job-preregistration.v1",
+  "name": "lappi-d-r1-2026-12-04",
+  "written_utc": "2026-12-05",
+  "status": "DRAFT for the lead and the owner. Not binding and not in force. Pre-registration 1 of Lappi v2 (Lappi-D r1): drafted on 2026-12-04, then rebuilt on 2026-12-05 against the integrated code (lappi-v2/integration at c2fac840) so that every binary that reads a registration can read this file. The rebuild applies lead ruling R8 (two windows), rulings DC, DC-2 and DC-3 (registration-1 train data), the lead's rulings of 2026-12-05 for this file (public vocabulary for the GEMM engine; the 2.0% bound on the eval/serve path) and ruling R10 (registration-1 data prep: binding order, head init, device budget, the cut count, the exclusion-list pin). Values that only a real export, forge or the owner can supply are written as strings beginning PENDING and naming the step that fills them (pending_pins); a reader that needs one refuses or reports NOT_RUN on it, never a pass. Binding order (R10): the export and the shard build run on this pre-amendment draft and record its sha256. The pins amendment then fills the export-derived values and records that pre-amendment sha256. The amended file is what goes in force, committed alone, before any training step on real rows. A synthetic smoke binds nothing and writes to its own ledger. So it binds only after three things happen: (1) the pins amendment fills every PENDING value, records the pre-amendment sha256 and renames the file to drop the .draft suffix; (2) the amended file is committed alone, before any training step on real rows, MPS or Metal forward of this arm; (3) every item of pre_run_conditions is met. A run that cites this draft is not a registered run. Nothing in it is a result. Dropping the .draft suffix moves the path the door's NAMED_NOT_IN_FORCE entry and its tests name; the rename and that door change land in one commit.",
+  "exception": "EXC-2026-12-04-LAPPI-D-R1-FORGE-TRAIN-ROWS",
+  "exception_status": "named, not in force. Redacted train rows reach forge only after the owner's explicit line naming this id, recorded verbatim with a security-impact statement (ruling D5: 'Redacted train rows on forge need the owner's explicit line with a security statement; I cannot grant it'). Until then the door (crates/qd-preflight/src/pool_policy.rs, NAMED_NOT_IN_FORCE) refuses every manifest under this id, and forge receives synthetic smoke rows only. Held-out, val, heldout_owner, owner labels, posting-door signatures, the events snapshot, posting keys, teacher readings, the KB digest and the target summary never leave the Mac under any answer. No Colab exception (J5, quick2 or v2) is named or used by this arm.",
+  "ruled_by": "Fable (claude-fable-5-2), ruling of 2026-12-04, delegated by the owner ('Choose the best decisions'): its D1 scope, D3 precision, D4 objective and stack, D5 data and D6 registration fields (public extract: AUDIT/lappi-v2-2026-12-04/fable-ruling-2026-12-04-decision-model.md). Amended by the Fable lead's rulings of 2026-12-05: R8 (train window 2,048; eval and serve window 4,096, identical to each other), DC, DC-2 and DC-3 (the 42-row exclusion, a separate Mac-only text-rows export, pool-line row ids, no abstain-gold rows), R9 (quantised-base arms go to a sibling registration; this one is not amended by it), the lead's rulings of 2026-12-05 for this file (engine named by the public ft-recipe vocabulary; the 2.0% bound applies on the eval/serve path at 4,096), and R10 (registration-1 data prep: binding order, head init, device budget, the cut count, the exclusion-list pin). No owner answer is recorded here.",
+  "label_on_every_row": "Lappi-D r1 candidate; full recipe; promotable only through decision_rule and promotion below. Until this file is in force every row is quick and exploratory and cannot promote (rules 2, 8). Forge smoke rows on synthetic data are quick.",
+  "read_before_writing": [
+    "The v2 inventory, public extract (HANDOFF/lappi-v2-inventory-2026-12-04.md, sha256 6f6e1adbb0b1ac8df46ce73514859adaa965dd328a492f17f12c675a89ea227f): the quick2 train export, 12,077 rows (8,036 real, 4,041 synthetic), max 2,638 tokens, 95 rows over 2,048, all real, none over 4,096, under quick2's letter-only render.",
+    "R8's count-only widths of the stored prompts (corrected 2026-12-05 01:05Z; every train and val prompt already holds the noul option line, so these are the D17-render widths). train, real: 8,036 rows, 95 over 2,048 (1.18%), 0 over 4,096, p50 907, max 2,638. train, all: 12,077, 95 (0.79%), 0, p50 720, max 2,638. val: 364, 12 over 2,048 (3.3%), 0 over 4,096, max 2,193. test_employer: 6,813, 614 over 2,048 (9.0%), 0 over 4,096, p50 about 1,275, max 3,214. test_time: 48,275, 2,304 over 2,048 (4.8%), measured on a file capped at 4,096 tokens, so that pass could not count rows over 4,096; counted later on the file not capped at 4,096 tokens, 4 of 48,275 rows are cut at 4,096 (window.truncation_bound.eval_serve, R1-HO-COUNT-1). These are counts over the 12,077-row population before the exclusion below; the registration's own export is re-measured at the pins step.",
+    "The 3,984-token figure of ruling D4 (campaign/job-model-j5-lora-quick-preregistered.json:35) is counts.longest_full_tokens of the posting-features report over three pools (34,928 rows over 4,575 distinct texts), a different population and render from the slot prompts this arm trains on. R8 finding 3: exactly one of those 4,575 train-split texts exceeds 2,681 tokens. Held-out postings are longer (median about 1,257-1,280 tokens against 912); no window choice removes that shift.",
+    "Ledger chain state at c2fac840. python/qd_train/ledger.py LEGACY_UNCHAINED_LEDGERS pins six ledgers that can never verify as a chain and reports them as 'legacy, unchained, not chain-verified', never a pass: cuda-fla-attribution-quick-2026-11-19, job-model-j2-2026-11-11, job-model-j3-2026-11-12, job-model-j4-2026-11-13, job-model-j5-quick-2026-11-19, job-model-lora-quick2-2026-11-19. No number this file uses is cited from them as comparable (baselines.sources).",
+    "Earlier runs of the registration-1 export (reported at working commits, not on this base; re-run at the pins step at this registration's code commit): with an empty exclusion list the export equals the quick2 train set row for row (12,077 of 12,077, same ids through the old path); with the 42-row list, 12,035 rows (7,994 real, 4,041 synthetic). A train pre-pass at 2,048 under a stub registration cut 95 rows (20,289 tokens). Decontamination of the 4,041 floor rows against the posting door's held-out signatures: 0 hits. The five-fold template leak probe of the synthetic floor is recorded as underpowered, not passed (rows.limitations).",
+    "No Lappi-D number of any kind exists: no D17 or noul LoRA row on the jd_* slots, no forge row, no qd-train-cuda row."
+  ],
+  "scope": {
+    "slots": [
+      "career.jd_role_fit",
+      "career.jd_sponsorship",
+      "career.jd_work_mode",
+      "career.jd_seniority"
+    ],
+    "contract": "Lappi-D: text plus question plus the caller's options in, a label distribution over the options plus the reserved noul row out (ruling D1). An untrained task is refused at admission. A held-out or untrained family goes to noul, never to a trained option (rule 2 gate). Conformal coverage is not claimed for any question outside these four slots.",
+    "excluded": "career.kb_match: its rows embed the owner KB digest (registration 2, Mac-only). would_apply: 32 owner labels, too few to train (D1). Skills picker, posting-to-bullet relevance, field selections and field inputs: later registrations (D1; ruling 15 for form fields). career.jd_reasons: multi-select (ruling 15)."
+  },
+  "base": {
+    "repo": "Qwen/Qwen3.5-2B-Base",
+    "snapshot": "b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+    "safetensors_sha256": "928acbf11878c32185bbd863514d191769285065ab9ea14fbfe431303f5fdf2d",
+    "tokenizer_json_sha256": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927",
+    "source": "campaign/lora-2b-preregistered.json base.run_model; AUDIT/lora-2b-2026-10-09/downloads.md",
+    "latency_arm": {
+      "repo": "Qwen/Qwen3.5-0.8B-Base",
+      "snapshot": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+      "safetensors_sha256": "c2b1e5a17d9c1e27685d92ed9b382911ebb99955ecd89052d1721241adfbab6c",
+      "tokenizer_json_sha256": "fe000e3ed39ed12b8d2481d527d44f93c65d37e87645d2dcc80d1bf9d50d2927",
+      "on_disk": "fetched on 2026-12-06 into the local Hugging Face cache at this snapshot (hf download Qwen/Qwen3.5-0.8B-Base --revision dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68) and re-hashed: model.safetensors-00001-of-00001.safetensors sha256 equals safetensors_sha256 above, tokenizer.json sha256 equals tokenizer_json_sha256 above. config.json hashes to b90b86f35c8e6925ef74ee04d0e758f0a845c83a42089ad82bbaa948de9b4204, recorded here with no earlier registered value to compare. It was absent on 2026-12-04.",
+      "role": "the latency arm of this registration (D4): the same rows, render, window, readout, recipe and seeds as the 2B arm; decided by size_pick below"
+    },
+    "why_not_4b": "out (ruling D8 item 7): no weights, and it works against the 8 GB serve target"
+  },
+  "objective_and_readout": {
+    "readout": "choice-only D17 (ruling D4). The final-norm state at the last prompt token is dotted with embed[answer ids] + D17. That is 17 rows: up to 16 option letters plus the reserved noul row (qd_runtime::render NOUL_LETTER). Softmax runs over the slot's K letters plus noul, and cross-entropy is taken against the row's label index. D17 is an f32 delta [17, H], init 0 (campaign/lora-2b-preregistered.json recipe.head.d17). The trainer also loads the span-head init pinned at objective_and_readout.head_init, and it is inert here: every row of this arm is a choice row, so no span row reaches the objective and the span channel adds no loss and no gradient (crates/qd-train/src/objective.rs: the total is the letter channel alone when a batch has no span row). The shard set is written under the identity remap, so token ids are the base tokenizer's own and the shard header's vocab is the base's 248,320 rows (data.train_shard.writer_inputs). quick2 and v2 had no D17 and no noul row; this is the change a decision model needs (abstain).",
+    "head_init": {
+      "file": "data/checkpoints/span-head-init/span_head_init-seed0.safetensors (untracked; written by tools/qd_train_oracle_span_head_init.py --hidden 2048 --seed 0; tracked manifest crates/qd-train/tests/fixtures/span-head-init-seed0.manifest.json)",
+      "bytes": 33571192,
+      "sha256": "d2dafb2c1f466632ae72dbc0b811cd7ebed1230cb3952a2ac9710b3ff710b163",
+      "content_digest": "1c30346c9ea8c1fe12cbc41d556587187ad5a27fe165ac7bc9c69d6bcd7def68",
+      "provenance": "sha256 re-hashed from the file when this draft was amended and equal to the tracked manifest's; content_digest recorded from the tracked manifest, not recomputed here (formula: qd-train ft_data.rs span_head_content_digest)",
+      "role": "a trainer input: the trainer loads the file, recomputes both digests and refuses a mismatch (qd-train ft_data.rs load_span_head_pinned). It is a seeded random init with no data in it, and it is inert under this arm's choice-only objective (objective_and_readout.readout)."
+    },
+    "objective": "LetterSpanObjective, choice-only (crates/qd-train/src/objective.rs:218), driven as crates/qd-train-metal/src/run.rs:479-491 drives it. Per-row loss_weight is carried from the pool through the shard to the trainer. Agreed real jd_* rows carry weight 1.0 (ruling 1a, campaign/job-model-preregistered.json:29); synthetic floor rows carry 1.0.",
+    "noul_rows": "none (ruling DC item 9, resolved from probe N). No noul-gold row exists in train, val, held-out or the owner labels, so a trained abstain could not be scored. The D17 readout keeps its noul row, because every prompt offers it, and it has no gold rows. The headline metric is the argmax over the class rows only, so comparisons with arm d and d1-ultra hold, and noul is reported separately. At runtime the abstain comes from the existing margin rule (noul_margin) and the conformal set fitted at alpha 0.10. Abstention is never folded into not_stated (J1).",
+    "lora": {
+      "rank": 16,
+      "alpha": 16,
+      "alpha_over_r": 1,
+      "dropout": 0,
+      "rule": "alpha is a whole number, and the update is scaled by alpha / r (here 1.0). Every trainer checkpoint carries ojas.adapter.lora_rank and a whole-number ojas.adapter.lora_alpha in its adapter metadata. qd-export-checkpoint refuses a checkpoint that lacks either key and never defaults it. Its export manifest carries both, and qd-merge-lora takes the pins only from that manifest for an exported adapter. The trainer's ft ledger row states lora_rank, lora_alpha and the alpha / r scaling (the checkpoint-key ruling of 2026-12-05).",
+      "targets": "the target suffixes and the not-adapted list of campaign/lora-2b-preregistered.json recipe.lora (150 adapted linears at 2B). The embedding is frozen.",
+      "optimizer": "AdamW, betas (0.9, 0.999), eps 1e-8, weight decay 0.01, clip 1.0 (lora-2b recipe.optimizer)",
+      "learning_rate": 0.0002,
+      "d17_lr_scale": 0.5,
+      "learning_rate_rule": "the peak learning rate for LoRA; D17 trains at learning_rate x d17_lr_scale (1e-4 at peak), under the same warmup and cosine (lora-2b recipe.schedule)"
+    },
+    "precision": "the frozen base is resident in bf16. LoRA, D17 and optimizer state are f32. The f32 residual stream and the 36 stored-F32 tensors stay f32 (ruling D3; lora-2b base.precision and base.stored_f32_tensors). No 8-bit or 4-bit base, and no QLoRA, in this registration (D3).",
+    "gemm_engine": {
+      "operands": "bf16",
+      "accumulation": "f32",
+      "fallback_operands": "exact_f32",
+      "trainer": "qd-train-cuda",
+      "device": "cuda",
+      "rule": "Named by the ft recipe's public vocabulary (crates/qd-train/src/ledger.rs FtRecipe.operands; trainer and device as crates/qd-train/src/export.rs CUDA_TRAINER and CUDA_DEVICE). The run uses bf16 operands with f32 accumulation. Each run reads back the GEMM math mode and compute type, records them, and refuses before step 0 if they are not the registered ones. Named as design, not as a departure (D6). Fallback arm: bf16 weight storage with exact-f32 operands. It is used only if the bf16-operand engine fails its oracle row or will not run on forge, and that is decided by a refusal or an exception, never by a metric. A seed trained under the fallback is labelled with its operands. Seeds of one base are never pooled across the two arms."
+    }
+  },
+  "window": {
+    "train": {
+      "tokens": 2048
+    },
+    "eval": {
+      "tokens": 4096
+    },
+    "serve": {
+      "tokens": 4096
+    },
+    "ruling": "lead ruling R8 of 2026-12-05, amending D4's 'window 2,048 applied identically in train, eval and serve'. Train: 2,048 on forge. Eval and serve: 4,096, identical to each other. Val scoring, held-out scoring, qd serve and qd-metal all use 4,096 with the same cut rule. 4,096 is J1's existing window for the jd slots, so baselines scored there stay comparable. D4's 'identical' clause protects that reported metrics are the served ones: eval and serve stay identical, and train differs from both by a stated, bounded amount.",
+    "readers": "every reader reads window.<train|eval|serve>.tokens through qd_runtime::window::Window::from_registration, which refuses a missing path key, a flat window.tokens, and eval != serve. Readers: qd-window-rows --path train and --path eval (the shard pre-pass and the eval pre-pass), the CUDA trainer's window check (train), qd-metal-letter-logits --window-registration and the D3 gate (qd_metal::window::scoring_window: eval), and qd-metal-serve (serve).",
+    "cut_rule": "only posting-context tokens are removed, from the end of the context segment. The instruction, question line, option lines, noul line and the answer position survive intact, so the readout token is the same token as in an uncut row. No row is dropped for width, in train, val, held-out or serve. Each row records truncated (bool) and the count of tokens cut. Every train cut is recorded by the pre-pass (window.jsonl). Before tokenisation the posting context is already cut at 24,576 bytes, back to a UTF-8 rune boundary, by the caller's contract (docs/caller-contract.md:130; fixtures/caller/career-jd-triage-fixture.json:11, the fixture pinned on both sides). The train and eval exports apply that cut through one shared function (crates/qd-prep/src/synth_career.rs:80 and :189-204); the serve path does not cut bytes itself, it receives the context already cut by the caller's renderer. The token window applies after the byte cut.",
+    "code_state": "one truncation function, qd_runtime::window::fit_request (crates/qd-runtime/src/window.rs), called by the train pre-pass, the eval pre-pass, the Mac scorer and qd serve. The window is read only from this file; there is no default. Parity rows: train path 2,047 / 2,048 / 2,049 / 2,638 tokens; eval and serve paths add 3,214 / 4,095 / 4,096 / 4,097 (the last synthetic, to prove the cut).",
+    "truncation_bound": {
+      "cut_count": "the cut count is the pre-pass's own truncated_rows: a row is cut when its widest prompt is longer than the window less the answer token, i.e. full_tokens >= window tokens (qd_runtime::window Window::prompt_budget is tokens - 1 and fit_request cuts when full_tokens > budget). Every share below is truncated_rows over rows, read from the qd-window-rows summary.json of that path.",
+      "train": "registration 1 does not go in force if more than 2.0% of (a) all train rows or (b) the real train rows are cut at window.train.tokens (2,048) under this file's D17 render (cut_count). Reference, on the 12,077-row quick2 population: 95 of 12,077 (0.79%) and 95 of 8,036 (1.18%). This registration's own counts (rows.train_prepass.train_cut_counts): 95 of 12,035 (0.79%) and 95 of 7,994 (1.19%), all 95 real rows.",
+      "eval_serve": "registration 1 does not go in force if more than 2.0% of either held-out set is cut at window.eval.tokens (4,096) (cut_count): R8 finding 1, the 2.0% is not moved, applied on the eval/serve path (lead ruling of 2026-12-05). test_employer: 0 of 6,813 over 4,096 (max 3,214). test_time: 4 of 48,275 over 4,096 (0.008%; the pre-pass's truncated_rows, full_tokens >= 4,096; full_tokens > 4,096 is also 4; no maximum, which the count-only pass does not print), from R1-HO-COUNT-1 over test_time not capped at 4,096 tokens, on the Mac (test_time_count; the 24,576-byte context cut of window.cut_rule applied, as at serve). R8's count, taken on a file capped at 4,096 tokens, is not used. The eval/serve window stays 4,096 whatever the count; if the share exceeds this bound the registration does not go in force as written and returns to the lead, and nothing is tuned on it (R10). val: 0 of 364 over 4,096 (max 2,193).",
+      "test_time_count": {
+        "pass": "R1-HO-COUNT-1",
+        "script": "tools/r1_ho_count_1.sh",
+        "script_sha256": "60b850e5c3e3817ed0e6082e5963aa6c281bc524d352d699f1c4088402efa1d8",
+        "ran_at_commit": "6390c78ce1bcc6978203bff5ef6e2af484bbc11b",
+        "summary_sha256": "f360fca50828823868b079d04d6cefb0d879a0eb0ebe535e6ada22d78f0fd71d",
+        "date": "2026-12-06"
+      },
+      "why_2_0": "set when this draft was first written, after the quick2 width histogram was read, and disclosed as such: if every truncated row's decision changed, a per-slot accuracy moves by at most 2.0 points, under J1's 3.0-point macro-F1 underpowered cap. Macro-F1 itself is not bounded this way, and every report says so."
+    },
+    "cost": "the adapter never trains on a row longer than 2,048 tokens, and it is scored and served on rows up to 4,096: 9.0% of test_employer and 4.8% of test_time rows are over 2,048 (R8, corrected). Separately from the window, held-out postings are about 40% longer at the median than train postings.",
+    "reported_not_gating": [
+      "every held-out cell split at 2,048 tokens (rows at or under 2,048, rows over), fixed here before any held-out read. It decides nothing; it shows whether length matters.",
+      "a latency and peak-memory row for qd-metal at 4,096 tokens, measured on a synthetic row and read against the serve deadline the Jev HTTP adapter enforces. It is a ledger row of the pins amendment (window.latency_4096)."
+    ],
+    "latency_4096": {
+      "tool": "qd-metal-bench --decision T=4096 (crates/qd-metal/src/bin/bench.rs, qd_metal::decision): one fixed synthetic request per T, k 4, a prefill of 4,093 prefix tokens then two read-only passes of 61 tokens each with readback and three state digests; 7 interleaved samples after 2 warm-up; the row records min and median only, no maximum",
+      "ledger": "ledger/mac-qd-metal-2026-12-06.jsonl (qd-metal writes only ledger/mac-qd-metal-*.jsonl; chained; quick, rule 8)",
+      "code_commit": "c48103c067fec6eda148189642119d4e5a30b588",
+      "rows": {
+        "2b": {
+          "row_id": "6e4efa29-92fe-4575-a16d-f0fa0cfec673",
+          "snapshot": "b1485b2fa6dfa1287294f269f5fb618e03d52d7c",
+          "total_ms": {"min": 1711.95, "median": 1782.77},
+          "prefill_ms": {"min": 1603.25, "median": 1669.64},
+          "state_mb": 120.79
+        },
+        "0p8b": {
+          "row_id": "ea41ecb3-ac23-4b93-a92f-cb7934ed72e5",
+          "snapshot": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
+          "total_ms": {"min": 1185.01, "median": 1237.42},
+          "prefill_ms": {"min": 1084.6, "median": 1133.74},
+          "state_mb": 120.79
+        }
+      },
+      "memory_scope": "state_mb is the PrefixState's device bytes (conv, GDN and KV state of the 4,093-token prefix), as the tool records it; it is not the process's peak memory and excludes the weights and transient activations",
+      "deadline": "the Jev HTTP adapter's one deadline per request, qd-runtime --jev-http-deadline-ms, default 20,000 ms (crates/qd-runtime/src/main.rs:113, applied at :210; JevHttpOptions::new crates/qd-runtime/src/jev_http.rs:150), over reading the request and answering it. The 2B median decision (1,782.77 ms) is under it, as is the 0.8B median (1,237.42 ms); this reads one synthetic request in one process, not a served load, and decides nothing (reported_not_gating)"
+    },
+    "not_allowed": [
+      "slicing quick2's existing held-out results by length to inform this design (a held-out read steering the design)",
+      "training over a quantised base for this registration (D3; quantised-base arms are the sibling registration's)"
+    ]
+  },
+  "data": {
+    "train_shard": {
+      "shard_hash": "f20890d79de6f29b37c7b95e5060a03cf68e2d78adc0cb4067606db12b0ca3e7",
+      "rows": 12035,
+      "tokens": 8488445,
+      "width_histogram": {
+        "bucket_widths": [
+          207,
+          217,
+          230,
+          251,
+          267,
+          434,
+          513,
+          564,
+          610,
+          652,
+          690,
+          731,
+          772,
+          816,
+          858,
+          896,
+          933,
+          965,
+          997,
+          1035,
+          1078,
+          1123,
+          1165,
+          1224,
+          1278,
+          1333,
+          1414,
+          1513,
+          1602,
+          1689,
+          1850,
+          2048
+        ],
+        "rows": [
+          1116,
+          951,
+          606,
+          863,
+          505,
+          118,
+          219,
+          280,
+          357,
+          368,
+          378,
+          380,
+          444,
+          422,
+          478,
+          426,
+          419,
+          396,
+          344,
+          368,
+          351,
+          308,
+          319,
+          306,
+          231,
+          201,
+          234,
+          194,
+          126,
+          88,
+          94,
+          145
+        ],
+        "rule": "each sequence (kept prompt tokens plus the answer token) in the smallest bucket at least as wide; widths from the shard header"
+      },
+      "built_by": "qd-heads r1-export -> qd-window-rows --path train -> qd-prep shards-manifest -> qd-prep shards, all Rust and Mac-local (rulings D5, DC-2; crates/qd-heads/tests/r1_chain.rs drives the chain on synthetic rows). qd-prereg-bind holds a run to data.train_shard.shard_hash; while it is PENDING the bind is NOT_RUN.",
+      "writer_inputs": {
+        "answer_ids": [
+          32,
+          33,
+          34,
+          35,
+          36,
+          37,
+          38,
+          39,
+          40,
+          41,
+          42,
+          43,
+          44,
+          45,
+          46,
+          47,
+          57
+        ],
+        "answer_ids_derivation": "the pinned 2B-Base tokenizer.json model.vocab entries for the bare letters A..P (32..47) and Z (57, the noul letter), in D17 order; the shard build asserts each id decodes to its letter",
+        "vocab_size": 248320,
+        "vocab_size_derivation": "text_config.vocab_size of the pinned snapshot's config.json (the tokenizer holds 248,044 entries plus 22 added); the identity remap's width, which the trainer checks against the shard header and the snapshot",
+        "corpus_rev": "the r1-export manifest's code_commit (40 hex): the clean HEAD the export ran at, read from that manifest and given to the trainer as its expected rev",
+        "exclusions_sha256": "the r1-export manifest's exclusions.sha256, read from that manifest and never retyped; equal to rows.train_export.exclusions.sha256 once pinned (a synthetic-only kit reads no list and records the sha256 of no bytes)"
+      },
+      "noul_rows": 0,
+      "tokens_note": "per epoch: prompt tokens kept after the 2,048 cut plus one answer token per row (8,496,699 uncut prompt tokens - 20,289 cut + 12,035)",
+      "max_seq_len": 2048,
+      "label_histogram": {
+        "A": 1532,
+        "B": 1990,
+        "C": 2271,
+        "D": 5216,
+        "E": 1026,
+        "F": 0,
+        "G": 0,
+        "H": 0,
+        "I": 0,
+        "J": 0,
+        "K": 0,
+        "L": 0,
+        "M": 0,
+        "N": 0,
+        "O": 0,
+        "P": 0,
+        "Z": 0
+      },
+      "data_snapshot_hash": "2e7794481c1a113ab822eae88fe837544426ef677fb2f9fa013e53ec0c935892",
+      "manifest_sha256": "4d1ceba102357f51b35fcd3155ab1144db31787dad8a1955acb44b00fc929c9a"
+    }
+  },
+  "rows": {
+    "population": "the population quick2 trained on, re-rendered for this readout. train_real is the pool-v2 agreed rows, train split only, redacted by the pool build. train_synthetic is the J4 synthetic floor. Single-reader pools (d1_single, sonnet_single) are not trained on (J1 single_reader_pools). The 3,984-token report spans those pools; this arm does not train on them.",
+    "train_real": {
+      "rows_sha256": "4168c44e386ac3c4cd5c218d37193ecd9dc1c9866770a48868b0d525e31b0148",
+      "pool_report_sha256": "c146051022d5b05305ffb673cc1e4f5cb6ba15aa5aabc2316f4839d39f81988d",
+      "rows": 8036
+    },
+    "train_synthetic": {
+      "rows_sha256": "8c8a8472bdd9f54c27662b7b24c339ec9cc933729653adcc39e6d694d4b51311",
+      "rows": 4041
+    },
+    "train_export": {
+      "tool": "qd-heads r1-export (Mac-local; its own format id, no exception, run_target mac-local, no cloud or forge variant)",
+      "format": "qd-r1-text-rows.v2",
+      "row_ids": "real rows 'vani-agreed:<pool line, 1-based, zero-padded to 6>:<family id>', floor rows 'floor:<sha256 of the synthetic context>' (ruling DC-3). The join back to the pool id and posting key is the Mac-only index written beside the export directory; nothing under the export holds a posting key or its digest.",
+      "exclusions": {
+        "rule": "ruling DC items 1 and 2 (as corrected by DC-2): exclude the 31 rows (9 postings) of the employer slug shared with test_employer (DC-1a) and the 11 rows (3 postings) whose body differs from the prompt context (DC-1b), through r1-export's exclusion input; the export opens no held-out file (the list's rebuild reads held-out split placements, keys only: sha256_rule). No near-duplicate removal (DC item 8, resolved). No train-only text normalisation, no caps and no class weights (DC items 4 and 6).",
+        "entries": 42,
+        "by_ruling_item": {
+          "DC-1a": 31,
+          "DC-1b": 11
+        },
+        "sha256": "a56b48b7ff0e5c1c867499fdd2f1a8bbeed9612acd021660913144890e9a8cd6",
+        "sha256_rule": "r1-export compares the list's sha256 with this pin: a sha256 that differs refuses (ruling R10). The list was rebuilt by the recovered generator in the named pass R1-EXCL-1, which reads held-out split placements (keys, no row text); the rebuild reproduced this sha256 with 42 entries (DC-1a 31, DC-1b 11)."
+      },
+      "rows_sha256": "7c261695f8159b92c80826fabc1a132c0e1a3cf3727ef1e58f578ca8b8bee638",
+      "manifest_sha256": "c2e82234fffcad5ab46ccdc7d9d6de72d0bd312f392583750e9a06e0eec4cbab",
+      "counts": {
+        "rows": 12035,
+        "real": 7994,
+        "synthetic": 4041,
+        "excluded": 42,
+        "by_slot": {
+          "career.jd_role_fit": 2984,
+          "career.jd_seniority": 3094,
+          "career.jd_sponsorship": 3268,
+          "career.jd_work_mode": 2689
+        }
+      },
+      "parity": "with an empty exclusion list the export equals the quick2 train set by position and token ids (DC-2); not re-run for this export (the pins amendment ran the 42-entry export only)",
+      "code_commit": "311336c46fa5ef3ef7685c241bc6a5b3c22cba8e",
+      "pre_amendment_registration_sha256": "4095d980bd00acc65021d8bd0b45e53ce348fc5bf7cd667586d648c4f40a9dea",
+      "pre_amendment_rule": "the sha256 of this file as it stood when the export and the train pre-pass ran (the draft at code_commit), which both recorded as registration_sha256; qd-heads r1-amendment-check refuses an export manifest or pre-pass summary that records another (ruling R10, binding order)"
+    },
+    "train_prepass": {
+      "tool": "qd-window-rows --registration <this file> --path train",
+      "summary_sha256": "77b00f4e29885f697adea84e315a3dc8b8d1188f77616824fabb7df65d164cfc",
+      "train_cut_counts": {
+        "window_tokens": 2048,
+        "rows": 12035,
+        "truncated_rows": 95,
+        "tokens_cut_total": 20289,
+        "max_kept_tokens": 2047,
+        "real_rows": 7994,
+        "real_truncated_rows": 95,
+        "synthetic_truncated_rows": 0,
+        "share_all_rows": "95 of 12,035 (0.79%)",
+        "share_real_rows": "95 of 7,994 (1.19%)",
+        "against_bound": "both under window.truncation_bound.train (2.0% of (a) all and (b) real train rows)"
+      },
+      "window_jsonl_sha256": "3bda57ab2632f2f4a69df4b6d6ee70e0cf133fcf9f52ca4a7c5cd32434f14f6e",
+      "rows_out_sha256": "da0588a333d4931816f6ee15fee0bc66c0134b5b702627006edf36f82238d514"
+    },
+    "eval_export": "val, test_employer and test_time as label-free text rows (qd-heads r1-eval-export, written under a held-out path segment; no exclusion list applies), fitted by qd-window-rows --path eval at window.eval.tokens. Val is exported at the pins step. The test sets are exported only at the scoring step, after the frozen row, except the count-only test_time width pass R1-HO-COUNT-1, which has run (window.truncation_bound.test_time_count).",
+    "width_reference": {
+      "what": "the quick2 train export (format qd-j5-colab-rows.v1) that the v2 inventory measured; a width reference only, never trained on by this arm",
+      "rows_jsonl_sha256": "b0c7254aadfab4a89561466005f3274993f8979a60b82fc0339c24b82ac92f38",
+      "manifest_json_sha256": "c6f8c0924e1d10b18183c9fe481b4fa3e82ab4677c6687333595e52d9251b35f",
+      "counts": "12,077 rows (real 8,036, synthetic 4,041); 8,540,531 tokens; max_len 2,638; by slot role_fit 2,992, seniority 3,106, sponsorship 3,280, work_mode 2,699"
+    },
+    "per_class_support": {
+      "rule": "every macro-F1 is reported with per-class support. Classes with under 30 real train rows are named in every report: role_fit strong_fit (28), seniority staff_plus (13), sponsorship citizenship_or_clearance_required (8) (ruling DC item 6; recounted over the train export after the 42-row exclusion, unchanged).",
+      "real": {
+        "role_fit": {
+          "strong_fit": 28,
+          "partial_fit": 93,
+          "adjacent": 293,
+          "mismatch_domain": 899,
+          "mismatch_seniority": 549
+        },
+        "seniority": {
+          "intern_or_new_grad": 385,
+          "mid": 707,
+          "senior": 851,
+          "staff_plus": 13,
+          "manager": 38
+        },
+        "sponsorship": {
+          "sponsors_visa": 89,
+          "no_sponsorship": 51,
+          "citizenship_or_clearance_required": 8,
+          "not_stated": 2156
+        },
+        "work_mode": {
+          "remote": 156,
+          "hybrid": 204,
+          "onsite": 267,
+          "not_stated": 1207
+        }
+      },
+      "all": {
+        "role_fit": {
+          "strong_fit": 253,
+          "partial_fit": 317,
+          "adjacent": 518,
+          "mismatch_domain": 1124,
+          "mismatch_seniority": 772
+        },
+        "seniority": {
+          "intern_or_new_grad": 609,
+          "mid": 928,
+          "senior": 1067,
+          "staff_plus": 236,
+          "manager": 254
+        },
+        "sponsorship": {
+          "sponsors_visa": 313,
+          "no_sponsorship": 321,
+          "citizenship_or_clearance_required": 209,
+          "not_stated": 2425
+        },
+        "work_mode": {
+          "remote": 357,
+          "hybrid": 424,
+          "onsite": 477,
+          "not_stated": 1431
+        }
+      }
+    },
+    "limitations": [
+      "salaries in about 895 real train rows (heuristic count) are redacted as [PHONE] while serve text is raw (Vani's jdtriage render calls no redactor); changing the redactor is the owner's (DC item 10)",
+      "the synthetic floor's five-fold template leak probe is underpowered, not passed; no row changes on it and the split is not re-drawn (DC-2 results)",
+      "about 279 near-copy real rows (3.5%) weigh slightly more; not measurable on this val set (DC item 8)",
+      "train text is redacted and eval text is raw; every number is labelled 'raw eval vs redacted train'"
+    ],
+    "not_off_mac": "sonnet_single and d1_single pools; val; test_time; test_employer; heldout_owner; owner labels; posting-door signatures; the events snapshot; posting keys; teacher ids or readings; arm-d/summary.txt; the KB digest and the target summary."
+  },
+  "split": {
+    "file": "campaign/job-model-split-2026-11-09.json",
+    "sha256": "7ee7e2114239d37031b72dae52776f34c51d10ff7848a89456c145d9c75c10b4",
+    "rule": "the frozen 2026-11-09 time/employer/MinHash split, behind the posting door and the redactor, unchanged (D5). No re-split, no re-draw; rule 3's held-out path check stands."
+  },
+  "device_and_trainer": {
+    "train_device": "forge: the owner's Linux CUDA host and its one card. Named as design, not as a departure (D6). Only synthetic smoke rows reach it until the exception is in force.",
+    "trainer": "qd-train-cuda, the CUDA trainer, mirroring qd-train-metal; it lives in the private CUDA repository and writes qd-train's ft row shape (tool and trainer 'qd-train-cuda', device 'cuda': crates/qd-train/src/export.rs, crates/qd-train/tests/cuda_row.rs). It opens shard sets through qd-train's training door, which refuses vani-agreed manifests off the Mac (RunTarget::this_host), and it reads its window from this file's window.train.tokens. Neither the trainer nor the backend's library-level training entry point has run a real step; both are pre_run_conditions.",
+    "device_budget": "PENDING: the trainer's device memory budget for this arm (bytes), filled by the pins amendment from the synthetic full-window probe on the training host (device_and_trainer.full_window_probe; pending)",
+    "full_window_probe": "a synthetic full-window probe on the training host; it does not exist yet and is pending. Random token ids at window.train.tokens, rows = batch_tokens / window.train.tokens per step, through the run's own trainer path; it measures memory and time, not learning, and writes only to the smoke ledger. It fills device_budget, activations_mode, caps.per_seed_cap_s, seeds_and_schedule.tokens_and_hours and the forge environment. The forge synthetic smoke cannot fill them: the trainer sizes device memory for the widest row it trains, and the smoke's widest row is 274 tokens, so it does not bound window.train.tokens. The smoke stays the chain dry-run and binds nothing. No measured forge number is written here before the pins amendment, which takes it from chained rows.",
+    "activations_mode": "PENDING: one of activation checkpointing by block or no activation checkpointing, a registered operand of each arm. Fixed before the arm's first registered step, the same for every seed of the arm, and recorded on every row; the trainer's automatic choice is refused in a registered run, because a seed that fell back while its siblings did not would mix modes inside one arm. Filled by the pins amendment together with device_budget, from the same probe (device_and_trainer.full_window_probe): the mode that fits window.train.tokens on the training card with the memory reserve the pins amendment states beside device_budget. If no mode fits the registered window for the bf16 arm, the registration does not go in force as written and returns to the lead; neither window.train.tokens nor batch_tokens is lowered to make it fit.",
+    "activations_mode_comparison": "reported, not gating: one pair of short runs at a shape both modes fit, activation checkpointing by block versus no activation checkpointing, same seed and steps; the report says whether the two adapters are byte-equal and, if not, the largest loss difference. Every seed of an arm uses one mode, so equality is not a validity condition; a difference is a fact the reader should have.",
+    "score_device": "the Mac. Val and held-out forwards run on qd-metal over the offline-merged bf16 tower with D17 carried as its own file (qd-export-checkpoint -> qd-merge-lora with pins from the export manifest -> qd-metal; D2), scored by qd-metal-letter-logits --window-registration <this file> --eval-export <qd-window-rows --path eval output>. Promotion is decided by Mac scoring, not by the trainer's device (D6).",
+    "oracle_row_first": "before any training step: one ledger row comparing the 2B base forward on forge (the CUDA trainer's backend, bf16 operands) with the transformers reference on the synthetic gate rows: the quick2/v2 gate rows (letter-only export rows sha256 e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229), re-rendered in this file's D17 render. The re-rendered set's sha256 goes into the pins amendment. Bound: per-slot letter-argmax agreement with flips * 200 <= n_slot. A fail stops the arm. The re-rendered set and its eval pre-pass are pinned at device_and_trainer.gate_rows. The generated floor's rows carry no source field: they are synthetic because the file is the generator's output (qd-prep job-floor, crates/qd-prep/src/job_floor.rs, run by the kept J4 binary a49af5a6... with config 7c6c00b2... at 2026-11-19T19:08:26Z) held to device_and_trainer.gate_rows.source_rows_sha256, the same sha256 recorded when it was made (campaign/job-model-lora-quick2-preregistered.json:144, floor_rows_jsonl_sha256, committed in b3a37d53) and by the quick2 gate-rows export (ledger/job-model-lora-quick2-2026-11-19.jsonl:2, run 61dd379e, gate_rows_sha256); the export's per-row check refuses a row marked with another source or carrying a posting key and establishes nothing about unmarked rows.",
+    "serve_parity_row": "after training, before any held-out read: the forge adapter, merged offline, is scored on qd-metal against the trainer-side (CUDA) scorer on the same rows: the re-rendered gate rows (pinned in the pins amendment) and val. The row is defined in decision terms (lead ruling B2, 2026-12-04): argmax flips and ECE difference per slot, each read against the 3-seed noise floor. Raw-logit rel-L2 is reported beside it as a diagnostic and gates nothing. The bound is a decision-flip floor from the seed-to-seed argmax flip rate (lead probe B4), fixed at serve_parity_bound before any adapter of this arm exists and never fitted to a result. A fail means not admitted and not servable. The val half of the row needs label-free val prompts on the training host, which the exception must cover; until it does, that half is NOT_RUN and the row cannot pass. Merge rounding and the Metal kernels are inside every Mac-scored metric by construction (D2).",
+    "serve_parity_bound": {
+      "ruling": "lead ruling R11 of 2026-12-06: fixed before any adapter of this arm exists; never fitted to a result",
+      "reference": "lead probe B4: quick2 val at epoch 3, seeds 0, 1 and 2, 364 rows (91 per slot), MPS bf16 letter logits. Pairwise argmax flips per slot (seeds 0 vs 1 / 0 vs 2 / 1 vs 2): role_fit 6 / 6 / 6, seniority 5 / 5 / 6, sponsorship 0 / 0 / 0, work_mode 10 / 18 / 8 (pooled 21 / 29 / 20 of 364). Re-counted by B4's own count-only script before this pin was filled: all twelve per-slot numbers equal. Its limits: a between-seed spread, not a same-seed rerun, under quick2's render and seeds, not this registration's.",
+      "reference_logits_sha256_prefixes": {
+        "seed0": "d2aee7d60fd9",
+        "seed1": "98b10fc83f3b",
+        "seed2": "a96e1cbe57e5"
+      },
+      "flips": "per slot, on a row set holding n_slot rows of that slot: allowed_flips(slot, n_slot) = max(1, floor(n_slot * m_slot / (2 * 91))), with m_slot the smallest of the reference's three pairwise counts for that slot: half the smallest seed pair, the conservative reading of seed noise. The floor of 1: a zero tolerance cannot be met by bf16 arithmetic on two engines (quick2's offline merge alone flipped 1 of 364), and one flip in a slot of 91 moves that slot's accuracy by 1.1 points, under J1's 3.0-point underpowered cap.",
+      "m_slot": {
+        "career.jd_role_fit": 6,
+        "career.jd_seniority": 5,
+        "career.jd_sponsorship": 0,
+        "career.jd_work_mode": 8
+      },
+      "allowed_flips_val": {
+        "career.jd_role_fit": 3,
+        "career.jd_seniority": 2,
+        "career.jd_sponsorship": 1,
+        "career.jd_work_mode": 4
+      },
+      "allowed_flips_gate_rows": "the same formula with the re-rendered gate rows' own n_slot (device_and_trainer.gate_rows.by_slot)",
+      "ece": "per slot, on val only: |ECE(qd-metal) - ECE(trainer-side)| <= 0.01, half of J1's 0.02 underpowered cap for ECE (noise_floor). The reference measured no ECE spread, so this half is taken from the registered cap, not from a measurement.",
+      "pass": "every slot within both bounds on both row sets, ECE on val only (the gate rows are synthetic and their calibration is not a served quantity). One slot over either bound fails the row; a fail means not admitted and not servable. Raw-logit rel-L2 stays a diagnostic and gates nothing.",
+      "reported_not_gating": "this arm's own three pairwise seed flip counts per slot on the same rows, beside the row, so a reader can see whether the reference was representative. If this arm's smallest seed pair in a slot is below twice that slot's allowed flips, the report says the bound was loose for that slot; the bound does not move."
+    },
+    "gate_rows": {
+      "rule": "the only row set a scorer may open off the Mac, admitted by these pins through the score door: the quick2/v2 synthetic gate rows re-rendered in this file's D17 render as label-free eval rows (qd-heads r1-export --gate-rows), fitted to window.eval.tokens by qd-window-rows --path eval under this file; every row synthetic",
+      "source_rows_sha256": "69001cf4f73a467afee136c1fee2e1f6fdb2905f89740e4b80f5b045cc679abc",
+      "source_rows_are": "the generated gate floor (qd-job-floor.v1, 3,967 rows) before the filter and before render; the export holds the file it reads to this pin",
+      "source_filter": {
+        "rule": "a generated row is dropped when its context_sha256 is among the J4 floor's (the file pinned at rows.train_synthetic.rows_sha256); the kept lines, in generation order with their newlines, are held to kept_rows_sha256",
+        "kept_rows_sha256": "40d3dc7952bc478bbbbe42ef1f84fa52629bd547b224977bbebfba78c55c67d3",
+        "rows_dropped": 123
+      },
+      "letter_only_rows_sha256": "e0b2f93b497b21315e169f0968633b1d19943230e96d45567a4b1745dca9c229",
+      "letter_only_rows_are": "the same kept rows in quick2's letter-only export (qd-j5-colab-rows.v1, 3,844 rows); a cross-reference, not read by the export",
+      "rows_sha256": "e025a93174a477a0cd7de7c241f194d0702f66f211c4ca6f960a0d85fce408a4",
+      "rows": 3844,
+      "by_slot": {
+        "career.jd_role_fit": 1099,
+        "career.jd_seniority": 1035,
+        "career.jd_sponsorship": 931,
+        "career.jd_work_mode": 779
+      },
+      "prepass": {
+        "window_tokens": 4096,
+        "summary_sha256": "a8037f006e6d54d435e06d2cad0fee6a1108125e7cada42828f0a8a33033a961",
+        "window_jsonl_sha256": "533228f772ce1b4fabafe91b022d81b1cbc1adb127ae66fcb21d9e97b46a025f",
+        "rows_out_sha256": "e025a93174a477a0cd7de7c241f194d0702f66f211c4ca6f960a0d85fce408a4",
+        "truncated_rows": 0,
+        "registration_sha256_at_run": "75ab917c87589a37c3144da1d83eb3eb3fbcdf96da886b17dbecb5228dd59169"
+      }
+    }
+  },
+  "seeds_and_schedule": {
+    "seeds": [
+      6,
+      7,
+      8
+    ],
+    "why_these": "distinct from every earlier LoRA arm on these slots (quick2 0-2, v2 3-5). Seeds are not paired with any other arm; the noise floor's sign consistency is read across this arm's three seeds against each baseline's.",
+    "schedule": "the full recipe: 3 epochs over the shard set, an adapter (LoRA plus D17) at each epoch end, warmup max(1, steps // 20) then cosine to 0. One optimizer step is one batch of at most batch_tokens tokens. Inside the step each row is its own forward and backward, and its gradient is accumulated into one gradient buffer (the step's first row overwrites it, the rest add) before the clip and the optimizer update; micro_batch_tokens (window.train.tokens) bounds one row, not a group of rows. This code is qd-train-cuda's. The per-row loss_weight semantics are qd-train's (a 0.5 row gives half the gradient), and accumulation must reproduce the single-batch gradient. The parity test for that is an acceptance item of the CUDA trainer. Every seed runs the whole schedule; a seed that does not is quick (rule 8). The epoch is selected on val, as v2 registered it: a dated departure from plan ruling 13's one epoch, carried from the v2 registration's selection rule (a line not landed on this base).",
+    "batch_tokens": 16384,
+    "micro_batch_tokens": 2048,
+    "tokens_and_hours": "ruling 13 asks for tokens and projected hours per seed. Tokens: pending_pins data.train_shard.tokens (the width reference holds 8,540,531 tokens per epoch, about 25.6M for 3 epochs, under the letter-only render, before the exclusion). Hours: no forge rate for qd-train-cuda exists. Both, and the per-seed caps (caps), are filled by the pins amendment from the synthetic full-window probe on the training host (device_and_trainer.full_window_probe; pending), before the in-force amendment; the forge synthetic smoke binds none of them.",
+    "latency_arm": "the 0.8B arm runs the same seeds and schedule after the 2B arm, under its own caps"
+  },
+  "caps": {
+    "per_seed_cap_s": {
+      "2b_bf16_operands": "PENDING: per-seed wall-clock cap; filled by the pins amendment, from the synthetic full-window probe on the training host (device_and_trainer.full_window_probe; pending)",
+      "2b_exact_f32_operands": "PENDING: per-seed wall-clock cap; filled by the pins amendment, from the synthetic full-window probe on the training host (device_and_trainer.full_window_probe; pending)",
+      "0p8b_bf16_operands": "PENDING: per-seed wall-clock cap; filled by the pins amendment, from the synthetic full-window probe on the training host (device_and_trainer.full_window_probe; pending)",
+      "0p8b_exact_f32_operands": "PENDING: per-seed wall-clock cap; filled by the pins amendment, from the synthetic full-window probe on the training host (device_and_trainer.full_window_probe; pending)"
+    },
+    "total_cap_s": "per base and engine, 3 x that arm's per-seed cap, fixed in the pins amendment with the per-seed caps",
+    "provenance": "no forge rate exists for qd-train-cuda. The caps are fixed from the synthetic full-window probe on the training host (device_and_trainer.full_window_probe; pending), recorded in the pins amendment, and committed alone before the in-force amendment. Context only, from an unchained source and not comparable: v2's A100 wall for 3 epochs of the letter-only render was 3,783-3,798 s per seed (ledger/job-model-lora-quick2-2026-11-19.jsonl, legacy, unchained). A cap is a stop, not a target.",
+    "projection": "as v2's training_readings. After the first seed of each base, a Mac-side projection row computes P = 3 x W x N / R. That base stops if and only if P exceeds its total cap. A seed that hits its own cap stops that base.",
+    "retry": "a session that dies before a seed's completed row gets one identical retry from step 0. The retry counts toward the total cap; a second death stops that base. No resume from a checkpoint (open_design_items.resume).",
+    "scorer": "every held-out forward on the Mac runs under tools/mac_heavy.sh, sharded by ordinal into contiguous equal-count shards: test_employer 2, test_time 16. The cut is fixed in a ledger row before any held-out forward, with a per-shard cap of 14,400 s (v2's). Sharding lands in the qd-metal scorer fail-first before the first held-out forward. A shard that dies gets one identical retry; a second death makes that set 'not run' for that adapter. No metric of a set is read until every shard of every adapter completes."
+  },
+  "baselines": {
+    "arm_d": "the 2B zero-shot same-readout baseline, re-scored on the same eval text through the same scorer as this arm (qd-metal-letter-logits fed by qd-window-rows --path eval, at window.eval.tokens, 4,096) into a chained ledger, committed before the frozen row. Its frozen J4 rows used another encoding path (segment-wise, a constant 4,096) and live in ledger/job-model-j4-2026-11-13.jsonl, a legacy unchained ledger. Without the re-score every arm-d cell reads 'not run'.",
+    "d1_ultra": "reported only, never in admission. It runs only if d1 eval amendment 2 (campaign/d1-vani-jdtriage-eval-amendment-2.draft.json, a draft on 2026-12-04) is committed and its metric row is committed before the frozen row; otherwise every d1-ultra cell reads 'not run'. Retiring d1-ultra stays a separate owner decision (plan rulings 2 and 10).",
+    "same_text": "every arm is scored on the identical held-out postings with raw eval text, through the one eval pre-pass. Train text was redacted, and every number is labelled 'raw eval vs redacted train'. The window and cut rule apply to the baselines exactly as to this arm.",
+    "sources": [
+      {
+        "number": "arm d per-slot cells",
+        "source": "a re-score into ledger/lappi-d-r1-2026-12-04.jsonl",
+        "chain": "chained when written; the J4 rows (ledger/job-model-j4-2026-11-13.jsonl) are legacy, unchained, and are carried as context only, labelled 'unchained source, not comparable'"
+      },
+      {
+        "number": "arm c pairing rows (quick2's LoRA cells, the earlier read of test_employer)",
+        "source": "ledger/job-model-lora-quick2-2026-11-19.jsonl",
+        "chain": "legacy, unchained: context only, 'unchained source, not comparable'; nothing in decision_rule reads them"
+      },
+      {
+        "number": "d1-ultra cells",
+        "source": "the metric row of d1 eval amendment 2 (campaign/d1-vani-jdtriage-eval-amendment-2.draft.json, a draft)",
+        "chain": "must verify as a chain before the frozen row, or every d1-ultra cell reads 'not run'"
+      },
+      {
+        "number": "J1 noise-floor inputs",
+        "source": "this arm's three seeds and each baseline's re-score, all in ledger/lappi-d-r1-2026-12-04.jsonl",
+        "chain": "chained"
+      },
+      {
+        "number": "the A100 wall clock quoted in caps.provenance",
+        "source": "ledger/job-model-lora-quick2-2026-11-19.jsonl",
+        "chain": "legacy, unchained: scale only, not comparable; the caps come from the synthetic full-window probe on the training host"
+      }
+    ]
+  },
+  "noise_floor": "J1's definition, unchanged (campaign/job-model-preregistered.json noise_floor_and_comparisons.noise_floor). For each slot and metric it is the larger of (i) the max-min range across the 3 seeds of each arm compared and (ii) the half-width of the 95% paired bootstrap interval of the difference: 2,000 resamples of repost clusters, bootstrap seed 20261111. Sign consistency across the three seed pairs is reported beside every difference. A floor above 3.0 macro-F1 points, 5.0 recall points or 0.02 ECE makes the cell underpowered.",
+  "selection_and_heldout": {
+    "selection": "on the Mac, val only. One epoch from {1, 2, 3} is chosen by the unweighted mean of val macro-F1 over 3 seeds x 4 slots, with ties to the earlier epoch. Temperature is fitted per seed and per slot by the J4 calibrate procedure. Val holds at most 91 labelled lines per slot, so no grid is run, and every recall@0.90 carries precision_unattainable_on_val.",
+    "freeze": "a lappi-d-r1-frozen ledger row names each adapter's sha256 (LoRA plus D17), the epoch and the temperatures, before any held-out read",
+    "heldout": "test_employer and test_time, each read exactly once per selected adapter (3 per base), on the Mac, through the J4 held-out door, only after the frozen row. test_time has never been read by a LoRA adapter. test_employer was read once by quick2's adapters, so every test_employer number is labelled as a second look at that set by a LoRA recipe."
+  },
+  "decision_rule": {
+    "cells": "4 slots x 2 test sets, on macro-F1. In each cell this arm (seeds 6, 7, 8) is compared with each baseline by J1's floor, caps and bootstrap, and reads 'above' or 'not shown' only, never 'worse'. ECE, per-class F1 and noul coverage are reported only.",
+    "admission_to_shadow": "admitted (rule 7: admission only, never PASS or allow) if and only if all three hold. (a) Against arm d, at least 6 of the 8 cells are powered, at least 3 of the 4 test_time cells are powered, and every powered cell reads 'above'. (b) The oracle row and the serve-parity row both pass. (c) No row is flagged non-finite. Otherwise the arm is 'not admitted'. If arm d is 'not run', (a) is 'not run' and the arm is not admitted.",
+    "size_pick": "J1's size_pick rule (campaign/job-model-preregistered.json noise_floor_and_comparisons.size_pick), unchanged. 0.8B is served if it is within the paired noise floor of 2B on every slot's decidable headline metrics and ECE; else 2B. Underpowered on any metric means 2B. One measured latency row per base, at window.serve.tokens (4,096) on qd-metal, precedes any 'faster' claim.",
+    "promotion": "promotion to serving is decided by per-slot Promotion.Verdict() on owner labels, unchanged: at least 100 paired shadow-asked owner labels per slot, promotable in two disjoint label windows (plan ruling 14; D6). No teacher-referenced number promotes role_fit. The owner label log holds no triage labels for the four jd slots yet (ruling DC, probe N), so promotion waits on shadow asks; training and held-out scoring do not."
+  },
+  "ledger": "ledger/lappi-d-r1-2026-12-04.jsonl, a new file in which every row carries the prev_row_hash chain. The repo's chain verifier passes on it with nothing deselected before the frozen row. Rows written on forge come back after the run ends and are chained on the Mac. A number in any report cites a row id (rule 5). Every ledger this file reads verifies as a chain, and the repo's verify-all sweep over ledger/ shows zero broken, before the frozen row (D6 precondition; legacy unchained files are context only).",
+  "pre_run_conditions": [
+    "the ledger condition: every ledger this file reads verifies as a chain and the verify-all sweep over ledger/ shows zero broken; no number whose only source is a legacy unchained ledger is cited as comparable (baselines.sources)",
+    "d1 eval amendment 2 committed with its metric row (otherwise d1-ultra reads 'not run'; it blocks nothing else)",
+    "the private CUDA backend's library-level training entry point and qd-train-cuda landed in the private repository with their tests run; loss_weight through shard and trainer, and the offline merge and qd-metal load, are on this base",
+    "the CUDA trainer's checkpoints carry ojas.adapter.lora_rank and a whole-number ojas.adapter.lora_alpha, its ft row states rank, alpha and alpha / r, and a real trainer checkpoint has gone through qd-export-checkpoint and qd-merge-lora (objective_and_readout.lora; no real trainer checkpoint has yet)",
+    "val and held-out are scored by qd-metal-letter-logits fed by qd-window-rows --path eval, and every baseline is re-scored through the same scorer (R8's 'eval and serve identical' at the id level)",
+    "the trainer-side scorer (per-row letter logits in qd-metal-letter-logits' output shape, for the base and for an adapter) exists and has passed its host tests, before the oracle row (device_and_trainer.oracle_row_first and serve_parity_row both read it)",
+    "qd-metal scorer sharding with per-shard caps (caps.scorer)",
+    "the pins amendment, committed alone. It fills every pending_pins entry. Filled in this draft: the exclusion list, export and pre-pass hashes and counts, data.train_shard (hash, rows, tokens, width histogram), the train cut counts read against window.truncation_bound.train, test_time's count over 4,096 read against window.truncation_bound.eval_serve, the serve-parity bound (device_and_trainer.serve_parity_bound), the qd-metal latency and peak-memory row at 4,096 (window.latency_4096) and the 0.8B snapshot fetched and re-hashed (base.latency_arm.on_disk), and the re-rendered gate rows with their eval pre-pass (device_and_trainer.gate_rows). Still pending (pending_pins): from the synthetic full-window probe on the training host, the device budget, the activations mode, the per-seed caps per operands arm, the forge environment (driver, CUDA, card) and the tokens and projected hours per seed",
+    "the forge transport and allowlist, the forge synthetic smoke (the chain dry-run; it binds no pin) and parity, and the synthetic full-window probe on the training host (device_and_trainer.full_window_probe)",
+    "the owner's explicit line naming this exception, with its security-impact statement, recorded verbatim; then an in-force amendment committed alone moves the door entry from NAMED_NOT_IN_FORCE to BOUND_EXCEPTIONS with a failing test first. Without it, no Vani row is built into a forge-bound export.",
+    "the D17-on-merged-tower release path served by the product server (qd-metal-serve admitting the merged release format)"
+  ],
+  "open_design_items": {
+    "forge_export_format": "the projection format and door checks for a forge transfer. qd-j5-colab-rows.v1 and the cloud-train-rows door are Colab-shaped. The format is designed when the owner's line exists, not before.",
+    "resume": "resume from a checkpoint is not admitted. It is admitted only once forge shows that a resumed run and an uninterrupted run, on the synthetic rows, give the same adapter sha256 (LoRA plus D17). Until then a death is handled only by caps.retry."
+  },
+  "owner_reserved": [
+    "the forge train-rows line for this exception, with a security-impact statement (D5)",
+    "promotion through Verdict() on owner labels (ruling 14); retiring d1-ultra (rulings 2 and 10)",
+    "the redactor change for salary digits redacted as [PHONE] (ruling DC item 10)"
+  ],
+  "kill_and_stop": {
+    "rule_2": "no threshold, seed count, held-out set, window, truncation bound or bar in this file is moved after it is in force",
+    "amendments": "an amendment is a new dated key committed alone; it never edits a committed value",
+    "stop": "these stop the arm: any refusal by the door, the exporter screens or the dispatch check; an oracle-row or serve-parity fail; a non-finite logit or loss; a math-mode read-back that is not the registered one; truncation over window.truncation_bound.train or window.truncation_bound.eval_serve. A stop is reported, not worked around.",
+    "fewer_seeds": "if fewer than three seeds complete the full schedule, every row and report of that base is quick and cannot promote (rule 8)"
+  },
+  "pending_pins": [
+    {
+      "pin": "caps.per_seed_cap_s (four arms), seeds_and_schedule.tokens_and_hours, forge environment",
+      "filled_by": "the synthetic full-window probe on the training host (not built yet; the forge synthetic smoke binds none of these)",
+      "needs": "forge"
+    },
+    {
+      "pin": "device_and_trainer.device_budget",
+      "filled_by": "the synthetic full-window probe on the training host (not built yet)",
+      "needs": "forge"
+    },
+    {
+      "pin": "device_and_trainer.activations_mode",
+      "filled_by": "the synthetic full-window probe on the training host, with device_budget (not built yet)",
+      "needs": "forge"
+    },
+    {
+      "pin": "exception in force",
+      "filled_by": "the owner's explicit line with a security-impact statement, then an in-force amendment",
+      "needs": "owner"
+    },
+    {
+      "pin": "baselines.arm_d re-score, baselines d1-ultra metric row",
+      "filled_by": "the scorer re-score into the chained ledger; d1 eval amendment 2",
+      "needs": "Mac (val and held-out scoring at the scoring step; amendment 2 is the owner's and the lead's)"
+    }
+  ]
+}
