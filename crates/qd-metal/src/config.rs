@@ -175,6 +175,18 @@ impl ModelConfig {
             )));
         }
 
+        // The fused attention projection's columns are indexed in u32 by the kernels.
+        let q_mult: u64 = if layout.attn_output_gate { 2 } else { 1 };
+        let proj_width = (q_mult * u64::from(q_heads) + 2 * u64::from(kv_heads))
+            .checked_mul(u64::from(head_dim))
+            .filter(|w| *w <= u64::from(u32::MAX));
+        if proj_width.is_none() {
+            return Err(MetalError::Config(format!(
+                "attention projection width ({q_mult} x {q_heads} + 2 x {kv_heads}) x {head_dim} \
+                 does not fit u32"
+            )));
+        }
+
         let rope = tc.get("rope_parameters");
         if let Some(rope) = rope
             && let Some(rt) = rope.get("rope_type")
@@ -285,6 +297,7 @@ impl ModelConfig {
     /// Total column width of the fused attention input projection.
     pub fn attn_proj_width(&self) -> u32 {
         let [q, k, v] = self.attn_proj_widths();
+        // `from_json` refuses a config whose width does not fit u32, the kernels' column index.
         (q + k + v) as u32
     }
 
@@ -541,5 +554,22 @@ mod tests {
                 .to_string()
                 .contains("head_dim")
         );
+    }
+
+    #[test]
+    fn refuses_an_attention_projection_wider_than_the_kernels_column_index() {
+        let wide = |heads: u32| {
+            QWEN3_8B.replace(
+                r#""num_attention_heads": 32"#,
+                &format!(r#""num_attention_heads": {heads}"#),
+            )
+        };
+        // (2^25 + 2 x 8) x 128 is just past u32::MAX; 2^24 heads fit.
+        let err = ModelConfig::from_json(&wide(1 << 25))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("does not fit u32"), "{err}");
+        let c = ModelConfig::from_json(&wide(1 << 24)).unwrap();
+        assert_eq!(c.attn_proj_width(), ((1 << 24) + 16) * 128);
     }
 }
